@@ -33,7 +33,7 @@ The data folder has the layout of a store (`projects/`, `user/`, `skills/`, `mem
 
 - **A person's token** (`agp_…`) belongs to one person. Give each person their own, and one per machine if you like: `ag server token add Ana --label laptop`.
 - **An agent session's token** (`aga_…`) is made from a person's token when an agent session starts. It lives 24 hours by default, at most 7 days, and stops when the person is removed. Writes made with it record the agent, the machine and the person.
-- **The browser's sign-in** comes from opening any page once with `?ag_token=<your token>` added. The server sets a cookie for 30 days. The cookie can read and comment in the web view, but the API and MCP take a token from the `Authorization` header only, so a page on another site cannot write through your browser.
+- **The browser's sign-in** comes from the sign-in form: a browser that opens a page without the cookie gets a form for a person's token, also at `/sign-in`. A link with `?ag_token=<your token>` added does the same, but the browser history can keep that address. An agent session's token does not sign a browser in. The server sets a cookie for 30 days. Make one token for each browser, `ag server token add <you> --label browser`, so you can revoke it alone. The cookie can read and comment in the web view, but the API and MCP take a token from the `Authorization` header only, so a page on another site cannot write through your browser.
 
 ## Who reaches a project
 

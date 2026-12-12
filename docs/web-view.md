@@ -17,12 +17,13 @@ ag serve --listen 127.0.0.1:3410 --allow-host ag.example
 
 `--token <token>` does the same, but other users of the host can see a command line, so the environment is the better place. A token has at least 16 characters, each a letter, a digit or one of `-._~`. With no token, `serve` answers every request as before.
 
-A request passes in one of two ways:
+A request passes in one of three ways:
 
 - **Bearer header**: `Authorization: Bearer <token>`, for scripts and tools.
-- **Login link**: open any page once with `?az_token=<token>` added, such as `https://ag.example/?az_token=<token>`. The server sets a cookie and sends the browser on to the same address without the token. The cookie lasts a year. Open the link once on each host name, `--pages-host` too.
+- **Sign-in form**: a browser that opens a page without the cookie gets a form. Paste the token and press **Sign in**. The server sets a cookie and returns to the page that you opened. The cookie lasts a year. The form is also at `/sign-in`.
+- **Login link**: open any page once with `?az_token=<token>` added, such as `https://ag.example/?az_token=<token>`. The server sets a cookie and sends the browser on to the same address without the token. The browser history can keep the first address, so the form is the better way.
 
-Any other request gets status 401. A link with an old token still shows the page to a browser that already has the cookie.
+Sign in once on each host name, `--pages-host` too. Any other request gets status 401. A link with an old token still shows the page to a browser that already has the cookie. The bundled styles and scripts under `/assets/` need no token: they hold no data of the store, and the sign-in page needs them.
 
 The cookie is `Secure` only when the TLS proxy marks the request with `X-Forwarded-Proto: https` (or `Forwarded: proto=https`), so let the proxy set that header. Caddy does by default; nginx needs `proxy_set_header X-Forwarded-Proto $scheme;`. Without the mark the cookie is not `Secure` and has no `SameSite` value. A browser that treats that as `Lax`, such as Chrome, may then not send it for the files that a sandboxed page or doc file loads.
 

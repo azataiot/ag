@@ -6,7 +6,7 @@
 // the cookie and sends the browser on to the same address without the token,
 // so the token does not stay in the address bar or the history.
 
-use super::fail;
+use super::{fail, sign_in};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
@@ -220,12 +220,19 @@ pub(super) fn see_other(target: &str, cookie: Option<&str>) -> Response {
 
 pub(super) async fn require(
     access: Arc<Option<Access>>,
+    listen: Arc<str>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
     let Some(access) = access.as_ref() else {
         return next.run(req).await;
     };
+    if sign_in::is_public(req.method(), req.uri().path()) {
+        return next.run(req).await;
+    }
+    if req.uri().path() == sign_in::PATH {
+        return sign_in_page(access, &listen, req).await;
+    }
     let login = matches!(*req.method(), Method::GET | Method::HEAD)
         .then(|| login_link(req.uri()))
         .flatten();
@@ -239,12 +246,35 @@ pub(super) async fn require(
         if access.allows(req.headers()) {
             return see_other(&target, None);
         }
-        return refused();
+        return refused_for(&req);
     }
     if access.allows(req.headers()) {
         next.run(req).await
     } else {
+        refused_for(&req)
+    }
+}
+
+// A browser that asks for a page gets the sign-in form. Any other client
+// gets the plain refusal.
+fn refused_for(req: &axum::extract::Request) -> Response {
+    if matches!(*req.method(), Method::GET | Method::HEAD) && sign_in::wants_html(req.headers()) {
+        sign_in::wall(req.uri(), sign_in::Kind::Serve)
+    } else {
         refused()
+    }
+}
+
+async fn sign_in_page(access: &Access, listen: &str, req: axum::extract::Request) -> Response {
+    let headers = req.headers().clone();
+    match sign_in::read(req, listen).await {
+        sign_in::Request::Show(next) if access.allows(&headers) => see_other(&next, None),
+        sign_in::Request::Show(next) => sign_in::show(next, sign_in::Kind::Serve),
+        sign_in::Request::Check(form) if access.token_matches(form.token.trim()) => {
+            logged_in(access, &form.next(), secure_request(&headers))
+        }
+        sign_in::Request::Check(form) => sign_in::not_accepted(form.next(), sign_in::Kind::Serve),
+        sign_in::Request::Refused(response) => response,
     }
 }
 

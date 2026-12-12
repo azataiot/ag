@@ -2114,3 +2114,118 @@ fn a_runner_starts_an_agent_that_finishes_its_task() {
     let branches = sb.git(&repo, &["branch", "--list", "ag/*"]);
     assert!(branches.contains("ag/run-2"), "{branches}");
 }
+
+#[test]
+fn a_browser_signs_in_to_the_server_with_a_form() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    let doc = data_dir.join("projects/demo/docs/plan/index.md");
+    std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
+    std::fs::write(
+        &doc,
+        "---\ntitle: Plan\ntype: plan\nstatus: draft\n---\n\nShip it.\n",
+    )
+    .unwrap();
+    let server = start(&sb, data);
+    let http = client();
+    let url = |path: &str| format!("{}{path}", server.base);
+    let browser = "text/html,application/xhtml+xml";
+
+    let mut wall = http
+        .get(&url("/p/demo/docs/plan"))
+        .header("Accept", browser)
+        .call()
+        .unwrap();
+    assert_eq!(wall.status().as_u16(), 401);
+    let wall = wall.body_mut().read_to_string().unwrap();
+    assert!(
+        wall.contains(r#"<form method="post" action="/sign-in""#),
+        "{wall}"
+    );
+    assert!(
+        wall.contains(r#"name="next" value="/p/demo/docs/plan""#),
+        "{wall}"
+    );
+    assert!(
+        wall.contains("ag server token add"),
+        "the help says how to get a token: {wall}"
+    );
+    assert!(!wall.contains("Ship it."), "{wall}");
+
+    let style = wall
+        .split("href=\"")
+        .find_map(|rest| {
+            rest.split('"')
+                .next()
+                .filter(|h| h.starts_with("/assets/style-"))
+        })
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        http.get(&url(&style)).call().unwrap().status().as_u16(),
+        200
+    );
+
+    let started = ureq::http::Request::builder()
+        .method("POST")
+        .uri(url("/api/v1/sessions"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .body(r#"{"agent":"claude","machine":"dev"}"#.to_string())
+        .unwrap();
+    let mut started = http.run(started).unwrap();
+    let agent_token = json(&mut started)["token"].as_str().unwrap().to_string();
+    let sign_in = |token: &str| {
+        http.post(&url("/sign-in"))
+            .header("Origin", &server.base)
+            .header("Accept", browser)
+            .send_form([("token", token), ("next", "/p/demo/docs/plan")])
+            .unwrap()
+    };
+    let agent = sign_in(&agent_token);
+    assert_eq!(
+        agent.status().as_u16(),
+        401,
+        "an agent's token does not sign a browser in"
+    );
+    assert!(agent.headers().get("set-cookie").is_none());
+
+    let signed = sign_in(&token);
+    assert_eq!(signed.status().as_u16(), 303);
+    assert_eq!(
+        signed.headers().get("location").unwrap(),
+        "/p/demo/docs/plan"
+    );
+    let cookie = signed
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    assert!(cookie.starts_with("ag_session=agw_"), "{cookie}");
+    let mut page = http
+        .get(&url("/p/demo/docs/plan"))
+        .header("Cookie", &cookie)
+        .call()
+        .unwrap();
+    assert_eq!(page.status().as_u16(), 200);
+    assert!(
+        page.body_mut()
+            .read_to_string()
+            .unwrap()
+            .contains("Ship it.")
+    );
+}
