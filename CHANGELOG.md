@@ -11,6 +11,15 @@
 * `az secrets set`, `delete`, `use` and `import` send the changed secret to the vault remote at once, and leave other vault changes for the next sync. When the send fails, the secret stays on this machine and the next `az sync` sends it.
 * Reviewers can write their own answer to a document question and edit it after saving.
 
+## [0.12.0](https://github.com/azataiot/ag/compare/v0.11.0...v0.12.0) (2026-12-12)
+
+
+### Features
+
+* **mcp:** start, read and stop runs from agents, and show them on the board ([#56](https://github.com/azataiot/ag/issues/56)) ([07402ed](https://github.com/azataiot/ag/commit/07402eda1ff3c02d25018a156ecf118947d4da3e))
+* **runner:** start agents for runs on each machine ([#55](https://github.com/azataiot/ag/issues/55)) ([4e853db](https://github.com/azataiot/ag/commit/4e853dbeecc1a714c209a660da5c48748a4b4d74))
+* **server:** add runners and runs ([#54](https://github.com/azataiot/ag/issues/54)) ([7cfdfe0](https://github.com/azataiot/ag/commit/7cfdfe0a6f0b7c481af41714fa96e94fd714f1e2))
+
 ## [0.11.0](https://github.com/azataiot/ag/compare/v0.10.0...v0.11.0) (2026-12-12)
 
 
