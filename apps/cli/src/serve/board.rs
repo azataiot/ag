@@ -1,11 +1,12 @@
 // The board: who works on what. It shows the agent sessions that work now
-// and where, with the tasks each one holds, then the tasks that are claimed,
-// open and done lately, in the projects the viewer reads. Only an ag server
+// and where, with the tasks each one holds, then the runs that runners do or
+// wait to do, the tasks that are claimed, open and done lately, and the
+// runners, in the projects the viewer reads. Only an ag server
 // has sessions and tasks, so a store's own web view has no board.
 
 use super::{App, Shared, Viewer, blocking, home_crumb, project_crumb, render};
 use crate::view::{self, Ago, Badge, Crumb, Layout};
-use ag_core::server::db::{Level, Task, TaskFilter, TaskState};
+use ag_core::server::db::{Level, Run, RunFilter, RunState, Task, TaskFilter, TaskState};
 use askama::Template;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -13,6 +14,7 @@ use axum::response::Response;
 use serde::Deserialize;
 
 const DONE_SHOWN: usize = 10;
+const ENDED_SHOWN: usize = 10;
 
 #[derive(Deserialize)]
 pub(super) struct BoardQuery {
@@ -45,6 +47,26 @@ struct TaskRow {
     note: Option<String>,
 }
 
+struct RunRow {
+    id: i64,
+    title: String,
+    project: String,
+    badge: Badge,
+    who: String,
+    branch: Option<String>,
+    task: Option<i64>,
+    when: Ago,
+    note: Option<String>,
+}
+
+struct RunnerRow {
+    name: String,
+    person: String,
+    harnesses: String,
+    projects: String,
+    seen: Ago,
+}
+
 #[derive(Template)]
 #[template(path = "board.html")]
 struct BoardPage {
@@ -54,6 +76,9 @@ struct BoardPage {
     claimed: Vec<TaskRow>,
     open: Vec<TaskRow>,
     done: Vec<TaskRow>,
+    runs: Vec<RunRow>,
+    ended: Vec<RunRow>,
+    runners: Vec<RunnerRow>,
 }
 
 pub(super) async fn board(
@@ -99,6 +124,20 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
             .collect(),
         Err(e) => return app.fail_error(&e),
     };
+    let found = {
+        let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.runs(None, RunFilter::All)
+            .and_then(|runs| db.runners().map(|runners| (runs, runners)))
+    };
+    let (runs, runners): (Vec<Run>, _) = match found {
+        Ok((runs, runners)) => (
+            runs.into_iter()
+                .filter(|r| reach.can(&r.project, Level::Read) && wanted(&r.project))
+                .collect(),
+            runners,
+        ),
+        Err(e) => return app.fail_error(&e),
+    };
     let now = view::now();
     let working = sessions
         .into_iter()
@@ -142,6 +181,29 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
         .take(DONE_SHOWN)
         .map(row)
         .collect();
+    let (ended, runs): (Vec<&Run>, Vec<&Run>) = runs.iter().partition(|r| r.state.ended());
+    let runs = runs.into_iter().map(|r| run_row(now, r)).collect();
+    let ended = ended
+        .into_iter()
+        .take(ENDED_SHOWN)
+        .map(|r| run_row(now, r))
+        .collect();
+    // A runner shows when it may work in a project the viewer reads.
+    let runners = runners
+        .into_iter()
+        .filter(|r| {
+            r.projects
+                .iter()
+                .any(|p| reach.can(p, Level::Read) && wanted(p))
+        })
+        .map(|r| RunnerRow {
+            harnesses: r.harnesses.join(", "),
+            projects: r.projects.join(", "),
+            seen: view::ago(now, r.last_seen_at),
+            name: r.name,
+            person: r.person,
+        })
+        .collect();
     let mut crumbs = vec![home_crumb()];
     if let Some(p) = &project {
         crumbs.push(project_crumb(p));
@@ -154,7 +216,39 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
         claimed,
         open,
         done,
+        runs,
+        ended,
+        runners,
     })
+}
+
+fn run_row(now: i64, r: &Run) -> RunRow {
+    let class = match r.state {
+        RunState::Queued => "attn",
+        RunState::Running => "draft",
+        RunState::Done => "ok",
+        RunState::Failed | RunState::Stopped => "no",
+    };
+    let label = match (r.state, r.exit_code) {
+        (RunState::Failed, Some(code)) => format!("failed ({code})"),
+        (state, _) => state.as_str().to_string(),
+    };
+    let on = r.runner.as_deref().or(r.machine.as_deref());
+    let who = match on {
+        Some(machine) => format!("{}, started by {}, on {machine}", r.harness, r.person),
+        None => format!("{}, started by {}", r.harness, r.person),
+    };
+    RunRow {
+        id: r.id,
+        title: r.prompt.lines().next().unwrap_or_default().to_string(),
+        project: r.project.clone(),
+        badge: Badge { label, class },
+        who,
+        branch: r.branch.clone(),
+        task: r.task,
+        when: view::ago(now, r.ended_at.or(r.started_at).unwrap_or(r.created_at)),
+        note: r.note.clone(),
+    }
 }
 
 fn task_row(now: i64, t: &Task) -> TaskRow {

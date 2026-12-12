@@ -17,12 +17,13 @@
 
 use super::memory::{self, NoteWrite};
 use super::review::{self, NewComment, NewReply, Target};
+use super::runs;
 use super::tasks::{self, NewTask, TaskAction};
 use super::{DocWrite, SearchQuery, doc_list, doc_text, found, mode, put_doc, scope_of, writer};
 use crate::serve::{App, Shared, Viewer};
 use ag_core::notes;
 use ag_core::server::Actor;
-use ag_core::server::db::{Level, NewSession};
+use ag_core::server::db::{Level, NewRun, NewSession};
 use axum::Json;
 use axum::Router;
 use axum::extract::{Query, State};
@@ -507,6 +508,16 @@ struct Args {
     note: Option<String>,
     #[serde(default)]
     state: Option<String>,
+    #[serde(default)]
+    prompt: Option<String>,
+    #[serde(default)]
+    agent: Option<String>,
+    #[serde(default)]
+    machine: Option<String>,
+    #[serde(default)]
+    run: Option<i64>,
+    #[serde(default)]
+    from: Option<i64>,
 }
 
 fn need<T>(value: Option<T>, name: &str) -> ag_core::Result<T> {
@@ -681,6 +692,35 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
                 },
             )?)
         }
+        "list_runs" => to_value(runs::list(
+            app,
+            &Viewer(Some(actor)),
+            project,
+            args.state.as_deref(),
+        )?),
+        "start_run" => to_value(runs::with_db(app, |db| {
+            db.start_run(
+                &actor,
+                &NewRun {
+                    project: need(args.project.clone(), "project")?,
+                    prompt: args.prompt,
+                    task: args.task,
+                    harness: args.agent,
+                    machine: args.machine,
+                },
+            )
+        })?),
+        "read_run" => {
+            let id = need(args.run, "run")?;
+            let run = runs::one(app, &actor, id)?;
+            // The output shows only to the run's person and their agents.
+            let log = runs::with_db(app, |db| db.run_log(&actor, id, args.from.unwrap_or(0))).ok();
+            Ok(json!({"run": to_value(run)?, "log": to_value(log)?}))
+        }
+        "stop_run" => {
+            let id = need(args.run, "run")?;
+            to_value(runs::with_db(app, |db| db.stop_run(&actor, id))?)
+        }
         other => Err(ag_core::Error::invalid(format!("no tool {other}"))),
     }
 }
@@ -697,7 +737,7 @@ type Tool = (
 const PROJECT: &str = r#""project": {"type": "string", "description": "The project's name. Leave it out for the person's own docs or memory."}"#;
 const DOC: &str = r#""doc": {"type": "string", "description": "The doc's name, as list_docs or search gives it."}"#;
 
-const TOOLS: [Tool; 19] = [
+const TOOLS: [Tool; 23] = [
     (
         "whoami",
         "Who this connection acts as: the person, and the agent and machine when it is an agent session.",
@@ -831,7 +871,37 @@ const TOOLS: [Tool; 19] = [
         r#"TASK_PROJECT, TASK, NOTE"#,
         &["project", "task"],
     ),
+    (
+        "list_runs",
+        "The runs of a project, or of every project you read: who asked, which harness on which runner, and how each ended. Without `state`, the queued and running ones.",
+        true,
+        r#""project": {"type": "string", "description": "The project's name. Leave it out for every project."}, "state": {"type": "string", "enum": ["active", "queued", "running", "done", "failed", "stopped", "all"]}"#,
+        &[],
+    ),
+    (
+        "start_run",
+        "Ask one of your person's runners to start an agent in a fresh worktree on a branch of its own, with a prompt or on a task, which the run's agent claims. Follow it with read_run.",
+        false,
+        r#""project": {"type": "string", "description": "The project the run works in."}, "prompt": {"type": "string", "description": "What the agent is to do. With a task, the task's text is the default."}, "task": {"type": "integer", "description": "The task the run works on, as list_tasks gives it."}, "agent": {"type": "string", "description": "The harness to start, such as claude or codex. Default claude."}, "machine": {"type": "string", "description": "The runner's machine. Leave it out for any runner of your person."}"#,
+        &["project"],
+    ),
+    (
+        "read_run",
+        "One run, and its output from byte `from` on when the run is your person's. Pass the answer's `next` as `from` to read only what came since.",
+        true,
+        r#"RUN, "from": {"type": "integer", "minimum": 0}"#,
+        &["run"],
+    ),
+    (
+        "stop_run",
+        "Stop a run of your person's: a queued one ends at once, a running one when its runner hears.",
+        false,
+        "RUN",
+        &["run"],
+    ),
 ];
+
+const RUN: &str = r#""run": {"type": "integer", "description": "The run's number, as list_runs or start_run gives it."}"#;
 
 const TASK_PROJECT: &str =
     r#""project": {"type": "string", "description": "The project the task belongs to."}"#;
@@ -848,7 +918,8 @@ fn tools() -> Vec<Value> {
                 .replace("PROJECT", PROJECT)
                 .replace("DOC", DOC)
                 .replace("TASK", TASK)
-                .replace("NOTE", NOTE);
+                .replace("NOTE", NOTE)
+                .replace("RUN", RUN);
             let properties: Value =
                 serde_json::from_str(&format!("{{{properties}}}")).expect("tool schema");
             json!({

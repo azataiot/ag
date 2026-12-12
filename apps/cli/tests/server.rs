@@ -1931,6 +1931,60 @@ fn a_runner_takes_a_run_over_the_api() {
     assert_eq!(json(&runs)[0]["state"], "stopped");
     let (_, runners) = call("GET", "/runners", &sam, None);
     assert_eq!(json(&runners)[0]["name"], "dev");
+
+    // The same runs through MCP, as an agent asks for them.
+    let mcp = |token: &str, tool: &str, args: serde_json::Value| {
+        let body = serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": tool, "arguments": args}});
+        let request = ureq::http::Request::builder()
+            .method("POST")
+            .uri(format!("{}/mcp?machine=dev", server.base))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .body(body.to_string())
+            .unwrap();
+        let mut response = http.run(request).unwrap();
+        json(&response.body_mut().read_to_string().unwrap())["result"].clone()
+    };
+    let started = mcp(
+        &ana,
+        "start_run",
+        serde_json::json!({"project": "demo", "prompt": "Write the docs", "machine": "dev"}),
+    );
+    assert_eq!(started["isError"], false, "{started}");
+    let second = started["structuredContent"]["id"].as_i64().unwrap();
+    let listed = mcp(&sam, "list_runs", serde_json::json!({"project": "demo"}));
+    assert_eq!(
+        listed["structuredContent"]["items"][0]["prompt"], "Write the docs",
+        "{listed}"
+    );
+    // Sam reads the run but not its output, which is Ana's.
+    let read = mcp(&sam, "read_run", serde_json::json!({"run": second}));
+    assert_eq!(
+        read["structuredContent"]["run"]["state"], "queued",
+        "{read}"
+    );
+    assert!(read["structuredContent"]["log"].is_null(), "{read}");
+    let refused = mcp(&sam, "stop_run", serde_json::json!({"run": second}));
+    assert_eq!(refused["isError"], true, "{refused}");
+    let stopped = mcp(&ana, "stop_run", serde_json::json!({"run": second}));
+    assert_eq!(
+        stopped["structuredContent"]["state"], "stopped",
+        "{stopped}"
+    );
+
+    let board = http
+        .get(&format!("{}/board", server.base))
+        .header("Authorization", format!("Bearer {sam}"))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_to_string()
+        .unwrap();
+    assert!(board.contains("Runs ended lately"), "{board}");
+    assert!(board.contains("Run 2: Write the docs"), "{board}");
+    assert!(board.contains("Runners"), "{board}");
 }
 
 #[test]

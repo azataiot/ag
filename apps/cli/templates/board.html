@@ -26,6 +26,13 @@
 {% endif %}
 </section>
 
+{% if !runs.is_empty() %}
+<section aria-labelledby="runs">
+<div class="sec"><h2 id="runs">Runs</h2><span class="count">{{ runs.len() }}</span></div>
+<ul class="list">{% for r in runs %}{% call run_row(r) %}{% endcall %}{% endfor %}</ul>
+</section>
+{% endif %}
+
 <section aria-labelledby="claimed">
 <div class="sec"><h2 id="claimed">Claimed</h2>{% if !claimed.is_empty() %}<span class="count">{{ claimed.len() }}</span>{% endif %}</div>
 {% if claimed.is_empty() %}
@@ -50,6 +57,28 @@
 <ul class="list">{% for t in done %}{% call task_row(t) %}{% endcall %}{% endfor %}</ul>
 </section>
 {% endif %}
+{% if !ended.is_empty() %}
+<section aria-labelledby="ended">
+<div class="sec"><h2 id="ended">Runs ended lately</h2></div>
+<ul class="list">{% for r in ended %}{% call run_row(r) %}{% endcall %}{% endfor %}</ul>
+</section>
+{% endif %}
+
+{% if !runners.is_empty() %}
+<section aria-labelledby="runners">
+<div class="sec"><h2 id="runners">Runners</h2><span class="count">{{ runners.len() }}</span></div>
+<ul class="list">
+{%- for r in runners %}
+<li><div class="row" data-ui-key="board-runner" data-ui-item="{{ r.person }}/{{ r.name }}">
+<span class="row-main">
+<span class="row-title" dir="auto">{{ r.name }}</span>
+<span class="row-meta"><span dir="auto">{{ r.person }}</span><span class="dot-sep">{{ r.harnesses }}</span><span class="dot-sep" dir="auto">{{ r.projects }}</span><span class="dot-sep" title="{{ r.seen.full }}">seen {{ r.seen.short }}</span></span>
+</span>
+</div></li>
+{%- endfor %}
+</ul>
+</section>
+{% endif %}
 {% endblock %}
 
 {% macro task_row(t) %}
@@ -58,6 +87,18 @@
 <span class="row-title" dir="auto">#{{ t.id }} {{ t.title }}</span>
 <span class="row-meta"><span class="badge {{ t.badge.class }}">{{ t.badge.label }}</span><a href="/p/{{ t.project }}">{{ t.project }}</a><span class="dot-sep" dir="auto">{{ t.who }}</span><span class="dot-sep" title="{{ t.when.full }}">{{ t.when.short }}</span></span>
 {%- if let Some(note) = t.note %}
+<span class="snippet" dir="auto">{{ note }}</span>
+{%- endif %}
+</span>
+</div></li>
+{% endmacro %}
+
+{% macro run_row(r) %}
+<li><div class="row" data-ui-key="board-run" data-ui-item="{{ r.id }}">
+<span class="row-main">
+<span class="row-title" dir="auto">Run {{ r.id }}: {{ r.title }}</span>
+<span class="row-meta"><span class="badge {{ r.badge.class }}">{{ r.badge.label }}</span><a href="/p/{{ r.project }}">{{ r.project }}</a><span class="dot-sep" dir="auto">{{ r.who }}</span>{% if let Some(t) = r.task %}<span class="dot-sep">task #{{ t }}</span>{% endif %}{% if let Some(b) = r.branch %}<span class="dot-sep"><code>{{ b }}</code></span>{% endif %}<span class="dot-sep" title="{{ r.when.full }}">{{ r.when.short }}</span></span>
+{%- if let Some(note) = r.note %}
 <span class="snippet" dir="auto">{{ note }}</span>
 {%- endif %}
 </span>
