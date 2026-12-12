@@ -5772,15 +5772,42 @@ fn the_sign_in_form_sets_the_cookie_and_returns_to_the_page() {
         wrong.body
     );
 
-    let foreign = exchange(
+    for from in [None, Some("null"), Some("http://evil.example")] {
+        let mut headers = vec![BROWSER];
+        headers.extend(from.map(|o| ("Origin", o)));
+        let foreign = exchange(
+            &server,
+            "POST",
+            "/sign-in",
+            &headers,
+            &[("token", TOKEN), ("next", "/")],
+        );
+        assert_eq!(foreign.status, 403, "origin {from:?}");
+        assert!(foreign.header("set-cookie").is_none());
+    }
+
+    let shown = exchange(
+        &server,
+        "GET",
+        "/sign-in?next=%2Fp%2Fmyapp%3Faz_token%3Dleaked%26tab%3D2",
+        &[BROWSER],
+        &[],
+    );
+    assert!(
+        shown.body.contains(r#"name="next" value="/p/myapp?tab=2""#),
+        "{}",
+        shown.body
+    );
+    assert!(!shown.body.contains("leaked"), "{}", shown.body);
+    let kept = exchange(
         &server,
         "POST",
         "/sign-in",
-        &[BROWSER, ("Origin", "http://evil.example")],
-        &[("token", TOKEN), ("next", "/")],
+        &[BROWSER, origin],
+        &[("token", TOKEN), ("next", "/p/myapp?ag_token=leaked")],
     );
-    assert_eq!(foreign.status, 403);
-    assert!(foreign.header("set-cookie").is_none());
+    assert_eq!(kept.status, 303);
+    assert_eq!(kept.header("location"), Some("/p/myapp"));
 
     let good = exchange(
         &server,

@@ -38,6 +38,7 @@ dependencies = [
  "percent-encoding",
  "regex",
  "rpassword",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",

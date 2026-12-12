@@ -2228,4 +2228,31 @@ fn a_browser_signs_in_to_the_server_with_a_form() {
             .unwrap()
             .contains("Ship it.")
     );
+
+    for origin in [None, Some("null"), Some("https://other.example")] {
+        let mut post = http.post(&url("/sign-in")).header("Accept", browser);
+        if let Some(origin) = origin {
+            post = post.header("Origin", origin);
+        }
+        let refused = post
+            .send_form([("token", token.as_str()), ("next", "/")])
+            .unwrap();
+        assert_eq!(refused.status().as_u16(), 403, "origin {origin:?}");
+        assert!(refused.headers().get("set-cookie").is_none());
+    }
+
+    // A database that cannot store the sign-in is the server's fault, not
+    // a wrong token.
+    let db = rusqlite::Connection::open(data_dir.join("server.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_sign_in BEFORE INSERT ON tokens
+         WHEN NEW.label = 'web sign-in'
+         BEGIN SELECT RAISE(ABORT, 'disk is full'); END;",
+    )
+    .unwrap();
+    let mut broken = sign_in(&token);
+    assert_eq!(broken.status().as_u16(), 500);
+    assert!(broken.headers().get("set-cookie").is_none());
+    let broken = broken.body_mut().read_to_string().unwrap();
+    assert!(!broken.contains("not accepted"), "{broken}");
 }

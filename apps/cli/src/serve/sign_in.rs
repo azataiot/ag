@@ -51,16 +51,33 @@ pub(super) fn is_public(method: &Method, path: &str) -> bool {
     matches!(*method, Method::GET | Method::HEAD) && path.starts_with("/assets/")
 }
 
+// A browser names text/html in Accept with a weight above zero. A wildcard
+// does not count, so a script that sends */* keeps the plain refusal.
 pub(super) fn wants_html(headers: &HeaderMap) -> bool {
     headers
         .get_all(header::ACCEPT)
         .iter()
         .filter_map(|v| v.to_str().ok())
-        .any(|v| v.contains("text/html"))
+        .flat_map(|v| v.split(','))
+        .any(|range| {
+            let mut parts = range.split(';').map(str::trim);
+            let html = parts
+                .next()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("text/html"));
+            let refused = parts.any(|param| {
+                param
+                    .split_once('=')
+                    .filter(|(name, _)| name.trim().eq_ignore_ascii_case("q"))
+                    .and_then(|(_, weight)| weight.trim().parse::<f32>().ok())
+                    .is_some_and(|weight| weight <= 0.0)
+            });
+            html && !refused
+        })
 }
 
 // Only a path of this server: a full address, a protocol-relative one or a
-// backslash that a browser reads as a slash leads to the start page.
+// backslash that a browser reads as a slash leads to the start page. A token
+// of a login link is dropped, so the page never writes one back.
 fn safe_next(raw: &str) -> String {
     let local = raw.starts_with('/')
         && !raw.starts_with("//")
@@ -68,10 +85,38 @@ fn safe_next(raw: &str) -> String {
         && raw.len() <= MAX_NEXT
         && !raw.chars().any(char::is_control);
     if local {
-        raw.to_string()
+        drop_tokens(raw)
     } else {
         "/".to_string()
     }
+}
+
+fn drop_tokens(raw: &str) -> String {
+    let (rest, fragment) = raw
+        .split_once('#')
+        .map_or((raw, None), |(r, f)| (r, Some(f)));
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .filter(|pair| {
+            let name = pair.split_once('=').map_or(*pair, |(name, _)| name);
+            let name = percent_encoding::percent_decode_str(&name.replace('+', " "))
+                .decode_utf8_lossy()
+                .into_owned();
+            !TOKEN_QUERIES.contains(&name.as_str())
+        })
+        .collect();
+    let mut next = path.to_string();
+    if !kept.is_empty() {
+        next.push('?');
+        next.push_str(&kept.join("&"));
+    }
+    if let Some(fragment) = fragment {
+        next.push('#');
+        next.push_str(fragment);
+    }
+    next
 }
 
 fn query_next(uri: &Uri) -> String {
@@ -117,22 +162,7 @@ pub(super) fn wall(uri: &Uri, kind: Kind) -> Response {
 // The address that was asked for, without a token of a login link, so a
 // wrong token is never written into the page.
 fn return_to(uri: &Uri) -> String {
-    let kept: Vec<&str> = uri
-        .query()
-        .unwrap_or_default()
-        .split('&')
-        .filter(|pair| !pair.is_empty())
-        .filter(|pair| {
-            let name = pair.split_once('=').map_or(*pair, |(name, _)| name);
-            !TOKEN_QUERIES.contains(&name)
-        })
-        .collect();
-    let mut next = uri.path().to_string();
-    if !kept.is_empty() {
-        next.push('?');
-        next.push_str(&kept.join("&"));
-    }
-    safe_next(&next)
+    safe_next(uri.path_and_query().map_or("/", |p| p.as_str()))
 }
 
 pub(super) fn not_accepted(next: String, kind: Kind) -> Response {
@@ -181,7 +211,35 @@ pub(super) fn show(next: String, kind: Kind) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{return_to, safe_next};
+    use super::{return_to, safe_next, wants_html};
+    use axum::http::{HeaderMap, HeaderValue, header};
+
+    #[test]
+    fn an_explicit_place_to_return_to_drops_a_token_too() {
+        assert_eq!(
+            safe_next("/p/demo?ag_token=agp_other&tab=2"),
+            "/p/demo?tab=2"
+        );
+        assert_eq!(safe_next("/p/demo?az_token=x"), "/p/demo");
+        assert_eq!(safe_next("/p/demo?ag_token"), "/p/demo");
+    }
+
+    #[test]
+    fn only_an_accept_that_takes_html_is_a_browser() {
+        let accepts = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ACCEPT, HeaderValue::from_str(value).unwrap());
+            wants_html(&headers)
+        };
+        assert!(accepts("text/html,application/xhtml+xml;q=0.9"));
+        assert!(accepts("Text/HTML"));
+        assert!(accepts("application/json, text/html;q=0.5"));
+        assert!(!accepts("text/html;q=0"));
+        assert!(!accepts("text/html; q=0.0, application/json"));
+        assert!(!accepts("application/json"));
+        assert!(!accepts("*/*"));
+        assert!(!wants_html(&HeaderMap::new()));
+    }
 
     #[test]
     fn the_place_to_return_to_drops_a_token_of_the_address() {

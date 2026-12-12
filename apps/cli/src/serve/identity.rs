@@ -154,17 +154,29 @@ async fn sign_in_page(
         sign_in::Request::Check(form) => {
             let next = form.next();
             let given = form.token.trim().to_string();
+            // Ok(None) is a token that signs no browser in. An error is the
+            // server's own fault, so the form does not blame the token.
             let made = tokio::task::spawn_blocking(move || {
-                let person = mode.authenticate(&given).filter(|a| a.agent.is_none())?;
+                let Some(person) = mode.authenticate(&given).filter(|a| a.agent.is_none()) else {
+                    return Ok(None);
+                };
                 let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
-                db.add_web_token(&person).ok()
+                db.add_web_token(&person)
+                    .map(Some)
+                    .map_err(|e| e.to_string())
             })
             .await
-            .ok()
-            .flatten();
+            .unwrap_or_else(|e| Err(e.to_string()));
             match made {
-                Some(value) => see_other(&next, Some(&session_cookie(&value, &headers))),
-                None => sign_in::not_accepted(next, sign_in::Kind::Server),
+                Ok(Some(value)) => see_other(&next, Some(&session_cookie(&value, &headers))),
+                Ok(None) => sign_in::not_accepted(next, sign_in::Kind::Server),
+                Err(e) => {
+                    eprintln!("ag: cannot sign a browser in: {e}");
+                    fail(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "The server cannot sign you in now. Try again later.",
+                    )
+                }
             }
         }
         sign_in::Request::Refused(response) => response,
