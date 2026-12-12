@@ -27,6 +27,7 @@ The data folder has the layout of a store (`projects/`, `user/`, `skills/`, `mem
 | `ag server fold` | Make each flat doc an import brought in a folder, as `ag docs fold` does in a store, with the moves in the history. It runs only while the server is stopped |
 | `ag server sessions` | The agent sessions that have not ended, with the project, branch and worktree each one last reported |
 | `ag server log` | The newest writes, with who made each |
+| `ag server browser set`, `show`, `unset` | The address of a browser pool that runs share. See [Runners](runners.md#a-shared-browser-pool) |
 
 ## Tokens
 
@@ -85,7 +86,9 @@ Each project has tasks that people and their agents claim, hand off and finish, 
 | `ag tasks hand <n> [--to PERSON] [--note N]` | Hand a task to a person, who must be able to write in the project, or to anyone without `--to`. The task is open again, and only that person or their agents may claim it |
 | `ag tasks done <n> [--note N]`, `ag tasks reopen <n> [--note N]` | Finish a task you hold, or open a finished one again |
 
-The web view's board, at `/board`, shows who works on what: the agent sessions that work now with their project, branch, worktree and the tasks they hold, then the claimed, open and lately finished tasks, in the projects you read. `/board?project=<name>` shows one project, and the inbox links to it.
+The web view's board, at `/board`, shows who works on what: the agent sessions that work now with their project, branch, worktree and the tasks they hold, then the runs that wait or work, the claimed, open and lately finished tasks, the runs that ended lately and the runners, in the projects you read. `/board?project=<name>` shows one project, and the inbox links to it.
+
+`ag run --task <n>` asks one of your [runners](runners.md) to start an agent that claims the task and works on it in a worktree of its own.
 
 A task is reached by its number from any folder. An agent holds only what its own session claimed. A person holds what they claimed and what their agents claimed, so they can take a task back from an agent that stopped.
 
@@ -112,6 +115,7 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 | `GET /tasks?state=S`, `GET /p/<project>/tasks?state=S` | The tasks of every project the caller reads, or of one. `state` is `active` (the default), `open`, `claimed`, `done` or `all` |
 | `POST /p/<project>/tasks`, `GET /p/<project>/tasks/{n}` | Add a task (`title`, `body`), and read one with its `steps` |
 | `POST /p/<project>/tasks/{n}/{claim, release, hand, done or reopen}` | Act on a task. `hand` takes `to`, a person, and each takes `note` |
+| `/runners`, `/runs`, `/browser` | Runners and the runs they do. See [Runners](runners.md#the-api) |
 | `GET /{scope}/skills` | The skills with their files: `u` is the hub skills, a project its own. Files that are not text or are over 1 MiB are named in `skipped` |
 
 ## MCP
@@ -130,7 +134,7 @@ url = "https://ag.example/mcp?machine=laptop"
 bearer_token_env_var = "AG_TOKEN"
 ```
 
-When the client starts, the server starts an agent session for it, named from the client (Claude Code becomes `claude`, Codex `codex`) on the machine that `?machine=` names, and every tool call is recorded as that agent. The tools are `whoami`, `list_projects`, `search`, `list_docs`, `read_doc`, `write_doc`, `list_comments`, `add_comment`, `reply_comment`, `wait_for_review`, `finish_review`, `read_memory`, `write_memory`, `list_tasks`, `add_task`, `claim_task`, `release_task`, `hand_off_task` and `finish_task`. `write_doc` and `write_memory` take the revision the agent read as `base`, so an edit made in between is never overwritten.
+When the client starts, the server starts an agent session for it, named from the client (Claude Code becomes `claude`, Codex `codex`) on the machine that `?machine=` names, and every tool call is recorded as that agent. The tools are `whoami`, `list_projects`, `search`, `list_docs`, `read_doc`, `write_doc`, `list_comments`, `add_comment`, `reply_comment`, `wait_for_review`, `finish_review`, `read_memory`, `write_memory`, `list_tasks`, `add_task`, `claim_task`, `release_task`, `hand_off_task`, `finish_task`, `start_run`, `list_runs`, `read_run` and `stop_run`. `write_doc` and `write_memory` take the revision the agent read as `base`, so an edit made in between is never overwritten.
 
 Most calls answer in one JSON message. A call that is still running after a second, such as `wait_for_review`, answers as an event stream when the client accepts `text/event-stream`, as Claude Code and Codex do: it sends a progress notification every few seconds to a client that passed a progress token, a keep-alive comment so a proxy does not close the quiet connection, and then the result. The server sends no messages of its own, so `GET /mcp` answers 405.
 
