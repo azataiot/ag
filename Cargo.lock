@@ -20,7 +20,7 @@ dependencies = [
 
 [[package]]
 name = "ag-cli"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "ag-core",
  "age",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "ag-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "age",
  "getrandom 0.4.3",
