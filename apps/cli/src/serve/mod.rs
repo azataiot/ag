@@ -414,7 +414,7 @@ fn fail(status: StatusCode, message: &str) -> Response {
 }
 
 fn home_crumb() -> Crumb {
-    Crumb::link("a3t", "/".to_string())
+    Crumb::link("ag", "/".to_string())
 }
 
 fn project_crumb(project: &str) -> Crumb {

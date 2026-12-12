@@ -5387,7 +5387,7 @@ fn a_token_is_required_on_every_route_as_a_bearer_header() {
         assert_eq!(refused.status, 401, "{path}");
         assert_eq!(
             refused.header("www-authenticate"),
-            Some("Bearer realm=\"a3t\""),
+            Some("Bearer realm=\"ag\""),
             "{path}"
         );
         assert_eq!(request(&server, "GET", path, &bad).status, 401, "{path}");
@@ -5590,4 +5590,21 @@ fn a_sync_tells_a_host_that_needs_a_token_when_the_machine_has_it() {
         .unwrap();
     assert_ok(&out);
     assert!(!stdout(&out).contains("not told"), "{}", stdout(&out));
+}
+
+#[test]
+fn the_header_names_ag_as_the_start_page() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    doc(&s.a3t_home("alpha"), "myapp", "plan-x", "plan", "draft", "# Plan X");
+    let server = serve(&s, "alpha");
+    let (status, start) = get(&server, "/");
+    assert_eq!(status, 200);
+    assert!(start.contains(r#"aria-current="page" dir="auto">ag</span>"#), "{start}");
+    let (status, project) = get(&server, "/p/myapp");
+    assert_eq!(status, 200);
+    assert!(project.contains(r#"<a href="/">ag</a>"#), "{project}");
+    for page in [&start, &project] {
+        assert!(!page.contains(">a3t</a>") && !page.contains(">a3t</span>"), "{page}");
+    }
 }

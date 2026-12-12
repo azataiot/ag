@@ -153,7 +153,7 @@ fn refused() -> Response {
     );
     response.headers_mut().insert(
         header::WWW_AUTHENTICATE,
-        HeaderValue::from_static("Bearer realm=\"a3t\""),
+        HeaderValue::from_static("Bearer realm=\"ag\""),
     );
     response
 }

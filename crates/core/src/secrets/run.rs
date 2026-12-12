@@ -57,7 +57,7 @@ pub fn value(home: &Home, project: &str, globals: &[String], name: &str) -> Resu
             .map(|v| Some(v.trim().to_string()))
             .map_err(|_| Error::new(format!("{name} is not text"))),
         Payload::File { .. } => Err(Error::new(format!(
-            "{name} is a file secret, a3t needs text"
+            "{name} is a file secret, ag needs text"
         ))),
     }
 }

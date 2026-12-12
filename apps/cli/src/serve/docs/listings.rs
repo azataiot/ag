@@ -213,7 +213,7 @@ fn render_index(app: &App, viewer: &Viewer) -> Response {
         .map(|e| e.row(now, Some(e.context()), false))
         .collect();
     render(IndexPage {
-        layout: Layout::new("Inbox", vec![Crumb::here("a3t")]).with_badge(needs.len()),
+        layout: Layout::new("Inbox", vec![Crumb::here("ag")]).with_badge(needs.len()),
         board: app.server.is_some(),
         needs,
         needs_filters,

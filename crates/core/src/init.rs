@@ -17,7 +17,7 @@ pub fn init(home: &Home, project: &Project) -> Result<PathBuf> {
     for path in [&projects, &dir] {
         if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err(Error::new(format!(
-                "{} is a symlink: a3t keeps project data inside {}",
+                "{} is a symlink: ag keeps project data inside {}",
                 path.display(),
                 home.root.display()
             )));

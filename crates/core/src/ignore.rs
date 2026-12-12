@@ -18,7 +18,7 @@ pub fn ensure_global_entry() -> Result<PathBuf> {
 pub fn ensure_lines(path: &Path, wanted: &[&str], refuse_symlink: bool) -> Result<bool> {
     if refuse_symlink && std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(Error::new(format!(
-            "{} is a symlink: a3t will not write through it",
+            "{} is a symlink: ag will not write through it",
             path.display()
         )));
     }
@@ -189,7 +189,7 @@ pub(crate) fn add_repo_exclude(repo: &Path, rel: &str) -> Result<()> {
     let exclude = repo_exclude_file(repo)?;
     if std::fs::symlink_metadata(&exclude).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(Error::new(format!(
-            "{} is a symlink: a3t will not write through it",
+            "{} is a symlink: ag will not write through it",
             exclude.display()
         )));
     }
@@ -226,7 +226,7 @@ pub(crate) fn remove_repo_exclude(repo: &Path, rel: &str) -> Result<()> {
     let exclude = repo_exclude_file(repo)?;
     if std::fs::symlink_metadata(&exclude).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(Error::new(format!(
-            "{} is a symlink: a3t will not write through it",
+            "{} is a symlink: ag will not write through it",
             exclude.display()
         )));
     }
