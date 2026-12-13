@@ -39,6 +39,8 @@ const MODES = ["edit", "split", "preview"];
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 const grid = $("[data-skill-grid]");
 const previewBox = $("[data-skill-preview]");
+// The pane, not the page: the body carries data-skill-editor once ready.
+const editorPane = $("div[data-skill-editor]");
 let mode = MODES.includes(load(MODE_KEY)) ? load(MODE_KEY) : "edit";
 
 // The checker: the server's own, compiled to WebAssembly.
@@ -222,7 +224,7 @@ function showMode() {
   for (const b of document.querySelectorAll("[data-skill-mode]")) {
     b.setAttribute("aria-pressed", String(b.dataset.skillMode === mode));
   }
-  $("[data-skill-editor]").hidden = shown === "preview";
+  editorPane.hidden = shown === "preview";
   previewBox.hidden = shown === "edit";
   view.requestMeasure();
   if (shown !== "edit") renderPreview();

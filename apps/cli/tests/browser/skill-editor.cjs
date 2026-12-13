@@ -84,38 +84,10 @@ async function check() {
     // Edit, Preview and Split: the preview shows the frontmatter as a small
     // header and the rest as a page, and follows the text as it changes.
     const preview = page.locator("[data-skill-preview]");
-    const editorPane = page.locator("[data-skill-editor]");
+    const editorPane = page.locator("div[data-skill-editor]");
     await editor.click();
-    await page.evaluate(() => {
-      window.__keys = [];
-      document.addEventListener("keydown", (e) => window.__keys.push([e.key, e.ctrlKey, e.metaKey, e.defaultPrevented, e.target.className]), true);
-    });
     await page.keyboard.press("ControlOrMeta+e");
-    await page.waitForFunction(() => document.querySelector("[data-skill-grid]").dataset.mode === "preview"
-      && !document.querySelector("[data-skill-preview]").hidden, null, { timeout: 5000 }).catch(async () => {
-      const seen = await page.evaluate(() => ({
-        mode: document.querySelector("[data-skill-grid]").dataset.mode,
-        previewHidden: document.querySelector("[data-skill-preview]").hidden,
-        editorHidden: document.querySelector("[data-skill-editor]").hidden,
-        stored: localStorage.getItem("ag.skill.mode"),
-        active: document.activeElement && (document.activeElement.className || document.activeElement.tagName),
-        platform: navigator.platform,
-        keys: window.__keys,
-      }));
-      throw new Error("The preview did not open: " + JSON.stringify(seen));
-    });
-    await preview.locator(".skill-front-name").filter({ hasText: "greet" }).waitFor({ timeout: 8000 }).catch(async (e) => {
-      const seen = await page.evaluate(() => {
-        const out = [];
-        for (let el = document.querySelector(".skill-front-name"); el; el = el.parentElement) {
-          const r = el.getBoundingClientRect();
-          const cs = getComputedStyle(el);
-          out.push([el.tagName, el.className, el.hidden, cs.display, cs.visibility, Math.round(r.width), Math.round(r.height)]);
-        }
-        return { chain: out, viewport: [innerWidth, innerHeight], html: document.querySelector("[data-skill-preview]").outerHTML.slice(0, 600) };
-      });
-      throw new Error("The preview header is not visible: " + JSON.stringify(seen) + " " + e.message);
-    });
+    await preview.locator(".skill-front-name").filter({ hasText: "greet" }).waitFor();
     await preview.locator(".skill-front-desc").filter({ hasText: "Greets people by name." }).waitFor();
     await preview.locator(".skill-prose h1").filter({ hasText: "Greet" }).waitFor();
     assert.equal(await editorPane.isVisible(), false);
