@@ -13,7 +13,7 @@ pub(super) async fn pierre_asset(headers: HeaderMap) -> Response {
     )
     .await
 }
-const PAGE_SANDBOX_CSP: &str = "sandbox allow-scripts allow-forms allow-popups";
+pub(super) const PAGE_SANDBOX_CSP: &str = "sandbox allow-scripts allow-forms allow-popups";
 
 pub(super) fn is_page_route(path: &str) -> bool {
     let mut parts = path.split('/').filter(|p| !p.is_empty());

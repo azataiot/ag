@@ -505,33 +505,40 @@ pub(in crate::serve) async fn sheet(
     Path((project, name)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    blocking(move || render_sheet(&app, project, name, query)).await
+    blocking(move || {
+        let crumbs = vec![home_crumb(), project_crumb(&project)];
+        render_sheet(&app, &app.home, project, name, query, crumbs, true)
+    })
+    .await
 }
 
-fn render_sheet(
+// A sheet of the server's own store, or of an old store, which is read only
+// and gets no prompt for an agent to change it.
+pub(in crate::serve) fn render_sheet(
     app: &App,
+    home: &Home,
     project: String,
     name: String,
     query: HashMap<String, String>,
+    mut crumbs: Vec<Crumb>,
+    prompt: bool,
 ) -> Response {
-    let found = match sheets::find(&app.home, &project, &name) {
+    let found = match sheets::find(home, &project, &name) {
         Ok(found) => found,
         Err(e) => return app.fail_error(&e),
     };
-    let (stored_project, stored_name) = sheets::stored_names(&app.home, &project, &name);
-    let layout = Layout::new(
-        &found.title,
-        vec![
-            home_crumb(),
-            project_crumb(&project),
-            Crumb::here(&found.title),
-        ],
-    )
-    .with_agent_prompt(view::sheet_prompt(
-        &found.title,
-        &stored_project,
-        &stored_name,
-    ));
+    let (stored_project, stored_name) = sheets::stored_names(home, &project, &name);
+    crumbs.push(Crumb::here(&found.title));
+    let mut layout = Layout::new(&found.title, crumbs);
+    if prompt {
+        layout = layout.with_agent_prompt(view::sheet_prompt(
+            &found.title,
+            &stored_project,
+            &stored_name,
+        ));
+    } else {
+        layout = layout.with_section("legacy");
+    }
     let Some(tab) = query
         .get("tab")
         .cloned()
@@ -547,7 +554,7 @@ fn render_sheet(
             rows: Vec::new(),
         });
     };
-    let csv = match sheets::read_tab(&app.home, &project, &name, &tab) {
+    let csv = match sheets::read_tab(home, &project, &name, &tab) {
         Ok(csv) => csv,
         Err(e) => return app.fail_error(&e),
     };

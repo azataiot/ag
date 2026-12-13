@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block body_class %} class="doc-page legacy-doc"{% endblock %}
+{% block content %}
+<div class="alert legacy-banner" role="note" data-ui-key="legacy-banner">
+<p>A read-only copy from the old store <b>{{ store }}</b>. This server never uses it in place of its own docs.</p>
+<p class="legacy-path"><code>{{ path }}</code></p>
+{% if let Some(url) = on_server %}
+<p>Imported: <a href="{{ url }}" data-ui-key="legacy-open-server">open the server's copy</a>.</p>
+{% else if can_import %}
+<form method="post" action="{{ import_url }}"><button type="submit" class="dec-primary" data-ui-key="legacy-import">Import into this server</button></form>
+{% else %}
+<p>To import it, make its project on this server first.</p>
+{% endif %}
+</div>
+<div class="head"><h1 dir="auto">{{ title }}</h1></div>
+<article id="a3t_doc" class="prose">{{ html|safe }}</article>
+<dialog id="a3t_zoom" class="zoom" aria-label="Diagram, enlarged">
+<div class="zoom-bar">
+<button type="button" data-zoom="fit">Fit</button>
+<button type="button" data-zoom="one">100%</button>
+<button type="button" data-zoom="close">Close</button>
+<span class="zoom-hint">Drag to move, scroll or pinch to zoom</span>
+</div>
+<div class="zoom-stage"></div>
+</dialog>
+{% endblock %}
+{% block scripts %}
+{% if has_mermaid %}<script src="{{ mermaid }}"></script>{% endif %}
+<script type="module" src="{{ script_href }}"></script>
+{% endblock %}

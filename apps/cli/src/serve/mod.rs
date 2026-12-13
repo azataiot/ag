@@ -6,6 +6,7 @@ mod docs;
 mod feedback;
 mod identity;
 mod inspector;
+mod legacy;
 mod mail;
 mod nav;
 mod pages;
@@ -48,6 +49,11 @@ pub(crate) fn serve(
         seed_ag_skill(&home);
         index_at_start(&home)?;
     }
+    let legacy = match &server {
+        Some(mode) => mount_legacy(mode.server.root())?,
+        None => Vec::new(),
+    };
+    crate::view::set_legacy_mode(!legacy.is_empty());
     let owner = match server {
         Some(_) => String::new(),
         None => ag_core::user_settings::UserSettings::load()?
@@ -94,6 +100,7 @@ pub(crate) fn serve(
             sync: sync::SyncWorker::new(),
             times_cache: Mutex::new(None),
             link_cache: Mutex::default(),
+            legacy,
         });
         // The server is the source of truth: nothing to sync with.
         if server.is_none() {
@@ -142,6 +149,7 @@ pub(crate) fn serve(
             .route("/p/{project}/pages/{page}/", get(pages::page_index))
             .route("/p/{project}/pages/{page}/{*asset}", get(pages::page_asset));
         let routes = if server.is_some() { api::mount(routes) } else { routes };
+        let routes = if app.legacy.is_empty() { routes } else { legacy::mount(routes) };
         let mut routes = docs::mount(routes, "/p/{project}/docs/{doc}");
         routes = docs::mount(routes, "/u/docs/{doc}");
         for asset in crate::assets::all() {
@@ -224,6 +232,23 @@ fn index_at_start(home: &Home) -> ag_core::Result<()> {
     Ok(())
 }
 
+// The old stores of `[legacy] stores`, each said once at start. One that
+// cannot be mounted is named and left out; the server still starts.
+fn mount_legacy(root: &std::path::Path) -> ag_core::Result<Vec<ag_core::legacy::Store>> {
+    let (stores, problems) = ag_core::legacy::configured(root)?;
+    for problem in problems {
+        eprintln!("ag: legacy: {problem}");
+    }
+    for store in &stores {
+        eprintln!(
+            "ag: legacy: {} is read-only at /legacy/{}",
+            store.home.root.display(),
+            store.label
+        );
+    }
+    Ok(stores)
+}
+
 type TimesCache = Option<(Option<String>, Arc<HashMap<String, i64>>)>;
 
 struct App {
@@ -235,6 +260,8 @@ struct App {
     sync: Arc<sync::SyncWorker>,
     times_cache: Mutex<TimesCache>,
     link_cache: Mutex<ag_core::docs::MarkdownLinkCache>,
+    // The old stores an ag server shows read-only, apart from its own docs.
+    legacy: Vec<ag_core::legacy::Store>,
 }
 
 impl App {

@@ -216,6 +216,79 @@ pub fn find_anywhere<'a>(
         .find_map(|s| docs::find(&s.home, scope, name).ok().map(|d| (s, d)))
 }
 
+/// Copies one legacy doc's folder into `target` (an ag server's data
+/// folder), for the web view's Import button, and returns the path of the
+/// new doc's text. The old copy stays as it is. A doc the server already has,
+/// or a project the server lacks, is refused; nothing is written then. The
+/// caller records the write.
+pub fn copy_doc(store: &Store, target: &Home, scope: Scope, name: &str) -> Result<PathBuf> {
+    let old = find(store, scope, name)?;
+    let folder = old
+        .path
+        .parent()
+        .filter(|_| old.path.file_name().is_some_and(|n| n == "index.md"))
+        .ok_or_else(|| Error::invalid(format!("{name} is not a doc folder")))?
+        .to_path_buf();
+    match docs::find(target, scope, name) {
+        Ok(_) => {
+            return Err(Error::conflict(format!(
+                "the server already has a doc {name:?} in {}, so the old copy is not imported over it",
+                scope.label()
+            )));
+        }
+        Err(e) if e.kind() == crate::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let docs_dir = docs::docs_dir(target, scope).map_err(|e| {
+        if e.kind() == crate::ErrorKind::NotFound {
+            Error::not_found(format!(
+                "the server has no project {}: make it first, then import",
+                scope.label()
+            ))
+        } else {
+            e
+        }
+    })?;
+    let (_, stored) = docs::stored_names(&store.home, &old);
+    let to = docs_dir.join(&stored);
+    let mut files = Vec::new();
+    collect_files(&folder, Path::new(""), &mut files)?;
+    for rel in &files {
+        let from = folder.join(rel);
+        let dest = to.join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+            if docs::is_link(parent) {
+                return Err(Error::conflict(format!(
+                    "{} is a link: import does not write through it",
+                    parent.display()
+                )));
+            }
+        }
+        let bytes = std::fs::read(&from).map_err(|e| Error::io(&from, e))?;
+        crate::fs_util::write_atomic(&dest, &bytes, None, true)?;
+    }
+    Ok(to.join("index.md"))
+}
+
+// Every plain file under `dir`, by path relative to it. Links are skipped,
+// so a copy never reads outside the old store.
+fn collect_files(dir: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    let here = dir.join(rel);
+    for entry in std::fs::read_dir(&here).map_err(|e| Error::io(&here, e))? {
+        let entry = entry.map_err(|e| Error::io(&here, e))?;
+        let kind = entry.file_type().map_err(|e| Error::io(&here, e))?;
+        let next = rel.join(entry.file_name());
+        if kind.is_dir() {
+            collect_files(dir, &next, out)?;
+        } else if kind.is_file() {
+            out.push(next);
+        }
+    }
+    out.sort();
+    Ok(())
+}
+
 /// A search over an old store, with its index kept in `index_dir`, never in
 /// the store.
 pub fn search(
@@ -303,6 +376,22 @@ mod tests {
         assert!(hits.iter().any(|h| h.url == "/legacy/a3t/u/docs/notes"));
         assert_eq!(listing(&old), before, "the old store is never written");
         assert!(index_dir(&server).join("a3t.sqlite").is_file());
+
+        // Import copies the folder; the server's doc is never overwritten.
+        let target = Home {
+            root: server.clone(),
+        };
+        let refused = copy_doc(&stores[0], &target, Scope::Project("alpha"), "plan");
+        assert!(refused.unwrap_err().to_string().contains("no project"));
+        std::fs::create_dir_all(server.join("projects/alpha")).unwrap();
+        write(&old.join("projects/alpha/docs/plan/pic.png"), "png");
+        let before = listing(&old);
+        let made = copy_doc(&stores[0], &target, Scope::Project("alpha"), "plan").unwrap();
+        assert_eq!(made, server.join("projects/alpha/docs/plan/index.md"));
+        assert!(server.join("projects/alpha/docs/plan/pic.png").is_file());
+        let again = copy_doc(&stores[0], &target, Scope::Project("alpha"), "plan");
+        assert!(again.unwrap_err().to_string().contains("already has"));
+        assert_eq!(listing(&old), before, "the old store is never written");
     }
 
     #[test]

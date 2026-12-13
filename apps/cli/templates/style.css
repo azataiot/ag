@@ -1824,3 +1824,10 @@ button.danger { background: var(--no); color: #fff; }
 .skill-delete-actions button { width: 100%; min-height: 40px; }
 button.danger:disabled { opacity: 0.45; cursor: not-allowed; }
 .sc-note { margin: 10px 0 0; color: var(--muted); font-size: 12.5px; }
+
+/* Legacy: old stores, read only and apart from the server's docs. */
+.legacy-store { margin-bottom: 2rem; }
+.legacy-store .sec .count { font-family: var(--mono, ui-monospace, monospace); }
+.legacy-scope { font-size: .95rem; margin: 1rem 0 .4rem; color: var(--muted, #666); }
+.legacy-banner form { margin-top: .5rem; }
+.legacy-banner .legacy-path code { word-break: break-all; }
