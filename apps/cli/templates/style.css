@@ -1357,3 +1357,9 @@ del.diff-del { background: #fad4d2; color: #7e191e; border-radius: 3px; padding:
   font-style: normal;
   line-height: 1.75;
 }
+
+/* Approvals */
+.decide { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.decide input { flex: 1 1 200px; min-height: 44px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); color: var(--ink); font: 14px/1.2 var(--sans); }
+.decide input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); background: #fff; }
+.approval-subject { margin: 6px 0 0; padding: 8px 10px; max-height: 12em; overflow: auto; background: var(--sunk); border-radius: 8px; font: 12.5px/1.45 var(--mono); white-space: pre-wrap; }

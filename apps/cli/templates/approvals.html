@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="head">
+<h1>Approvals</h1>
+<p class="sub">{% if open.is_empty() %}No agent waits for a yes.{% else if open.len() == 1 %}1 question is open.{% else %}{{ open.len() }} questions are open.{% endif %} Agents ask before a risky step, a merge into a protected branch, or the use of guarded secrets. A yes is good once, for 30 minutes.</p>
+</div>
+{%- if let Some(error) = error %}
+<p class="sign-in-error" role="alert">{{ error }}</p>
+{%- endif %}
+
+<section aria-labelledby="open">
+<div class="sec"><h2 id="open">Waiting for a yes</h2>{% if !open.is_empty() %}<span class="count">{{ open.len() }}</span>{% endif %}</div>
+{% if open.is_empty() %}
+<p class="calm">Nothing to answer. An agent's question shows here as soon as it asks.</p>
+{% else %}
+<ul class="list">{% for a in open %}{% call approval_row(a) %}{% endcall %}{% endfor %}</ul>
+{% endif %}
+</section>
+
+{% if !answered.is_empty() %}
+<section aria-labelledby="answered">
+<div class="sec"><h2 id="answered">Answered lately</h2></div>
+<ul class="list">{% for a in answered %}{% call approval_row(a) %}{% endcall %}{% endfor %}</ul>
+</section>
+{% endif %}
+{% endblock %}
+
+{% macro approval_row(a) %}
+<li id="a{{ a.id }}"><div class="row" data-ui-key="approval" data-ui-item="{{ a.id }}">
+<span class="row-main">
+<span class="row-title" dir="auto">#{{ a.id }} {{ a.what }}</span>
+<span class="row-meta"><span class="badge {{ a.badge.class }}">{{ a.badge.label }}</span><span>{{ a.kind }}</span><a class="dot-sep" href="/p/{{ a.project }}">{{ a.project }}</a><span class="dot-sep" dir="auto">{{ a.asked_by }}</span><span class="dot-sep" title="{{ a.when.full }}">{{ a.when.short }}</span></span>
+{%- if let Some(more) = a.more %}
+<pre class="approval-subject"><code>{{ more }}</code></pre>
+{%- endif %}
+{%- if !a.details.is_empty() %}
+<span class="snippet" dir="auto">{{ a.details }}</span>
+{%- endif %}
+{%- if let Some(answer) = a.answer %}
+<span class="snippet" dir="auto">{{ a.badge.label }} by {{ answer }}</span>
+{%- endif %}
+{%- if a.may_decide %}
+<form method="post" action="/approvals/{{ a.id }}/approve" class="decide">
+<label class="sr-only" for="ag_note-{{ a.id }}">Note</label>
+<input id="ag_note-{{ a.id }}" name="note" maxlength="1000" placeholder="Note (optional)" autocomplete="off">
+<button type="submit">Approve</button>
+<button type="submit" class="quiet" formaction="/approvals/{{ a.id }}/deny">Deny</button>
+</form>
+{%- else if a.badge.label == "pending" %}
+<span class="snippet">For {{ a.decider }} to answer.</span>
+{%- endif %}
+</span>
+</div></li>
+{% endmacro %}

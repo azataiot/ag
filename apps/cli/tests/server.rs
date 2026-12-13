@@ -2432,3 +2432,199 @@ fn an_agent_asks_a_person_for_a_yes() {
     assert!(seen.contains("git push origin main"), "{seen}");
     assert!(failed(run("lab", &["approvals", "show", "3"], "")).contains("no approval 3"));
 }
+
+#[test]
+fn a_person_answers_an_agent_in_the_web_view() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    let person = format!("Bearer {token}");
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+    let http = client();
+    let url = |path: &str| format!("{}{path}", server.base);
+
+    // Ana's agent asks over MCP.
+    let mcp = url("/mcp?machine=dev");
+    let post = |session: Option<&str>, body: serde_json::Value| {
+        let mut request = ureq::http::Request::builder()
+            .method("POST")
+            .uri(&mcp)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .header("Authorization", &person);
+        if let Some(session) = session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        http.run(request.body(body.to_string()).unwrap()).unwrap()
+    };
+    let opened = post(
+        None,
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "claude-code", "version": "1"}}}),
+    );
+    let session = opened
+        .headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    post(
+        Some(&session),
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    );
+    let mut next = 1;
+    let mut call = |tool: &str, args: serde_json::Value| {
+        next += 1;
+        let mut answered = post(
+            Some(&session),
+            serde_json::json!({"jsonrpc": "2.0", "id": next, "method": "tools/call",
+                "params": {"name": tool, "arguments": args}}),
+        );
+        let answered = json(&mut answered);
+        assert_eq!(answered["result"]["isError"], false, "{answered}");
+        answered["result"]["structuredContent"].clone()
+    };
+    let asked = call(
+        "request_approval",
+        serde_json::json!({"project": "demo", "kind": "merge",
+            "subject": "git push origin main", "details": "the login fix", "wait": 0}),
+    );
+    assert_eq!(asked["state"], "pending", "{asked}");
+    assert_eq!(asked["id"], 1);
+    assert_eq!(asked["asked_by"], "claude, started by Ana, on dev");
+    let listed = call("list_approvals", serde_json::json!({}));
+    assert_eq!(
+        listed["items"].as_array().map(Vec::len),
+        Some(1),
+        "{listed}"
+    );
+
+    // Ana signs in and sees the question with a yes and a no.
+    let signed = http
+        .post(&url("/sign-in"))
+        .header("Origin", &server.base)
+        .send_form([("token", token.as_str()), ("next", "/approvals")])
+        .unwrap();
+    let cookie = signed
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let page = |path: &str| {
+        let mut got = http
+            .get(&url(path))
+            .header("Cookie", &cookie)
+            .call()
+            .unwrap();
+        assert_eq!(got.status().as_u16(), 200, "{path}");
+        got.body_mut().read_to_string().unwrap()
+    };
+    let approvals = page("/approvals");
+    assert!(
+        approvals.contains("#1 run git push origin main"),
+        "{approvals}"
+    );
+    assert!(approvals.contains("the login fix"), "{approvals}");
+    assert!(
+        approvals.contains(r#"action="/approvals/1/approve""#),
+        "{approvals}"
+    );
+    assert!(page("/board").contains("Waiting for a yes"));
+    assert!(page("/").contains("agent question waits for your yes"));
+
+    // A post from another site is refused.
+    let foreign = http
+        .post(&url("/approvals/1/approve"))
+        .header("Cookie", &cookie)
+        .header("Origin", "https://elsewhere.example")
+        .send_form([("note", "")])
+        .unwrap();
+    assert_eq!(foreign.status().as_u16(), 403);
+
+    // An agent's own token never decides, even from a form.
+    let started = ureq::http::Request::builder()
+        .method("POST")
+        .uri(url("/api/v1/sessions"))
+        .header("Authorization", &person)
+        .header("Content-Type", "application/json")
+        .body(r#"{"agent":"codex","machine":"lab"}"#.to_string())
+        .unwrap();
+    let mut started = http.run(started).unwrap();
+    let agent_token = json(&mut started)["token"].as_str().unwrap().to_string();
+    let by_agent = http
+        .post(&url("/approvals/1/approve"))
+        .header("Authorization", format!("Bearer {agent_token}"))
+        .header("Origin", &server.base)
+        .send_form([("note", "")])
+        .unwrap();
+    assert_eq!(by_agent.status().as_u16(), 403);
+
+    let yes = http
+        .post(&url("/approvals/1/approve"))
+        .header("Cookie", &cookie)
+        .header("Origin", &server.base)
+        .send_form([("note", "ship it")])
+        .unwrap();
+    assert_eq!(yes.status().as_u16(), 303);
+    assert_eq!(yes.headers().get("location").unwrap(), "/approvals#a1");
+    let read = call(
+        "read_approval",
+        serde_json::json!({"project": "demo", "approval": 1, "wait": 0}),
+    );
+    assert_eq!(read["state"], "approved", "{read}");
+    assert_eq!(read["decided_by"], "Ana");
+    assert_eq!(read["note"], "ship it");
+
+    // Answering twice shows the page again with why.
+    let mut twice = http
+        .post(&url("/approvals/1/deny"))
+        .header("Cookie", &cookie)
+        .header("Origin", &server.base)
+        .send_form([("note", "")])
+        .unwrap();
+    assert_eq!(twice.status().as_u16(), 409);
+    assert!(
+        twice
+            .body_mut()
+            .read_to_string()
+            .unwrap()
+            .contains("approval 1 is already approved")
+    );
+
+    // A no comes back to the agent that waits for it.
+    let step = call(
+        "request_approval",
+        serde_json::json!({"project": "demo", "kind": "step",
+            "subject": "terraform apply", "wait": 0}),
+    );
+    let id = step["id"].as_i64().unwrap();
+    let no = http
+        .post(&url(&format!("/approvals/{id}/deny")))
+        .header("Cookie", &cookie)
+        .header("Origin", &server.base)
+        .send_form([("note", "not on a Friday")])
+        .unwrap();
+    assert_eq!(no.status().as_u16(), 303);
+    let read = call(
+        "read_approval",
+        serde_json::json!({"project": "demo", "approval": id, "wait": 5}),
+    );
+    assert_eq!(read["state"], "denied", "{read}");
+    assert!(page("/approvals").contains("Answered lately"));
+}

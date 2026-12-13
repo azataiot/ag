@@ -1,5 +1,6 @@
 mod access;
 mod api;
+mod approvals;
 mod board;
 mod docs;
 mod feedback;
@@ -101,6 +102,8 @@ pub(crate) fn serve(
                 pages::javascript_asset(headers, include_bytes!("../../assets/react-grab-0.2.0.mjs.gz")).await
             }))
             .route("/board", get(board::board))
+            .route("/approvals", get(approvals::page))
+            .route("/approvals/{id}/{action}", post(approvals::decide))
             .route("/search", get(search::search_page))
             .route("/search/results", get(search::search_results))
             .route("/p/{project}", get(docs::project))

@@ -5,6 +5,23 @@
 <p class="sub">{% if working.len() == 1 %}1 agent session works{% else %}{{ working.len() }} agent sessions work{% endif %} now. {% if claimed.len() == 1 %}1 task is claimed{% else %}{{ claimed.len() }} tasks are claimed{% endif %} and {{ open.len() }} {% if open.len() == 1 %}waits{% else %}wait{% endif %} for someone{% if let Some(p) = project %} in {{ p }}{% endif %}.</p>
 </div>
 
+{% if !approvals.is_empty() %}
+<section aria-labelledby="approvals">
+<div class="sec"><h2 id="approvals">Waiting for a yes</h2><span class="count">{{ approvals.len() }}</span></div>
+<ul class="list">
+{%- for a in approvals %}
+<li><div class="row" data-ui-key="board-approval" data-ui-item="{{ a.id }}">
+<span class="row-main">
+<a class="row-title" dir="auto" href="/approvals#a{{ a.id }}">#{{ a.id }} {{ a.what }}</a>
+<span class="row-meta"><span class="badge {{ a.badge.class }}">{{ a.badge.label }}</span><a href="/p/{{ a.project }}">{{ a.project }}</a><span class="dot-sep" dir="auto">{{ a.asked_by }}</span><span class="dot-sep" title="{{ a.when.full }}">{{ a.when.short }}</span></span>
+</span>
+</div></li>
+{%- endfor %}
+</ul>
+{% if to_answer > 0 %}<p class="calm"><a href="/approvals">Answer {% if to_answer == 1 %}it{% else %}them{% endif %} on the approvals page</a>.</p>{% endif %}
+</section>
+{% endif %}
+
 <section aria-labelledby="working">
 <div class="sec"><h2 id="working">Working now</h2>{% if !working.is_empty() %}<span class="count">{{ working.len() }}</span>{% endif %}</div>
 {% if working.is_empty() %}
