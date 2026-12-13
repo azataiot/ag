@@ -4155,3 +4155,170 @@ fn a_doc_that_is_only_a_file_fails_loudly_and_its_url_is_the_servers() {
     let err = failed(sb.az("dev", &repo, &["url", "--user", "notes"]));
     assert!(err.contains("ag docs put --user notes <file>"), "{err}");
 }
+
+#[test]
+fn green_merges_let_an_agent_merge_a_checked_and_reviewed_pull_request() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let ana = added.lines().nth(1).unwrap().to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+    let repo = sb.root.join("demo-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    common::git(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(repo.join("ag.toml"), "[project]\nname = 'demo'\n").unwrap();
+
+    // A gh that answers `pr view` with the pull request in view.json.
+    let bin = sb.root.join("fake-gh");
+    std::fs::create_dir_all(&bin).unwrap();
+    let view = sb.root.join("view.json");
+    std::fs::write(
+        bin.join("gh"),
+        format!(
+            "#!/bin/sh\n[ \"$1 $2\" = \"pr view\" ] || exit 2\ncat '{}'\n",
+            view.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+
+    let run = |agent: bool, args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut command = sb.command(env!("CARGO_BIN_EXE_ag"), "dev", &repo, args);
+        command.env("PATH", &path);
+        if agent {
+            command.env("CLAUDE_CODE_SESSION_ID", "c-1");
+        } else {
+            command.env_remove("CLAUDE_CODE_SESSION_ID");
+        }
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+    assert_eq!(
+        run(
+            false,
+            &["remote", "set", &server.base, "--machine", "dev"],
+            ""
+        )
+        .0,
+        Some(0)
+    );
+    assert_eq!(
+        run(false, &["remote", "login"], &format!("{ana}\n")).0,
+        Some(0)
+    );
+    let guard = |command: &str| {
+        let input = serde_json::json!({
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "cwd": repo,
+        })
+        .to_string();
+        let (code, _, err) = run(true, &["guard"], &input);
+        (code, err)
+    };
+    let pull = |conclusion: &str, reviewer: &str| {
+        serde_json::json!({
+            "number": 9, "state": "OPEN", "isDraft": false, "headRefOid": "c0ffee",
+            "author": {"login": "ana"},
+            "statusCheckRollup": [
+                {"name": "check", "status": "COMPLETED", "conclusion": conclusion}
+            ],
+            "reviews": [
+                {"author": {"login": reviewer}, "state": "APPROVED", "commit": {"oid": "c0ffee"}}
+            ],
+        })
+        .to_string()
+    };
+
+    // Main is protected and green merges are off: a merge waits for a yes.
+    let (code, _, err) = run(
+        false,
+        &["approvals", "rules", "add", "--branch", "main"],
+        "",
+    );
+    assert_eq!(code, Some(0), "{err}");
+    std::fs::write(&view, pull("SUCCESS", "bo")).unwrap();
+    let (code, why) = guard("gh pr merge 9 --squash --match-head-commit c0ffee");
+    assert_eq!(code, Some(2));
+    assert!(why.contains("waits for a person's yes"), "{why}");
+
+    // An agent cannot turn them on.
+    let (code, why) = guard("ag approvals rules add --green-merges");
+    assert_eq!(code, Some(2));
+    assert!(why.contains("may not change approval rules"), "{why}");
+
+    // Ana turns them on.
+    let (code, shown, err) = run(false, &["approvals", "rules", "add", "--green-merges"], "");
+    assert_eq!(code, Some(0), "{err}");
+    assert!(shown.contains("green merges: an agent merges"), "{shown}");
+
+    // A green pull request merges with no yes once the command pins the
+    // commit that was checked.
+    let (code, why) = guard("gh pr merge 9 --squash");
+    assert_eq!(code, Some(2));
+    assert!(why.contains("--match-head-commit c0ffee"), "{why}");
+    assert_eq!(
+        guard("gh pr merge 9 --squash --match-head-commit c0ffee"),
+        (Some(0), String::new())
+    );
+    let (code, why) = guard("gh pr merge 9 --squash --match-head-commit beef");
+    assert_eq!(code, Some(2));
+    assert!(why.contains("moved"), "{why}");
+
+    // --admin, a failed check, or a review only by the author still ask.
+    let (code, why) = guard("gh pr merge 9 --admin --match-head-commit c0ffee");
+    assert_eq!(code, Some(2));
+    assert!(why.contains("waits for a person's yes"), "{why}");
+    std::fs::write(&view, pull("FAILURE", "bo")).unwrap();
+    let (code, why) = guard("gh pr merge 9 --squash --match-head-commit c0ffee");
+    assert_eq!(code, Some(2));
+    assert!(
+        why.contains("waits for a person's yes") && why.contains("check has not passed"),
+        "{why}"
+    );
+    std::fs::write(&view, pull("SUCCESS", "ana")).unwrap();
+    let (code, why) = guard("gh pr merge 9 --squash --match-head-commit c0ffee");
+    assert_eq!(code, Some(2));
+    assert!(why.contains("no one but its author"), "{why}");
+
+    // A push to main is not a pull request merge, and still asks.
+    let (code, why) = guard("git push origin main");
+    assert_eq!(code, Some(2));
+    assert!(why.contains("waits for a person's yes"), "{why}");
+
+    // Ana turns them off again.
+    let (code, shown, err) = run(
+        false,
+        &["approvals", "rules", "remove", "--green-merges"],
+        "",
+    );
+    assert_eq!(code, Some(0), "{err}");
+    assert!(!shown.contains("green merges"), "{shown}");
+}

@@ -123,6 +123,7 @@ mod tests {
             branches: vec!["main".into()],
             commands: vec!["terraform apply*".into()],
             secrets: vec!["production".into()],
+            green_merges: false,
         }
     }
 

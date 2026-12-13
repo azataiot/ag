@@ -41,6 +41,16 @@ pub struct Rules {
     // waits for a yes from the person who started it.
     #[serde(default)]
     pub secrets: Vec<String>,
+    // A person's allowance on the server: an agent's `gh pr merge` goes
+    // ahead with no yes once every check on the pull request's head commit
+    // has passed and someone other than its author approved that commit in
+    // a review. A project file never sets it, so an agent cannot.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub green_merges: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Rules {
@@ -69,7 +79,10 @@ impl Rules {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.branches.is_empty() && self.commands.is_empty() && self.secrets.is_empty()
+        self.branches.is_empty()
+            && self.commands.is_empty()
+            && self.secrets.is_empty()
+            && !self.green_merges
     }
 
     // Both rules at once: whatever either one protects stays protected.
@@ -80,6 +93,8 @@ impl Rules {
             branches: join(&self.branches, &other.branches),
             commands: join(&self.commands, &other.commands),
             secrets: join(&self.secrets, &other.secrets),
+            // Only the server's rules set it, so either side's counts.
+            green_merges: self.green_merges || other.green_merges,
         }
         .dedup()
     }
@@ -93,6 +108,7 @@ impl Rules {
             branches: keep(&self.branches, &other.branches),
             commands: keep(&self.commands, &other.commands),
             secrets: keep(&self.secrets, &other.secrets),
+            green_merges: self.green_merges && !other.green_merges,
         }
     }
 
@@ -112,6 +128,7 @@ impl Rules {
             branches: clean(self.branches),
             commands: clean(self.commands),
             secrets: clean(self.secrets),
+            green_merges: self.green_merges,
         }
     }
 
@@ -277,6 +294,148 @@ fn is_merge(words: &[String], current: Option<&str>, rules: &Rules) -> bool {
     })
 }
 
+// A `gh pr merge` that may go ahead under green merges: the whole command
+// is that one merge, with no wrapper or variable in front, and it does not
+// skip the branch's protection with --admin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GhMerge {
+    // The pull request as the command names it: a number, an address or a
+    // branch. None picks the pull request of the current branch.
+    pub select: Option<String>,
+    // The repository of --repo, when given.
+    pub repo: Option<String>,
+    // The commit of --match-head-commit, when given.
+    pub head: Option<String>,
+}
+
+pub fn gh_merge(command: &str) -> Option<GhMerge> {
+    let all = parts(command);
+    let [part] = all.as_slice() else {
+        return None;
+    };
+    let words = words(part);
+    let (first, rest) = words.split_first()?;
+    if !is_program(first, "gh") || rest.len() < 2 || rest[0] != "pr" || rest[1] != "merge" {
+        return None;
+    }
+    let mut merge = GhMerge {
+        select: None,
+        repo: None,
+        head: None,
+    };
+    let mut args = rest[2..].iter();
+    while let Some(word) = args.next() {
+        let (flag, inline) = match word.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_string())),
+            _ => (word.as_str(), None),
+        };
+        let mut value = || inline.clone().or_else(|| args.next().cloned());
+        match flag {
+            "--admin" => return None,
+            "-R" | "--repo" => merge.repo = Some(value()?),
+            "--match-head-commit" => merge.head = Some(value()?),
+            "-b" | "--body" | "-F" | "--body-file" | "-t" | "--subject" | "-A"
+            | "--author-email" => {
+                value()?;
+            }
+            "-d" | "--delete-branch" | "-m" | "--merge" | "-r" | "--rebase" | "-s" | "--squash"
+            | "--auto" | "--disable-auto" => {}
+            w if w.starts_with('-') => return None,
+            w if merge.select.is_none() => merge.select = Some(w.to_string()),
+            _ => return None,
+        }
+    }
+    Some(merge)
+}
+
+// Why a pull request is not yet one that an agent may merge with no yes,
+// from `gh pr view --json number,state,isDraft,headRefOid,author,reviews,
+// statusCheckRollup`. None when every check on its head commit has passed
+// and someone other than its author approved that commit, with no one's
+// latest review asking for changes.
+pub fn not_green(view: &serde_json::Value) -> Option<String> {
+    let head = view
+        .get("headRefOid")
+        .and_then(|h| h.as_str())
+        .unwrap_or("");
+    if head.is_empty() {
+        return Some("its head commit could not be read".to_string());
+    }
+    if view.get("state").and_then(|s| s.as_str()) != Some("OPEN") {
+        return Some("it is not open".to_string());
+    }
+    if view.get("isDraft").and_then(|d| d.as_bool()) != Some(false) {
+        return Some("it is a draft".to_string());
+    }
+    let checks = view
+        .get("statusCheckRollup")
+        .and_then(|c| c.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if checks.is_empty() {
+        return Some("it has no checks".to_string());
+    }
+    for check in &checks {
+        let name = check
+            .get("name")
+            .or_else(|| check.get("context"))
+            .and_then(|n| n.as_str())
+            .unwrap_or("a check");
+        let field = |key: &str| check.get(key).and_then(|v| v.as_str()).unwrap_or("");
+        let passed = if check.get("context").is_some() && check.get("conclusion").is_none() {
+            field("state") == "SUCCESS"
+        } else {
+            field("status") == "COMPLETED"
+                && matches!(field("conclusion"), "SUCCESS" | "NEUTRAL" | "SKIPPED")
+        };
+        if !passed {
+            return Some(format!("{name} has not passed"));
+        }
+    }
+    let author = view
+        .pointer("/author/login")
+        .and_then(|a| a.as_str())
+        .unwrap_or("");
+    // Each reviewer's latest review counts; a comment changes nothing.
+    let mut latest: Vec<(String, String, String)> = Vec::new();
+    for review in view
+        .get("reviews")
+        .and_then(|r| r.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let who = review
+            .pointer("/author/login")
+            .and_then(|a| a.as_str())
+            .unwrap_or("")
+            .to_string();
+        let state = review.get("state").and_then(|s| s.as_str()).unwrap_or("");
+        if who.is_empty() || !matches!(state, "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED") {
+            continue;
+        }
+        let commit = review
+            .pointer("/commit/oid")
+            .and_then(|c| c.as_str())
+            .unwrap_or("")
+            .to_string();
+        latest.retain(|(w, _, _)| *w != who);
+        latest.push((who, state.to_string(), commit));
+    }
+    if let Some((who, _, _)) = latest.iter().find(|(_, s, _)| s == "CHANGES_REQUESTED") {
+        return Some(format!("{who} asked for changes"));
+    }
+    let approved = latest
+        .iter()
+        .any(|(who, state, commit)| who != author && state == "APPROVED" && commit == head);
+    if !approved {
+        return Some(format!(
+            "no one but its author approved its head commit {} in a review",
+            &head[..head.len().min(12)]
+        ));
+    }
+    None
+}
+
 fn is_program(word: &str, name: &str) -> bool {
     word == name || word.rsplit('/').next() == Some(name)
 }
@@ -403,6 +562,7 @@ mod tests {
             branches: vec!["main".into(), "release/*".into()],
             commands: vec!["terraform apply*".into(), "kubectl delete *".into()],
             secrets: vec![],
+            green_merges: false,
         }
     }
 
@@ -431,6 +591,7 @@ mod tests {
             branches: vec!["main".into()],
             commands: vec!["terraform apply*".into()],
             secrets: vec!["production".into()],
+            green_merges: false,
         };
         // An agent emptied the file's lists: the server's still hold.
         let file = Rules::default();
@@ -440,6 +601,7 @@ mod tests {
             branches: vec!["main".into(), "release/*".into()],
             commands: vec![],
             secrets: vec!["staging".into()],
+            green_merges: false,
         };
         let both = server.union(&file);
         assert_eq!(both.branches, vec!["main", "release/*"]);
@@ -454,6 +616,7 @@ mod tests {
             branches: vec!["release/*".into()],
             commands: vec!["kubectl delete *".into()],
             secrets: vec!["production".into()],
+            green_merges: false,
         };
         assert!(ok.check().is_ok());
         let spaced = Rules {
@@ -554,5 +717,109 @@ mod tests {
         assert!(glob("ma?n", "main"));
         assert!(!glob("main", "mainline"));
         assert!(glob("*", ""));
+    }
+
+    #[test]
+    fn a_green_merge_is_one_plain_gh_pr_merge() {
+        let m = gh_merge("gh pr merge 12 --squash --match-head-commit abc -R o/r").unwrap();
+        assert_eq!(m.select.as_deref(), Some("12"));
+        assert_eq!(m.repo.as_deref(), Some("o/r"));
+        assert_eq!(m.head.as_deref(), Some("abc"));
+        let m = gh_merge("gh pr merge --squash --subject 'x y' --match-head-commit=abc").unwrap();
+        assert_eq!((m.select, m.head.as_deref()), (None, Some("abc")));
+        for refused in [
+            "gh pr merge 12 --admin",
+            "gh pr merge 12 && git push origin main",
+            "GH_REPO=o/x gh pr merge 12",
+            "env gh pr merge 12",
+            "gh pr merge 12 13",
+            "gh pr merge 12 --unknown",
+            "gh pr view 12",
+            "git push origin main",
+        ] {
+            assert_eq!(gh_merge(refused), None, "{refused}");
+        }
+    }
+
+    fn view(checks: serde_json::Value, reviews: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "number": 7, "state": "OPEN", "isDraft": false, "headRefOid": "h2",
+            "author": {"login": "ana"},
+            "statusCheckRollup": checks,
+            "reviews": reviews,
+        })
+    }
+
+    #[test]
+    fn green_needs_every_check_and_a_review_of_the_head_by_someone_else() {
+        let ok = serde_json::json!([
+            {"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"},
+            {"name": "skip", "status": "COMPLETED", "conclusion": "SKIPPED"},
+            {"context": "legacy", "state": "SUCCESS"},
+        ]);
+        let approved = serde_json::json!([
+            {"author": {"login": "bo"}, "state": "APPROVED", "commit": {"oid": "h2"}},
+        ]);
+        assert_eq!(not_green(&view(ok.clone(), approved.clone())), None);
+
+        let running =
+            serde_json::json!([{"name": "ci", "status": "IN_PROGRESS", "conclusion": ""}]);
+        assert!(
+            not_green(&view(running, approved.clone()))
+                .unwrap()
+                .contains("ci has not passed")
+        );
+        let failed =
+            serde_json::json!([{"name": "ci", "status": "COMPLETED", "conclusion": "FAILURE"}]);
+        assert!(not_green(&view(failed, approved.clone())).is_some());
+        let pending = serde_json::json!([{"context": "legacy", "state": "PENDING"}]);
+        assert!(not_green(&view(pending, approved.clone())).is_some());
+        assert_eq!(
+            not_green(&view(serde_json::json!([]), approved.clone())).as_deref(),
+            Some("it has no checks")
+        );
+
+        let own = serde_json::json!([
+            {"author": {"login": "ana"}, "state": "APPROVED", "commit": {"oid": "h2"}},
+        ]);
+        assert!(
+            not_green(&view(ok.clone(), own))
+                .unwrap()
+                .contains("no one but its author")
+        );
+        let old = serde_json::json!([
+            {"author": {"login": "bo"}, "state": "APPROVED", "commit": {"oid": "h1"}},
+        ]);
+        assert!(not_green(&view(ok.clone(), old)).is_some());
+        let changed_mind = serde_json::json!([
+            {"author": {"login": "bo"}, "state": "APPROVED", "commit": {"oid": "h2"}},
+            {"author": {"login": "bo"}, "state": "DISMISSED", "commit": {"oid": "h2"}},
+        ]);
+        assert!(not_green(&view(ok.clone(), changed_mind)).is_some());
+        let blocked = serde_json::json!([
+            {"author": {"login": "bo"}, "state": "APPROVED", "commit": {"oid": "h2"}},
+            {"author": {"login": "cy"}, "state": "CHANGES_REQUESTED", "commit": {"oid": "h1"}},
+        ]);
+        assert!(
+            not_green(&view(ok.clone(), blocked))
+                .unwrap()
+                .contains("cy asked for changes")
+        );
+        let mut draft = view(ok, approved);
+        draft["isDraft"] = serde_json::json!(true);
+        assert!(not_green(&draft).is_some());
+    }
+
+    #[test]
+    fn a_project_file_never_turns_on_green_merges() {
+        let table: Table =
+            toml::from_str("[approvals]\ngreen_merges = true\nbranches = ['main']").unwrap();
+        assert!(!Rules::from_table(&table).green_merges);
+        let server = Rules {
+            green_merges: true,
+            ..Rules::default()
+        };
+        assert!(Rules::from_table(&table).union(&server).green_merges);
+        assert!(!server.is_empty());
     }
 }
