@@ -232,3 +232,45 @@ fn setup_without_the_flag_leaves_the_git_setting_alone() {
     );
     assert!(!s.a3t_home("east").join("user/gitignore").exists());
 }
+
+#[test]
+fn rules_get_and_put_read_and_write_the_store_s_global_rules() {
+    let s = Sandbox::new();
+    s.setup("east");
+    let none = s.az("east", &s.root, &["rules", "get", "--global"]);
+    assert!(!none.status.success());
+    let said = stderr(&none);
+    assert!(said.contains("ag rules put --global"), "{said}");
+
+    let file = s.root.join("rules.md");
+    write(&file, RULES);
+    let file = file.to_str().unwrap();
+    let out = s.az(
+        "east",
+        &s.root,
+        &["rules", "put", file, "--global", "--base", "new"],
+    );
+    assert_ok(&out);
+    assert!(
+        stdout(&out).contains("created the global rules"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(std::fs::read_to_string(source(&s, "east")).unwrap(), RULES);
+
+    let got = s.az("east", &s.root, &["rules", "get", "--global"]);
+    assert_ok(&got);
+    assert_eq!(String::from_utf8_lossy(&got.stdout), RULES);
+    let said = stderr(&got);
+    assert!(said.starts_with("revision: "), "{said}");
+
+    // Rules there already are not new.
+    let again = s.az(
+        "east",
+        &s.root,
+        &["rules", "put", file, "--global", "--base", "new"],
+    );
+    assert!(!again.status.success());
+    let said = stderr(&again);
+    assert!(said.contains("there already"), "{said}");
+}

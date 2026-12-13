@@ -8,6 +8,15 @@ The rules for agents live in the store, not in the repo: `~/.a3t/projects/myapp/
 
 The benefit: every machine gets the same rules after `ag sync`. Thus all agents on all machines follow one set of rules, and the repo stays free of agent files. A repo with its own `AGENTS.md` keeps it.
 
+Read and write the rules with `ag rules get` and `ag rules put`, from the project's folder or with `--project`:
+
+```bash
+ag rules get > rules.md            # the revision goes to stderr
+ag rules put rules.md --base <revision>
+```
+
+`--base` is the revision you read, or `new` for rules that must not exist yet; rules that changed since you read them are refused. The rules are not a doc, so `ag docs get AGENTS` finds nothing and points here.
+
 A project can also keep a worktree include file in the store: `~/.a3t/projects/myapp/worktreeinclude`. `ag init` and the session hook link it into the repo as `./.worktreeinclude`, in the same way. A repo with its own file of that name keeps it.
 
 ### Global rules
@@ -18,7 +27,7 @@ One rules file can hold for every project and every agent: `~/.a3t/user/AGENTS.m
 ag rules install --all   # or one of: claude, codex, agy, grok
 ```
 
-The benefit: you change one file. After `ag sync`, each agent that you linked, on each machine, reads the new text through its link.
+The benefit: you change one file. After `ag sync`, each agent that you linked, on each machine, reads the new text through its link. `ag rules get --global` and `ag rules put --global` read and write it.
 
 A file that is in the way moves to `<name>.before-a3t` beside it. An agent with no config folder is skipped. `ag doctor` shows each link.
 
@@ -71,6 +80,8 @@ A `SKILL.md` starts with frontmatter: `name`, the folder's name in lowercase let
 On a machine that uses an [ag server](server.md), the rules and skills come from the server, not the store: the session-start hook and the `ag rules` and `ag skills` commands fetch them into `~/.ag/mirror` and link them from there.
 
 The server is the one place a skill is written. The copies in the mirror are read-only, and each session start fetches only the skills whose version changed. The server records which version of each skill each machine holds.
+
+The linked `AGENTS.md` is that read-only copy, so change the rules on the server: with `ag rules put`, or the `write_rules` MCP tool, and read them with `ag rules get` or `read_rules`. After `ag rules put`, this machine's copy has the new text at once, and a project's first rules are linked into the checkout they were written from. Other machines get them at their next session start.
 
 People and agents write skills through the same route: the `ag skills` commands, the [MCP tools](server.md#mcp) and the web view. An agent may change its own project's skills. A change to a hub skill, to the global list or to the global rules reaches every agent of every project, so an agent's change waits for a yes from its person, as an [approval](approvals.md) of kind `skill` that shows the change. The agent sends the same change again once it is approved.
 

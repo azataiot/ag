@@ -37,6 +37,8 @@
 | `ag skills rm <name>` | Delete a skill |
 | `ag skills enable`, `disable <name>` | Give a hub skill to every agent with `--global`, or to this project only |
 | `ag rules install` | Link the global rules file for each agent |
+| `ag rules get` | Print the project's `AGENTS.md`, or the global rules with `--global`, and its revision on stderr. `--project` names another project |
+| `ag rules put <file>` | Write the project's `AGENTS.md`, or the global rules with `--global`, whole from a file, or from stdin with `-`. `--base` is the revision you read, or `new` |
 | `ag hooks install` | Write the ag hook entries into the settings of an agent |
 | `ag key init`, `recovery`, `approve` | The keys of this machine |
 | `ag secrets set`, `list`, `run`, `history`, `use`, `delete`, `import`, `rotate` | Secrets in the vault. `set`, `delete`, `use` and `import` send the changed secret to the vault remote at once |

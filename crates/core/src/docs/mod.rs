@@ -469,6 +469,25 @@ pub(crate) fn doc_files(home: &Home, scope: Scope) -> Result<Listed<DocFile>> {
     })
 }
 
+// AGENTS.md is a scope's rules, which agents look for among the docs. A
+// doc of that name that is not there points to where the rules are.
+pub fn names_rules(name: &str) -> bool {
+    name.eq_ignore_ascii_case("AGENTS") || name.eq_ignore_ascii_case("AGENTS.md")
+}
+
+// A failed doc lookup by the name of the rules, with the way to the rules.
+pub fn rules_not_doc(name: &str, e: Error) -> Error {
+    if !names_rules(name)
+        || e.kind() != crate::ErrorKind::NotFound
+        || e.to_string().contains("the rules, not a doc")
+    {
+        return e;
+    }
+    Error::not_found(format!(
+        "{e}: AGENTS.md is the rules, not a doc. Read them with `ag rules get` or the read_rules tool, and write them with `ag rules put` or the write_rules tool"
+    ))
+}
+
 pub fn find(home: &Home, scope: Scope, name: &str) -> Result<Doc> {
     check_part(name)?;
     let dir = docs_dir(home, scope)?;

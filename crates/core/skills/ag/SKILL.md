@@ -129,8 +129,16 @@ reply is refused for this, wait for a person; do not post around it.
 
 ## Rules
 
-`AGENTS.md` of the project and the global rules come from ag too. Change the
-global rules only when asked: an agent's change waits for a yes.
+`AGENTS.md` of the project and the global rules come from ag too. They are not
+docs: `ag docs get AGENTS` finds nothing. With a server, the `AGENTS.md` in the
+repo links to a read-only copy, so never edit it in place.
+
+- Read: `read_rules` / `ag rules get` (the project's; `--global` or no
+  `project` for the global rules). Keep the revision.
+- Write the whole text: `write_rules` / `ag rules put <file|-> --base <rev>`.
+  Rules that changed since you read them are refused: read again and merge.
+- Change the global rules only when asked: an agent's change waits for a yes,
+  and you send the same change again once it is approved.
 
 ## Secrets
 

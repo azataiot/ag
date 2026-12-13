@@ -334,7 +334,8 @@ pub fn docs(home: &Home, cwd: &Path, action: DocsAction) -> Result<Vec<String>> 
             use ag_core::docs;
             let project = doc_project(cwd, user, project.as_deref())?;
             let scope = project.as_deref().map_or(Scope::User, Scope::Project);
-            let text = docs::read(&docs::find(home, scope, &doc)?)?;
+            let found = docs::find(home, scope, &doc).map_err(|e| docs::rules_not_doc(&doc, e))?;
+            let text = docs::read(&found)?;
             eprintln!("revision: {}", docs::revision(&text));
             print!("{text}");
             Ok(Vec::new())

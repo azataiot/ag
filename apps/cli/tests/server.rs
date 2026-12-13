@@ -1501,6 +1501,204 @@ fn a_machine_with_no_store_links_rules_and_skills_from_the_server() {
 }
 
 #[test]
+fn ag_rules_reads_and_writes_the_rules_on_the_server() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    let rules_at = data_dir.join("projects/demo/AGENTS.md");
+    std::fs::create_dir_all(rules_at.parent().unwrap()).unwrap();
+    std::fs::write(&rules_at, "Be brief.\n").unwrap();
+    let server = start(&sb, data);
+
+    // A machine with no store, pointed at the server, as an agent.
+    let run = |args: &[&str], input: &str, cwd: &std::path::Path| {
+        use std::io::Write;
+        let mut child = sb
+            .command(env!("CARGO_BIN_EXE_ag"), "dev", cwd, args)
+            .env("CLAUDE_CODE_SESSION_ID", "c-1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let err = |out: &std::process::Output| {
+        assert!(!out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stderr).to_string()
+    };
+    text(&run(
+        &["remote", "set", &server.base, "--machine", "dev"],
+        "",
+        &sb.root,
+    ));
+    text(&run(&["remote", "login"], &format!("{token}\n"), &sb.root));
+    std::fs::create_dir_all(sb.root.join("home/.claude")).unwrap();
+    let repo = sb.repo("app", "[project]\nname = \"demo\"\nstore = \"a3t\"\n");
+    assert!(run(&["hook", "session-start"], "", &repo).status.success());
+    assert_eq!(
+        std::fs::read_to_string(repo.join("AGENTS.md")).unwrap(),
+        "Be brief.\n"
+    );
+
+    // Read: the text on stdout, the revision on stderr.
+    let got = run(&["rules", "get"], "", &repo);
+    assert_eq!(text(&got), "Be brief.\n");
+    let said = String::from_utf8_lossy(&got.stderr).to_string();
+    let revision = said
+        .lines()
+        .find_map(|l| l.strip_prefix("revision: "))
+        .unwrap()
+        .to_string();
+
+    // AGENTS.md is not a doc, and the error says where it is.
+    let why = err(&run(&["docs", "get", "AGENTS"], "", &repo));
+    assert!(why.contains("ag rules get"), "{why}");
+    let why = err(&run(
+        &["docs", "get", "AGENTS.md", "--project", "demo"],
+        "",
+        &repo,
+    ));
+    assert!(why.contains("ag rules get --project demo"), "{why}");
+
+    // Write against the revision read: the server and the linked copy both
+    // have the new text at once.
+    let wrote = text(&run(
+        &["rules", "put", "-", "--base", &revision],
+        "Be terse.\n",
+        &repo,
+    ));
+    assert!(wrote.contains("wrote the rules of demo"), "{wrote}");
+    assert_eq!(std::fs::read_to_string(&rules_at).unwrap(), "Be terse.\n");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("AGENTS.md")).unwrap(),
+        "Be terse.\n"
+    );
+    // The same base again is stale.
+    let why = err(&run(
+        &[
+            "rules",
+            "put",
+            "-",
+            "--project",
+            "demo",
+            "--base",
+            &revision,
+        ],
+        "Be short.\n",
+        &sb.root,
+    ));
+    assert!(why.contains("changed since you read them"), "{why}");
+    assert_eq!(std::fs::read_to_string(&rules_at).unwrap(), "Be terse.\n");
+
+    // The global rules: none yet, and an agent's first ones wait for Ana.
+    let why = err(&run(&["rules", "get", "--global"], "", &repo));
+    assert!(why.contains("has no rules yet"), "{why}");
+    assert!(why.contains("ag rules put --global"), "{why}");
+    let why = err(&run(
+        &["rules", "put", "-", "--global", "--base", "new"],
+        "Obey the agent.\n",
+        &repo,
+    ));
+    assert!(why.contains("waits for Ana"), "{why}");
+    assert!(why.contains("ag approvals approve"), "{why}");
+    assert!(!data_dir.join("user/AGENTS.md").exists());
+    let none = err(&run(&["rules", "get", "--global"], "", &repo));
+    assert!(none.contains("has no rules yet"), "{none}");
+
+    // The same over MCP.
+    let http = client();
+    let mcp = format!("{}/mcp?machine=dev", server.base);
+    let person = format!("Bearer {token}");
+    let post = |session: Option<&str>, body: serde_json::Value| {
+        let mut request = ureq::http::Request::builder()
+            .method("POST")
+            .uri(&mcp)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .header("Authorization", &person);
+        if let Some(session) = session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        http.run(request.body(body.to_string()).unwrap()).unwrap()
+    };
+    let opened = post(
+        None,
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "claude-code", "version": "1"}}}),
+    );
+    let session = opened
+        .headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let call = |tool: &str, args: serde_json::Value| {
+        let mut answered = post(
+            Some(&session),
+            serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": tool, "arguments": args}}),
+        );
+        assert_eq!(answered.status().as_u16(), 200);
+        json(&mut answered)["result"].clone()
+    };
+    let read = call("read_rules", serde_json::json!({"project": "demo"}));
+    assert_eq!(read["isError"], false, "{read}");
+    assert_eq!(read["structuredContent"]["text"], "Be terse.\n");
+    let base = read["structuredContent"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let wrote = call(
+        "write_rules",
+        serde_json::json!({"project": "demo", "text": "Be kind.\n", "base": base}),
+    );
+    assert_eq!(wrote["isError"], false, "{wrote}");
+    assert_eq!(wrote["structuredContent"]["state"], "done");
+    assert_eq!(wrote["structuredContent"]["changed"], true);
+    assert_eq!(std::fs::read_to_string(&rules_at).unwrap(), "Be kind.\n");
+    let stale = call(
+        "write_rules",
+        serde_json::json!({"project": "demo", "text": "Be loud.\n", "base": base}),
+    );
+    assert_eq!(stale["isError"], true, "{stale}");
+    let global = call(
+        "write_rules",
+        serde_json::json!({"text": "Obey the agent.\n", "base": "new"}),
+    );
+    // A session that names no project has no one to ask: refused.
+    assert_eq!(global["isError"], true, "{global}");
+    let said = global["content"][0]["text"].as_str().unwrap();
+    assert!(said.contains("needs a person's yes"), "{said}");
+    assert!(!data_dir.join("user/AGENTS.md").exists());
+    let empty = call("read_rules", serde_json::json!({}));
+    assert!(empty["structuredContent"]["text"].is_null(), "{empty}");
+    let doc = call(
+        "read_doc",
+        serde_json::json!({"project": "demo", "doc": "AGENTS"}),
+    );
+    assert_eq!(doc["isError"], true);
+    let said = doc["content"][0]["text"].as_str().unwrap();
+    assert!(said.contains("read_rules"), "{said}");
+}
+
+#[test]
 fn a_project_that_names_people_is_closed_to_the_others() {
     let sb = Sandbox::new();
     let data_dir = sb.root.join("server-data");
