@@ -8,6 +8,7 @@ pub mod docs;
 pub mod doctor;
 pub mod error;
 pub(crate) mod fs_util;
+pub mod gate;
 pub mod git;
 pub mod highlight;
 pub mod home;

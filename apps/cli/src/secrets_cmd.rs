@@ -238,8 +238,24 @@ pub fn guard() -> Result<Outcome> {
     use std::io::Read;
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input)?;
-    let (lines, code) = match guard::decide(&input, &std::env::current_dir()?)? {
-        guard::Verdict::Pass => (vec![], 0),
+    let cwd = std::env::current_dir()?;
+    let (lines, code) = match guard::decide(&input, &cwd)? {
+        guard::Verdict::Pass => match crate::approvals_cmd::gate(&input, &cwd) {
+            None => (vec![], 0),
+            Some(why)
+                if serde_json::from_str::<serde_json::Value>(&input)
+                    .is_ok_and(|e| e.get("toolCall").is_some()) =>
+            {
+                (
+                    vec![serde_json::json!({"decision": "deny", "reason": why}).to_string()],
+                    0,
+                )
+            }
+            Some(why) => {
+                eprintln!("{why}");
+                (vec![], 2)
+            }
+        },
         guard::Verdict::Refuse => {
             eprintln!("{}", guard::MESSAGE);
             (vec![], 2)

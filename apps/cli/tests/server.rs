@@ -2628,3 +2628,161 @@ fn a_person_answers_an_agent_in_the_web_view() {
     assert_eq!(read["state"], "denied", "{read}");
     assert!(page("/approvals").contains("Answered lately"));
 }
+
+#[test]
+fn the_guard_holds_a_push_to_main_until_a_person_says_yes() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let ana = added.lines().nth(1).unwrap().to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+
+    // A repo of the project on dev, on main, that protects main and one
+    // command.
+    let repo = sb.root.join("demo-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    common::git(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(
+        repo.join("ag.toml"),
+        "[project]\nname = 'demo'\n\n[approvals]\ncommands = ['make deploy*']\n",
+    )
+    .unwrap();
+    let plain = sb.root.join("plain-repo");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(plain.join("ag.toml"), "[project]\nname = 'demo'\n").unwrap();
+
+    let run = |machine: &str, agent: bool, args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut command = sb.command(env!("CARGO_BIN_EXE_ag"), machine, &repo, args);
+        if agent {
+            command.env("CLAUDE_CODE_SESSION_ID", "c-1");
+        } else {
+            command.env_remove("CLAUDE_CODE_SESSION_ID");
+        }
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for machine in ["dev", "home"] {
+        text(&run(
+            machine,
+            false,
+            &["remote", "set", &server.base, "--machine", machine],
+            "",
+        ));
+        text(&run(
+            machine,
+            false,
+            &["remote", "login"],
+            &format!("{ana}\n"),
+        ));
+    }
+    let hook = |dir: &std::path::Path, command: &str| {
+        serde_json::json!({
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "cwd": dir,
+        })
+        .to_string()
+    };
+    let guard = |dir: &std::path::Path, command: &str| {
+        let out = run("dev", true, &["guard"], &hook(dir, command));
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+
+    // Ordinary work passes, and so does everything in a project without
+    // the table.
+    assert_eq!(guard(&repo, "git status").0, Some(0));
+    assert_eq!(guard(&repo, "git push origin fix").0, Some(0));
+    assert_eq!(guard(&plain, "git push origin main").0, Some(0));
+
+    // A push to main waits for a yes.
+    let (code, why) = guard(&repo, "git push origin main");
+    assert_eq!(code, Some(2), "{why}");
+    assert!(
+        why.contains("waits for a person's yes: approval 1"),
+        "{why}"
+    );
+    // Asking again is the same question.
+    assert!(
+        guard(&repo, "git push origin main")
+            .1
+            .contains("approval 1")
+    );
+
+    // The agent may not answer it, whatever it does to its environment.
+    let (code, why) = guard(
+        &repo,
+        "env -u CLAUDE_CODE_SESSION_ID ag approvals approve 1",
+    );
+    assert_eq!(code, Some(2));
+    assert!(why.contains("may not answer an approval"), "{why}");
+
+    // Ana says yes from her own shell; the next try passes once.
+    text(&run(
+        "home",
+        false,
+        &["approvals", "approve", "1", "--project", "demo"],
+        "",
+    ));
+    assert_eq!(
+        guard(&repo, "git push origin main"),
+        (Some(0), String::new())
+    );
+    let (code, why) = guard(&repo, "git push origin main");
+    assert_eq!(code, Some(2));
+    assert!(why.contains("approval 2"), "{why}");
+
+    // A listed command is a step; a denied one stays refused.
+    let (code, why) = guard(&repo, "make deploy ENV=prod");
+    assert_eq!(code, Some(2));
+    assert!(
+        why.contains("this step waits") && why.contains("approval 3"),
+        "{why}"
+    );
+    text(&run(
+        "home",
+        false,
+        &["approvals", "deny", "3", "--project", "demo"],
+        "",
+    ));
+    let listed = text(&run(
+        "home",
+        false,
+        &["approvals", "list", "--state", "all", "--project", "demo"],
+        "",
+    ));
+    assert!(
+        listed.contains("3\tdenied\tdemo\tstep\trun make deploy ENV=prod"),
+        "{listed}"
+    );
+    assert!(listed.contains("1\tused\tdemo\tmerge"), "{listed}");
+    assert_eq!(guard(&repo, "make deploy ENV=prod").0, Some(2));
+
+    // With no server to ask, the step is refused.
+    drop(server);
+    let (code, why) = guard(&repo, "git push origin main");
+    assert_eq!(code, Some(2));
+    assert!(why.contains("could not be asked"), "{why}");
+}
