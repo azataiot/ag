@@ -99,6 +99,40 @@ fn allow_table(table: &toml::Table) -> Result<Option<&toml::Table>> {
     }
 }
 
+// False when the list of the project stays as it was.
+fn change_list(
+    table: &mut toml::Table,
+    project: &str,
+    add: &[String],
+    remove: &[String],
+) -> Result<bool> {
+    check_allow_lists(table)?;
+    let mut before = allowed_in(table, project)?;
+    let mut names: Vec<String> = before
+        .iter()
+        .chain(add)
+        .filter(|n| !remove.contains(n))
+        .cloned()
+        .collect();
+    names.sort();
+    names.dedup();
+    before.sort();
+    if names == before {
+        return Ok(false);
+    }
+    let secrets = table_in(table, SECRETS, SECRETS)?;
+    let allow = table_in(secrets, ALLOW, &format!("{SECRETS}.{ALLOW}"))?;
+    if names.is_empty() {
+        allow.remove(project);
+    } else {
+        allow.insert(
+            project.to_string(),
+            toml::Value::Array(names.into_iter().map(toml::Value::String).collect()),
+        );
+    }
+    Ok(true)
+}
+
 // Another machine wrote these lists, so they are checked like a flag.
 fn check_allow_lists(table: &toml::Table) -> Result<()> {
     for project in allow_table(table)?.into_iter().flat_map(|t| t.keys()) {
@@ -220,6 +254,16 @@ impl Home {
         &self,
         change: impl FnOnce(&mut toml::Table) -> Result<bool>,
     ) -> Result<bool> {
+        self.update_store_settings_then(change, || Ok(()))
+    }
+
+    // As update_store_settings, and `after` runs still under the lock, once
+    // the store settings are written.
+    fn update_store_settings_then(
+        &self,
+        change: impl FnOnce(&mut toml::Table) -> Result<bool>,
+        after: impl FnOnce() -> Result<()>,
+    ) -> Result<bool> {
         let path = self.store_settings_file()?;
         let dir = path
             .parent()
@@ -228,12 +272,13 @@ impl Home {
         let lock = std::fs::File::open(dir).map_err(|e| Error::io(dir, e))?;
         lock.lock().map_err(|e| Error::io(dir, e))?;
         let mut table = self.store_settings()?;
-        if !change(&mut table)? {
-            return Ok(false);
+        let changed = change(&mut table)?;
+        if changed {
+            let text = toml::to_string(&table).map_err(|e| Error::new(e.to_string()))?;
+            crate::docs::write_atomic(&path, &text)?;
         }
-        let text = toml::to_string(&table).map_err(|e| Error::new(e.to_string()))?;
-        crate::docs::write_atomic(&path, &text)?;
-        Ok(true)
+        after()?;
+        Ok(changed)
     }
 
     // The global secrets that a project may use. The list lives in the store
@@ -252,33 +297,20 @@ impl Home {
         add: &[String],
         remove: &[String],
     ) -> Result<bool> {
-        self.update_store_settings(|table| {
-            check_allow_lists(table)?;
-            let mut before = allowed_in(table, project)?;
-            let mut names: Vec<String> = before
-                .iter()
-                .chain(add)
-                .filter(|n| !remove.contains(n))
-                .cloned()
-                .collect();
-            names.sort();
-            names.dedup();
-            before.sort();
-            if names == before {
-                return Ok(false);
-            }
-            let secrets = table_in(table, SECRETS, SECRETS)?;
-            let allow = table_in(secrets, ALLOW, &format!("{SECRETS}.{ALLOW}"))?;
-            if names.is_empty() {
-                allow.remove(project);
-            } else {
-                allow.insert(
-                    project.to_string(),
-                    toml::Value::Array(names.into_iter().map(toml::Value::String).collect()),
-                );
-            }
-            Ok(true)
-        })
+        self.update_store_settings(|table| change_list(table, project, add, remove))
+    }
+
+    // Adds the names that `read` gives to the list of a project. `read` runs
+    // and `after` ends under the lock of the store settings, so a change of
+    // the list in the meantime is never undone.
+    pub fn add_allowed_globals_then(
+        &self,
+        project: &str,
+        read: impl FnOnce() -> Result<Vec<String>>,
+        after: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        self.update_store_settings_then(|table| change_list(table, project, &read()?, &[]), after)
+            .map(|_| ())
     }
 
     pub fn locate() -> Result<Home> {

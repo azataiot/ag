@@ -176,10 +176,55 @@ pub fn apply(plan: &Plan) -> Result<Vec<String>> {
 // a name added in the meantime moves too. The store takes the names first:
 // a failure after that leaves them in both places, never in neither.
 fn move_allow_list(file: &Path, store: &Path, project: &str) -> Result<()> {
+    let home = Home {
+        root: store.to_path_buf(),
+    };
+    let doc = std::cell::RefCell::new(None);
+    home.add_allowed_globals_then(
+        project,
+        || {
+            let (read, names) = read_allow_list(file, project)?;
+            *doc.borrow_mut() = Some(read);
+            Ok(names)
+        },
+        || {
+            let Some(mut doc) = doc.borrow_mut().take() else {
+                return Ok(());
+            };
+            let empty = match doc.get_mut("secrets").and_then(|s| s.as_table_like_mut()) {
+                Some(secrets) => {
+                    secrets.remove("global");
+                    secrets.is_empty()
+                }
+                None => false,
+            };
+            if empty {
+                doc.remove("secrets");
+            }
+            crate::docs::write_atomic(file, &doc.to_string())
+        },
+    )
+}
+
+// The project file as it is now, and the names of its list. A project
+// that another name took in the meantime stops the move, so its names
+// never reach the list of the planned project.
+fn read_allow_list(file: &Path, project: &str) -> Result<(toml_edit::DocumentMut, Vec<String>)> {
     let text = std::fs::read_to_string(file).map_err(|e| Error::io(file, e))?;
-    let mut doc = text
+    let doc = text
         .parse::<toml_edit::DocumentMut>()
         .map_err(|e| Error::new(format!("{} is not valid TOML: {e}", file.display())))?;
+    let name = doc
+        .get("project")
+        .and_then(|p| p.as_table_like())
+        .and_then(|p| p.get("name"))
+        .and_then(|n| n.as_str());
+    if name != Some(project) {
+        return Err(Error::conflict(format!(
+            "{} no longer names the project {project}, so nothing was moved: run `ag migrate` again",
+            file.display()
+        )));
+    }
     let wrong = || {
         Error::new(format!(
             "[secrets] global of {} is not a list of secret names",
@@ -198,21 +243,7 @@ fn move_allow_list(file: &Path, store: &Path, project: &str) -> Result<()> {
             names.push(name.to_string());
         }
     }
-    let home = Home {
-        root: store.to_path_buf(),
-    };
-    home.change_allowed_globals(project, &names, &[])?;
-    let empty = match doc.get_mut("secrets").and_then(|s| s.as_table_like_mut()) {
-        Some(secrets) => {
-            secrets.remove("global");
-            secrets.is_empty()
-        }
-        None => false,
-    };
-    if empty {
-        doc.remove("secrets");
-    }
-    crate::docs::write_atomic(file, &doc.to_string())
+    Ok((doc, names))
 }
 
 fn refuse_existing(to: &Path) -> Result<()> {
@@ -382,6 +413,67 @@ mod tests {
             std::fs::read_to_string(dir.join(CONFIG_FILE)).unwrap(),
             TEXT
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_project_renamed_after_the_plan_stops_the_move() {
+        let dir = folder("renamed");
+        let store = Home {
+            root: dir.join("store"),
+        };
+        std::fs::write(
+            dir.join(CONFIG_FILE),
+            "[project]\nname = \"myapp\"\n\n[secrets]\nglobal = [\"ALPHA_TOKEN\"]\n",
+        )
+        .unwrap();
+        let plan = plan(&dir, None, false, Some(&store)).unwrap();
+        let other = "[project]\nname = \"other\"\n\n[secrets]\nglobal = [\"BETA_TOKEN\"]\n";
+        std::fs::write(dir.join(CONFIG_FILE), other).unwrap();
+        assert!(apply(&plan).is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.join(CONFIG_FILE)).unwrap(),
+            other
+        );
+        assert!(store.allowed_globals("myapp").unwrap().is_empty());
+        assert!(store.allowed_globals("other").unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_revoke_during_a_move_waits_for_it() {
+        let dir = folder("revoke");
+        let store = Home {
+            root: dir.join("store"),
+        };
+        let file = dir.join(CONFIG_FILE);
+        std::fs::write(
+            &file,
+            "[project]\nname = \"myapp\"\n\n[secrets]\nglobal = [\"ALPHA_TOKEN\"]\n",
+        )
+        .unwrap();
+        let (read, revoke) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                store
+                    .add_allowed_globals_then(
+                        "myapp",
+                        || {
+                            let names = read_allow_list(&file, "myapp")?.1;
+                            read.send(()).unwrap();
+                            std::thread::sleep(std::time::Duration::from_millis(300));
+                            Ok(names)
+                        },
+                        || Ok(()),
+                    )
+                    .unwrap()
+            });
+            revoke.recv().unwrap();
+            store
+                .change_allowed_globals("myapp", &[], &["ALPHA_TOKEN".into()])
+                .unwrap();
+        });
+        assert!(store.allowed_globals("myapp").unwrap().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
