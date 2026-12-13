@@ -19,6 +19,9 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod mail;
+pub use mail::OpenedMail;
+
 pub const HOME_ENV: &str = "AG_CLIENT_HOME";
 pub const URL_ENV: &str = "AG_SERVER_URL";
 pub const TOKEN_ENV: &str = "AG_TOKEN";

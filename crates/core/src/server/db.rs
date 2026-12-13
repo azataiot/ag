@@ -18,6 +18,7 @@ pub use approvals::{
 pub use mail::{
     AgentName, Channel, ChannelKind, Envelope, InboxItem, MAX_HOPS, MailFilter, Message,
     MessageKind, NewMessage, NewRoom, PURGE_AFTER, Receipt, Role, Room, RoomMember, RoomState,
+    channel_label, check_room_name,
 };
 pub use place::Place;
 pub use runs::{
