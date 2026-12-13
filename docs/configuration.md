@@ -11,6 +11,11 @@ store = "a3t"         # the session hooks work only with this value
 
 [secrets]
 global = ["OPENAI_API_KEY"]   # the global secrets that this project uses
+approve = ["production"]      # envs whose secrets an agent uses only with its person's yes
+
+[approvals]                   # agent commands that wait for a yes on the ag server
+branches = ["main"]           # pushes and merges into these
+commands = ["terraform apply*"]
 
 [workflow]
 test = "just test"

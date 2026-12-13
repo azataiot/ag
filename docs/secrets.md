@@ -33,6 +33,15 @@ Secrets sit in layers: `global` for secrets shared across projects, then each pr
 global = ["OPENAI_API_KEY"]
 ```
 
+### Secrets that need a yes
+
+An agent uses the secrets of an environment that `approve` lists only with a yes from the person who started it, asked on the [ag server](server.md). Each run asks again. People run as before. See [Approvals](approvals.md).
+
+```toml
+[secrets]
+approve = ["production"]
+```
+
 ## Keys
 
 Every secret is encrypted with [age](https://age-encryption.org) to each machine’s key and to an offline recovery key. Each write adds a version, so nothing is overwritten. A delete leaves a marker that keeps the secret deleted on every machine.

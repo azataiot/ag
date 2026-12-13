@@ -88,6 +88,8 @@ Each project has tasks that people and their agents claim, hand off and finish, 
 
 The web view's board, at `/board`, shows who works on what: the agent sessions that work now with their project, branch, worktree and the tasks they hold, then the runs that wait or work, the claimed, open and lately finished tasks, the runs that ended lately and the runners, in the projects you read. `/board?project=<name>` shows one project, and the inbox links to it.
 
+Agents ask people for a yes before risky steps, merges into protected branches and guarded secrets: see [Approvals](approvals.md).
+
 `ag run --task <n>` asks one of your [runners](runners.md) to start an agent that claims the task and works on it in a worktree of its own.
 
 A task is reached by its number from any folder. An agent holds only what its own session claimed. A person holds what they claimed and what their agents claimed, so they can take a task back from an agent that stopped.
@@ -115,6 +117,10 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 | `GET /tasks?state=S`, `GET /p/<project>/tasks?state=S` | The tasks of every project the caller reads, or of one. `state` is `active` (the default), `open`, `claimed`, `done` or `all` |
 | `POST /p/<project>/tasks`, `GET /p/<project>/tasks/{n}` | Add a task (`title`, `body`), and read one with its `steps` |
 | `POST /p/<project>/tasks/{n}/{claim, release, hand, done or reopen}` | Act on a task. `hand` takes `to`, a person, and each takes `note` |
+| `GET /approvals?state=S`, `GET /p/<project>/approvals?state=S` | The approvals of every project the caller reads, or of one. `state` is `open` (the default), `pending`, `approved`, `denied`, `used`, `expired` or `all` |
+| `POST /p/<project>/approvals` | From an agent session, ask for a yes: `kind` (`secret`, `merge` or `step`), `subject`, `details`, `ttl` in seconds, and `use`, which spends a yes that already waits. Answers 201 with the approval |
+| `GET /p/<project>/approvals/{n}?wait=N` | Read an approval, waiting up to 50 seconds while it is pending |
+| `POST /p/<project>/approvals/{n}/{approve, deny or use}` | A person answers, with `note`; the asking session spends a yes with `use`. See [Approvals](approvals.md) |
 | `/runners`, `/runs`, `/browser` | Runners and the runs they do. See [Runners](runners.md#the-api) |
 | `GET /{scope}/skills` | The skills with their files: `u` is the hub skills, a project its own. Files that are not text or are over 1 MiB are named in `skipped` |
 
@@ -134,7 +140,7 @@ url = "https://ag.example/mcp?machine=laptop"
 bearer_token_env_var = "AG_TOKEN"
 ```
 
-When the client starts, the server starts an agent session for it, named from the client (Claude Code becomes `claude`, Codex `codex`) on the machine that `?machine=` names, and every tool call is recorded as that agent. The tools are `whoami`, `list_projects`, `search`, `list_docs`, `read_doc`, `write_doc`, `list_comments`, `add_comment`, `reply_comment`, `wait_for_review`, `finish_review`, `read_memory`, `write_memory`, `list_tasks`, `add_task`, `claim_task`, `release_task`, `hand_off_task`, `finish_task`, `start_run`, `list_runs`, `read_run` and `stop_run`. `write_doc` and `write_memory` take the revision the agent read as `base`, so an edit made in between is never overwritten.
+When the client starts, the server starts an agent session for it, named from the client (Claude Code becomes `claude`, Codex `codex`) on the machine that `?machine=` names, and every tool call is recorded as that agent. The tools are `whoami`, `list_projects`, `search`, `list_docs`, `read_doc`, `write_doc`, `list_comments`, `add_comment`, `reply_comment`, `wait_for_review`, `finish_review`, `read_memory`, `write_memory`, `list_tasks`, `add_task`, `claim_task`, `release_task`, `hand_off_task`, `finish_task`, `start_run`, `list_runs`, `read_run`, `stop_run`, `request_approval`, `read_approval` and `list_approvals`. `write_doc` and `write_memory` take the revision the agent read as `base`, so an edit made in between is never overwritten.
 
 Most calls answer in one JSON message. A call that is still running after a second, such as `wait_for_review`, answers as an event stream when the client accepts `text/event-stream`, as Claude Code and Codex do: it sends a progress notification every few seconds to a client that passed a progress token, a keep-alive comment so a proxy does not close the quiet connection, and then the result. The server sends no messages of its own, so `GET /mcp` answers 405.
 
