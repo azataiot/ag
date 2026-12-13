@@ -58,9 +58,23 @@ fn list() -> Vec<Tool> {
                 "channel": {"type": "string", "description": "A channel of the room, such as general."},
                 "task": {"type": "boolean"},
                 "done_when": {"type": "string", "description": "With task: how to tell it is done."},
-                "cites": {"type": "array", "items": {"type": "integer"}, "description": "Messages to quote: the server copies them into the envelope."}
+                "cites": {"type": "array", "items": {"type": "integer"}, "description": "Messages of this room to quote: the server copies them into the envelope. To pass on a message from another thread or room, use forward_message."}
             }),
             &["project", "body"],
+        ),
+        (
+            "forward_message",
+            "Forward a message you can read to members or a channel who cannot, with an optional note: they get a new message that quotes it, who wrote it and when, without the rest of its thread. Use it to give a reviewer the one message they need.",
+            false,
+            json!({
+                "project": project(),
+                "id": id,
+                "to": members,
+                "room": {"type": "string", "description": "The room to forward into, when you are in more than one."},
+                "channel": {"type": "string", "description": "A channel of the room, such as general."},
+                "note": {"type": "string", "description": "Your words above the forwarded message."}
+            }),
+            &["project", "id"],
         ),
         (
             "read_inbox",
@@ -303,6 +317,19 @@ fn run(db: &Db, by: &Actor, name: &str, a: Args) -> ag_core::Result<Value> {
                 done_when: a.done_when,
                 reply_to: None,
                 cites: a.cites,
+                forward: None,
+            },
+        )?),
+        "forward_message" => to_value(db.send_mail(
+            by,
+            project,
+            &NewMessage {
+                room: a.room,
+                channel: a.channel,
+                to: a.to,
+                body: a.note.unwrap_or_default(),
+                forward: Some(need(a.id, "id")?),
+                ..Default::default()
             },
         )?),
         "read_inbox" => to_value(db.inbox(
@@ -380,7 +407,7 @@ mod tests {
     #[test]
     fn mail_tools_have_schemas_and_no_delete() {
         let tools = super::tools();
-        assert_eq!(tools.len(), 16);
+        assert_eq!(tools.len(), 17);
         for tool in &tools {
             assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
             assert!(!tool["name"].as_str().unwrap().contains("delete"));

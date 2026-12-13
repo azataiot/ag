@@ -378,6 +378,11 @@ pub struct NewMessage {
     // what the sender quotes.
     #[serde(default)]
     pub cites: Vec<i64>,
+    // A message to pass on, which the sender can read: the server copies
+    // it, with who wrote it, where and when, and the reader gets that one
+    // message without access to the thread it sits in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -47,6 +47,24 @@ pub enum MailAction {
         #[arg(long)]
         project: Option<String>,
     },
+    /// Forward a message you can read to members or a channel who cannot:
+    /// they get it quoted, with who wrote it, but not the rest of its thread
+    Forward {
+        id: i64,
+        /// Your note above it; `-` reads it from stdin
+        note: Vec<String>,
+        /// Who it is for: @agent or a person, repeat for more
+        #[arg(long)]
+        to: Vec<String>,
+        /// The room to forward into, when you are in more than one
+        #[arg(long)]
+        room: Option<String>,
+        /// A channel of the room, such as general
+        #[arg(long)]
+        channel: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// The messages that reached you, oldest first
     Inbox {
         /// Only the ones you have not read
@@ -466,6 +484,32 @@ pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
                 done_when,
                 reply_to: None,
                 cites: cite,
+                forward: None,
+            };
+            let sent = remote.mail_send(&project, &message)?;
+            vec![sent_line(&sent)]
+        }
+        MailAction::Forward {
+            id,
+            note,
+            to,
+            room,
+            channel,
+            project: named,
+        } => {
+            let project = project(cwd, named)?;
+            let body = if note.is_empty() {
+                String::new()
+            } else {
+                body_of(note)?
+            };
+            let message = NewMessage {
+                room,
+                channel,
+                to,
+                body,
+                forward: Some(id),
+                ..Default::default()
             };
             let sent = remote.mail_send(&project, &message)?;
             vec![sent_line(&sent)]

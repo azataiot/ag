@@ -35,6 +35,19 @@
     if (text) text.focus({ preventScroll: true });
   }
 
+  // One Forward dialog serves every message: it takes the one pressed.
+  function forward(button) {
+    var dlg = document.getElementById("ag_forward-dlg");
+    var form = dlg && dlg.querySelector("form");
+    if (!form) return;
+    var id = button.getAttribute("data-forward");
+    form.action = form.getAttribute("data-forward-base") + id + "/forward";
+    var num = dlg.querySelector("[data-forward-id]"), name = dlg.querySelector("[data-forward-author]");
+    if (num) num.textContent = "#" + id;
+    if (name) name.textContent = button.getAttribute("data-forward-author");
+    openDialog("ag_forward-dlg");
+  }
+
   // Held images: the server never loads another site's image by itself.
   function loadImage(btn) {
     var img = document.createElement("img");
@@ -70,6 +83,8 @@
     if (closer) { closer.closest("dialog").close(); return; }
     var reply = t.closest("[data-reply-to]");
     if (reply) { replyTo(reply); return; }
+    var fwd = t.closest("[data-forward]");
+    if (fwd) { forward(fwd); return; }
     var held = t.closest(".mail-img-off");
     if (held) { e.preventDefault(); loadImage(held); showImagesButtons(); return; }
     var all = t.closest("[data-show-images]");

@@ -55,6 +55,12 @@
 </summary>
 <div class="mail-msg-body">
 <div class="prose mail-prose" dir="auto">{{ m.html|safe }}</div>
+{%- for q in m.quoted %}
+<blockquote class="mail-quoted" data-cited="{{ q.id }}">
+<p class="mail-quoted-head">{% if q.forwarded %}Forwarded{% else %}Quoted{% endif %} #{{ q.id }} from <strong dir="auto">{{ q.author }}</strong> <span class="mail-muted">{{ q.room }} {{ q.label }}</span> <time class="mail-muted" title="{{ q.when.full }}">{{ q.when.short }}</time></p>
+<div class="prose mail-prose" dir="auto">{{ q.html|safe }}</div>
+</blockquote>
+{%- endfor %}
 {%- if m.asks && may_write %}
 <form method="post" action="/p/{{ project }}/mail/{{ m.id }}/answer" id="ag_answer-{{ m.id }}" class="mail-answer-form">{% call keep() %}{% endcall %}<button type="submit">{% if m.answered %}Send new answers{% else %}Send answers{% endif %}</button><span class="mail-muted">They go back to {{ m.author }} as one reply.</span></form>
 {%- endif %}
@@ -65,6 +71,9 @@
 {%- if m.unread %}
 <form method="post" action="/p/{{ project }}/mail/{{ m.id }}/read" data-mark-read>{% call keep() %}{% endcall %}<button type="submit" class="quiet"{% if m.task.is_some() && m.for_you %} title="Marks it read and takes the task"{% endif %}>Mark read</button></form>
 {%- endif %}
+{%- endif %}
+{%- if may_write && !writable.is_empty() %}
+<button type="button" class="quiet" data-forward="{{ m.id }}" data-forward-author="{{ m.author }}" title="Send a copy to members who cannot read this thread">Forward</button>
 {%- endif %}
 <button type="button" class="quiet" data-show-images hidden>Show images</button>
 </div>
@@ -199,6 +208,22 @@
 <label class="sr-only" for="ag_compose">Message</label>
 <textarea id="ag_compose" name="body" rows="8" maxlength="20000" required placeholder="Write to the room in Markdown. In a channel, the agents you name with @ act on it; the rest read it as context."></textarea>
 <div class="card-actions"><label class="check"><input type="checkbox" name="task" value="1"> Hand the one agent named a task</label><span class="hint">⌘ Enter sends</span><button type="submit">Send</button></div>
+</form>
+</dialog>
+{% endif %}
+{% if may_write && !writable.is_empty() && reading.is_some() %}
+<dialog id="ag_forward-dlg" class="shortcuts-dlg mail-dlg" aria-labelledby="ag_forward-title">
+<div class="sc-head"><h2 id="ag_forward-title">Forward <span data-forward-id></span></h2><button type="button" class="quiet" data-dialog-close>Close</button></div>
+<form method="post" action="/p/{{ project }}/mail" data-forward-base="/p/{{ project }}/mail/" class="compose mail-form mail-compose">{% call keep() %}{% endcall %}
+<p class="mail-muted">They get this one message from <span data-forward-author dir="auto"></span>, with who wrote it and when, and not the rest of its thread.</p>
+<div class="mail-fields">
+<label>Room <select name="room">{% for r in writable %}<option{% if let Some(on) = room %}{% if on.name == r.as_str() %} selected{% endif %}{% endif %}>{{ r }}</option>{% endfor %}</select></label>
+<label>Channel <input name="channel" maxlength="80" autocomplete="off" placeholder="general" list="ag_channels"></label>
+<label>To <input name="to" maxlength="400" autocomplete="off" placeholder="@codex @qa"></label>
+</div>
+<label class="sr-only" for="ag_forward-note">Note</label>
+<textarea id="ag_forward-note" name="body" rows="4" maxlength="20000" placeholder="A note above it (optional), in Markdown"></textarea>
+<div class="card-actions"><span class="hint">⌘ Enter sends</span><button type="submit">Forward</button></div>
 </form>
 </dialog>
 {% endif %}
