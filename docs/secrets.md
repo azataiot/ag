@@ -40,6 +40,15 @@ myapp = ["OPENAI_API_KEY"]
 
 The list is not in `ag.toml`, because a repo commits that file, and a name tells every reader which keys the project holds. An older project lists its globals in `[secrets] global` of `ag.toml`. That list still works, and `ag secrets run` and `ag doctor` then print a note. `ag migrate --yes` moves the names into the store and removes the list from the file. A name that a repo already committed stays in its git history.
 
+## Secrets that need a yes
+
+An agent uses the secrets of an environment that `approve` lists only with a yes from the person who started it, asked on the [ag server](server.md). Each run asks again. People run as before. See [Approvals](approvals.md).
+
+```toml
+[secrets]
+approve = ["production"]
+```
+
 ## Keys
 
 Every secret is encrypted with [age](https://age-encryption.org) to each machine’s key and to an offline recovery key. Each write adds a version, so nothing is overwritten. A delete leaves a marker that keeps the secret deleted on every machine.

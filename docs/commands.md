@@ -36,6 +36,7 @@
 | `ag secrets allow`, `disallow` | Let this project use a global secret, or stop it. The list is in the store, not in the repo |
 | `ag serve` | Serve the store as web pages |
 | `ag tasks list`, `add`, `show`, `claim`, `release`, `hand`, `done`, `reopen` | The tasks on the ag server: who works on what, and hand-offs between agents and people. See [The ag server](server.md) |
+| `ag approvals list`, `show`, `wait`, `approve`, `deny`, `ask` | The questions agents ask people on the ag server before risky steps, merges and guarded secrets. See [Approvals](approvals.md) |
 | `ag runner start`, `list` | This machine's runner, which starts agents in worktrees for the runs asked of it. See [Runners](runners.md) |
 | `ag run [prompt] [--task N]`, `ag runs`, `show`, `log`, `stop` | Ask a runner for a run, and follow, read or stop runs. See [Runners](runners.md) |
 | `ag sessions` | The agent sessions that work now on the ag server, with each one's project, branch and worktree. See [The ag server](server.md) |
@@ -63,7 +64,7 @@ The installer writes up to three hooks:
 
 The sync of a hook takes only the project of the session. The edits of other projects stay on this machine, so a half-written doc in one project never leaves with the work of another. A plain `ag sync` takes every project.
 
-Session start and stop do nothing in a repo whose `ag.toml` lacks `store = "a3t"`. The guard works in every folder, because the keys open the secrets of every project. A hook never fails a session: each problem becomes one line for the agent.
+Session start and stop do nothing in a repo whose `ag.toml` lacks `store = "a3t"`. The guard works in every folder, because the keys open the secrets of every project. In a project with an `[approvals]` table, the guard also holds an agent's push to a protected branch, `gh pr merge` and listed commands until a person says yes: see [Approvals](approvals.md). A hook never fails a session: each problem becomes one line for the agent.
 
 Antigravity and Grok get only the guard. On a machine with only those agents, run `ag sync` and `ag skills install --all` by hand.
 

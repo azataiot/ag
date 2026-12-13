@@ -53,13 +53,16 @@ The schema defines the accepted fields and types. The table gives their effectiv
 | `workflow.test`, `workflow.lint`, `workflow.check` | String | Empty string |
 | `workflow.excalidraw` | String | Project name |
 | `secrets.global` | Array of names matching `^[A-Z_][A-Z0-9_]*$`. Former place of the list of allowed global secrets: the list now lives in the store, and `ag migrate` moves it there | Empty array |
+| `secrets.approve` | Array of environment names, matching the project name rule | Empty array |
+| `approvals.branches` | Array of branch patterns, with `*` and `?` | `["main"]` when `[approvals]` is present |
+| `approvals.commands` | Array of command patterns, with `*` and `?` | `[]` |
 
 | ID | EARS acceptance criterion | Test inputs and expected result |
 |---|---|---|
 | IN-01 | When validation receives TOML, the checker SHALL apply the schema to its parsed TOML types. | The project example passes. An unquoted date in `git.base_branch` fails. The same date in a third-party table passes. |
 | IN-02 | If a known field violates the settings table, then the checker SHALL reject the file. | Exercise each row. Missing `project.name`, `".alpha"`, a non-text base branch, and a lowercase secret name each fail. |
 | IN-03 | When a file adds metadata at the root or inside `[project]`, the checker SHALL accept that metadata. | Add `[team]` or `project.label` to a minimal file with a version and project name. Both pass. |
-| IN-04 | If a file adds an unknown key inside `[git]`, `[git.worktree]`, `[workflow]`, or `[secrets]`, then the checker SHALL reject it. | `workflow.worktre`, the retired `workflow.review`, and `secrets.globals` each fail. |
+| IN-04 | If a file adds an unknown key inside `[git]`, `[git.worktree]`, `[workflow]`, `[secrets]`, or `[approvals]`, then the checker SHALL reject it. | `workflow.worktre`, the retired `workflow.review`, and `secrets.globals` each fail. |
 | IN-05 | When a file contains third-party metadata, the reader SHALL leave built-in settings unaffected. | With `[team]` specifying `base_branch = "staging"`, the project’s default PR target is still `main`. |
 
 ## Versions and compatibility

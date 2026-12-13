@@ -160,6 +160,46 @@
             }
           },
           "default": []
+        },
+        "approve": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*$",
+            "not": {
+              "pattern": "[^A-Za-z0-9._-]"
+            }
+          },
+          "default": [],
+          "description": "Environments whose secrets an agent uses only with a yes from its person, asked on the ag server."
+        }
+      },
+      "additionalProperties": false
+    },
+    "approvals": {
+      "type": "object",
+      "description": "Agent shell commands that wait for a person's yes on the ag server, asked by the guard hook.",
+      "properties": {
+        "branches": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "default": [
+            "main"
+          ],
+          "description": "Branches, with * and ?, that an agent pushes or merges into only with a yes."
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "default": [],
+          "description": "Command patterns, with * and ?, that an agent runs only with a yes."
         }
       },
       "additionalProperties": false
