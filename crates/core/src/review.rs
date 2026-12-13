@@ -41,21 +41,81 @@ fn round_outcome(loaded: Loaded, round: Round) -> Outcome {
     }
 }
 
-fn pending_round(doc: &docs::Doc) -> Result<Option<Outcome>> {
-    if let Some(status) = doc.meta.get("status")
+// The text a round must have been sent on to count for this doc: its
+// review subject and git blob now.
+struct Now {
+    subject: String,
+    blob: String,
+}
+
+impl Now {
+    fn of(home: &Home, doc: &docs::Doc) -> Result<Now> {
+        Ok(Now {
+            subject: docs::review_subject(&docs::read(doc)?),
+            blob: docs::blob(home, doc).unwrap_or_default(),
+        })
+    }
+
+    fn covered_by(&self, round: &Round) -> bool {
+        round.covers(&self.subject, &self.blob)
+    }
+}
+
+// The round that an agent waits for, as the doc's page shows it: the open
+// round, unless it is an approval sent on an earlier text. Such an approval
+// is for another subject: the owner approves the new text again.
+pub fn open_for<'a>(home: &Home, doc: &docs::Doc, loaded: &'a Loaded) -> Option<&'a Round> {
+    let round = comments::open_round(loaded)?;
+    if round.verdict != "approve" {
+        return Some(round);
+    }
+    let now = Now::of(home, doc).ok()?;
+    now.covered_by(round).then_some(round)
+}
+
+// Whether the doc's `approved` status is backed by an approval sent on its
+// text now. An agent that writes a new version keeps the old status line,
+// and a status line is text anyone can write, so only a round counts.
+pub fn approval_holds(home: &Home, doc: &docs::Doc, loaded: &Loaded) -> bool {
+    let Ok(now) = Now::of(home, doc) else {
+        return false;
+    };
+    loaded
+        .rounds
+        .iter()
+        .rev()
+        .find(|r| r.verdict == "approve")
+        .is_some_and(|r| now.covered_by(r))
+}
+
+fn pending_round(home: &Home, doc: &docs::Doc) -> Result<Option<Outcome>> {
+    let status = doc.meta.get("status");
+    if let Some(status) = status
         && !IN_REVIEW.contains(&status.as_str())
+        && status != "approved"
     {
-        if status == "approved"
-            && let Ok(loaded) = comments::load(&doc.comments_dir())
-            && let Some(round) = comments::open_round(&loaded).cloned()
-            && round.verdict == "approve"
-        {
-            return Ok(Some(round_outcome(loaded, round)));
-        }
         return Ok(Some(Outcome::Ended(status.clone())));
     }
     let loaded = comments::load(&doc.comments_dir())?;
+    let now = Now::of(home, doc)?;
+    // An approval counts only for the text it was sent on. One sent on an
+    // earlier version, open or answered, is for another subject: the wait
+    // goes on until the owner sends a round on this text.
+    let approval = loaded.rounds.iter().rev().find(|r| r.verdict == "approve");
+    if status.is_some_and(|s| s == "approved")
+        && let Some(approval) = approval
+        && now.covered_by(approval)
+    {
+        if comments::open_round(&loaded).is_some_and(|r| r.id == approval.id) {
+            let round = approval.clone();
+            return Ok(Some(round_outcome(loaded, round)));
+        }
+        return Ok(Some(Outcome::Ended("approved".to_string())));
+    }
     if let Some(round) = comments::open_round(&loaded).cloned() {
+        if round.verdict == "approve" && !now.covered_by(&round) {
+            return Ok(None);
+        }
         return Ok(Some(round_outcome(loaded, round)));
     }
     Ok(None)
@@ -109,7 +169,7 @@ pub fn check(home: &Home, scope: Scope, name: &str) -> Result<Option<Outcome>> {
 
 fn look(home: &Home, scope: Scope, name: &str) -> Result<Option<Outcome>> {
     match docs::find(home, scope, name) {
-        Ok(doc) => pending_round(&doc),
+        Ok(doc) => pending_round(home, &doc),
         Err(e)
             if matches!(scope, Scope::User)
                 && name == crate::ui_feedback::NAME

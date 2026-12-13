@@ -3594,6 +3594,110 @@ fn approve_verdict_flips_frontmatter_and_wakes_review_and_inbox_shows_badge() {
 }
 
 #[test]
+fn an_approval_holds_only_for_the_text_it_was_sent_on() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let home = s.a3t_home("alpha");
+    doc(
+        &home,
+        "myapp",
+        "plan-move",
+        "plan",
+        "awaiting_approval",
+        "# Plan\n\nFirst version.",
+    );
+    let server = serve(&s, "alpha");
+    let repo = s.repo("work-alpha", "[project]\nname = \"myapp\"\n");
+    let path = home.join("projects/myapp/docs/plan-move/index.md");
+
+    // The owner approves the first version and the agent reads it.
+    assert_eq!(
+        post(
+            &server,
+            "/p/myapp/docs/plan-move/send",
+            &[("verdict", "approve")]
+        ),
+        303
+    );
+    let first = s.az(
+        "alpha",
+        &repo,
+        &["review", "plan-move", "--poll", "1", "--timeout", "10"],
+    );
+    assert_ok(&first);
+    assert!(
+        stdout(&first).contains("verdict: approve"),
+        "{}",
+        stdout(&first)
+    );
+
+    // The agent changes the text but leaves `status: approved`: that is not
+    // an approval of the new text, so the wait goes on.
+    let approved = std::fs::read_to_string(&path).unwrap();
+    assert!(approved.contains("status: approved"), "{approved}");
+    std::fs::write(&path, approved.replace("First version.", "Second version.")).unwrap();
+    let stale = s.az(
+        "alpha",
+        &repo,
+        &["review", "plan-move", "--poll", "1", "--timeout", "2"],
+    );
+    let out = stdout(&stale);
+    assert!(out.contains("timed out"), "{out}");
+    assert!(!out.contains("verdict: approve"), "{out}");
+
+    // Handing the new text over again: the old approval still does not count.
+    std::fs::write(
+        &path,
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("status: approved", "status: awaiting_approval"),
+    )
+    .unwrap();
+    let again = s.az(
+        "alpha",
+        &repo,
+        &["review", "plan-move", "--poll", "1", "--timeout", "2"],
+    );
+    assert!(stdout(&again).contains("timed out"), "{}", stdout(&again));
+
+    // A page opened on other text cannot approve this text.
+    assert_eq!(
+        post(
+            &server,
+            "/p/myapp/docs/plan-move/send",
+            &[
+                ("verdict", "approve"),
+                ("subject", "not-the-text-on-the-page")
+            ]
+        ),
+        409
+    );
+    let (_, page) = get(&server, "/p/myapp/docs/plan-move");
+    assert!(page.contains("name=\"subject\""), "{page}");
+
+    // Approving the text that is there now is what ends the wait.
+    assert_eq!(
+        post(
+            &server,
+            "/p/myapp/docs/plan-move/send",
+            &[("verdict", "approve"), ("note", "Second is fine")]
+        ),
+        303
+    );
+    let second = s.az(
+        "alpha",
+        &repo,
+        &["review", "plan-move", "--poll", "1", "--timeout", "10"],
+    );
+    assert_ok(&second);
+    let out = stdout(&second);
+    assert!(
+        out.contains("verdict: approve") && out.contains("Second is fine"),
+        "{out}"
+    );
+}
+
+#[test]
 fn round_diff_and_rev_endpoint_work_from_git_blobs() {
     let s = Sandbox::new();
     s.setup("alpha");

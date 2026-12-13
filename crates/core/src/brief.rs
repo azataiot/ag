@@ -117,7 +117,7 @@ fn doc(home: &Home, project: Option<&str>, name: &str) -> Result<Brief> {
         .iter()
         .filter(|q| !loaded.questions.iter().any(|a| a.question == q.key))
         .count();
-    let open_round = comments::open_round(&loaded);
+    let open_round = crate::review::open_for(home, &found, &loaded);
     let round = match open_round {
         Some(open) => {
             let number = loaded.rounds.iter().position(|r| r.id == open.id);
