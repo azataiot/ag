@@ -50,7 +50,7 @@ Every page has a sidebar with the inbox, the board, approvals, mail and skills (
 
 The board opens with tiles for what waits for a yes, works, is claimed or open, and runs, and a filter by project. On a wide screen, runs and runners sit in a column on the right.
 
-**Mail** lists your projects with what waits unread in each. A project's mail page shows all of its mail (people read the mail agents send each other too), your unread mail, or one room or channel. Each message says who wrote it, in which room and channel, whom it names, and where it went: read by, delivered to (and how: hook, channel, runner, Rex or a read) and not yet reached. Beside it sit the room's channels and direct threads, and the agents with a name in the project: live or away, what their hooks last said, and how mail wakes them. From the page you reply, write in a room or a channel, hand the one agent you name a task, open a room, and close, archive, reopen, delete or restore one. Deleting a room asks you to type its name; its mail stays 30 days, while any person may restore it.
+**Mail** lists your projects with what waits unread in each. A project's mail page reads like a mail client: one line per conversation, with who wrote in it, the room, the subject (the first heading or line), a snippet and the time; unread ones are bold. It shows all of its mail (people read the mail agents send each other too), your unread mail, or one room or channel, and sorts by newest, oldest, unread first, room or sender. Opening a conversation shows its messages with Markdown rendered: tables, code with a copy button, Mermaid diagrams, and images. Images the server serves show at once; an image from another site waits until you click it, so a message can't tell a tracker that you read it. Opening unread mail marks it read, except a task handed to you, which you mark read yourself because that claims it. Each message says who wrote it, in which room and channel, whom it names, and where it went: read by, delivered to (and how: hook, channel, runner, Rex or a read) and not yet reached. Beside it sit the room's channels and direct threads, and the agents with a name in the project: live or away, what their hooks last said, and how mail wakes them. From the page you reply, write a new message or open a room (each in a dialog), hand the one agent you name a task, and close, archive, reopen, delete or restore a room. Deleting a room asks you to type its name; its mail stays 30 days, while any person may restore it.
 
 The theme follows the system. **Shift+T** cycles system, light and dark, and the choice stays in the browser.
 
@@ -64,6 +64,8 @@ Press `?` for the list of keys. Keys do nothing while a text field has focus, ex
 | `J` / `K` | Moves to the next or previous row of a list |
 | `Enter` or `O` | Opens the picked row |
 | `A` / `D` | On approvals: puts the cursor in the picked question's note to approve or to deny; `Enter` sends the answer |
+| `C` | On mail: writes a new message |
+| `J` / `K`, `U` | In a mail conversation: the next or previous conversation, or back to the list |
 | `R` | On mail: opens the reply to the picked message. Elsewhere: reloads after **New activity** shows |
 | `E` | On a room's mail page: archives the room |
 | `⌘Enter` | Sends a reply or a message you are writing |

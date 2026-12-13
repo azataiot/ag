@@ -153,6 +153,9 @@
   setInterval(function () { if (!document.hidden && ag.nav && ag.nav.counts) poll(); }, 20000);
   document.addEventListener("visibilitychange", function () { if (!document.hidden && ag.nav && ag.nav.counts) poll(); });
   ag.reload = function () { location.reload(); };
+  // A page that changes the counts itself, as mail marking what you open
+  // read, starts the comparison again from the counts after its change.
+  ag.settle = function () { first = null; poll(); };
   var freshGo = document.getElementById("ag_fresh-go");
   if (freshGo) freshGo.addEventListener("click", ag.reload);
 

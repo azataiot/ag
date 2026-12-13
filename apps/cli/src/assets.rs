@@ -243,6 +243,10 @@ pub(crate) static UI_FEEDBACK_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
     )
 });
 
+// The mail page: dialogs, the reading view's keys, diagrams and images.
+pub(crate) static MAIL_JS: LazyLock<StaticAsset> =
+    LazyLock::new(|| StaticAsset::new("mail", "js", JS_TYPE, include_str!("../templates/mail.js")));
+
 pub(crate) static INSPECTOR_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
     StaticAsset::new(
         "inspector",
@@ -353,7 +357,7 @@ pub(crate) static SKILL_EDITOR_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
     )
 });
 
-pub(crate) fn all() -> [&'static StaticAsset; 19] {
+pub(crate) fn all() -> [&'static StaticAsset; 20] {
     [
         &NOTO_NASKH_ARABIC,
         &NOTO_SANS_ARABIC,
@@ -362,6 +366,7 @@ pub(crate) fn all() -> [&'static StaticAsset; 19] {
         &SHELL_JS,
         &UI_FEEDBACK_JS,
         &INSPECTOR_JS,
+        &MAIL_JS,
         &DOC_SHARED_JS,
         &DOC_ZOOM_JS,
         &DOC_DIFF_JS,

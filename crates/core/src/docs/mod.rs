@@ -23,7 +23,7 @@ pub use questions::{
 };
 pub use render::{
     CachedLinks, Heading, LinkIdentity, MarkdownLinkCache, MermaidBlock, RenderedDoc,
-    mermaid_blocks, render, render_diff_block, render_markdown, render_rich,
+    mermaid_blocks, render, render_diff_block, render_mail, render_markdown, render_rich,
 };
 pub use route::{Route, url};
 
