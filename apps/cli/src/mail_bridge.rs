@@ -38,13 +38,13 @@ fn emit(out: &Out, message: &Value) {
     let _ = out.flush();
 }
 
-pub fn run(project: String, name: Option<String>) -> Result<Vec<String>> {
+pub fn run(project: String, name: Option<String>, room: Option<String>) -> Result<Vec<String>> {
     let remote = Remote::configured()?.ok_or_else(|| {
         Error::invalid("the bridge needs an ag server: set one with `ag remote set <url>`")
     })?;
     if let Some(name) = &name {
         let name = name.trim_start_matches('@');
-        remote.name_agent(&project, name)?;
+        remote.name_agent(&project, name, room.as_deref())?;
         remote.set_agent_wake(&project, name, "channel", None)?;
     }
     let remote = Arc::new(remote);

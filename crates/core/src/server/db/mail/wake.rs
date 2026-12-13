@@ -78,17 +78,19 @@ impl Db {
     // A session stopped listening, idle or gone: the oldest mail that asks
     // it and has not reached it wakes it.
     pub(super) fn wake_waiting(&self, by: &Actor, session: &str) -> Result<()> {
-        let held: Vec<(String, String)> = {
+        let held: Vec<(String, String, i64)> = {
             let mut stmt = self
                 .conn
-                .prepare("SELECT project, name FROM agent_names WHERE session_id = ?1")
+                .prepare("SELECT project, name, room_id FROM agent_names WHERE session_id = ?1")
                 .map_err(sql)?;
             let rows = stmt
-                .query_map([session], |row| Ok((row.get(0)?, row.get(1)?)))
+                .query_map([session], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
                 .map_err(sql)?;
             rows.collect::<std::result::Result<_, _>>().map_err(sql)?
         };
-        for (project, name) in held {
+        for (project, name, room) in held {
+            // A name for one room waits for that room's mail; a name for
+            // the project, for the rooms no one took the name for alone.
             let waiting: Option<i64> = self
                 .conn
                 .query_row(
@@ -96,8 +98,11 @@ impl Db {
                      JOIN messages m ON m.id = rc.message_id JOIN rooms r ON r.id = m.room_id
                      WHERE rc.project = ?1 AND rc.member = ?2 AND rc.addressed = 1
                      AND rc.delivered_at IS NULL AND rc.read_at IS NULL
-                     AND r.state IN ('open', 'closing')",
-                    params![project, format!("@{name}")],
+                     AND r.state IN ('open', 'closing')
+                     AND CASE WHEN ?4 != 0 THEN m.room_id = ?4 ELSE NOT EXISTS (
+                         SELECT 1 FROM agent_names x WHERE x.project = ?1 AND x.name = ?3
+                         AND x.room_id = m.room_id) END",
+                    params![project, format!("@{name}"), name, room],
                     |row| row.get(0),
                 )
                 .map_err(sql)?;
@@ -108,15 +113,34 @@ impl Db {
         Ok(())
     }
 
+    // The mail's room says which holding of the name it wakes: the one
+    // taken for that room, or else the one for the whole project.
+    fn mail_seat(&self, project: &str, name: &str, mail: i64) -> Result<i64> {
+        let room: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT room_id FROM messages WHERE id = ?1",
+                [mail],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        match room {
+            Some(room) => self.seat_room(project, name, room),
+            None => Ok(0),
+        }
+    }
+
     fn wake_agent(&self, by: &Actor, project: &str, name: &str, mail: i64) -> Result<()> {
+        let seat = self.mail_seat(project, name, mail)?;
         let Some(agent) = self
             .conn
             .query_row(
                 "SELECT a.person_id, a.wake, a.state, a.folder, a.rex_block, s.agent, s.machine,
                  s.harness_session, s.ended_at
                  FROM agent_names a LEFT JOIN sessions s ON s.id = a.session_id
-                 WHERE a.project = ?1 AND a.name = ?2",
-                params![project, name],
+                 WHERE a.project = ?1 AND a.name = ?2 AND a.room_id = ?3",
+                params![project, name, seat],
                 |row| {
                     Ok(Sleeper {
                         person_id: row.get(0)?,
@@ -153,9 +177,9 @@ impl Db {
         let busy: i64 = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM runs WHERE project = ?1 AND wake_agent = ?2
+                "SELECT COUNT(*) FROM runs WHERE project = ?1 AND wake_agent = ?2 AND wake_room = ?4
                  AND (state IN ('queued', 'running') OR wake_mail >= ?3)",
-                params![project, name, mail],
+                params![project, name, mail, seat],
                 |row| row.get(0),
             )
             .map_err(sql)?;
@@ -169,8 +193,8 @@ impl Db {
         self.conn
             .execute(
                 "INSERT INTO runs (project, person_id, asked_by, harness, prompt, machine, state,
-                 created_at, wake, wake_agent, wake_mail, resume, folder, rex_block)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                 created_at, wake, wake_agent, wake_mail, resume, folder, rex_block, wake_room)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     project,
                     agent.person_id,
@@ -184,7 +208,8 @@ impl Db {
                     mail,
                     resume,
                     agent.folder,
-                    rex_block
+                    rex_block,
+                    seat
                 ],
             )
             .map_err(sql)?;
@@ -207,21 +232,22 @@ impl Db {
         session: &str,
     ) -> Result<()> {
         let at = now();
+        let seat = self.mail_seat(project, &wake.agent, wake.mail)?;
         if wake.kind == "resume" {
             self.conn
                 .execute(
                     "UPDATE agent_names SET session_id = ?3, bound_at = ?4, state = 'working',
                      state_note = 'woken by a runner', state_at = ?4
-                     WHERE project = ?1 AND name = ?2",
-                    params![project, wake.agent, session, at],
+                     WHERE project = ?1 AND name = ?2 AND room_id = ?5",
+                    params![project, wake.agent, session, at, seat],
                 )
                 .map_err(sql)?;
         } else {
             self.conn
                 .execute(
                     "UPDATE agent_names SET state = 'working', state_note = 'nudged by Rex',
-                     state_at = ?3 WHERE project = ?1 AND name = ?2",
-                    params![project, wake.agent, at],
+                     state_at = ?3 WHERE project = ?1 AND name = ?2 AND room_id = ?4",
+                    params![project, wake.agent, at, seat],
                 )
                 .map_err(sql)?;
         }

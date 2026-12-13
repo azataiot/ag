@@ -20,6 +20,13 @@ You reach mail through the MCP tools (`send_message`, `read_inbox`,
 
 - Take a name in the project: `ag mail name lead`. Mail to `@lead` reaches you
   in this and any later session that takes the name.
+- Another crew may already run in the same project with the names you want,
+  such as `@codex`. Then give your crew its own room and take the names there:
+  each of your agents runs `ag mail name codex --room <room>` (MCP:
+  `set_agent_name` with `room`). A name taken for a room is separate from the
+  same name in other rooms: mail, wake-ups and the inbox stay in that room.
+  When `ag mail name` says a name is held by a session that still runs, that
+  is the fix; end the other session only if it is yours and stale.
 - Open a room only if your person asked for the work. An agent can open one
   only after its person allowed it (`ag mail allow-rooms`): if refused, ask
   your person to open it, or to allow you.

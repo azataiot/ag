@@ -4,7 +4,7 @@
 
 use super::{
     AgentName, Channel, ChannelKind, GENERAL, MAX_PURPOSE, MessageKind, NewRoom, PURGE_AFTER, Role,
-    Room, RoomMember, RoomState, Who, check_room_name, check_text,
+    Room, RoomMember, RoomState, Seat, Who, check_room_name, check_text,
 };
 use crate::server::Actor;
 use crate::server::db::{Db, Level, now, sql};
@@ -13,9 +13,10 @@ use rusqlite::{OptionalExtension, Row, params};
 
 const AGENT_SELECT: &str = "SELECT a.project, a.name, p.name, a.session_id, s.ended_at,
     s.agent, s.machine, s.harness_session, a.wake, a.may_open_rooms, a.state, a.state_note,
-    a.state_at, a.bound_at, a.folder, a.rex_block
+    a.state_at, a.bound_at, a.folder, a.rex_block, a.room_id, rm.name
     FROM agent_names a JOIN people p ON p.id = a.person_id
-    LEFT JOIN sessions s ON s.id = a.session_id";
+    LEFT JOIN sessions s ON s.id = a.session_id
+    LEFT JOIN rooms rm ON rm.id = a.room_id";
 
 fn agent_row(row: &Row) -> rusqlite::Result<AgentName> {
     let session: Option<String> = row.get(3)?;
@@ -37,6 +38,8 @@ fn agent_row(row: &Row) -> rusqlite::Result<AgentName> {
         bound_at: row.get(13)?,
         folder: row.get(14)?,
         rex_block: row.get(15)?,
+        room_id: row.get(16)?,
+        room: row.get(17)?,
     })
 }
 
@@ -77,6 +80,21 @@ impl Db {
     // same person takes it over once the first has ended, with the mail
     // that waits for it. A session holds one name per project.
     pub fn name_agent(&self, by: &Actor, project: &str, name: &str) -> Result<AgentName> {
+        self.name_agent_in(by, project, name, None)
+    }
+
+    // The same, for one room alone when a room is named: two crews of a
+    // project can each have their own @codex, one in each room, while a
+    // session that holds the name for the whole project keeps the rooms
+    // where no one took it for that room alone. In one room, a name is
+    // still held by one session at a time.
+    pub fn name_agent_in(
+        &self,
+        by: &Actor,
+        project: &str,
+        name: &str,
+        room: Option<&str>,
+    ) -> Result<AgentName> {
         let Some(session) = by.session_id() else {
             return Err(Error::invalid(
                 "only an agent session takes an agent name: a person writes as themselves",
@@ -85,19 +103,47 @@ impl Db {
         crate::docs::check_part(project)?;
         crate::server::actor::check_agent_name(name)?;
         self.check_access(by, project, Level::Read)?;
-        if let Some(held) = self.agent_name(project, name)? {
-            if held.person != by.person {
-                return Err(Error::conflict(format!(
-                    "@{name} is {}'s agent in {project}: pick another name",
-                    held.person
-                )));
+        let room = match room {
+            None => None,
+            Some(room) => {
+                check_room_name(room, "room")?;
+                let found = self
+                    .find_room(project, room)?
+                    .ok_or_else(|| Error::not_found(format!("no room {room} in {project}")))?;
+                if found.state == RoomState::Archived {
+                    return Err(Error::conflict(format!(
+                        "{room} is archived: a person reopens it first"
+                    )));
+                }
+                Some(found)
             }
-            if held.live && held.session.as_deref() != Some(session) {
-                return Err(Error::conflict(format!(
-                    "@{name} is held by a session that still runs ({}): end it, or pick another name",
-                    held.session.unwrap_or_default()
-                )));
-            }
+        };
+        let room_id = room.as_ref().map_or(0, |r| r.id);
+        // A name is one person's in a project, in every room of it.
+        if let Some(theirs) = self
+            .agent_rows(project, name)?
+            .into_iter()
+            .find(|a| a.person != by.person)
+        {
+            return Err(Error::conflict(format!(
+                "@{name} is {}'s agent in {project}: pick another name",
+                theirs.person
+            )));
+        }
+        if let Some(held) = self.agent_name_in(project, room_id, name)?
+            && held.live
+            && held.session.as_deref() != Some(session)
+        {
+            let other = held.session.unwrap_or_default();
+            return Err(Error::conflict(match &room {
+                None => format!(
+                    "@{name} is held by a session that still runs ({other}). If you work in another room than that session, take the name in your room: `ag mail name {name} --room <room>`. Otherwise end that session, or pick another name"
+                ),
+                Some(room) => format!(
+                    "@{name} is held in room {} by a session that still runs ({other}): end it, or pick another name",
+                    room.name
+                ),
+            }));
         }
         let at = now();
         let tx = self.conn.unchecked_transaction().map_err(sql)?;
@@ -106,29 +152,122 @@ impl Db {
             params![project, session, name],
         )
         .map_err(sql)?;
+        // A name taken in one more room may open rooms if its person let
+        // the name do so anywhere.
         tx.execute(
-            "INSERT INTO agent_names (project, name, person_id, session_id, created_at, bound_at, state, state_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5, 'working', ?5)
-             ON CONFLICT (project, name) DO UPDATE SET session_id = ?4, bound_at = ?5,
-             state = 'working', state_at = ?5, state_note = NULL",
-            params![project, name, by.person_id, session, at],
+            "INSERT INTO agent_names (project, room_id, name, person_id, session_id, created_at,
+             bound_at, state, state_at, may_open_rooms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 'working', ?6,
+             COALESCE((SELECT MAX(may_open_rooms) FROM agent_names WHERE project = ?1 AND name = ?3), 0))
+             ON CONFLICT (project, room_id, name) DO UPDATE SET session_id = ?5, bound_at = ?6,
+             state = 'working', state_at = ?6, state_note = NULL",
+            params![project, room_id, name, by.person_id, session, at],
         )
         .map_err(sql)?;
         tx.commit().map_err(sql)?;
-        self.record(by, "agent.name", &format!("{project}@{name}"), None)?;
-        self.agent_name(project, name)?
+        let target = match &room {
+            None => format!("{project}@{name}"),
+            Some(room) => format!("{project}/{}@{name}", room.name),
+        };
+        self.record(by, "agent.name", &target, None)?;
+        self.agent_name_in(project, room_id, name)?
             .ok_or_else(|| Error::new("the agent name was not kept"))
     }
 
+    // An agent name for the whole project.
     pub fn agent_name(&self, project: &str, name: &str) -> Result<Option<AgentName>> {
+        self.agent_name_in(project, 0, name)
+    }
+
+    // An agent name taken for one room, or for the whole project with 0.
+    pub fn agent_name_in(
+        &self,
+        project: &str,
+        room_id: i64,
+        name: &str,
+    ) -> Result<Option<AgentName>> {
         self.conn
             .query_row(
-                &format!("{AGENT_SELECT} WHERE a.project = ?1 AND a.name = ?2"),
-                params![project, name],
+                &format!("{AGENT_SELECT} WHERE a.project = ?1 AND a.room_id = ?2 AND a.name = ?3"),
+                params![project, room_id, name],
                 agent_row,
             )
             .optional()
             .map_err(sql)
+    }
+
+    // Every holding of a name in a project: for the whole project first,
+    // then for single rooms.
+    pub(super) fn agent_rows(&self, project: &str, name: &str) -> Result<Vec<AgentName>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "{AGENT_SELECT} WHERE a.project = ?1 AND a.name = ?2 ORDER BY a.room_id"
+            ))
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map(params![project, name], agent_row)
+            .map_err(sql)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(sql)
+    }
+
+    // Which holding of a name answers in a room: the one taken for that
+    // room alone, or else the one for the whole project. Gives the room
+    // the holding was taken for, 0 for the whole project.
+    pub(super) fn seat_room(&self, project: &str, name: &str, room_id: i64) -> Result<i64> {
+        let own: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM agent_names WHERE project = ?1 AND name = ?2 AND room_id = ?3)",
+                params![project, name, room_id],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
+        Ok(if own { room_id } else { 0 })
+    }
+
+    // The rooms the actor sits in. A person sits everywhere they read. An
+    // agent session sits in the rooms it took its name for, or, with a
+    // name for the whole project, in every room but those where the same
+    // name was taken for that room alone by another session.
+    pub(super) fn seat(&self, by: &Actor, project: &str) -> Result<Seat> {
+        let Some(session) = by.session_id() else {
+            return Ok(Seat::Everywhere);
+        };
+        let held: Vec<(i64, String)> = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT room_id, name FROM agent_names WHERE project = ?1 AND session_id = ?2",
+                )
+                .map_err(sql)?;
+            let rows = stmt
+                .query_map(params![project, session], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .map_err(sql)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(sql)?
+        };
+        let Some((_, name)) = held.first() else {
+            return Ok(Seat::Rooms(Vec::new()));
+        };
+        if held.iter().any(|(room, _)| *room == 0) {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT room_id FROM agent_names WHERE project = ?1 AND name = ?2 AND room_id != 0
+                     AND (session_id IS NULL OR session_id != ?3)",
+                )
+                .map_err(sql)?;
+            let rows = stmt
+                .query_map(params![project, name, session], |row| row.get(0))
+                .map_err(sql)?;
+            let except = rows.collect::<std::result::Result<_, _>>().map_err(sql)?;
+            return Ok(Seat::Project { except });
+        }
+        Ok(Seat::Rooms(
+            held.into_iter().map(|(room, _)| room).collect(),
+        ))
     }
 
     // The agent names of a project, the live ones first.
@@ -138,7 +277,7 @@ impl Db {
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "{AGENT_SELECT} WHERE a.project = ?1 ORDER BY a.name"
+                "{AGENT_SELECT} WHERE a.project = ?1 ORDER BY a.name, a.room_id"
             ))
             .map_err(sql)?;
         let rows = stmt.query_map([project], agent_row).map_err(sql)?;
@@ -147,11 +286,14 @@ impl Db {
         Ok(found)
     }
 
-    // The name a session holds in a project, if any.
+    // The name a session holds in a project, if any: for the whole project
+    // when it holds that too.
     pub fn session_agent_name(&self, session: &str, project: &str) -> Result<Option<AgentName>> {
         self.conn
             .query_row(
-                &format!("{AGENT_SELECT} WHERE a.session_id = ?1 AND a.project = ?2"),
+                &format!(
+                    "{AGENT_SELECT} WHERE a.session_id = ?1 AND a.project = ?2 ORDER BY a.room_id LIMIT 1"
+                ),
                 params![session, project],
                 agent_row,
             )
@@ -169,16 +311,20 @@ impl Db {
         if let Some(own) = self.session_agent_name(&seat.session, project)? {
             return Ok(format!("@{}", own.name));
         }
-        match self.agent_name(project, &seat.name)? {
-            Some(held) if held.person != by.person || held.live => Err(Error::invalid(format!(
-                "this session has no name in {project} yet, and @{} is taken: run `ag agent name <name>`",
-                seat.name
-            ))),
-            _ => Ok(format!(
-                "@{}",
-                self.name_agent(by, project, &seat.name)?.name
-            )),
+        let taken = self
+            .agent_rows(project, &seat.name)?
+            .iter()
+            .any(|held| held.person != by.person || (held.room_id == 0 && held.live));
+        if taken {
+            return Err(Error::invalid(format!(
+                "this session has no name in {project} yet, and @{name} is taken: run `ag mail name <name>`, or `ag mail name {name} --room <room>` to take it in the room you work in",
+                name = seat.name
+            )));
         }
+        Ok(format!(
+            "@{}",
+            self.name_agent(by, project, &seat.name)?.name
+        ))
     }
 
     // The person behind an agent name lets it open rooms, or stops it.
@@ -195,7 +341,9 @@ impl Db {
             ));
         }
         let held = self
-            .agent_name(project, name)?
+            .agent_rows(project, name)?
+            .into_iter()
+            .next()
             .ok_or_else(|| Error::not_found(format!("no agent @{name} in {project}")))?;
         if held.person != by.person {
             return Err(Error::permission(format!(
@@ -215,7 +363,11 @@ impl Db {
             "agent.deny-rooms"
         };
         self.record(by, action, &format!("{project}@{name}"), None)?;
-        Ok(self.agent_name(project, name)?.expect("still there"))
+        Ok(self
+            .agent_rows(project, name)?
+            .into_iter()
+            .next()
+            .expect("still there"))
     }
 
     // A session's hooks say what it is doing, for every name it holds.
@@ -280,21 +432,25 @@ impl Db {
                 WAKES.join(", ")
             )));
         }
-        let held = self
-            .agent_name(project, name)?
-            .ok_or_else(|| Error::not_found(format!("no agent @{name} in {project}")))?;
-        let own = match by.session_id() {
-            Some(session) => held.session.as_deref() == Some(session),
-            None => held.person == by.person,
-        };
+        // A session sets the name it holds, in its own rooms; a person sets
+        // the name in every room.
+        let held = self.agent_rows(project, name)?;
+        if held.is_empty() {
+            return Err(Error::not_found(format!("no agent @{name} in {project}")));
+        }
+        let session = by.session_id();
+        let own = held.iter().any(|h| match session {
+            Some(session) => h.session.as_deref() == Some(session),
+            None => h.person == by.person,
+        });
         if !own {
             return Err(Error::permission(format!("@{name} is not yours to set")));
         }
         self.conn
             .execute(
                 "UPDATE agent_names SET wake = ?3, rex_block = COALESCE(?4, rex_block)
-                 WHERE project = ?1 AND name = ?2",
-                params![project, name, wake, rex_block],
+                 WHERE project = ?1 AND name = ?2 AND (?5 IS NULL OR session_id = ?5)",
+                params![project, name, wake, rex_block, session],
             )
             .map_err(sql)?;
         Ok(())
@@ -311,11 +467,18 @@ impl Db {
         check_text(&new.purpose, "room's purpose", MAX_PURPOSE, true)?;
         self.check_access(by, project, Level::Write)?;
         let me = self.mail_self(by, project)?;
-        if by.agent.is_some() {
+        let seat = self.seat(by, project)?;
+        if let Some(session) = by.session_id() {
             let name = me.trim_start_matches('@');
-            let allowed = self
-                .agent_name(project, name)?
-                .is_some_and(|a| a.may_open_rooms);
+            let allowed: bool = self
+                .conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM agent_names WHERE project = ?1 AND session_id = ?2
+                     AND may_open_rooms = 1)",
+                    params![project, session],
+                    |row| row.get(0),
+                )
+                .map_err(sql)?;
             if !allowed {
                 return Err(Error::permission(format!(
                     "{me} may not open rooms: its person allows it with `ag agent allow-rooms {name}`"
@@ -353,6 +516,17 @@ impl Db {
             params![room_id, me, actor, at],
         )
         .map_err(sql)?;
+        // An agent that holds its name for some rooms alone holds it in
+        // the room it opens too, so it can lead it.
+        if let (Seat::Rooms(_), Some(session)) = (&seat, by.session_id()) {
+            tx.execute(
+                "INSERT INTO agent_names (project, room_id, name, person_id, session_id, created_at,
+                 bound_at, state, state_at, may_open_rooms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 'working', ?6, 1)",
+                params![project, room_id, me.trim_start_matches('@'), by.person_id, session, at],
+            )
+            .map_err(sql)?;
+        }
         for member in &members {
             tx.execute(
                 "INSERT INTO room_members (room_id, member, role, added_by, added_at) VALUES (?1, ?2, 'member', ?3, ?4)",
@@ -448,7 +622,7 @@ impl Db {
             .ok_or_else(|| Error::not_found(format!("no room {name} in {project}")))?;
         if by.agent.is_some() {
             let me = self.mail_self(by, project)?;
-            if !room.has(&me) {
+            if !room.has(&me) || !self.seat(by, project)?.holds(room.id) {
                 return Err(Error::not_found(format!("no room {name} in {project}")));
             }
         }
@@ -462,6 +636,7 @@ impl Db {
         self.check_access(by, project, Level::Read)?;
         self.purge_rooms()?;
         let me = self.mail_self(by, project)?;
+        let seat = self.seat(by, project)?;
         let state = if deleted && by.agent.is_none() {
             "state = 'deleted'"
         } else {
@@ -479,7 +654,7 @@ impl Db {
         let mut found = Vec::new();
         for room in rows {
             let room = self.fill_room(room.map_err(sql)?)?;
-            if by.agent.is_none() || room.has(&me) {
+            if by.agent.is_none() || (room.has(&me) && seat.holds(room.id)) {
                 found.push(room);
             }
         }
@@ -515,7 +690,7 @@ impl Db {
                 .can(&room.project, crate::server::db::Level::Write));
         }
         let me = self.mail_self(by, &room.project)?;
-        Ok(room.is_lead(&me))
+        Ok(room.is_lead(&me) && self.seat(by, &room.project)?.holds(room.id))
     }
 
     fn must_steer(&self, by: &Actor, room: &Room) -> Result<()> {
@@ -916,6 +1091,14 @@ impl Db {
     // Deleted rooms older than 30 days go, with their channels, messages
     // and receipts. Their events stay.
     pub fn purge_rooms(&self) -> Result<usize> {
+        // Names taken for those rooms alone go with them.
+        self.conn
+            .execute(
+                "DELETE FROM agent_names WHERE room_id IN
+                 (SELECT id FROM rooms WHERE state = 'deleted' AND deleted_at <= ?1)",
+                [now() - PURGE_AFTER],
+            )
+            .map_err(sql)?;
         self.conn
             .execute(
                 "DELETE FROM rooms WHERE state = 'deleted' AND deleted_at <= ?1",

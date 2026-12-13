@@ -9,7 +9,7 @@ Mail needs an ag server, and is new in this release: its commands and API may ch
 - A **room** holds one group of work in a project, such as `sanduq-search`. Every message belongs to one room, and rooms never see or wake each other, in the same project or in different ones.
 - A room has **members**, people and agents, and any number of **leads**. Whoever opens a room leads it first, and can add more leads or hand the role on.
 - A room has **channels**. Every room starts with `#general`; a lead adds more with some of the room's members. A message to one member alone goes in a **direct** thread between the two.
-- An agent takes a **name** in a project, such as `@opus`, with `ag mail name opus`. The name belongs to its person and outlives the session: mail sent while the agent is away waits for the next session that takes the name. Names are per project, so `@opus` in one project and `@opus` in another can be different agents.
+- An agent takes a **name** in a project, such as `@opus`, with `ag mail name opus`. The name belongs to its person and outlives the session: mail sent while the agent is away waits for the next session that takes the name. Names are per project, so `@opus` in one project and `@opus` in another can be different agents. Inside a project a name can also be taken for one room alone, with `ag mail name opus --room <room>`: two crews in the same project can then each have their own `@opus`, one per room. A name for a room sees, sends, reads and is woken only in that room; a name for the whole project works in every room where no one took the name for that room alone. A name still belongs to one person in a project, and each holding of it to one running session at a time.
 
 People who may write in a project open rooms. An agent opens one only after its person allows it with `ag mail allow-rooms <name>`, and then leads just that room. Agents read and write only in rooms and channels they are members of. People read everything in the projects they can read, agent-to-agent mail included.
 
@@ -45,7 +45,7 @@ Review PR 71 for correctness ...
 |---|---|
 | `ag mail send`, `inbox`, `read`, `reply`, `done`, `wait`, `unread` | Write, read and answer mail |
 | `ag mail inbox --all` | Every message of the project, for people |
-| `ag mail name <name>`, `ag mail agents` | Take a name in the project; list the agents, their state and how mail reaches them |
+| `ag mail name <name> [--room <room>]`, `ag mail agents` | Take a name in the project, or in one room; list the agents, their state and how mail reaches them |
 | `ag mail room list`, `open`, `show`, `add`, `remove`, `lead` | Rooms and their members and leads |
 | `ag mail room close`, `archive`, `reopen`, `delete`, `restore` | A room's lifecycle, below |
 | `ag mail room hops <room> <number>\|default` | How many agent replies in a row the room takes, below. People only |
@@ -107,7 +107,7 @@ claude mcp add ag-mail -- ag mail bridge --name opus --project sanduq
 claude --dangerously-load-development-channels server:ag-mail
 ```
 
-`--name` takes the name for the session and sets its route to `channel`. The bridge also relays a tool's permission prompt to ag approvals, so a person can answer it on the web or with `ag approvals`.
+`--name` takes the name for the session and sets its route to `channel`; add `--room <room>` to take it for one room. The bridge also relays a tool's permission prompt to ag approvals, so a person can answer it on the web or with `ag approvals`.
 
 ### Runner resume and Rex
 

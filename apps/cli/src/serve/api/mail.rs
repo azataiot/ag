@@ -645,16 +645,25 @@ async fn agents(State(app): Shared, viewer: Viewer, Path(project): Path<String>)
     read(app, actor, move |db, by| db.agent_names(by, &project)).await
 }
 
-// The calling agent session takes a name in the project.
+#[derive(Deserialize, Default)]
+struct NameIn {
+    // Take the name for this room alone.
+    #[serde(default)]
+    room: Option<String>,
+}
+
+// The calling agent session takes a name in the project, or in one room.
 async fn name_agent(
     State(app): Shared,
     viewer: Viewer,
     headers: HeaderMap,
     Path((project, name)): Path<(String, String)>,
+    input: Option<Json<NameIn>>,
 ) -> Response {
     let actor = actor!(write viewer, headers);
+    let room = input.and_then(|Json(i)| i.room);
     write(app, actor, StatusCode::OK, move |db, by| {
-        db.name_agent(by, &project, name.trim_start_matches('@'))
+        db.name_agent_in(by, &project, name.trim_start_matches('@'), room.as_deref())
     })
     .await
 }

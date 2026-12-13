@@ -14,6 +14,10 @@
 // A member is written as a person's name, such as `Azat`, or an agent's
 // name in the project, such as `@opus`. An agent's name outlives its
 // session: a new session that takes the name gets the mail left for it.
+// A name is taken for the whole project or for one room alone, so two
+// crews of a project can each have an @codex: in a room, @codex is the
+// session that took the name for that room, or else the one that holds it
+// for the whole project. Each session sees and hears only its own rooms.
 
 mod messages;
 mod rooms;
@@ -274,6 +278,49 @@ pub struct AgentName {
     // The Rex block (pane) a Rex wake types into.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rex_block: Option<String>,
+    // The room the name was taken for alone; none when it holds for the
+    // whole project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    #[serde(skip)]
+    pub(crate) room_id: i64,
+}
+
+// The rooms an actor sits in. A person sits in every room they read; an
+// agent session in the rooms of its name, as `Db::seat` works them out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Seat {
+    Everywhere,
+    Rooms(Vec<i64>),
+    Project { except: Vec<i64> },
+}
+
+impl Seat {
+    pub(super) fn holds(&self, room: i64) -> bool {
+        match self {
+            Seat::Everywhere => true,
+            Seat::Rooms(rooms) => rooms.contains(&room),
+            Seat::Project { except } => !except.contains(&room),
+        }
+    }
+
+    // The same as a condition on a column of room ids. The ids are the
+    // server's own integers, never text from a request.
+    pub(super) fn sql(&self, column: &str) -> String {
+        let list = |ids: &[i64]| {
+            ids.iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match self {
+            Seat::Everywhere => "1".to_string(),
+            Seat::Project { except } if except.is_empty() => "1".to_string(),
+            Seat::Rooms(rooms) if rooms.is_empty() => "0".to_string(),
+            Seat::Rooms(rooms) => format!("{column} IN ({})", list(rooms)),
+            Seat::Project { except } => format!("{column} NOT IN ({})", list(except)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -528,7 +575,7 @@ impl Db {
                 use rusqlite::OptionalExtension;
                 self.conn
                     .query_row(
-                        "SELECT person_id FROM agent_names WHERE project = ?1 AND name = ?2",
+                        "SELECT person_id FROM agent_names WHERE project = ?1 AND name = ?2 LIMIT 1",
                         rusqlite::params![project, name],
                         |row| row.get(0),
                     )
@@ -555,7 +602,7 @@ impl Db {
                 .conn
                 .query_row(
                     "SELECT p.name FROM agent_names a JOIN people p ON p.id = a.person_id
-                     WHERE a.project = ?1 AND a.name = ?2",
+                     WHERE a.project = ?1 AND a.name = ?2 LIMIT 1",
                     rusqlite::params![project, agent],
                     |row| row.get(0),
                 )

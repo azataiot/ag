@@ -555,3 +555,140 @@ fn a_person_sets_a_rooms_limit_and_an_agent_never_does() {
     assert_eq!(room.max_hops, None);
     assert_eq!(room.hop_limit(), DEFAULT_HOPS);
 }
+
+#[test]
+fn two_crews_each_have_their_own_codex_in_their_own_room() {
+    let db = Db::in_memory();
+    let (ana, lead, codex) = crew(&db);
+    let bo = person(&db, "Bo");
+    db.open_room(
+        &ana,
+        "demo",
+        &NewRoom {
+            name: "beta".into(),
+            purpose: "A second crew".into(),
+            members: vec!["@codex".into()],
+        },
+    )
+    .unwrap();
+
+    // The first crew's @codex still runs, so the name is not free across
+    // the project, but the second crew takes it in its own room.
+    let second = agent(&db, &ana, "codex");
+    let clash = db.name_agent(&second, "demo", "codex").unwrap_err();
+    assert_eq!(clash.kind(), crate::ErrorKind::Conflict);
+    assert!(clash.to_string().contains("--room"), "{clash}");
+    let named = db
+        .name_agent_in(&second, "demo", "codex", Some("beta"))
+        .unwrap();
+    assert_eq!(named.room.as_deref(), Some("beta"));
+    assert_eq!(db.mail_self(&second, "demo").unwrap(), "@codex");
+    // A name still belongs to one person in a project.
+    let theirs = agent(&db, &bo, "codex");
+    assert!(
+        db.name_agent_in(&theirs, "demo", "codex", Some("beta"))
+            .is_err()
+    );
+
+    // Mail to @codex reaches only the @codex of that room.
+    db.send_mail(&lead, "demo", &note("fix", &["@codex"], "Run the tests."))
+        .unwrap();
+    let in_beta = db
+        .send_mail(&ana, "demo", &note("beta", &["@codex"], "Read the spec."))
+        .unwrap();
+    let bodies = |who: &Actor| -> Vec<String> {
+        db.inbox(who, "demo", &MailFilter::default())
+            .unwrap()
+            .into_iter()
+            .map(|i| i.message.body)
+            .collect()
+    };
+    assert_eq!(bodies(&codex), ["Run the tests."]);
+    assert_eq!(bodies(&second), ["Read the spec."]);
+    assert_eq!(db.unread_mail(&codex, "demo").unwrap(), 1);
+    assert_eq!(db.unread_mail(&second, "demo").unwrap(), 1);
+    assert!(db.read_mail(&codex, "demo", in_beta.id).is_err());
+    assert!(db.read_mail(&second, "demo", in_beta.id).is_ok());
+
+    // Each sees only its own rooms, and writes only there.
+    let names = |who: &Actor| -> Vec<String> {
+        db.rooms(who, "demo", false)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.name)
+            .collect()
+    };
+    assert_eq!(names(&codex), ["fix"]);
+    assert_eq!(names(&second), ["beta"]);
+    assert!(db.room(&codex, "demo", "beta").is_err());
+    assert!(
+        db.send_mail(&second, "demo", &note("fix", &["@lead"], "Hi"))
+            .is_err()
+    );
+    let listed: Vec<_> = db
+        .agent_names(&ana, "demo")
+        .unwrap()
+        .into_iter()
+        .filter(|a| a.name == "codex")
+        .map(|a| a.room)
+        .collect();
+    assert_eq!(listed, [None, Some("beta".to_string())]);
+
+    // Inside one room the usual rule holds: one live session per name.
+    let third = agent(&db, &ana, "codex");
+    assert!(
+        db.name_agent_in(&third, "demo", "codex", Some("beta"))
+            .is_err()
+    );
+    db.end_session(&second, second.session_id().unwrap())
+        .unwrap();
+    let taken = db
+        .name_agent_in(&third, "demo", "codex", Some("beta"))
+        .unwrap();
+    assert_eq!(taken.session.as_deref(), third.session_id());
+    assert_eq!(bodies(&third), ["Read the spec."]);
+}
+
+#[test]
+fn mail_wakes_the_codex_of_its_own_room() {
+    let db = Db::in_memory();
+    let (ana, lead, codex) = crew(&db);
+    db.open_room(
+        &ana,
+        "demo",
+        &NewRoom {
+            name: "beta".into(),
+            purpose: "A second crew".into(),
+            members: vec!["@codex".into()],
+        },
+    )
+    .unwrap();
+    let second = agent(&db, &ana, "codex");
+    db.name_agent_in(&second, "demo", "codex", Some("beta"))
+        .unwrap();
+    db.set_agent_wake(&codex, "demo", "codex", "rex", Some("pane-fix"))
+        .unwrap();
+    db.set_agent_wake(&second, "demo", "codex", "rex", Some("pane-beta"))
+        .unwrap();
+    for who in [&codex, &second] {
+        db.set_agent_state(who, "idle", None, None).unwrap();
+    }
+
+    let blocks = || -> Vec<String> {
+        let mut stmt = db
+            .conn
+            .prepare("SELECT rex_block FROM runs WHERE wake_agent = 'codex' ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap()
+    };
+    db.send_mail(&ana, "demo", &note("beta", &["@codex"], "Read the spec."))
+        .unwrap();
+    assert_eq!(blocks(), ["pane-beta"]);
+    // A wake in one room does not hold back the other room's.
+    db.send_mail(&lead, "demo", &note("fix", &["@codex"], "Run the tests."))
+        .unwrap();
+    assert_eq!(blocks(), ["pane-beta", "pane-fix"]);
+}
