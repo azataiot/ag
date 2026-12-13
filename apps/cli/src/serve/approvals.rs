@@ -42,6 +42,7 @@ pub(super) struct RulesRow {
     pub(super) branches: String,
     pub(super) commands: String,
     pub(super) secrets: String,
+    pub(super) green_merges: bool,
     // Who changed them last, and when.
     pub(super) changed: Option<(String, Ago)>,
     pub(super) may_change: bool,
@@ -49,7 +50,10 @@ pub(super) struct RulesRow {
 
 impl RulesRow {
     pub(super) fn is_empty(&self) -> bool {
-        self.branches.is_empty() && self.commands.is_empty() && self.secrets.is_empty()
+        self.branches.is_empty()
+            && self.commands.is_empty()
+            && self.secrets.is_empty()
+            && !self.green_merges
     }
 }
 
@@ -72,6 +76,9 @@ pub(super) struct RulesForm {
     commands: String,
     #[serde(default)]
     secrets: String,
+    // A checkbox: present when ticked.
+    #[serde(default)]
+    green_merges: Option<String>,
 }
 
 // One entry a line; blank lines and the space around an entry go.
@@ -185,6 +192,7 @@ fn rules_rows(app: &App, viewer: &Viewer) -> ag_core::Result<Vec<RulesRow>> {
                 branches: found.rules.branches.join("\n"),
                 commands: found.rules.commands.join("\n"),
                 secrets: found.rules.secrets.join("\n"),
+                green_merges: found.rules.green_merges,
                 changed,
                 project,
             })
@@ -309,6 +317,7 @@ pub(super) async fn set_rules(
             branches: entries(&input.branches),
             commands: entries(&input.commands),
             secrets: entries(&input.secrets),
+            green_merges: input.green_merges.is_some(),
         };
         let set = {
             let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());

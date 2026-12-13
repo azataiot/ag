@@ -61,7 +61,7 @@ Every secret is encrypted with [age](https://age-encryption.org) to each machine
 
 On macOS `ag key init` keeps the key of the machine in the login keychain, as the item `a3t machine key`. A key from an older ag that is still the file `~/.config/a3t/identity` moves into the keychain at the first command that needs it, or at `ag key init`. The file is deleted only after the keychain gives back the same key. If the keychain and the file hold different keys, nothing changes: keep the key whose public key is in `recipients/` of the vault and delete the other. `ag doctor` says where the key is. On Linux the key stays a file.
 
-Over SSH the login keychain of a Mac can be locked. While the key is still a file, ag uses the file. After the move, run `security unlock-keychain` first. After `ag update` replaces the binary, macOS can ask one time whether `ag` may read the key.
+Over SSH the login keychain of a Mac can be locked, and macOS cannot ask for its password there. While the key is still a file, ag uses the file. After the move, a command that needs the key stops with an error that says so: run `security unlock-keychain ~/Library/Keychains/login.keychain-db` in that shell, type the login password, and run the command again. An agent started from that shell after the unlock reads the key too. ag never copies the key out of the keychain to get around a locked keychain. After `ag update` replaces the binary, macOS can ask one time whether `ag` may read the key.
 
 `ag key recovery` makes the recovery key one time and stores it in the macOS keychain. It runs on macOS only. Run `ag secrets rotate` after it, so every secret also opens with the recovery key.
 

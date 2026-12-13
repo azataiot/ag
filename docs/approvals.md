@@ -27,13 +27,34 @@ A project's approval rules say what makes its agents wait: the branches that a p
 
 `*` matches any run of characters and `?` one character. A project with no rules asks for nothing.
 
+### Green merges
+
+A person can let a project's agents merge a pull request without asking, once the pull request is checked and reviewed. With green merges on, an agent's `gh pr merge` needs no yes when all of these hold:
+
+- the pull request is open and not a draft
+- every check on its head commit has finished and passed (a skipped or neutral check counts as passed), and it has at least one check
+- someone other than its author approved that head commit in a review, and no reviewer's latest review asks for changes
+- the command is that one merge and nothing else, with no `--admin` and no variable or wrapper in front
+- the command pins the commit that was checked with `--match-head-commit <sha>`, so a push after the check makes GitHub refuse the merge
+
+The guard reads the pull request with the agent's own `gh`. When the command does not pin the head, the guard refuses it and names the flag to add. When any other condition fails, the merge waits for a person's yes as before, and the guard says what is missing. A push to a protected branch, and a command the rules list, still wait for a yes.
+
+Green merges are a rule on the server: only a person turns them on or off, and a project's `ag.toml` cannot. When the server's rules cannot be read, they are off.
+
+```sh
+ag approvals rules add --green-merges --project myapp      # on
+ag approvals rules remove --green-merges --project myapp   # off
+```
+
+The approvals page of the web view has the same switch in each project's rules.
+
 Set them from a shell of your own, or on the approvals page of the web view:
 
 | Command | What it does |
 |---|---|
 | `ag approvals rules [--project P]` | The rules on the server, who set them and when, and what the project's `ag.toml` adds |
-| `ag approvals rules add --branch B --command C --secret E` | Protect more. Repeat each flag as needed |
-| `ag approvals rules remove --branch B --command C --secret E` | Protect less |
+| `ag approvals rules add --branch B --command C --secret E` | Protect more. Repeat each flag as needed. `--green-merges` turns on [green merges](#green-merges) |
+| `ag approvals rules remove --branch B --command C --secret E` | Protect less. `--green-merges` turns green merges off |
 | `ag approvals rules import` | Copy the rules in this project's `ag.toml` to the server |
 
 Anyone who reads the project reads its rules. Only a person who can write in the project changes them. The server refuses an agent session's token, `ag approvals rules add`, `remove` and `import` refuse to run in an agent's shell, and the guard hook stops an agent that tries them. The server's event log records each change with the person who made it.

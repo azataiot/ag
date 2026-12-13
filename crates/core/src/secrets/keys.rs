@@ -604,15 +604,12 @@ fn keychain_find() -> Result<Option<String>> {
 }
 
 #[cfg(target_os = "macos")]
-fn keychain_add(
-    service: &str,
-    account: &str,
-    secret: &str,
-) -> std::result::Result<(), security_framework::base::Error> {
+fn keychain_add(service: &str, account: &str, secret: &str) -> std::result::Result<(), String> {
     use security_framework::os::macos::keychain::SecKeychain;
     SecKeychain::default()
         .and_then(|k| k.add_generic_password(service, account, secret.as_bytes()))
         .map(|_| ())
+        .map_err(|e| keychain_failure(e.code(), &e.to_string()))
 }
 
 #[cfg(target_os = "macos")]
@@ -623,7 +620,28 @@ fn keychain_get(service: &str, account: &str) -> Result<Option<String>> {
             .map(Some)
             .map_err(|_| Error::new("the keychain item is not text")),
         Err(e) if e.code() == NOT_FOUND => Ok(None),
-        Err(e) => Err(Error::new(format!("cannot read the keychain: {e}"))),
+        Err(e) => Err(Error::new(format!(
+            "cannot read the keychain: {}",
+            keychain_failure(e.code(), &e.to_string())
+        ))),
+    }
+}
+
+// What a keychain error means, and for a locked keychain how to unlock it.
+// Over SSH macOS cannot show the password dialog, so a locked login
+// keychain answers "user interaction is not allowed". The key never moves
+// out of the keychain for that: the person unlocks it in the shell.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn keychain_failure(code: i32, message: &str) -> String {
+    // errSecInteractionNotAllowed, errSecAuthFailed, errSecNoDefaultKeychain
+    // and errSecNotAvailable.
+    const LOCKED: [i32; 4] = [-25308, -25293, -25307, -25291];
+    if LOCKED.contains(&code) {
+        format!(
+            "the login keychain is locked, as it is over SSH, and macOS cannot ask for its password here ({message}). Unlock it in this shell with `security unlock-keychain ~/Library/Keychains/login.keychain-db`, then run the command again. An agent started from this shell after that reads the key too"
+        )
+    } else {
+        format!("{message} (error {code})")
     }
 }
 
@@ -643,6 +661,19 @@ fn keychain_find() -> Result<Option<String>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_locked_keychain_says_how_to_unlock_it() {
+        let locked = super::keychain_failure(-25308, "User interaction is not allowed.");
+        assert!(locked.contains("security unlock-keychain"), "{locked}");
+        assert!(
+            locked.contains("User interaction is not allowed."),
+            "{locked}"
+        );
+        let other = super::keychain_failure(-34018, "A required entitlement isn't present.");
+        assert!(!other.contains("unlock"), "{other}");
+        assert!(other.contains("-34018"), "{other}");
+    }
+
     use super::{KeySlot, migrate_identity, ssh_public_key};
     use age::pq::Identity;
     use age::secrecy::ExposeSecret;
