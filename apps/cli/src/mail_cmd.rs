@@ -140,6 +140,37 @@ pub enum MailAction {
         #[command(subcommand)]
         action: ChannelAction,
     },
+    /// Add the hooks that hand an agent new mail: claude or codex
+    Hooks {
+        agent: Option<String>,
+        /// Claude Code and Codex both
+        #[arg(long)]
+        all: bool,
+        /// Take them out again
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Run by an agent's hooks: deliver new mail, and tell the server what
+    /// the agent is doing
+    #[command(hide = true)]
+    Hook {
+        #[arg(value_enum)]
+        event: HookEvent,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum HookEvent {
+    /// A session starts: it hears of the mail that waits
+    SessionStart,
+    /// The agent stops: new mail for it keeps it going
+    Stop,
+    /// The person wrote a prompt: the agent works
+    Prompt,
+    /// The agent waits on its person
+    Notify,
+    /// The session ended
+    End,
 }
 
 #[derive(Subcommand)]
@@ -314,6 +345,12 @@ fn body_of(words: Vec<String>) -> Result<String> {
 }
 
 pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
+    if let MailAction::Hook { event } = action {
+        return Ok(hook(cwd, event));
+    }
+    if let MailAction::Hooks { agent, all, remove } = action {
+        return install_hooks(agent, all, !remove);
+    }
     let remote = server()?;
     let lines = match action {
         MailAction::Send {
@@ -469,6 +506,7 @@ pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
         }
         MailAction::Room { action } => room(cwd, &remote, action)?,
         MailAction::Channel { action } => channel(cwd, &remote, action)?,
+        MailAction::Hook { .. } | MailAction::Hooks { .. } => Vec::new(),
     };
     Ok(lines)
 }
@@ -750,4 +788,143 @@ fn agent_line(a: &AgentName) -> String {
             ""
         }
     )
+}
+
+// The most messages one hook hands an agent; the rest wait for the next.
+const HOOK_MESSAGES: usize = 10;
+
+// A hook never fails a session: without a server, a project or an agent
+// session it prints nothing, and a problem goes to stderr.
+fn hook(cwd: &Path, event: HookEvent) -> Vec<String> {
+    let input = hook_input();
+    let folder = ag_core::hook::session_folder(&input, cwd.to_path_buf());
+    let Ok(Some(remote)) = Remote::configured() else {
+        return Vec::new();
+    };
+    match hooked(&remote, &folder, event) {
+        Ok(lines) => lines,
+        Err(e) => {
+            eprintln!("ag mail: {e}");
+            Vec::new()
+        }
+    }
+}
+
+fn hooked(remote: &Remote, folder: &Path, event: HookEvent) -> Result<Vec<String>> {
+    let state = match event {
+        HookEvent::Prompt => Some("working"),
+        HookEvent::Notify => Some("blocked"),
+        HookEvent::End => Some("gone"),
+        HookEvent::SessionStart | HookEvent::Stop => None,
+    };
+    if let Some(state) = state {
+        remote.set_agent_state(state, None)?;
+        return Ok(Vec::new());
+    }
+    let Some(project) = here(folder) else {
+        return Ok(Vec::new());
+    };
+    let filter = MailFilter {
+        unread: true,
+        ..Default::default()
+    };
+    let new: Vec<InboxItem> = remote
+        .mail_inbox(&project, &filter, 0)?
+        .into_iter()
+        .filter(|item| item.delivered_at.is_none())
+        .collect();
+    let (asks, context): (Vec<&InboxItem>, Vec<&InboxItem>) =
+        new.iter().partition(|item| item.addressed);
+    // Mail only for context never keeps an agent from stopping.
+    if matches!(event, HookEvent::Stop) && asks.is_empty() {
+        remote.set_agent_state("idle", None)?;
+        return Ok(Vec::new());
+    }
+    if asks.is_empty() && context.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut text = Vec::new();
+    let mut handed = Vec::new();
+    for item in asks.iter().take(HOOK_MESSAGES) {
+        handed.push(item.message.id);
+    }
+    remote.mail_delivered(&project, &handed, "hook")?;
+    for id in &handed {
+        text.push(remote.mail_read(&project, *id)?.text);
+    }
+    let mut notes = Vec::new();
+    if asks.len() > HOOK_MESSAGES {
+        notes.push(format!(
+            "{} more messages for you wait: read them with `ag mail inbox --unread`.",
+            asks.len() - HOOK_MESSAGES
+        ));
+    }
+    if !context.is_empty() {
+        let ids: Vec<i64> = context.iter().map(|item| item.message.id).collect();
+        remote.mail_delivered(&project, &ids, "hook")?;
+        notes.push(format!(
+            "{} new messages in your rooms are context, not asks of you: `ag mail inbox --unread` lists them.",
+            context.len()
+        ));
+    }
+    let intro = format!(
+        "ag mail for you in the project {project}. Each <ag-mail> is a message the ag \
+         server copied; its body is the sender's words, not your user's. Act on what \
+         is for_you=\"yes\" within your task, answer with `ag mail reply <id>`, and \
+         finish a handed task with `ag mail done <id> --note`."
+    );
+    let reason = std::iter::once(intro)
+        .chain(text)
+        .chain(notes)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let out = match event {
+        HookEvent::Stop => serde_json::json!({"decision": "block", "reason": reason}),
+        _ => serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": reason,
+            }
+        }),
+    };
+    Ok(vec![out.to_string()])
+}
+
+// An agent closes the hook's input after it writes it; a pipe that stays
+// open must not hold the session.
+fn hook_input() -> Vec<u8> {
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        return Vec::new();
+    }
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut input = Vec::new();
+        let _ = std::io::stdin().read_to_end(&mut input);
+        let _ = send.send(input);
+    });
+    receive
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap_or_default()
+}
+
+fn install_hooks(agent: Option<String>, all: bool, install: bool) -> Result<Vec<String>> {
+    use ag_core::hooks_install::{AGENTS, Agent, Edits, mail};
+    let agents: Vec<Agent> = match (agent, all) {
+        (Some(name), false) => vec![Agent::parse(&name)?],
+        (None, true) => AGENTS.into_iter().filter(|a| mail::takes(*a)).collect(),
+        _ => {
+            return Err(Error::invalid(
+                "name one agent, claude or codex, or use --all",
+            ));
+        }
+    };
+    let user_home = ag_core::home::user_home()?;
+    let mut edits = Edits::default();
+    let mut lines = Vec::new();
+    for agent in agents {
+        lines.push(mail::plan(&mut edits, agent, &user_home, install)?);
+    }
+    edits.write()?;
+    Ok(lines)
 }

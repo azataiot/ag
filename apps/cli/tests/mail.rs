@@ -419,3 +419,220 @@ fn agents_and_a_person_use_ag_mail_from_the_command_line() {
     let archived = text(&mail("home", &["room", "archive", "fix"]));
     assert_eq!(archived.trim(), "fix is archived");
 }
+
+#[test]
+fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let ana = text(&ag(&["person", "add", "Ana"]))
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+    let api = api(&server.base);
+
+    // An MCP client of Ana's becomes an agent session named by its client.
+    let mcp = format!("{}/mcp?machine=dev", server.base);
+    let post = |session: Option<&str>, body: Value| {
+        let mut request = ureq::http::Request::builder()
+            .method("POST")
+            .uri(&mcp)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .header("Authorization", format!("Bearer {ana}"));
+        if let Some(session) = session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        api.http
+            .run(request.body(body.to_string()).unwrap())
+            .unwrap()
+    };
+    let opened = post(
+        None,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "claude-code", "version": "1"}}}),
+    );
+    let session = opened
+        .headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let mut next = 1;
+    let mut call = |tool: &str, args: Value| {
+        next += 1;
+        let mut answered = post(
+            Some(&session),
+            json!({"jsonrpc": "2.0", "id": next, "method": "tools/call",
+                "params": {"name": tool, "arguments": args}}),
+        );
+        let text = answered.body_mut().read_to_string().unwrap();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        value["result"].clone()
+    };
+    let mut listed = post(
+        Some(&session),
+        json!({"jsonrpc": "2.0", "id": "t", "method": "tools/list"}),
+    );
+    let listed: Value = serde_json::from_str(&listed.body_mut().read_to_string().unwrap()).unwrap();
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for name in [
+        "send_message",
+        "wait_for_mail",
+        "read_message",
+        "finish_message",
+    ] {
+        assert!(names.contains(&name), "{name} not in {names:?}");
+    }
+    assert!(!names.iter().any(|n| n.contains("delete_room")));
+
+    let named = call(
+        "set_agent_name",
+        json!({"project": "demo", "name": "@opus"}),
+    );
+    assert_eq!(named["isError"], false, "{named}");
+    let worker = session_token(&api, &ana, "codex");
+    api.ok("PUT", "/p/demo/agents/codex", &worker, json!({}));
+    api.ok(
+        "POST",
+        "/p/demo/rooms",
+        &ana,
+        json!({"name": "review", "members": ["@codex", "@opus"]}),
+    );
+
+    // A wait over MCP answers when the other agent writes.
+    let sent = api.ok(
+        "POST",
+        "/p/demo/mail",
+        &worker,
+        json!({"to": ["@opus"], "body": "Review my branch", "task": true}),
+    );
+    let waited = call("wait_for_mail", json!({"project": "demo", "wait": 5}));
+    let id = sent["id"].as_i64().unwrap();
+    assert_eq!(
+        waited["structuredContent"]["messages"][0]["message"]["id"], id,
+        "{waited}"
+    );
+    let read = call("read_message", json!({"project": "demo", "id": id}));
+    let envelope = read["structuredContent"]["text"].as_str().unwrap();
+    assert!(envelope.contains("for_you=\"yes\""), "{envelope}");
+    let done = call(
+        "finish_message",
+        json!({"project": "demo", "id": id, "note": "looks good"}),
+    );
+    assert_eq!(done["isError"], false, "{done}");
+    let refused = call("create_room", json!({"project": "demo", "name": "x"}));
+    assert_eq!(refused["isError"], true, "{refused}");
+
+    // The Stop hook of a Claude Code session in the project hands the agent
+    // mail that is for it, once, and lets it stop when none is.
+    let folder = sb.root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("ag.toml"), "[project]\nname = \"demo\"\n").unwrap();
+    let hook = |event: &str| {
+        use std::io::Write;
+        let mut command = sb.command(
+            env!("CARGO_BIN_EXE_ag"),
+            "dev",
+            &folder,
+            &["mail", "hook", event],
+        );
+        command.env("CLAUDE_CODE_SESSION_ID", "c-9");
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = json!({"cwd": folder.to_str().unwrap(), "hook_event_name": event});
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let setup = |args: &[&str]| {
+        let mut command = sb.command(env!("CARGO_BIN_EXE_ag"), "dev", &folder, args);
+        command.env("CLAUDE_CODE_SESSION_ID", "c-9");
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        command.output().unwrap()
+    };
+    text(&setup(&["remote", "set", &server.base, "--machine", "dev"]));
+    {
+        use std::io::Write;
+        let mut command = sb.command(
+            env!("CARGO_BIN_EXE_ag"),
+            "dev",
+            &folder,
+            &["remote", "login"],
+        );
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("{ana}\n").as_bytes())
+            .unwrap();
+        text(&child.wait_with_output().unwrap());
+    }
+    text(&setup(&["mail", "name", "hooked", "--project", "demo"]));
+    api.ok(
+        "POST",
+        "/p/demo/rooms/review/members",
+        &ana,
+        json!({"member": "@hooked"}),
+    );
+    assert_eq!(text(&hook("stop")).trim(), "");
+    api.ok(
+        "POST",
+        "/p/demo/mail",
+        &worker,
+        json!({"to": ["@hooked"], "body": "Rebase on main please"}),
+    );
+    let stopped = text(&hook("stop"));
+    let out: Value = serde_json::from_str(stopped.trim()).unwrap();
+    assert_eq!(out["decision"], "block");
+    let reason = out["reason"].as_str().unwrap();
+    assert!(reason.contains("Rebase on main please"), "{reason}");
+    assert!(reason.contains("<ag-mail "), "{reason}");
+    assert_eq!(text(&hook("stop")).trim(), "");
+    assert_eq!(text(&hook("prompt")).trim(), "");
+    let agents = api.ok("GET", "/p/demo/agents", &ana, json!({}));
+    let hooked = agents
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "hooked")
+        .unwrap();
+    assert_eq!(hooked["state"], "working", "{agents}");
+}
+
+fn session_token(api: &Api, person: &str, agent: &str) -> String {
+    session(api, person, agent)
+}

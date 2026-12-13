@@ -14,12 +14,12 @@ pub const MARKERS: [(&str, &str); 3] = [
 const START_TIMEOUT: u64 = 30;
 const GUARD_TIMEOUT: u64 = 10;
 
-struct Entry {
-    event: &'static str,
-    marker: &'static str,
-    command: String,
-    matcher: Option<&'static str>,
-    timeout: Option<u64>,
+pub(super) struct Entry {
+    pub(super) event: &'static str,
+    pub(super) marker: &'static str,
+    pub(super) command: String,
+    pub(super) matcher: Option<&'static str>,
+    pub(super) timeout: Option<u64>,
 }
 
 // Claude Code and Codex share one hook file shape. Only Claude runs in the
@@ -53,7 +53,7 @@ fn entries(claude: bool) -> [Entry; 3] {
 }
 
 impl Entry {
-    fn group(&self) -> Value {
+    pub(super) fn group(&self) -> Value {
         let mut handler = json!({"type": "command", "command": self.command});
         if let Some(timeout) = self.timeout {
             handler["timeout"] = json!(timeout);
@@ -68,7 +68,7 @@ impl Entry {
 
     // A command is this entry's own only when the marker ends it. The same
     // text inside another command is the user's.
-    fn owns(&self, handler: &Value) -> bool {
+    pub(super) fn owns(&self, handler: &Value) -> bool {
         handler
             .get("command")
             .and_then(Value::as_str)
@@ -76,7 +76,7 @@ impl Entry {
     }
 }
 
-fn parsed(text: &str) -> Result<Value, String> {
+pub(super) fn parsed(text: &str) -> Result<Value, String> {
     if text.trim().is_empty() {
         return Ok(Value::Object(Map::new()));
     }
@@ -137,6 +137,11 @@ pub fn places(text: &str, claude: bool) -> Vec<(&'static str, String)> {
 }
 
 pub fn updated(text: &str, claude: bool) -> Result<String, String> {
+    with_entries(text, &entries(claude))
+}
+
+// The file's text with each entry present in its current shape.
+pub(super) fn with_entries(text: &str, entries: &[Entry]) -> Result<String, String> {
     let mut root = parsed(text)?;
     let before = root.clone();
     let hooks = root
@@ -146,7 +151,7 @@ pub fn updated(text: &str, claude: bool) -> Result<String, String> {
         .or_insert_with(|| Value::Object(Map::new()))
         .as_object_mut()
         .ok_or("\"hooks\" is not an object")?;
-    for entry in entries(claude) {
+    for entry in entries {
         let groups = hooks
             .entry(entry.event)
             .or_insert_with(|| Value::Array(Vec::new()))
