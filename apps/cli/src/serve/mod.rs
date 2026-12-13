@@ -137,6 +137,7 @@ pub(crate) fn serve(
             .route("/p/{project}/installs", post(skills::install))
             .route("/p/{project}/installs/{name}", post(skills::install))
             .route("/nav", get(nav::nav))
+            .route("/events", get(nav::events))
             .route("/search", get(search::search_page))
             .route("/search/results", get(search::search_results))
             .route("/p/{project}", get(docs::project))

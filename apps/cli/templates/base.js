@@ -132,7 +132,7 @@
     drawCounts(nav.counts);
     if (nav.counts) {
       if (!first) first = nav.counts;
-      else if (fresh && document.querySelector("[data-live]") && changed(first, nav.counts)) fresh.hidden = false;
+      else if (fresh && !stream && document.querySelector("[data-live]") && changed(first, nav.counts)) fresh.hidden = false;
     }
     listeners.forEach(function (f) { f(nav); });
   }
@@ -149,9 +149,122 @@
       })
       .catch(function () { /* the sidebar keeps what it has */ });
   }
-  poll();
-  setInterval(function () { if (!document.hidden && ag.nav && ag.nav.counts) poll(); }, 20000);
-  document.addEventListener("visibilitychange", function () { if (!document.hidden && ag.nav && ag.nav.counts) poll(); });
+  // On an ag server each visible tab holds one event stream: it sends the
+  // sidebar when it changes, and says when something was written so a live
+  // page patches its rows. A hidden tab lets its stream go, since a browser
+  // holds only a few connections to one server, and takes a fresh one when
+  // it shows again. A browser with no streams falls back to asking.
+  var stream = null, asking = 0;
+  function listen() {
+    if (stream || document.hidden) return;
+    if (!window.EventSource) {
+      if (!asking) asking = setInterval(function () { if (!document.hidden) poll(); }, 20000);
+      return;
+    }
+    stream = new EventSource("/events");
+    stream.addEventListener("nav", function (e) {
+      var nav;
+      try { nav = JSON.parse(e.data); } catch (err) { return; }
+      try { sessionStorage.setItem("ag.nav", JSON.stringify({ at: Date.now(), nav: nav })); } catch (err) { /* full */ }
+      took(nav);
+    });
+    stream.addEventListener("changed", function () { patch(); });
+  }
+  function quiet() { if (stream) { stream.close(); stream = null; } }
+  function server() { return !!(ag.nav ? ag.nav.server : document.querySelector('a.side-link[href="/board"]')); }
+  if (server()) listen(); else poll();
+  ag.onNav(function (nav) { if (nav.server) listen(); });
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) quiet();
+    else if (server()) listen();
+  });
+  window.addEventListener("pagehide", quiet);
+
+  // A live page patches itself: it fetches its own address and swaps in the
+  // rows that differ, keeping the rest, the scroll and the cursor's row. A
+  // person typing or in a dialog is not interrupted: the page offers a
+  // reload instead. A screen reader hears how many rows changed.
+  var said = document.getElementById("ag_said"), patching = false, again = false;
+  function busy() {
+    var a = document.activeElement;
+    return layerOpen() || (a && editable(a)) || !!document.querySelector("main form[data-mode]");
+  }
+  function key(el) {
+    var link = el.matches && el.matches("a[href]") ? el : el.querySelector && el.querySelector("a[href], [data-row]");
+    return link ? (link.getAttribute("href") || link.getAttribute("data-row") || "") : "";
+  }
+  function patchList(now, next) {
+    var keep = {}, count = 0;
+    Array.prototype.forEach.call(now.children, function (li) { keep[key(li)] = li; });
+    var before = null;
+    Array.prototype.forEach.call(next.children, function (li) {
+      var k = key(li), old = k && keep[k];
+      if (old) {
+        delete keep[k];
+        if (old.outerHTML !== li.outerHTML) {
+          var mine = cursor && old.contains(cursor);
+          old.replaceWith(li);
+          old = li;
+          count++;
+          if (mine) { var row = li.querySelector(".row, [data-row]") || li; cursor = row; row.classList.add("is-cursor"); }
+        }
+        var after = before ? before.nextSibling : now.firstChild;
+        if (old !== after) now.insertBefore(old, after);
+        before = old;
+      } else {
+        now.insertBefore(li, before ? before.nextSibling : now.firstChild);
+        before = li;
+        count++;
+      }
+    });
+    Object.keys(keep).forEach(function (k) { keep[k].remove(); count++; });
+    return count;
+  }
+  function patchInto(now, next) {
+    if (now.outerHTML === next.outerHTML) return 0;
+    var lists = now.querySelectorAll(".list"), nextLists = next.querySelectorAll(".list");
+    var same = now.children.length === next.children.length && lists.length === nextLists.length;
+    if (same) {
+      var count = 0;
+      for (var i = 0; i < now.children.length; i++) {
+        var a = now.children[i], b = next.children[i];
+        if (a.outerHTML === b.outerHTML) continue;
+        var la = a.matches(".list") ? [a] : a.querySelectorAll(".list"), lb = b.matches(".list") ? [b] : b.querySelectorAll(".list");
+        var shell = a.cloneNode(true), shellNext = b.cloneNode(true);
+        Array.prototype.forEach.call(shell.matches(".list") ? [shell] : shell.querySelectorAll(".list"), function (l) { l.innerHTML = ""; });
+        Array.prototype.forEach.call(shellNext.matches(".list") ? [shellNext] : shellNext.querySelectorAll(".list"), function (l) { l.innerHTML = ""; });
+        if (la.length === lb.length && shell.outerHTML === shellNext.outerHTML) {
+          for (var j = 0; j < la.length; j++) count += patchList(la[j], lb[j]);
+        } else {
+          a.replaceWith(b);
+          count++;
+        }
+      }
+      return count;
+    }
+    now.replaceChildren.apply(now, Array.prototype.slice.call(next.childNodes));
+    return 1;
+  }
+  function patch() {
+    var main = document.querySelector("main[data-live]");
+    if (!main || main.hasAttribute("data-mail") || main.classList.contains("mail-page")) return;
+    if (patching) { again = true; return; }
+    if (busy()) { if (fresh) fresh.hidden = false; return; }
+    patching = true;
+    fetch(location.href, { headers: { Accept: "text/html" }, cache: "no-store" })
+      .then(function (r) { if (!r.ok) throw new Error(); return r.text(); })
+      .then(function (html) {
+        var next = new DOMParser().parseFromString(html, "text/html").querySelector("main[data-live]");
+        if (!next || busy()) return;
+        var count = patchInto(main, next);
+        if (count && said) said.textContent = count === 1 ? "1 row updated" : count + " rows updated";
+        if (fresh) fresh.hidden = true;
+        first = ag.nav && ag.nav.counts;
+      })
+      .catch(function () { /* the page keeps what it has */ })
+      .then(function () { patching = false; if (again) { again = false; patch(); } });
+  }
+  ag.patch = patch;
   ag.reload = function () { location.reload(); };
   var freshGo = document.getElementById("ag_fresh-go");
   if (freshGo) freshGo.addEventListener("click", ag.reload);

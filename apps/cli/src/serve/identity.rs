@@ -41,6 +41,9 @@ pub(super) struct ServerMode {
     pub(super) db: Mutex<Db>,
     // The newest message id: waiters on mail wake when it moves.
     pub(super) mail: tokio::sync::watch::Sender<i64>,
+    // Moves after every request that may have written: the console's live
+    // streams wake on it.
+    pub(super) changed: tokio::sync::watch::Sender<u64>,
 }
 
 impl ServerMode {
@@ -51,6 +54,7 @@ impl ServerMode {
             server,
             db: Mutex::new(db),
             mail,
+            changed: tokio::sync::watch::channel(0).0,
         })
     }
 
@@ -269,7 +273,12 @@ pub(super) async fn require(
         }
     }
     req.extensions_mut().insert(Viewer(Some(actor)));
-    next.run(req).await
+    let writes = !matches!(*req.method(), Method::GET | Method::HEAD);
+    let response = next.run(req).await;
+    if writes {
+        mode.changed.send_modify(|n| *n = n.wrapping_add(1));
+    }
+    response
 }
 
 // The project a path belongs to: `/p/<project>/…` for a page,

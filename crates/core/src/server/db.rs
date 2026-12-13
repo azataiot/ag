@@ -409,6 +409,19 @@ pub struct Db {
     conn: Connection,
 }
 
+impl Db {
+    /// Moves whenever anything writes to the database, through this
+    /// connection or another one: a console's live stream looks again only
+    /// when it moves.
+    pub fn generation(&self) -> Result<(u64, i64)> {
+        let version: i64 = self
+            .conn
+            .query_row("PRAGMA data_version", [], |row| row.get(0))
+            .map_err(sql)?;
+        Ok((self.conn.total_changes(), version))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Person {
     pub id: i64,
