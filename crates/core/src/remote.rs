@@ -28,6 +28,10 @@ const SESSIONS: &str = "sessions";
 // A session token is renewed this long before it dies, so a long wait does
 // not end with a refused answer.
 const RENEW_BEFORE: i64 = 10 * 60;
+// The last approval rules read from the server, per project, and how many
+// seconds such a copy is used before the server is read again.
+const RULES_CACHE: &str = "approval-rules";
+const RULES_FRESH: i64 = 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
@@ -144,6 +148,24 @@ fn read_token(dir: &Path) -> Result<Option<String>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(Error::io(&path, e)),
     }
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedRules {
+    url: String,
+    project: String,
+    read_at: i64,
+    rules: crate::gate::Rules,
+}
+
+// The rules a guard goes by, and why the server could not be read when it
+// could not.
+pub struct GuardRules {
+    pub rules: crate::gate::Rules,
+    pub unread: Option<String>,
+    // False when the server could not be read and no copy was at hand, so
+    // the rules are a guess.
+    pub known: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -758,6 +780,96 @@ impl Remote {
             &format!("{}/approvals/{id}/{action}", scope_path(Some(project))?),
             &serde_json::json!({"note": note}),
         )
+    }
+
+    // A project's approval rules on the server.
+    pub fn approval_rules(&self, project: &str) -> Result<crate::server::db::ProjectRules> {
+        self.get(&format!("{}/approval-rules", scope_path(Some(project))?))
+    }
+
+    // Sets a project's approval rules, all at once. The server takes this
+    // from a person's token only.
+    pub fn put_approval_rules(
+        &self,
+        project: &str,
+        rules: &crate::gate::Rules,
+    ) -> Result<crate::server::db::ProjectRules> {
+        let set = self.send(
+            "PUT",
+            &format!("{}/approval-rules", scope_path(Some(project))?),
+            rules,
+        )?;
+        // This machine's guards read the new rules at once.
+        let _ = remove(&self.dir.join(RULES_CACHE).join(format!("{project}.json")));
+        Ok(set)
+    }
+
+    // The rules an agent's guard goes by in a project: the server's, read
+    // at most once a minute and kept in this machine's client folder in
+    // between. When the server cannot be read, the last copy counts, and
+    // with none, main is protected, so a push to main waits rather than
+    // slipping through.
+    pub fn guard_rules(&self, project: &str) -> GuardRules {
+        let path = self.dir.join(RULES_CACHE).join(format!("{project}.json"));
+        let cached = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<CachedRules>(&text).ok())
+            .filter(|c| c.url == self.url && c.project == project);
+        let at = crate::server::db::now();
+        if let Some(c) = &cached
+            && (0..RULES_FRESH).contains(&(at - c.read_at))
+        {
+            return GuardRules {
+                rules: c.rules.clone(),
+                unread: None,
+                known: true,
+            };
+        }
+        let unread = match crate::docs::check_part(project)
+            .and_then(|()| self.approval_rules(project))
+        {
+            Ok(found) => {
+                let copy = CachedRules {
+                    url: self.url.clone(),
+                    project: project.to_string(),
+                    read_at: at,
+                    rules: found.rules.clone(),
+                };
+                if let Ok(text) = serde_json::to_string(&copy)
+                    && std::fs::create_dir_all(self.dir.join(RULES_CACHE)).is_ok()
+                {
+                    let _ = crate::fs_util::write_atomic(&path, text.as_bytes(), Some(0o600), true);
+                }
+                return GuardRules {
+                    rules: found.rules,
+                    unread: None,
+                    known: true,
+                };
+            }
+            Err(e) => e.to_string(),
+        };
+        GuardRules {
+            known: cached.is_some(),
+            rules: cached
+                .map(|c| c.rules)
+                .unwrap_or_else(|| crate::gate::Rules {
+                    branches: vec!["main".to_string()],
+                    ..Default::default()
+                }),
+            unread: Some(unread),
+        }
+    }
+
+    // The same client with short timeouts, for a hook that an agent waits on.
+    pub fn quick(mut self) -> Remote {
+        self.http = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(3)))
+            .timeout_global(Some(Duration::from_secs(5)))
+            .user_agent(format!("ag/{}", env!("CARGO_PKG_VERSION")))
+            .build()
+            .new_agent();
+        self
     }
 
     // The agent sessions that still work, and where.

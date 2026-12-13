@@ -2955,6 +2955,218 @@ fn an_agent_needs_its_persons_yes_for_guarded_secrets() {
 }
 
 #[test]
+fn approval_rules_live_on_the_server_where_an_agent_cannot_loosen_them() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let ana = added.lines().nth(1).unwrap().to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+
+    // The project's file protects main and the production secrets.
+    let repo = sb.root.join("demo-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    common::git(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(
+        repo.join("ag.toml"),
+        "[project]\nname = 'demo'\n\n[approvals]\nbranches = ['main']\n\n\
+         [secrets]\napprove = ['production']\n",
+    )
+    .unwrap();
+
+    let run = |machine: &str, agent: bool, args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut command = sb.command(env!("CARGO_BIN_EXE_ag"), machine, &repo, args);
+        if agent {
+            command.env("CLAUDE_CODE_SESSION_ID", "c-1");
+        } else {
+            command.env_remove("CLAUDE_CODE_SESSION_ID");
+        }
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+    for machine in ["dev", "home", "lab"] {
+        assert_eq!(
+            run(
+                machine,
+                false,
+                &["remote", "set", &server.base, "--machine", machine],
+                ""
+            )
+            .0,
+            Some(0)
+        );
+        assert_eq!(
+            run(machine, false, &["remote", "login"], &format!("{ana}\n")).0,
+            Some(0)
+        );
+    }
+    let guard = |machine: &str, command: &str| {
+        let input = serde_json::json!({
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "cwd": repo,
+        })
+        .to_string();
+        let (code, _, err) = run(machine, true, &["guard"], &input);
+        (code, err)
+    };
+
+    // Nothing is on the server yet, and `rules` says what the file adds.
+    let (code, shown, _) = run("home", false, &["approvals", "rules"], "");
+    assert_eq!(code, Some(0));
+    assert!(
+        shown.contains("demo: no approval rules on the server"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("ag.toml adds branches main; secrets production"),
+        "{shown}"
+    );
+
+    // An agent may not copy, add or remove rules: its shell is refused, and
+    // the guard stops the command before it runs.
+    let (code, _, err) = run("dev", true, &["approvals", "rules", "import"], "");
+    assert_ne!(code, Some(0));
+    assert!(
+        err.contains("an agent never changes approval rules"),
+        "{err}"
+    );
+    let (code, why) = guard(
+        "dev",
+        "env -u CLAUDE_CODE_SESSION_ID ag approvals rules remove --branch main",
+    );
+    assert_eq!(code, Some(2));
+    assert!(why.contains("may not change approval rules"), "{why}");
+
+    // Ana copies the file's rules to the server.
+    let (code, shown, err) = run("home", false, &["approvals", "rules", "import"], "");
+    assert_eq!(code, Some(0), "{err}");
+    assert!(shown.contains("set by Ana"), "{shown}");
+    assert!(shown.contains("  branches: main"), "{shown}");
+    assert!(shown.contains("  secrets: production"), "{shown}");
+    assert!(!shown.contains("ag.toml adds"), "{shown}");
+
+    // The agent empties the file. The server's rules still hold: a push to
+    // main waits, and so does the use of the production secrets.
+    std::fs::write(repo.join("ag.toml"), "[project]\nname = 'demo'\n").unwrap();
+    let (code, why) = guard("dev", "git push origin main");
+    assert_eq!(code, Some(2), "{why}");
+    assert!(
+        why.contains("waits for a person's yes: approval 1"),
+        "{why}"
+    );
+    let (code, _, why) = run(
+        "dev",
+        true,
+        &["secrets", "run", "--env", "production", "--", "true"],
+        "",
+    );
+    assert_ne!(code, Some(0));
+    assert!(why.contains("use of the production secrets waits"), "{why}");
+
+    // Over the API, an agent's session reads the rules and cannot change
+    // them; a person's token can.
+    let http = client();
+    let send = |method: &str, path: &str, token: &str, body: Option<serde_json::Value>| {
+        let request = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("{}/api/v1{path}", server.base))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(body.map(|b| b.to_string()).unwrap_or_default())
+            .unwrap();
+        let mut response = http.run(request).unwrap();
+        let status = response.status().as_u16();
+        let text = response.body_mut().read_to_string().unwrap_or_default();
+        let value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+        (status, value)
+    };
+    let (status, session) = send(
+        "POST",
+        "/sessions",
+        &ana,
+        Some(serde_json::json!({"agent": "claude", "machine": "dev"})),
+    );
+    assert_eq!(status, 201, "{session}");
+    let agent_token = session["token"].as_str().unwrap().to_string();
+    let (status, read) = send("GET", "/p/demo/approval-rules", &agent_token, None);
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(read["branches"], serde_json::json!(["main"]));
+    let (status, refused) = send(
+        "PUT",
+        "/p/demo/approval-rules",
+        &agent_token,
+        Some(serde_json::json!({"branches": []})),
+    );
+    assert_eq!(status, 403, "{refused}");
+    let (_, read) = send("GET", "/p/demo/approval-rules", &ana, None);
+    assert_eq!(read["secrets"], serde_json::json!(["production"]));
+
+    // Ana adds a branch and removes main. A machine whose guard has not read
+    // the rules yet goes by the new ones.
+    let (code, _, err) = run(
+        "home",
+        false,
+        &["approvals", "rules", "add", "--branch", "release/*"],
+        "",
+    );
+    assert_eq!(code, Some(0), "{err}");
+    let (code, shown, err) = run(
+        "home",
+        false,
+        &["approvals", "rules", "remove", "--branch", "main"],
+        "",
+    );
+    assert_eq!(code, Some(0), "{err}");
+    assert!(shown.contains("  branches: release/*"), "{shown}");
+    let (code, _, err) = run(
+        "home",
+        false,
+        &["approvals", "rules", "remove", "--command", "make *"],
+        "",
+    );
+    assert_ne!(code, Some(0));
+    assert!(err.contains("do not hold commands make *"), "{err}");
+    assert_eq!(
+        guard("lab", "git push origin main"),
+        (Some(0), String::new())
+    );
+    let (code, why) = guard("lab", "git push origin release/2");
+    assert_eq!(code, Some(2), "{why}");
+
+    // With the server gone and no copy of its rules, main is protected.
+    drop(server);
+    let (code, why) = guard("home", "git push origin main");
+    assert_eq!(code, Some(2), "{why}");
+    assert!(why.contains("could not be read"), "{why}");
+    assert_eq!(guard("home", "git status").0, Some(0));
+}
+
+#[test]
 fn the_hub_is_where_skills_are_written_and_a_global_change_waits_for_a_yes() {
     let sb = Sandbox::new();
     let data_dir = sb.root.join("server-data");

@@ -3,7 +3,9 @@
 // guarded secrets; a person approves or denies it here or in the web view;
 // the agent waits for the answer and then tries again.
 
+use ag_core::gate::Rules;
 use ag_core::remote::Remote;
+use ag_core::server::db::ProjectRules;
 use ag_core::server::db::{Approval, ApprovalKind, ApprovalState, NewApproval};
 use ag_core::{Error, Result};
 use clap::Subcommand;
@@ -61,6 +63,14 @@ pub enum ApprovalsAction {
         #[arg(long)]
         project: Option<String>,
     },
+    /// The approval rules of this folder's project: what makes its agents
+    /// wait for a yes. They live on the server; only a person changes them
+    Rules {
+        #[command(subcommand)]
+        action: Option<RulesAction>,
+        #[arg(long, global = true)]
+        project: Option<String>,
+    },
     /// Ask a person for a yes, from an agent's session
     Ask {
         /// What to do, exactly: the command, or the secrets layer
@@ -77,6 +87,55 @@ pub enum ApprovalsAction {
         #[arg(long)]
         project: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+pub enum RulesAction {
+    /// The rules on the server, and what the project file adds (the default)
+    Show,
+    /// Protect more: a branch, a command pattern or a secrets layer (people only)
+    Add {
+        #[command(flatten)]
+        entries: RuleEntries,
+    },
+    /// Protect less (people only)
+    Remove {
+        #[command(flatten)]
+        entries: RuleEntries,
+    },
+    /// Copy the rules in this project's ag.toml to the server, where an agent
+    /// cannot remove them (people only)
+    Import,
+}
+
+#[derive(clap::Args)]
+pub struct RuleEntries {
+    /// A branch, or a glob like release/*: a push or merge into it waits
+    #[arg(long = "branch")]
+    branches: Vec<String>,
+    /// A command pattern, like "terraform apply*": running it waits
+    #[arg(long = "command")]
+    commands: Vec<String>,
+    /// A secrets layer (an --env of `ag secrets run`): an agent's use waits
+    #[arg(long = "secret")]
+    secrets: Vec<String>,
+}
+
+impl RuleEntries {
+    fn rules(self) -> Result<Rules> {
+        let rules = Rules {
+            branches: self.branches,
+            commands: self.commands,
+            secrets: self.secrets,
+        }
+        .dedup();
+        if rules.is_empty() {
+            return Err(Error::invalid(
+                "name at least one --branch, --command or --secret",
+            ));
+        }
+        Ok(rules)
+    }
 }
 
 fn server() -> Result<Remote> {
@@ -102,11 +161,15 @@ fn project_of(remote: &Remote, id: i64, named: Option<String>) -> Result<String>
 // An agent never decides. The server refuses an agent session's token; this
 // also stops an agent's shell that would fall back to its person's token.
 fn check_person(remote: &Remote) -> Result<()> {
+    only_people(remote, "approves")
+}
+
+fn only_people(remote: &Remote, does: &str) -> Result<()> {
     let agent_vars = ag_core::agent::present(|name| std::env::var(name).ok());
     if remote.has_session_token() || !agent_vars.is_empty() {
-        return Err(Error::permission(
-            "an agent never approves: a person does, in the web view or in their own terminal",
-        ));
+        return Err(Error::permission(format!(
+            "an agent never {does}: a person does, in the web view or in their own terminal"
+        )));
     }
     Ok(())
 }
@@ -163,6 +226,9 @@ pub fn run(cwd: &Path, action: ApprovalsAction) -> Result<Vec<String>> {
                 note.as_deref(),
             )?)]
         }
+        ApprovalsAction::Rules { action, project } => {
+            rules_cmd(&remote, cwd, action.unwrap_or(RulesAction::Show), project)?
+        }
         ApprovalsAction::Ask {
             subject,
             kind,
@@ -197,6 +263,115 @@ pub fn run(cwd: &Path, action: ApprovalsAction) -> Result<Vec<String>> {
         }
     };
     Ok(lines)
+}
+
+fn rules_cmd(
+    remote: &Remote,
+    cwd: &Path,
+    action: RulesAction,
+    named: Option<String>,
+) -> Result<Vec<String>> {
+    let file = ag_core::Project::find_optional(cwd)?;
+    let project = named
+        .or_else(|| file.as_ref().map(|p| p.name.clone()))
+        .ok_or_else(|| {
+            Error::invalid("name the project with --project, or run this in a project")
+        })?;
+    // The project file counts only when it is this project's.
+    let local = file
+        .filter(|f| f.name == project)
+        .map(|f| Rules::from_table(&f.table))
+        .unwrap_or_default();
+    let now = remote.approval_rules(&project)?;
+    let changed = match action {
+        RulesAction::Show => return Ok(rules_lines(&now, &local)),
+        RulesAction::Add { entries } => {
+            only_people(remote, "changes approval rules")?;
+            now.rules.union(&entries.rules()?)
+        }
+        RulesAction::Remove { entries } => {
+            only_people(remote, "changes approval rules")?;
+            let gone = entries.rules()?;
+            let missing = gone.without(&now.rules);
+            if !missing.is_empty() {
+                return Err(Error::not_found(format!(
+                    "the server's rules of {project} do not hold {}",
+                    listed(&missing)
+                )));
+            }
+            now.rules.without(&gone)
+        }
+        RulesAction::Import => {
+            only_people(remote, "changes approval rules")?;
+            if local.is_empty() {
+                return Err(Error::invalid(format!(
+                    "the project file of {project} lists no approval rules to import"
+                )));
+            }
+            now.rules.union(&local)
+        }
+    };
+    if changed == now.rules {
+        let mut lines = vec!["nothing changed".to_string()];
+        lines.extend(rules_lines(&now, &local));
+        return Ok(lines);
+    }
+    let set = remote.put_approval_rules(&project, &changed)?;
+    let mut lines = vec![format!(
+        "the approval rules of {project} are set on the server"
+    )];
+    lines.extend(rules_lines(&set, &local));
+    Ok(lines)
+}
+
+// "branches main, release/*; secrets production"
+fn listed(rules: &Rules) -> String {
+    [
+        ("branches", &rules.branches),
+        ("commands", &rules.commands),
+        ("secrets", &rules.secrets),
+    ]
+    .iter()
+    .filter(|(_, items)| !items.is_empty())
+    .map(|(what, items)| format!("{what} {}", items.join(", ")))
+    .collect::<Vec<_>>()
+    .join("; ")
+}
+
+fn rules_lines(on_server: &ProjectRules, local: &Rules) -> Vec<String> {
+    let mut lines = Vec::new();
+    if on_server.rules.is_empty() {
+        lines.push(format!(
+            "{}: no approval rules on the server",
+            on_server.project
+        ));
+    } else {
+        let by = match (&on_server.changed_by, on_server.changed_at) {
+            (Some(who), Some(at)) => format!(", set by {who} at {}", ag_core::server::utc(at)),
+            _ => String::new(),
+        };
+        lines.push(format!(
+            "{}: approval rules on the server{by}",
+            on_server.project
+        ));
+        for (what, items) in [
+            ("branches", &on_server.rules.branches),
+            ("commands", &on_server.rules.commands),
+            ("secrets", &on_server.rules.secrets),
+        ] {
+            if !items.is_empty() {
+                lines.push(format!("  {what}: {}", items.join(", ")));
+            }
+        }
+    }
+    let extra = local.without(&on_server.rules);
+    if !extra.is_empty() {
+        lines.push(format!(
+            "ag.toml adds {}. An agent can edit that file: `ag approvals rules import` keeps them on the server",
+            listed(&extra)
+        ));
+    }
+    lines
 }
 
 // Reads a question until it is no longer pending or `timeout` runs out.
@@ -295,10 +470,11 @@ fn line(approval: &Approval) -> String {
 }
 
 // The guard hook's part in approvals. For an agent's shell command in a
-// project with an `[approvals]` table, a push or merge into a protected
-// branch, or a listed command, asks the server for a yes and spends it at
-// once when a person already gave one. The command is refused until then,
-// and when the server cannot be asked. Returns why it is refused.
+// project whose approval rules (the server's, and any its ag.toml adds)
+// protect something, a push or merge into a protected branch, or a listed
+// command, asks the server for a yes and spends it at once when a person
+// already gave one. The command is refused until then, and when the server
+// cannot be asked. Returns why it is refused.
 pub fn gate(input: &str, process_cwd: &Path) -> Option<String> {
     let event: serde_json::Value = serde_json::from_str(input).ok()?;
     let command = command_of(&event)?;
@@ -311,20 +487,41 @@ pub fn gate(input: &str, process_cwd: &Path) -> Option<String> {
                 .to_string(),
         );
     }
+    if ag_core::gate::changes_rules(command) {
+        return Some(
+            "ag guard: an agent may not change approval rules. A person changes them in the web view, or with `ag approvals rules` in their own shell."
+                .to_string(),
+        );
+    }
     let cwd = event
         .get("cwd")
         .and_then(|c| c.as_str())
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| process_cwd.to_path_buf());
     let project = ag_core::Project::find_optional(&cwd).ok().flatten()?;
-    let rules = ag_core::gate::Rules::from_table(&project.table)?;
+    // The server's rules, with what the project file adds: a file can
+    // protect more, never less.
+    let local = ag_core::gate::Rules::from_table(&project.table);
+    let remote = Remote::configured().map(|r| r.map(Remote::quick));
+    let (rules, unread) = match &remote {
+        Ok(Some(remote)) => {
+            let found = remote.guard_rules(&project.name);
+            (local.union(&found.rules), found.unread)
+        }
+        _ => (local, None),
+    };
     let current = ag_core::git::branch(&cwd).ok();
     let kind = ag_core::gate::needs_yes(command, current.as_deref(), &rules)?;
     let what = match kind {
         ApprovalKind::Merge => "merge",
         _ => "step",
     };
-    let remote = match Remote::configured() {
+    if let Some(why) = unread {
+        return Some(format!(
+            "ag guard: this {what} may need a person's yes, and the ag server could not be read: {why}"
+        ));
+    }
+    let remote = match remote {
         Ok(Some(remote)) => remote,
         Ok(None) => {
             return Some(format!(
@@ -368,9 +565,9 @@ fn spend_yes(
     }
 }
 
-// An agent's `ag secrets run` on an env that `[secrets] approve` lists
-// needs a yes from the person who started the agent, each time. People
-// run as before.
+// An agent's `ag secrets run` on an env that the approval rules guard (on
+// the server, or in `[secrets] approve` of the project file) needs a yes
+// from the person who started the agent, each time. People run as before.
 pub fn secrets_gate(
     project: &ag_core::Project,
     env: Option<&str>,
@@ -379,18 +576,38 @@ pub fn secrets_gate(
     let Some(env) = env else {
         return Ok(());
     };
-    let guarded = project
-        .table
-        .get("secrets")
-        .and_then(|s| s.get("approve"))
-        .and_then(|a| a.as_array())
-        .is_some_and(|items| items.iter().any(|i| i.as_str() == Some(env)));
-    if !guarded {
+    let agent = !ag_core::agent::present(|name| std::env::var(name).ok()).is_empty();
+    let in_file = ag_core::gate::Rules::from_table(&project.table).guards_secrets(env);
+    let remote = match Remote::configured() {
+        Ok(remote) => remote,
+        Err(e) if in_file => return Err(e),
+        // With no way to read the server's rules, a person runs as before;
+        // an agent is refused, since the layer may be guarded there.
+        Err(e) if agent => {
+            return Err(Error::permission(format!(
+                "ag secrets: the ag server's approval rules could not be read, so an agent's use of the {env} secrets is refused: {e}"
+            )));
+        }
+        Err(_) => return Ok(()),
+    };
+    if !agent && !remote.as_ref().is_some_and(Remote::has_session_token) {
         return Ok(());
     }
-    let agent = !ag_core::agent::present(|name| std::env::var(name).ok()).is_empty();
-    let remote = Remote::configured()?;
-    if !agent && !remote.as_ref().is_some_and(Remote::has_session_token) {
+    let guarded = in_file
+        || match &remote {
+            Some(remote) => {
+                let found = remote.guard_rules(&project.name);
+                if !found.known {
+                    return Err(Error::permission(format!(
+                        "ag secrets: the ag server's approval rules could not be read, so an agent's use of the {env} secrets is refused: {}",
+                        found.unread.unwrap_or_default()
+                    )));
+                }
+                found.rules.guards_secrets(env)
+            }
+            None => false,
+        };
+    if !guarded {
         return Ok(());
     }
     let what = format!("use of the {env} secrets");

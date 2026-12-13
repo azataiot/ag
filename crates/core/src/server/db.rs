@@ -3,6 +3,7 @@
 // store folders beside it; this file holds only who did what.
 
 mod access;
+mod approval_rules;
 mod approvals;
 mod mail;
 mod place;
@@ -11,6 +12,7 @@ mod skill_syncs;
 mod tasks;
 
 pub use access::{Grant, Level, Reach};
+pub use approval_rules::ProjectRules;
 pub use approvals::{
     APPROVED_TTL, Approval, ApprovalFilter, ApprovalKind, ApprovalState, DEFAULT_ASK_TTL,
     MAX_ASK_TTL, NewApproval,

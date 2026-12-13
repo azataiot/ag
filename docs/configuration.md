@@ -15,6 +15,8 @@ approve = ["production"]      # envs whose secrets an agent uses only with its p
 [approvals]                   # agent commands that wait for a yes on the ag server
 branches = ["main"]           # pushes and merges into these
 commands = ["terraform apply*"]
+# Keep these on the server with `ag approvals rules import`: an agent can
+# edit this file, and the file only adds to the server's rules.
 
 [workflow]
 test = "just test"
