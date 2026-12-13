@@ -5,6 +5,8 @@
 // post from this site's own pages, made as the signed-in person, never as an
 // agent.
 
+mod threads;
+
 use super::{App, Shared, Viewer, blocking, home_crumb, project_crumb, render, same_origin};
 use crate::view::{self, Ago, Badge, Crumb, Layout};
 use ag_core::ErrorKind;
@@ -19,6 +21,7 @@ use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
+use threads::{Item, Sort};
 
 // How many messages a view shows, newest last.
 const SHOWN: usize = 100;
@@ -54,6 +57,8 @@ pub(super) struct RoomRow {
     hops: i64,
     hops_default: bool,
     on: bool,
+    // The room's view, in the list's order.
+    href: String,
 }
 
 pub(super) struct ChannelRow {
@@ -79,6 +84,18 @@ pub(super) struct AgentRow {
 
 pub(super) struct MessageRow {
     id: i64,
+    // The body as HTML, for the reading view.
+    html: String,
+    // Its plain text, for a message shown folded.
+    snippet: String,
+    // Shown open in the reading view.
+    open: bool,
+    // The author's first letter and the colour of their mark.
+    initial: String,
+    tone: &'static str,
+    // The page marks it read once it is shown; a task handed to the
+    // viewer waits for their own Mark read, which claims it.
+    auto_read: bool,
     room: String,
     label: String,
     author: String,
@@ -99,6 +116,49 @@ pub(super) struct MessageRow {
     closed: bool,
 }
 
+// One conversation in the list: a message and the replies to it.
+pub(super) struct ThreadRow {
+    root: i64,
+    href: String,
+    // Who wrote in it, first writer first.
+    senders: String,
+    count: usize,
+    room: String,
+    label: String,
+    subject: String,
+    snippet: String,
+    when: Ago,
+    unread: bool,
+    for_you: bool,
+    task: bool,
+}
+
+pub(super) struct SortChoice {
+    key: &'static str,
+    label: &'static str,
+    on: bool,
+}
+
+// One conversation, open to read.
+pub(super) struct Reading {
+    // The message the address names.
+    focus: i64,
+    subject: String,
+    room: String,
+    room_href: String,
+    label: String,
+    label_href: Option<String>,
+    pos: usize,
+    total: usize,
+    prev: Option<String>,
+    next: Option<String>,
+    messages: Vec<MessageRow>,
+    // A reply answers the newest message.
+    reply_to: i64,
+    reply_author: String,
+    closed: bool,
+}
+
 #[derive(Template)]
 #[template(path = "mail.html")]
 struct ProjectPage {
@@ -114,7 +174,20 @@ struct ProjectPage {
     deleted: Vec<RoomRow>,
     channels: Vec<ChannelRow>,
     agents: Vec<AgentRow>,
-    messages: Vec<MessageRow>,
+    threads: Vec<ThreadRow>,
+    // How many messages the conversations hold.
+    shown: usize,
+    reading: Option<Reading>,
+    // Why the conversation the address names is not shown.
+    note: Option<String>,
+    sort: &'static str,
+    sorts: Vec<SortChoice>,
+    all_href: String,
+    unread_href: String,
+    list_href: String,
+    has_mermaid: bool,
+    mermaid: &'static str,
+    mail_script_href: &'static str,
     // Rooms that take mail, for the compose form.
     writable: Vec<String>,
     may_write: bool,
@@ -122,7 +195,7 @@ struct ProjectPage {
     error: Option<String>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone)]
 pub(super) struct View {
     #[serde(default)]
     room: Option<String>,
@@ -131,9 +204,35 @@ pub(super) struct View {
     // "unread" for the viewer's own unread mail.
     #[serde(default)]
     show: Option<String>,
+    // The list's order: newest, oldest, unread, room or sender.
+    #[serde(default)]
+    sort: Option<String>,
+    // A message whose conversation is open to read.
+    #[serde(default)]
+    m: Option<i64>,
 }
 
 impl View {
+    fn order(&self) -> Sort {
+        Sort::parse(self.sort.as_deref())
+    }
+
+    // Another view in the same order.
+    fn to(&self, room: Option<&str>, channel: Option<&str>, show: Option<&str>) -> View {
+        View {
+            room: room.map(str::to_string),
+            channel: channel.map(str::to_string),
+            show: show.map(str::to_string),
+            sort: self.sort.clone(),
+            m: None,
+        }
+    }
+
+    // This view with a conversation open, or with none.
+    fn reading(&self, m: Option<i64>) -> View {
+        View { m, ..self.clone() }
+    }
+
     // The page's own address for this view, from names the server checked.
     fn href(&self, project: &str) -> String {
         let mut out = format!("/p/{project}/mail");
@@ -156,6 +255,13 @@ impl View {
         }
         if self.show.as_deref() == Some("unread") {
             add("show", "unread");
+        }
+        let order = self.order();
+        if order != Sort::Newest {
+            add("sort", order.key());
+        }
+        if let Some(m) = self.m {
+            add("m", &m.to_string());
         }
         out
     }
@@ -185,7 +291,7 @@ fn room_badge(state: RoomState) -> Badge {
     }
 }
 
-fn room_row(now: i64, room: &Room, on: bool) -> RoomRow {
+fn room_row(now: i64, room: &Room, on: bool, href: String) -> RoomRow {
     let mut members: Vec<String> = room
         .members
         .iter()
@@ -211,6 +317,7 @@ fn room_row(now: i64, room: &Room, on: bool) -> RoomRow {
         hops: room.hop_limit(),
         hops_default: room.max_hops.is_none(),
         on,
+        href,
     }
 }
 
@@ -290,6 +397,12 @@ fn message_row(
     let mine = receipts.iter().find(|r| r.member == me);
     Ok(MessageRow {
         id: m.id,
+        html: String::new(),
+        snippet: String::new(),
+        open: false,
+        initial: initial(&m.author),
+        tone: tone(&m.author),
+        auto_read: false,
         room: m.room.clone(),
         label: channel_label(m),
         author: m.author.clone(),
@@ -305,6 +418,26 @@ fn message_row(
         for_you: mine.is_some_and(|r| r.addressed),
         closed,
     })
+}
+
+// "@codex" as "C", for the mark beside a message.
+fn initial(author: &str) -> String {
+    author
+        .trim_start_matches('@')
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_else(|| "?".to_string())
+}
+
+// The same colour for a name everywhere, as the sidebar gives projects.
+fn tone(name: &str) -> &'static str {
+    const TONES: [&str; 7] = ["k0", "k1", "k2", "k3", "k4", "k5", "k6"];
+    let mut h: i32 = 0;
+    for unit in name.encode_utf16() {
+        h = h.wrapping_mul(31).wrapping_add(i32::from(unit));
+    }
+    TONES[(h.unsigned_abs() % 7) as usize]
 }
 
 // The projects whose mail the viewer reads, with how much waits unread.
@@ -472,10 +605,53 @@ fn render_page(
         } else {
             ("all", db.all_mail(&by, project, &limit)?)
         };
-        let mut messages = Vec::new();
+        let mut rows = Vec::new();
         for m in &found {
-            messages.push(message_row(&db, now, &me, m, closed_room(&m.room))?);
+            rows.push(message_row(&db, now, &me, m, closed_room(&m.room))?);
         }
+        let items: Vec<Item> = rows
+            .iter()
+            .map(|r| Item {
+                id: r.id,
+                reply_to: r.reply_to,
+                room: r.room.clone(),
+                author: r.author.clone(),
+                unread: r.unread,
+            })
+            .collect();
+        let order = shown.order();
+        let mut convs = threads::group(&items);
+        threads::sort(&mut convs, &items, order);
+        let thread_rows: Vec<ThreadRow> = convs
+            .iter()
+            .map(|t| thread_row(project, shown, &rows, t))
+            .collect();
+        let count = rows.len();
+        let (reading, note) = match shown.m {
+            None => (None, None),
+            Some(id) => match convs
+                .iter()
+                .position(|t| t.members.iter().any(|&i| rows[i].id == id))
+            {
+                Some(at) => (
+                    Some(read_conversation(
+                        project, shown, id, at, &convs, rows, &found,
+                    )),
+                    None,
+                ),
+                None => (
+                    None,
+                    Some(format!(
+                        "Message #{id} is not among the newest {SHOWN} messages here."
+                    )),
+                ),
+            },
+        };
+        let has_mermaid = reading.as_ref().is_some_and(|r| {
+            r.messages
+                .iter()
+                .any(|m| m.html.contains("language-mermaid"))
+        });
         let agents = db
             .agent_names(&by, project)?
             .iter()
@@ -491,7 +667,14 @@ fn render_page(
             unread: db.unread_mail(&by, project)?,
             me,
             view,
-            room: picked.map(|r| room_row(now, r, true)),
+            room: picked.map(|r| {
+                room_row(
+                    now,
+                    r,
+                    true,
+                    shown.to(Some(&r.name), None, None).href(project),
+                )
+            }),
             channel: channel.clone(),
             writable: live
                 .iter()
@@ -500,11 +683,25 @@ fn render_page(
                 .collect(),
             rooms: live
                 .iter()
-                .map(|r| room_row(now, r, picked.is_some_and(|p| p.id == r.id)))
+                .map(|r| {
+                    room_row(
+                        now,
+                        r,
+                        picked.is_some_and(|p| p.id == r.id),
+                        shown.to(Some(&r.name), None, None).href(project),
+                    )
+                })
                 .collect(),
             deleted: gone
                 .iter()
-                .map(|r| room_row(now, r, picked.is_some_and(|p| p.id == r.id)))
+                .map(|r| {
+                    room_row(
+                        now,
+                        r,
+                        picked.is_some_and(|p| p.id == r.id),
+                        shown.to(Some(&r.name), None, None).href(project),
+                    )
+                })
                 .collect(),
             channels: channels
                 .iter()
@@ -514,12 +711,7 @@ fn render_page(
                         ChannelKind::Direct => c.name.replace('+', " + "),
                     },
                     name: c.name.clone(),
-                    href: View {
-                        room: Some(c.room.clone()),
-                        channel: Some(c.name.clone()),
-                        show: None,
-                    }
-                    .href(project),
+                    href: shown.to(Some(&c.room), Some(&c.name), None).href(project),
                     topic: c.topic.clone(),
                     direct: c.kind == ChannelKind::Direct,
                     people_only: c.people_only,
@@ -527,7 +719,25 @@ fn render_page(
                 })
                 .collect(),
             agents,
-            messages,
+            threads: thread_rows,
+            shown: count,
+            reading,
+            note,
+            sort: order.key(),
+            sorts: Sort::ALL
+                .iter()
+                .map(|&s| SortChoice {
+                    key: s.key(),
+                    label: s.label(),
+                    on: s == order,
+                })
+                .collect(),
+            all_href: shown.to(None, None, None).href(project),
+            unread_href: shown.to(None, None, Some("unread")).href(project),
+            list_href: shown.reading(None).href(project),
+            has_mermaid,
+            mermaid: super::pages::MERMAID,
+            mail_script_href: &crate::assets::MAIL_JS.href,
             may_write,
             error: error.clone(),
         })
@@ -542,6 +752,111 @@ fn render_page(
             response
         }
         Err(e) => app.fail_error(&e),
+    }
+}
+
+// A conversation's row in the list.
+fn thread_row(project: &str, shown: &View, rows: &[MessageRow], t: &threads::Thread) -> ThreadRow {
+    let root = &rows[t.root()];
+    let latest = &rows[t.latest()];
+    let mut senders: Vec<&str> = Vec::new();
+    for &i in &t.members {
+        let author = rows[i].author.as_str();
+        if !senders.contains(&author) {
+            senders.push(author);
+        }
+    }
+    let mut who = senders
+        .iter()
+        .take(3)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if senders.len() > 3 {
+        who.push_str(&format!(" +{}", senders.len() - 3));
+    }
+    let members = || t.members.iter().map(|&i| &rows[i]);
+    ThreadRow {
+        root: root.id,
+        href: shown.reading(Some(root.id)).href(project),
+        senders: who,
+        count: t.members.len(),
+        room: root.room.clone(),
+        label: root.label.clone(),
+        subject: threads::subject(&root.body),
+        snippet: if t.members.len() == 1 {
+            threads::snippet(&root.body, true)
+        } else {
+            threads::snippet(&latest.body, false)
+        },
+        when: Ago {
+            short: latest.when.short.clone(),
+            full: latest.when.full.clone(),
+        },
+        unread: members().any(|m| m.unread),
+        for_you: members().any(|m| m.for_you),
+        task: members().any(|m| m.task.is_some()),
+    }
+}
+
+// The conversation at `at` in the list, open to read, with the message
+// the address names open and the rest folded unless unread or newest.
+fn read_conversation(
+    project: &str,
+    shown: &View,
+    focus: i64,
+    at: usize,
+    convs: &[threads::Thread],
+    rows: Vec<MessageRow>,
+    found: &[Message],
+) -> Reading {
+    let t = &convs[at];
+    let first = &found[t.root()];
+    let latest = &rows[t.latest()];
+    let open_at = |n: usize| shown.reading(Some(rows[convs[n].root()].id)).href(project);
+    let prev = at.checked_sub(1).map(open_at);
+    let next = (at + 1 < convs.len()).then(|| open_at(at + 1));
+    let subject = threads::subject(&rows[t.root()].body);
+    let label = rows[t.root()].label.clone();
+    let (reply_to, reply_author, closed) = (latest.id, latest.author.clone(), latest.closed);
+    let room = first.room.clone();
+    let room_href = shown.to(Some(&room), None, None).href(project);
+    let label_href = (!first.channel.is_empty()).then(|| {
+        shown
+            .to(Some(&room), Some(&first.channel), None)
+            .href(project)
+    });
+    let last = t.members.len() - 1;
+    let mut slots: Vec<Option<MessageRow>> = rows.into_iter().map(Some).collect();
+    let messages = t
+        .members
+        .iter()
+        .enumerate()
+        .filter_map(|(n, &i)| {
+            slots[i].take().map(|mut m| {
+                m.html = docs::render_mail(&m.body, &format!("m{}", m.id));
+                m.snippet = threads::snippet(&m.body, false);
+                m.open = m.id == focus || m.unread || n == last;
+                m.auto_read = m.unread && !(m.task.is_some() && m.for_you);
+                m
+            })
+        })
+        .collect();
+    Reading {
+        focus,
+        subject,
+        room,
+        room_href,
+        label,
+        label_href,
+        pos: at + 1,
+        total: convs.len(),
+        prev,
+        next,
+        messages,
+        reply_to,
+        reply_author,
+        closed,
     }
 }
 
@@ -564,6 +879,10 @@ pub(super) struct SendForm {
     back_channel: String,
     #[serde(default)]
     back_show: String,
+    #[serde(default)]
+    back_sort: String,
+    #[serde(default)]
+    back_m: String,
 }
 
 #[derive(Deserialize)]
@@ -597,6 +916,8 @@ fn back(form: &SendForm) -> View {
         room: some(&form.back_room),
         channel: some(&form.back_channel),
         show: some(&form.back_show),
+        sort: some(&form.back_sort),
+        m: form.back_m.trim().parse().ok(),
     }
 }
 
@@ -858,7 +1179,7 @@ mod tests {
         let view = View {
             room: Some("fix".to_string()),
             channel: Some("@a+@b".to_string()),
-            show: None,
+            ..View::default()
         };
         assert_eq!(
             view.href("demo"),

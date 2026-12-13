@@ -1046,8 +1046,8 @@ fn a_person_reads_and_writes_mail_and_steers_rooms_in_the_browser() {
     assert!(index.contains(r#"href="/p/demo/mail""#), "{index}");
     assert!(index.contains("1 unread"), "{index}");
 
-    // The project's mail shows the message, escaped, with where it went,
-    // and the roster.
+    // The project's mail lists the conversation, escaped, with the
+    // roster, and opens it to read with where it went.
     let (status, all) = page("/p/demo/mail");
     assert_eq!(status, 200, "{all}");
     assert!(
@@ -1055,16 +1055,47 @@ fn a_person_reads_and_writes_mail_and_steers_rooms_in_the_browser() {
         "{all}"
     );
     assert!(!all.contains("<b>half</b>"), "{all}");
-    assert!(all.contains("not yet Ana"), "{all}");
+    assert!(
+        all.contains(&format!(r#"href="/p/demo/mail?m={first}""#)),
+        "{all}"
+    );
+    assert!(all.contains("is-unread"), "{all}");
     assert!(all.contains("@codex"), "{all}");
     assert!(all.contains("1 message waits unread for you"), "{all}");
+    assert!(all.contains(r#"id="ag_compose-dlg""#), "{all}");
+    assert!(all.contains(r#"id="ag_room-dlg""#), "{all}");
+    let (status, open) = page(&format!("/p/demo/mail?m={first}"));
+    assert_eq!(status, 200, "{open}");
+    assert!(
+        open.contains("Done &lt;b&gt;half&lt;/b&gt; of it"),
+        "{open}"
+    );
+    assert!(!open.contains("<b>half</b>"), "{open}");
+    assert!(open.contains("not yet Ana"), "{open}");
+    assert!(
+        open.contains(&format!(r#"data-auto-read="/p/demo/mail/{first}/read""#)),
+        "{open}"
+    );
+    assert!(
+        open.contains(r#"<input type="hidden" name="back_m""#),
+        "{open}"
+    );
+    let (status, missing) = page("/p/demo/mail?m=99999");
+    assert_eq!(status, 200, "{missing}");
+    assert!(missing.contains("is not among the newest"), "{missing}");
 
     // Ana marks it read, then answers; the agent gets the reply.
     let (status, to, _) = post(&format!("/p/demo/mail/{first}/read"), &[]);
     assert_eq!(status, 303);
     assert_eq!(to, format!("/p/demo/mail#m{first}"));
-    let (_, all) = page("/p/demo/mail");
-    assert!(all.contains("read by Ana"), "{all}");
+    let (_, open) = page(&format!("/p/demo/mail?m={first}"));
+    assert!(open.contains("read by Ana"), "{open}");
+    let (status, to, _) = post(
+        &format!("/p/demo/mail/{first}/read"),
+        &[("back_m", &first.to_string()), ("back_sort", "oldest")],
+    );
+    assert_eq!(status, 303);
+    assert_eq!(to, format!("/p/demo/mail?sort=oldest&m={first}#m{first}"));
     let (status, to, _) = post(
         &format!("/p/demo/mail/{first}/reply"),
         &[
@@ -1098,6 +1129,28 @@ fn a_person_reads_and_writes_mail_and_steers_rooms_in_the_browser() {
     let (status, room) = page("/p/demo/mail?room=fix&channel=general");
     assert_eq!(status, 200, "{room}");
     assert!(room.contains("Run the login test"), "{room}");
+    // A task handed to someone else reads on open; the list keeps its order
+    // in the links it gives.
+    let (_, oldest) = page("/p/demo/mail?sort=oldest");
+    assert!(
+        oldest.contains(r#"<option value="oldest" selected>"#),
+        "{oldest}"
+    );
+    assert!(
+        oldest.contains("/p/demo/mail?room=fix&#38;sort=oldest"),
+        "{oldest}"
+    );
+    let ids: Vec<usize> = ["Done &#60;b&#62;", "Run the login test"]
+        .iter()
+        .map(|t| oldest.find(t).unwrap())
+        .collect();
+    assert!(ids[0] < ids[1], "oldest first");
+    let (_, newest) = page("/p/demo/mail");
+    let ids: Vec<usize> = ["Done &#60;b&#62;", "Run the login test"]
+        .iter()
+        .map(|t| newest.find(t).unwrap())
+        .collect();
+    assert!(ids[0] > ids[1], "newest first");
     assert!(room.contains("Fix login"), "{room}");
     assert!(room.contains("/p/demo/mail/rooms/fix/archive"), "{room}");
 
@@ -1175,6 +1228,29 @@ fn a_person_reads_and_writes_mail_and_steers_rooms_in_the_browser() {
         .find(|r| r["name"] == "docs")
         .unwrap();
     assert_eq!(docs["state"], "archived", "{rooms}");
+
+    // Mail reads as Markdown: diagrams draw, the server's own images show,
+    // and another site's image waits for a click.
+    let rich = api.ok(
+        "POST",
+        "/p/demo/mail",
+        &codex,
+        json!({"to": ["Ana"], "body": "## Plan\n\n**Three** steps.\n\n```mermaid\ngraph TD\n  A-->B\n```\n\n![chart](/assets/x.png) ![spy](https://tracker.example/p.gif)"}),
+    );
+    let rich = rich["id"].as_i64().unwrap();
+    let (_, open) = page(&format!("/p/demo/mail?m={rich}"));
+    assert!(open.contains("<strong>Three</strong>"), "{open}");
+    assert!(open.contains("language-mermaid"), "{open}");
+    assert!(open.contains("/assets/mermaid-"), "{open}");
+    assert!(open.contains(r#"<img src="/assets/x.png""#), "{open}");
+    assert!(!open.contains(r#"<img src="https://tracker"#), "{open}");
+    assert!(
+        open.contains(r#"data-img-src="https://tracker.example/p.gif""#),
+        "{open}"
+    );
+    let (_, list) = page("/p/demo/mail");
+    assert!(!list.contains("/assets/mermaid-"), "{list}");
+    assert!(list.contains(">Plan</span>"), "{list}");
 
     // An agent's token never opens the page.
     let agent_page = api

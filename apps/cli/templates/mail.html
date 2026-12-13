@@ -2,6 +2,9 @@
 {% block main_class %} class="console mail-page" data-live data-mail="{{ project }}"{% endblock %}
 {% block content %}
 <div class="head">
+{%- if may_write %}
+<div class="mail-head-actions">{% if !writable.is_empty() %}<button type="button" data-dialog="ag_compose-dlg" title="Write (C)">Compose</button>{% endif %}<button type="button" class="quiet" data-dialog="ag_room-dlg">Open a room</button></div>
+{%- endif %}
 <h1>{% if let Some(r) = room %}{{ r.name }}{% else %}Mail{% endif %}{% if let Some(c) = channel %} <span class="mail-muted">#{{ c }}</span>{% endif %}</h1>
 <p class="sub">{% if let Some(r) = room %}{% if !r.purpose.is_empty() %}<span dir="auto">{{ r.purpose }}</span> {% endif %}<span class="badge {{ r.badge.class }}">{{ r.badge.label }}</span> {{ r.members }}{% if r.open_tasks > 0 %}. {{ r.open_tasks }} {% if r.open_tasks == 1 %}task is{% else %}tasks are{% endif %} not done yet{% endif %}. <span title="{{ r.when.full }}">Changed {{ r.when.short }}</span>.{% else %}{% if unread == 0 %}Nothing waits unread for you in {{ project }}.{% else if unread == 1 %}1 message waits unread for you in {{ project }}.{% else %}{{ unread }} messages wait unread for you in {{ project }}.{% endif %} You read every room's mail, the mail agents send each other too, and write as {{ me }}.{% endif %}</p>
 </div>
@@ -10,68 +13,89 @@
 {%- endif %}
 
 <nav class="chips filter-chips" aria-label="Which mail">
-<a class="chip{% if view == "all" %} on{% endif %}" href="/p/{{ project }}/mail"{% if view == "all" %} aria-current="page"{% endif %}>All mail</a>
-<a class="chip{% if view == "unread" %} on{% endif %}" href="/p/{{ project }}/mail?show=unread"{% if view == "unread" %} aria-current="page"{% endif %}>Unread for you{% if unread > 0 %} ({{ unread }}){% endif %}</a>
+<a class="chip{% if view == "all" %} on{% endif %}" href="{{ all_href }}"{% if view == "all" %} aria-current="page"{% endif %}>All mail</a>
+<a class="chip{% if view == "unread" %} on{% endif %}" href="{{ unread_href }}"{% if view == "unread" %} aria-current="page"{% endif %}>Unread for you{% if unread > 0 %} ({{ unread }}){% endif %}</a>
 {%- for r in rooms %}
-<a class="chip{% if r.on %} on{% endif %}" href="/p/{{ project }}/mail?room={{ r.name }}"{% if r.on %} aria-current="page"{% endif %}>{{ r.name }}</a>
+<a class="chip{% if r.on %} on{% endif %}" href="{{ r.href }}"{% if r.on %} aria-current="page"{% endif %}>{{ r.name }}</a>
 {%- endfor %}
 </nav>
 
 <div class="board-grid">
 <div class="board-main">
-<section aria-labelledby="messages">
-<div class="sec"><h2 id="messages">{% if view == "unread" %}Unread for you{% else if view == "channel" %}{% for c in channels %}{% if c.on %}{{ c.label }}{% endif %}{% endfor %}{% else if view == "room" %}Mail in this room{% else %}All mail{% endif %}</h2>{% if !messages.is_empty() %}<span class="count">{{ messages.len() }}</span>{% endif %}</div>
-{% if messages.is_empty() %}
-<p class="calm">{% if view == "unread" %}Nothing waits unread for you.{% else %}No mail here yet.{% endif %}</p>
-{% else %}
-<ul class="list mail-list">
-{%- for m in messages %}
-<li id="m{{ m.id }}"><div class="row{% if m.unread %} is-unread{% endif %}" data-ui-key="mail-message" data-ui-item="{{ m.id }}" data-message="{{ m.id }}">
-<span class="row-main">
-<span class="row-title" dir="auto"><span class="mail-from">{{ m.author }}</span> <span class="mail-muted">in</span> <a href="/p/{{ project }}/mail?room={{ m.room }}">{{ m.room }}</a> <span class="mail-muted">{{ m.label }}</span>{% if !m.to.is_empty() %} <span class="mail-muted">to</span> {{ m.to }}{% endif %}</span>
-<span class="row-meta">{% if let Some(b) = m.badge %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}{% if m.for_you %}<span class="badge attn">for you</span>{% endif %}<span>#{{ m.id }}</span>{% if let Some(t) = m.task %}<span class="dot-sep">task #{{ t }}</span>{% endif %}{% if let Some(r) = m.reply_to %}<span class="dot-sep"><a href="#m{{ r }}">reply to #{{ r }}</a></span>{% endif %}<span class="dot-sep">{{ m.author_kind }}</span><span class="dot-sep" title="{{ m.when.full }}">{{ m.when.short }}</span></span>
-<span class="mail-body" dir="auto">{{ m.body }}</span>
-{%- if !m.receipts.is_empty() %}
-<span class="snippet">{{ m.receipts }}</span>
+<section aria-labelledby="messages" class="mail-box">
+<div class="sec mail-bar"><h2 id="messages">{% if view == "unread" %}Unread for you{% else if view == "channel" %}{% for c in channels %}{% if c.on %}{{ c.label }}{% endif %}{% endfor %}{% else if view == "room" %}Mail in this room{% else %}All mail{% endif %}</h2>{% if !threads.is_empty() %}<span class="count" title="{{ shown }} {% if shown == 1 %}message{% else %}messages{% endif %}">{{ threads.len() }}</span>{% endif %}
+<form method="get" action="/p/{{ project }}/mail" class="mail-sort">
+{%- if let Some(r) = room %}<input type="hidden" name="room" value="{{ r.name }}">{% endif %}
+{%- if let Some(c) = channel %}<input type="hidden" name="channel" value="{{ c }}">{% endif %}
+{%- if view == "unread" %}<input type="hidden" name="show" value="unread">{% endif %}
+<label><span class="sr-only">Order</span><select name="sort" data-auto-submit aria-label="Order the conversations">
+{%- for s in sorts %}<option value="{{ s.key }}"{% if s.on %} selected{% endif %}>{{ s.label }}</option>{% endfor %}
+</select></label><noscript><button type="submit" class="quiet">Order</button></noscript>
+</form>
+</div>
+{%- if let Some(n) = note %}
+<p class="calm" role="status">{{ n }} <a href="{{ list_href }}">Back to the list</a></p>
 {%- endif %}
+{%- if let Some(r) = reading %}
+<article class="mail-read" aria-labelledby="ag_subject" data-reading="{{ r.focus }}">
+<div class="mail-read-bar">
+<a class="mail-back" href="{{ list_href }}" data-mail-back title="Back to the list (U)">Back to the list</a>
+<span class="mail-pos">{{ r.pos }} of {{ r.total }}</span>
+{%- if let Some(p) = r.prev %}<a class="mail-step" href="{{ p }}" data-mail-prev rel="prev" title="Previous conversation (K)">Previous</a>{% else %}<span class="mail-step is-off">Previous</span>{% endif %}
+{%- if let Some(n) = r.next %}<a class="mail-step" href="{{ n }}" data-mail-next rel="next" title="Next conversation (J)">Next</a>{% else %}<span class="mail-step is-off">Next</span>{% endif %}
+</div>
+<h2 class="mail-subject" id="ag_subject" dir="auto">{{ r.subject }}</h2>
+<p class="mail-where"><a href="{{ r.room_href }}">{{ r.room }}</a>{% if let Some(h) = r.label_href %} <a class="mail-muted" href="{{ h }}">{{ r.label }}</a>{% else %} <span class="mail-muted">{{ r.label }}</span>{% endif %}{% if r.messages.len() > 1 %} <span class="mail-muted">{{ r.messages.len() }} messages</span>{% endif %}</p>
+{%- for m in r.messages %}
+<details class="mail-msg{% if m.unread %} is-unread{% endif %}" id="m{{ m.id }}"{% if m.open %} open{% endif %} data-message="{{ m.id }}"{% if m.auto_read && may_write %} data-auto-read="/p/{{ project }}/mail/{{ m.id }}/read"{% endif %}>
+<summary class="mail-msg-head">
+<span class="mail-avatar {{ m.tone }}" aria-hidden="true">{{ m.initial }}</span>
+<span class="mail-msg-who"><span class="mail-from" dir="auto">{{ m.author }}</span>{% if !m.to.is_empty() %} <span class="mail-muted">to {{ m.to }}</span>{% endif %}<span class="mail-msg-snip" dir="auto">{{ m.snippet }}</span></span>
+<span class="mail-msg-meta">{% if let Some(b) = m.badge %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}{% if m.for_you %}<span class="badge attn">for you</span>{% endif %}{% if m.unread %}<span class="badge ok" data-unread-badge>unread</span>{% endif %}<time title="{{ m.when.full }}">{{ m.when.short }}</time></span>
+</summary>
+<div class="mail-msg-body">
+<div class="prose mail-prose" dir="auto">{{ m.html|safe }}</div>
+<p class="mail-msg-foot">#{{ m.id }} <span class="dot-sep">{{ m.author_kind }}</span>{% if let Some(t) = m.task %}<span class="dot-sep">task #{{ t }}</span>{% endif %}{% if let Some(rt) = m.reply_to %}<span class="dot-sep"><a href="#m{{ rt }}">reply to #{{ rt }}</a></span>{% endif %}{% if !m.receipts.is_empty() %}<span class="dot-sep">{{ m.receipts }}</span>{% endif %}</p>
+<div class="mail-actions">
 {%- if may_write && !m.closed %}
-<span class="mail-actions">
+<button type="button" class="quiet" data-reply-to="{{ m.id }}" data-reply-author="{{ m.author }}" title="Reply (R)">Reply</button>
 {%- if m.unread %}
-<form method="post" action="/p/{{ project }}/mail/{{ m.id }}/read">{% call keep() %}{% endcall %}<button type="submit" class="quiet">Mark read</button></form>
+<form method="post" action="/p/{{ project }}/mail/{{ m.id }}/read" data-mark-read>{% call keep() %}{% endcall %}<button type="submit" class="quiet"{% if m.task.is_some() && m.for_you %} title="Marks it read and takes the task"{% endif %}>Mark read</button></form>
 {%- endif %}
-<details class="mail-reply"><summary title="Reply (R)">Reply</summary>
-<form method="post" action="/p/{{ project }}/mail/{{ m.id }}/reply" class="compose mail-form">{% call keep() %}{% endcall %}
-<label class="sr-only" for="ag_reply-{{ m.id }}">Reply</label>
-<textarea id="ag_reply-{{ m.id }}" name="body" rows="3" maxlength="20000" required placeholder="Reply to {{ m.author }}. Name others with @, then ⌘ Enter"></textarea>
+{%- endif %}
+<button type="button" class="quiet" data-show-images hidden>Show images</button>
+</div>
+</div>
+</details>
+{%- endfor %}
+{%- if may_write && !r.closed %}
+<form method="post" action="/p/{{ project }}/mail/{{ r.reply_to }}/reply" class="compose mail-form mail-reply-box" id="ag_reply" data-reply-base="/p/{{ project }}/mail/">{% call keep() %}{% endcall %}
+<p class="mail-reply-to">Reply to <strong data-reply-name dir="auto">{{ r.reply_author }}</strong> <span class="mail-muted" data-reply-id>#{{ r.reply_to }}</span></p>
+<label class="sr-only" for="ag_reply-text">Reply</label>
+<textarea id="ag_reply-text" name="body" rows="4" maxlength="20000" required placeholder="Write a reply in Markdown. Name others with @, then ⌘ Enter"></textarea>
 <div class="card-actions"><input name="to" maxlength="400" autocomplete="off" placeholder="To (optional): @codex Ana" aria-label="To"><button type="submit">Send reply</button></div>
 </form>
-</details>
-</span>
+{%- else if r.closed %}
+<p class="calm">This room takes no new mail.</p>
 {%- endif %}
-</span>
-</div></li>
+</article>
+<p class="key-hint"><kbd>J</kbd> <kbd>K</kbd> next and previous conversation, <kbd>U</kbd> back to the list, <kbd>R</kbd> reply, <kbd>C</kbd> write.</p>
+{%- else if threads.is_empty() %}
+<p class="calm">{% if view == "unread" %}Nothing waits unread for you.{% else %}No mail here yet.{% endif %}</p>
+{%- else %}
+<ul class="list mail-list">
+{%- for t in threads %}
+<li id="t{{ t.root }}"><a class="row mail-row{% if t.unread %} is-unread{% endif %}" href="{{ t.href }}" data-ui-key="mail-thread" data-ui-item="{{ t.root }}">
+<span class="mail-dot" aria-hidden="true"></span>{% if t.unread %}<span class="sr-only">Unread: </span>{% endif %}
+<span class="mail-who" dir="auto">{{ t.senders }}{% if t.count > 1 %} <span class="mail-n">{{ t.count }}</span>{% endif %}</span>
+<span class="mail-what"><span class="mail-room" title="{{ t.room }} {{ t.label }}">{{ t.room }}</span>{% if t.for_you %}<span class="badge attn">for you</span>{% endif %}{% if t.task %}<span class="badge draft">task</span>{% endif %}<span class="mail-subject" dir="auto">{{ t.subject }}</span>{% if !t.snippet.is_empty() %}<span class="mail-snip" dir="auto">{{ t.snippet }}</span>{% endif %}</span>
+<time class="mail-when" title="{{ t.when.full }}">{{ t.when.short }}</time>
+</a></li>
 {%- endfor %}
 </ul>
-<p class="key-hint"><kbd>J</kbd> <kbd>K</kbd> pick a message, <kbd>R</kbd> reply to it{% if room.is_some() %}, <kbd>E</kbd> archive this room{% endif %}. <kbd>G</kbd> <kbd>M</kbd> comes back here.</p>
-{% endif %}
+<p class="key-hint"><kbd>J</kbd> <kbd>K</kbd> pick a conversation, <kbd>Enter</kbd> opens it, <kbd>C</kbd> writes{% if room.is_some() %}, <kbd>E</kbd> archives this room{% endif %}. <kbd>G</kbd> <kbd>M</kbd> comes back here.</p>
+{%- endif %}
 </section>
-
-{% if may_write && !writable.is_empty() %}
-<section aria-labelledby="compose">
-<div class="sec"><h2 id="compose">Write</h2></div>
-<form method="post" action="/p/{{ project }}/mail" class="compose mail-form mail-compose">{% call keep() %}{% endcall %}
-<div class="mail-fields">
-<label>Room <select name="room">{% for r in writable %}<option{% if let Some(on) = room %}{% if on.name == r.as_str() %} selected{% endif %}{% endif %}>{{ r }}</option>{% endfor %}</select></label>
-<label>Channel <input name="channel" maxlength="80" autocomplete="off" placeholder="general" value="{% if let Some(c) = channel %}{{ c }}{% endif %}" list="ag_channels"></label>
-<label>To <input name="to" maxlength="400" autocomplete="off" placeholder="@codex @qa"></label>
-</div>
-<datalist id="ag_channels">{% for c in channels %}{% if !c.direct %}<option value="{{ c.name }}">{% endif %}{% endfor %}</datalist>
-<label class="sr-only" for="ag_compose">Message</label>
-<textarea id="ag_compose" name="body" rows="4" maxlength="20000" required placeholder="Write to the room. In a channel, the agents you name with @ act on it; the rest read it as context."></textarea>
-<div class="card-actions"><label class="check"><input type="checkbox" name="task" value="1"> Hand the one agent named a task</label><span class="hint">⌘ Enter sends</span><button type="submit">Send</button></div>
-</form>
-</section>
-{% endif %}
 </div>
 
 <div class="board-side">
@@ -143,24 +167,13 @@
 {% endif %}
 </section>
 
-{% if may_write %}
-<section aria-labelledby="open-room">
-<div class="sec"><h2 id="open-room">Open a room</h2></div>
-<form method="post" action="/p/{{ project }}/mail/rooms" class="compose mail-form">
-<label>Name <input name="name" required maxlength="40" pattern="[a-z0-9][a-z0-9-]*" autocomplete="off" placeholder="fix-login"></label>
-<label>Purpose <input name="purpose" maxlength="400" autocomplete="off" placeholder="What the room is for"></label>
-<label>Members <input name="members" maxlength="400" autocomplete="off" placeholder="@codex @qa"></label>
-<div class="card-actions"><span class="hint">You lead it.</span><button type="submit">Open room</button></div>
-</form>
-</section>
-{% endif %}
 
 {% if !deleted.is_empty() %}
 <section aria-labelledby="deleted">
 <div class="sec"><h2 id="deleted">Deleted</h2><span class="count">{{ deleted.len() }}</span></div>
 <ul class="list">
 {%- for r in deleted %}
-<li><a class="row" href="/p/{{ project }}/mail?room={{ r.name }}" data-ui-key="mail-deleted" data-ui-item="{{ r.name }}">
+<li><a class="row" href="{{ r.href }}" data-ui-key="mail-deleted" data-ui-item="{{ r.name }}">
 <span class="row-main"><span class="row-title" dir="auto">{{ r.name }}</span>
 <span class="row-meta">{% if let Some(by) = r.deleted_by %}<span dir="auto">by {{ by }}</span>{% endif %}{% if let Some(p) = r.purge %}<span class="dot-sep" title="Gone for good {{ p.full }}">restore until {{ p.full }}</span>{% endif %}</span></span>
 </a></li>
@@ -170,10 +183,44 @@
 {% endif %}
 </div>
 </div>
+{% if may_write && !writable.is_empty() %}
+<dialog id="ag_compose-dlg" class="shortcuts-dlg mail-dlg" aria-labelledby="ag_compose-title">
+<div class="sc-head"><h2 id="ag_compose-title">New message</h2><button type="button" class="quiet" data-dialog-close>Close</button></div>
+<form method="post" action="/p/{{ project }}/mail" class="compose mail-form mail-compose">{% call keep() %}{% endcall %}
+<div class="mail-fields">
+<label>Room <select name="room">{% for r in writable %}<option{% if let Some(on) = room %}{% if on.name == r.as_str() %} selected{% endif %}{% endif %}>{{ r }}</option>{% endfor %}</select></label>
+<label>Channel <input name="channel" maxlength="80" autocomplete="off" placeholder="general" value="{% if let Some(c) = channel %}{{ c }}{% endif %}" list="ag_channels"></label>
+<label>To <input name="to" maxlength="400" autocomplete="off" placeholder="@codex @qa"></label>
+</div>
+<datalist id="ag_channels">{% for c in channels %}{% if !c.direct %}<option value="{{ c.name }}">{% endif %}{% endfor %}</datalist>
+<label class="sr-only" for="ag_compose">Message</label>
+<textarea id="ag_compose" name="body" rows="8" maxlength="20000" required placeholder="Write to the room in Markdown. In a channel, the agents you name with @ act on it; the rest read it as context."></textarea>
+<div class="card-actions"><label class="check"><input type="checkbox" name="task" value="1"> Hand the one agent named a task</label><span class="hint">⌘ Enter sends</span><button type="submit">Send</button></div>
+</form>
+</dialog>
+{% endif %}
+{% if may_write %}
+<dialog id="ag_room-dlg" class="shortcuts-dlg mail-dlg" aria-labelledby="ag_room-title">
+<div class="sc-head"><h2 id="ag_room-title">Open a room</h2><button type="button" class="quiet" data-dialog-close>Close</button></div>
+<form method="post" action="/p/{{ project }}/mail/rooms" class="compose mail-form">
+<label>Name <input name="name" required maxlength="40" pattern="[a-z0-9][a-z0-9-]*" autocomplete="off" placeholder="fix-login"></label>
+<label>Purpose <input name="purpose" maxlength="400" autocomplete="off" placeholder="What the room is for"></label>
+<label>Members <input name="members" maxlength="400" autocomplete="off" placeholder="@codex @qa"></label>
+<div class="card-actions"><span class="hint">You lead it.</span><button type="submit">Open room</button></div>
+</form>
+</dialog>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if has_mermaid %}<script src="{{ mermaid }}"></script>{% endif %}
+<script src="{{ mail_script_href }}"></script>
 {% endblock %}
 
 {% macro keep() %}
 {%- if let Some(r) = room %}<input type="hidden" name="back_room" value="{{ r.name }}">{% endif %}
 {%- if let Some(c) = channel %}<input type="hidden" name="back_channel" value="{{ c }}">{% endif %}
 {%- if view == "unread" %}<input type="hidden" name="back_show" value="unread">{% endif %}
+{%- if sort != "newest" %}<input type="hidden" name="back_sort" value="{{ sort }}">{% endif %}
+{%- if let Some(r) = reading %}<input type="hidden" name="back_m" value="{{ r.focus }}">{% endif %}
 {%- endmacro %}

@@ -38,6 +38,23 @@ pub fn render_markdown(markdown: &str) -> String {
     render_body(body(markdown), Links::AsWritten, false).html
 }
 
+// Renders the body of a mail message: the same Markdown as a doc, with raw
+// HTML shown as text and unsafe links emptied. A mail has no frontmatter, so
+// a body that starts with `---` keeps it. An image the server serves, at a
+// path such as `/p/demo/docs/plan/files/flow.png`, shows. An image on
+// another site stays a button with its alt text and host, for the reader to
+// load: a picture fetched on open would tell that site who read the mail
+// and when. Its headings' ids start with `prefix`, so two messages on one
+// page never share one.
+pub fn render_mail(markdown: &str, prefix: &str) -> String {
+    let mut html = render_body(markdown, Links::Mail, false).html;
+    for level in 1..=6 {
+        let open = format!("<h{level} id=\"");
+        html = html.replace(&open, &format!("{open}{prefix}-"));
+    }
+    html
+}
+
 // Where the links of rendered Markdown lead.
 #[derive(Clone, Copy)]
 enum Links<'a> {
@@ -45,6 +62,9 @@ enum Links<'a> {
     Doc(&'a str, &'a Doc),
     // As written: only unsafe schemes are emptied.
     AsWritten,
+    // A mail's: links as written, images only from this server unless the
+    // reader loads them.
+    Mail,
 }
 
 fn callout_kind(first_line: &str) -> Option<(&'static str, &'static str, &str)> {
@@ -319,8 +339,20 @@ fn render_body(markdown_body: &str, links: Links<'_>, parse_questions: bool) -> 
     };
     let options = markdown_options();
 
+    // Inside a mail's image from another site, which shows as a button.
+    let mut held_image = false;
     let raw_events: Vec<Event<'_>> = Parser::new_ext(&processed, options)
         .map(|event| match event {
+            Event::Start(Tag::Image { dest_url, .. })
+                if matches!(links, Links::Mail) && is_external(&safe_url(dest_url.clone())) =>
+            {
+                held_image = true;
+                Event::Html(held_image_button(&dest_url).into())
+            }
+            Event::End(pulldown_cmark::TagEnd::Image) if held_image => {
+                held_image = false;
+                Event::Html("</span></button>".into())
+            }
             Event::Html(raw) | Event::InlineHtml(raw) => Event::Text(raw),
             Event::Start(Tag::Link {
                 link_type,
@@ -330,7 +362,7 @@ fn render_body(markdown_body: &str, links: Links<'_>, parse_questions: bool) -> 
             }) => {
                 let dest_url = match links {
                     Links::Doc(docs_url, doc) => link(safe_url(dest_url), docs_url, doc),
-                    Links::AsWritten => safe_url(dest_url),
+                    Links::AsWritten | Links::Mail => safe_url(dest_url),
                 };
                 if is_external(&dest_url) {
                     Event::Html(external_link(&dest_url, &title).into())
@@ -355,6 +387,16 @@ fn render_body(markdown_body: &str, links: Links<'_>, parse_questions: bool) -> 
                     Links::AsWritten => {
                         let url = safe_url(dest_url);
                         if is_external(&url) {
+                            url
+                        } else {
+                            pulldown_cmark::CowStr::Borrowed("")
+                        }
+                    }
+                    // Another site's image became a button above; only
+                    // the server's own paths are left to show.
+                    Links::Mail => {
+                        let url = safe_url(dest_url);
+                        if url.starts_with('/') && !url.starts_with("//") {
                             url
                         } else {
                             pulldown_cmark::CowStr::Borrowed("")
@@ -467,6 +509,24 @@ fn add_dir_auto(html: &str) -> String {
 fn is_external(url: &str) -> bool {
     let lower = url.trim_start().to_ascii_lowercase();
     lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+// A mail's image from another site, as a button that loads it on a click.
+// The alt text the parser writes next goes in its label, and the image's
+// end closes it.
+fn held_image_button(url: &str) -> String {
+    use pulldown_cmark_escape::{escape_href, escape_html};
+    let rest = url.trim().split_once("://").map_or(url, |(_, r)| r);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let mut out = String::from("<button type=\"button\" class=\"mail-img-off\" data-img-src=\"");
+    let _ = escape_href(&mut out, url.trim());
+    out.push_str("\" title=\"Load this image from ");
+    let _ = escape_html(&mut out, host);
+    out.push_str("\"><span class=\"mail-img-host\">Image from ");
+    let _ = escape_html(&mut out, host);
+    out.push_str("</span><span class=\"mail-img-alt\">");
+    out
 }
 
 // The parser closes the link with its own `</a>`, so only the opening tag
@@ -682,6 +742,62 @@ fn file_link<'a>(
         )
         .into(),
         _ => url,
+    }
+}
+
+#[cfg(test)]
+mod mail_tests {
+    use super::*;
+
+    #[test]
+    fn mail_renders_markdown_and_keeps_raw_html_as_text() {
+        let html = render_mail(
+            "## Why\n\n- one\n- **two**\n\n> said\n\n<script>alert(1)</script>\n\n[x](javascript:alert(1))",
+            "m7",
+        );
+        assert!(html.contains("<h2 id=\"m7-why\""), "{html}");
+        assert!(html.contains("<strong>two</strong>"), "{html}");
+        assert!(html.contains("<blockquote"), "{html}");
+        assert!(!html.contains("<script>"), "{html}");
+        assert!(html.contains("&lt;script&gt;"), "{html}");
+        assert!(!html.contains("javascript:"), "{html}");
+    }
+
+    #[test]
+    fn mail_keeps_a_leading_rule_and_leaves_mermaid_to_the_page() {
+        let html = render_mail(
+            "---\nnot: frontmatter\n---\n\n```mermaid\nflowchart LR\n  A --> B\n```\n",
+            "m1",
+        );
+        assert!(html.contains("not: frontmatter"), "{html}");
+        assert!(html.contains("<code class=\"language-mermaid\">"), "{html}");
+    }
+
+    #[test]
+    fn mail_shows_server_images_and_holds_other_sites_images() {
+        let html = render_mail(
+            "![flow](/p/demo/docs/plan/files/flow.png) ![cat \"pic\"](https://img.example.com/c.png?a=1&b=2) ![rel](pic.png) ![x](//evil.example/x.png)",
+            "m1",
+        );
+        assert!(
+            html.contains("<img src=\"/p/demo/docs/plan/files/flow.png\" alt=\"flow\""),
+            "{html}"
+        );
+        assert!(
+            !html.contains("<img src=\"https://img.example.com"),
+            "{html}"
+        );
+        assert!(
+            html.contains("data-img-src=\"https://img.example.com/c.png?a=1&amp;b=2\""),
+            "{html}"
+        );
+        assert!(html.contains("Image from img.example.com"), "{html}");
+        assert!(
+            html.contains("<span class=\"mail-img-alt\">cat \"pic\"</span></button>"),
+            "{html}"
+        );
+        assert!(html.contains("<img src=\"\" alt=\"rel\""), "{html}");
+        assert!(!html.contains("evil.example/x.png\""), "{html}");
     }
 }
 
