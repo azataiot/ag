@@ -44,6 +44,10 @@ pub enum DocsAction {
         user: bool,
         #[arg(long)]
         project: Option<String>,
+        /// The docs of this machine's old stores (`~/.a3t`, the store behind
+        /// `./a3t`), read-only and apart from the server's
+        #[arg(long)]
+        legacy: bool,
     },
     /// Print a doc's text, and its revision on stderr for `ag docs put --base`
     Get {
@@ -52,6 +56,9 @@ pub enum DocsAction {
         user: bool,
         #[arg(long)]
         project: Option<String>,
+        /// Read the doc from this machine's old stores, never from the server
+        #[arg(long)]
+        legacy: bool,
     },
     /// Write a doc's whole text from a file, or from stdin with `-`
     Put {
@@ -282,6 +289,9 @@ pub fn brief(home: &Home, address: &str) -> Result<Vec<String>> {
 }
 
 pub fn docs(home: &Home, cwd: &Path, action: DocsAction) -> Result<Vec<String>> {
+    if let Some(lines) = legacy(cwd, &action)? {
+        return Ok(lines);
+    }
     match action {
         DocsAction::Check {
             path: Some(path), ..
@@ -297,7 +307,7 @@ pub fn docs(home: &Home, cwd: &Path, action: DocsAction) -> Result<Vec<String>> 
             checked(&doc, &docs::read(&found)?)
         }
         DocsAction::Fold => ag_core::docs::fold(home),
-        DocsAction::List { user, project } => {
+        DocsAction::List { user, project, .. } => {
             let project = doc_project(cwd, user, project.as_deref())?;
             let scope = project.as_deref().map_or(Scope::User, Scope::Project);
             let listed = ag_core::docs::docs(home, scope)?;
@@ -318,7 +328,9 @@ pub fn docs(home: &Home, cwd: &Path, action: DocsAction) -> Result<Vec<String>> 
             lines.extend(listed.unreadable.iter().map(|u| format!("cannot read {u}")));
             Ok(lines)
         }
-        DocsAction::Get { doc, user, project } => {
+        DocsAction::Get {
+            doc, user, project, ..
+        } => {
             use ag_core::docs;
             let project = doc_project(cwd, user, project.as_deref())?;
             let scope = project.as_deref().map_or(Scope::User, Scope::Project);
@@ -408,6 +420,86 @@ pub fn outgoing_problems(home: &Home, docs: &[(Option<String>, String)]) -> Vec<
 // The docs of store paths, each once.
 // One doc in `ag docs list`: its name, its title when that says more, and
 // its status.
+// `ag docs list --legacy` and `ag docs get --legacy`: the old stores of
+// this machine, read and never written, and never mixed with the server's
+// docs or the store's own listing.
+pub(crate) fn legacy(cwd: &Path, action: &DocsAction) -> Result<Option<Vec<String>>> {
+    use ag_core::legacy;
+    let (doc, user, project) = match action {
+        DocsAction::List {
+            user,
+            project,
+            legacy: true,
+        } => (None, *user, project.as_deref()),
+        DocsAction::Get {
+            doc,
+            user,
+            project,
+            legacy: true,
+        } => (Some(doc.as_str()), *user, project.as_deref()),
+        _ => return Ok(None),
+    };
+    let project = doc_project(cwd, user, project)?;
+    let scope = project.as_deref().map_or(Scope::User, Scope::Project);
+    let stores = legacy::on_this_machine(cwd)?;
+    if stores.is_empty() {
+        return Err(ag_core::Error::not_found(
+            "this machine has no old store: neither ~/.a3t nor a store behind ./a3t",
+        ));
+    }
+    if let Some(name) = doc {
+        let Some((store, found)) = legacy::find_anywhere(&stores, scope, name) else {
+            let places: Vec<String> = stores
+                .iter()
+                .map(|s| s.home.root.display().to_string())
+                .collect();
+            return Err(ag_core::Error::not_found(format!(
+                "no old store on this machine has the doc {name:?} in {}: looked in {}",
+                match scope {
+                    Scope::Project(p) => p.to_string(),
+                    Scope::User => "the user scope".to_string(),
+                },
+                places.join(", ")
+            )));
+        };
+        let text = ag_core::docs::read(&found)?;
+        eprintln!(
+            "ag: this is the read-only copy in the old store at {}, not a doc on the server",
+            store.home.root.display()
+        );
+        print!("{text}");
+        return Ok(Some(Vec::new()));
+    }
+    let mut lines = Vec::new();
+    for store in &stores {
+        lines.push(format!(
+            "old store {} (read-only):",
+            store.home.root.display()
+        ));
+        let listed = legacy::docs(store, Some(scope))?;
+        if listed.items.is_empty() {
+            lines.push("  no docs".to_string());
+        }
+        lines.extend(listed.items.iter().map(|d| {
+            format!(
+                "  {}",
+                list_line(
+                    &d.doc.name,
+                    &d.doc.title(),
+                    d.doc.meta.get("status").map(String::as_str)
+                )
+            )
+        }));
+        lines.extend(
+            listed
+                .unreadable
+                .iter()
+                .map(|u| format!("  cannot read {u}")),
+        );
+    }
+    Ok(Some(lines))
+}
+
 pub(crate) fn list_line(name: &str, title: &str, status: Option<&str>) -> String {
     let mut line = name.to_string();
     if title != name {

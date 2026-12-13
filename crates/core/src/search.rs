@@ -99,6 +99,33 @@ pub fn search_indexed(home: &Home, text: &str, limit: usize, filter: &Filter) ->
     query(&db, text, limit, filter)
 }
 
+/// A search of a store that ag never writes, such as an old store that the
+/// legacy reader mounts: its index is the file `index`, kept outside that
+/// store, and is brought up to date from the store's files first.
+pub fn search_outside(
+    home: &Home,
+    index: &std::path::Path,
+    text: &str,
+    limit: usize,
+    filter: &Filter,
+) -> Result<Vec<Hit>> {
+    if fts_query(text).is_none() {
+        return Ok(Vec::new());
+    }
+    let folder = index
+        .parent()
+        .ok_or_else(|| Error::new(format!("{} has no folder", index.display())))?;
+    std::fs::create_dir_all(folder)?;
+    let file = std::fs::canonicalize(folder)?.join(
+        index
+            .file_name()
+            .ok_or_else(|| Error::new(format!("{} has no file name", index.display())))?,
+    );
+    let mut db = open_file(&file)?;
+    refresh(home, &mut db)?;
+    query(&db, text, limit, filter)
+}
+
 fn query(db: &Connection, text: &str, limit: usize, filter: &Filter) -> Result<Vec<Hit>> {
     let Some(query) = fts_query(text) else {
         return Ok(Vec::new());
@@ -264,8 +291,11 @@ fn enable_wal(db: &Connection) -> Result<()> {
 // prefix indexes for one to three letters keep a short query typed into the
 // search box from walking every term in the index.
 fn open(home: &Home) -> Result<Connection> {
+    open_file(&std::fs::canonicalize(&home.root)?.join(INDEX))
+}
+
+fn open_file(path: &std::path::Path) -> Result<Connection> {
     let flags = OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let path = std::fs::canonicalize(&home.root)?.join(INDEX);
     let mut db = Connection::open_with_flags(path, flags).map_err(db_error)?;
     db.busy_timeout(Duration::from_secs(15)).map_err(db_error)?;
     enable_wal(&db)?;

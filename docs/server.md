@@ -77,6 +77,8 @@ Rules and skills come from the server too. The session-start hook fetches the gl
 
 Docs are kept on each machine the same way, read-only, in `~/.ag/mirror/docs`. The session-start hook and `ag docs list` fetch only the docs whose revision changed and drop the ones the server no longer has, and `ag docs get` keeps the doc it read. When the server cannot be reached, `ag docs get` and `ag docs list` answer from that copy and say how old it is. Write docs with `ag docs put`: the copies are read-only, and a fetch replaces them.
 
+The docs that lived in a store before the server, in `~/.a3t` or the store behind a checkout's `./a3t` link, stay readable and stay apart. `ag docs list --legacy` and `ag docs get --legacy <doc>` read them from those old stores, never from the server, and never write to them. A doc the server lacks is never answered from an old store: `ag docs get`, `ag review`, `ag comments` and `ag url` fail, and when an old store has a doc of that name the message says where it is and gives the `ag docs get --legacy` and `ag docs put` commands that read it or copy it to the server. `ag server import --docs --from <old store>` copies every doc the server lacks.
+
 In a shell that belongs to an agent (Claude Code, Codex, Grok or Antigravity, as `ag doctor` detects), the first write starts an agent session with your token and later writes use the session's own token, kept in `~/.ag/sessions/`. The agent's session-start hook starts it early when the hooks are installed. The session-start and stop hooks also tell the server where the session works: the project, the git worktree, its branch and its commit. `ag sessions` lists the sessions that work now, and where, leaving out the projects closed to you.
 
 ## Tasks
