@@ -18,6 +18,7 @@ pub mod hub;
 pub mod ignore;
 pub mod init;
 pub mod kit;
+pub mod legacy;
 pub mod memory;
 pub mod migrate;
 pub mod notes;

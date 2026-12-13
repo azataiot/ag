@@ -4411,10 +4411,37 @@ fn a_doc_that_is_only_a_file_fails_loudly_and_its_url_is_the_servers() {
         let err = failed(sb.az("dev", &repo, args));
         assert!(
             err.contains("has no doc \"chain\" on the ag server at")
-                && err.contains("ag docs put chain <file> --base new"),
+                && err.contains("chain is only in the old store at")
+                && err.contains("never uses in the server's place")
+                && err.contains("ag docs get --legacy chain")
+                && err.contains(&format!("ag docs put chain {} --base new", file.display())),
             "{args:?}: {err}"
         );
     }
+
+    // The old store's copy is read only when asked for, and apart.
+    let old = sb.az("dev", &repo, &["docs", "get", "--legacy", "chain"]);
+    assert!(
+        old.status.success(),
+        "{}",
+        String::from_utf8_lossy(&old.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&old.stdout), "# Chain\n");
+    assert!(
+        String::from_utf8_lossy(&old.stderr).contains("read-only copy in the old store at"),
+        "{}",
+        String::from_utf8_lossy(&old.stderr)
+    );
+    let listed = text(&sb.az("dev", &repo, &["docs", "list", "--legacy"]));
+    assert!(
+        listed.contains("(read-only):") && listed.lines().any(|l| l == "  chain"),
+        "{listed}"
+    );
+    let missing = failed(sb.az("dev", &repo, &["docs", "get", "--legacy", "other"]));
+    assert!(
+        missing.contains("no old store on this machine has the doc"),
+        "{missing}"
+    );
 
     std::fs::write(sb.tmp().join("chain.md"), "# Chain\n").unwrap();
     let created = text(&sb.az(

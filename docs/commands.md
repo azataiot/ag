@@ -19,8 +19,8 @@
 | `ag url <doc>` | Print the web address of a doc: its page on the ag server when this machine uses one |
 | `ag search <words>` | Search the docs of all projects and of the user scope |
 | `ag comments <doc>` | Read the comments on a doc, or answer one with `reply`. With an ag server, `add` adds one |
-| `ag docs list` | List a scope's docs. With a server, the server's, kept on this machine to read when it cannot be reached |
-| `ag docs get`, `ag docs put` | Print a doc's text, or write it whole. `--base` refuses a write over a newer edit |
+| `ag docs list` | List a scope's docs. With a server, the server's, kept on this machine to read when it cannot be reached. `--legacy` lists the docs of this machine's old stores instead |
+| `ag docs get`, `ag docs put` | Print a doc's text, or write it whole. `--base` refuses a write over a newer edit. `ag docs get --legacy` reads an old store's copy |
 | `ag review <doc>` | Wait for the next round of comments, or answer the round with `--done` |
 | `ag brief <address>` | Print what an agent needs to join the work on a doc or a sheet |
 | `ag docs check`, `ag docs fold` | Check the typed questions and mermaid diagrams of a doc or of Markdown files (`--path`), or make flat docs into folders |

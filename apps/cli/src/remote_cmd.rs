@@ -184,7 +184,7 @@ pub fn review(remote: &Remote, cwd: &Path, req: ReviewRequest) -> Result<Vec<Str
     let project = doc_project(cwd, req.user, req.project.as_deref())?;
     let flag = flag(req.user, req.project.as_deref());
     let doc = req.doc;
-    let missing = |e| not_on_server(e, remote, &doc, &flag);
+    let missing = |e| not_on_server(e, remote, cwd, project.as_deref(), &doc, &flag);
     if req.done {
         let round = remote
             .review_done(project.as_deref(), &doc)
@@ -236,7 +236,7 @@ pub fn comments(
 ) -> Result<Vec<String>> {
     let flag = flag(user, project.as_deref());
     let project = doc_project(cwd, user, project.as_deref())?;
-    let missing = |e| not_on_server(e, remote, doc, &flag);
+    let missing = |e| not_on_server(e, remote, cwd, project.as_deref(), doc, &flag);
     match action {
         None => {
             let found = remote.comments(project.as_deref(), doc).map_err(missing)?;
@@ -292,8 +292,13 @@ pub fn search(
 // `ag docs get` and `ag docs put` against the server. The other docs
 // actions work on a store only.
 pub fn docs(remote: &Remote, cwd: &Path, action: DocsAction) -> Result<Vec<String>> {
+    if let Some(lines) = docs_cmd::legacy(cwd, &action)? {
+        return Ok(lines);
+    }
     match action {
-        DocsAction::Get { doc, user, project } => {
+        DocsAction::Get {
+            doc, user, project, ..
+        } => {
             let flag = flag(user, project.as_deref());
             let project = doc_project(cwd, user, project.as_deref())?;
             let found = match remote.doc(project.as_deref(), &doc) {
@@ -311,13 +316,22 @@ pub fn docs(remote: &Remote, cwd: &Path, action: DocsAction) -> Result<Vec<Strin
                     eprintln!("ag: {}", offline_note(at));
                     found
                 }
-                Err(e) => return Err(not_on_server(e, remote, &doc, &flag)),
+                Err(e) => {
+                    return Err(not_on_server(
+                        e,
+                        remote,
+                        cwd,
+                        project.as_deref(),
+                        &doc,
+                        &flag,
+                    ));
+                }
             };
             eprintln!("revision: {}", found.revision);
             print!("{}", found.text);
             Ok(Vec::new())
         }
-        DocsAction::List { user, project } => {
+        DocsAction::List { user, project, .. } => {
             let project = doc_project(cwd, user, project.as_deref())?;
             let mut lines = Vec::new();
             let entries = match remote.doc_list(project.as_deref()) {
@@ -381,7 +395,7 @@ pub fn docs(remote: &Remote, cwd: &Path, action: DocsAction) -> Result<Vec<Strin
             let project = doc_project(cwd, user, project.as_deref())?;
             let found = remote
                 .doc(project.as_deref(), &doc)
-                .map_err(|e| not_on_server(e, remote, &doc, &flag))?;
+                .map_err(|e| not_on_server(e, remote, cwd, project.as_deref(), &doc, &flag))?;
             docs_cmd::checked(&doc, &found.text)
         }
         DocsAction::Fold => Err(Error::invalid(
@@ -403,7 +417,7 @@ pub fn url(
     let project = doc_project(cwd, user, project.as_deref())?;
     remote
         .doc(project.as_deref(), doc)
-        .map_err(|e| not_on_server(e, remote, doc, &flag))?;
+        .map_err(|e| not_on_server(e, remote, cwd, project.as_deref(), doc, &flag))?;
     Ok(vec![remote.doc_url(project.as_deref(), doc)?])
 }
 
@@ -428,9 +442,29 @@ fn offline_note(at: Option<u64>) -> String {
 // A doc the server does not have may be one written as a file and pushed
 // with `ag sync`, which never reaches the server. The error says how to
 // create it there.
-fn not_on_server(e: Error, remote: &Remote, doc: &str, flag: &str) -> Error {
+// A doc the server lacks. When an old store of this machine has one of that
+// name, the message says so and how to read or copy it: the old copy never
+// stands in for the server's.
+fn not_on_server(
+    e: Error,
+    remote: &Remote,
+    cwd: &Path,
+    project: Option<&str>,
+    doc: &str,
+    flag: &str,
+) -> Error {
     if e.kind() != ag_core::ErrorKind::NotFound || !e.to_string().contains("has no doc") {
         return e;
+    }
+    let scope = project.map_or(ag_core::docs::Scope::User, ag_core::docs::Scope::Project);
+    let stores = ag_core::legacy::on_this_machine(cwd).unwrap_or_default();
+    if let Some((store, found)) = ag_core::legacy::find_anywhere(&stores, scope, doc) {
+        return Error::not_found(format!(
+            "{e} on the ag server at {}. {doc} is only in the old store at {}, which ag reads but never uses in the server's place: read it with `ag docs get --legacy{flag} {doc}`, or copy it to the server with `ag docs put{flag} {doc} {} --base new`",
+            remote.url,
+            store.home.root.display(),
+            found.path.display()
+        ));
     }
     Error::not_found(format!(
         "{e} on the ag server at {}. A doc written as a file and pushed with `ag sync` is not on the server: create it with `ag docs put{flag} {doc} <file> --base new`, or the write_doc tool",
