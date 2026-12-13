@@ -2616,7 +2616,17 @@ fn a_person_answers_an_agent_in_the_web_view() {
         approvals.contains(r#"action="/approvals/1/approve""#),
         "{approvals}"
     );
-    assert!(page("/board").contains("Waiting for a yes"));
+    let board = page("/board");
+    assert!(
+        board.contains(
+            r#"<span class="stat-n">1</span><span class="stat-l">Waiting for a yes</span>"#
+        ),
+        "{board}"
+    );
+    assert!(
+        board.contains(r#"<h2 id="approvals">Waiting for a yes</h2>"#),
+        "{board}"
+    );
     assert!(page("/").contains("agent question waits for your yes"));
 
     // A post from another site is refused.
@@ -2661,6 +2671,42 @@ fn a_person_answers_an_agent_in_the_web_view() {
     assert_eq!(read["state"], "approved", "{read}");
     assert_eq!(read["decided_by"], "Ana");
     assert_eq!(read["note"], "ship it");
+
+    // A yes the agent has not used yet waits for no one: it leaves Waiting
+    // for a yes, on the page and on the board, and shows as answered.
+    let approvals = page("/approvals");
+    assert!(
+        approvals.contains("No agent waits for a yes."),
+        "{approvals}"
+    );
+    assert!(
+        !approvals.contains(r#"<span class="count">"#),
+        "{approvals}"
+    );
+    let answered = approvals
+        .split(r#"<h2 id="answered">Answered lately</h2>"#)
+        .nth(1)
+        .unwrap_or_else(|| panic!("no answered section: {approvals}"));
+    assert!(
+        answered.contains("#1 run git push origin main"),
+        "{approvals}"
+    );
+    assert!(answered.contains("approved by Ana: ship it"), "{approvals}");
+    assert!(!approvals.contains(r#"action="/approvals/1/approve""#));
+    let board = page("/board");
+    assert!(
+        board.contains(
+            r#"<span class="stat-n">0</span><span class="stat-l">Waiting for a yes</span>"#
+        ),
+        "{board}"
+    );
+    assert!(!board.contains(r#"<h2 id="approvals">"#), "{board}");
+    let listed = call("list_approvals", serde_json::json!({"state": "pending"}));
+    assert_eq!(
+        listed["items"].as_array().map(Vec::len),
+        Some(0),
+        "{listed}"
+    );
 
     // Answering twice shows the page again with why.
     let mut twice = http

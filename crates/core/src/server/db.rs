@@ -18,9 +18,9 @@ pub use approvals::{
     MAX_ASK_TTL, NewApproval,
 };
 pub use mail::{
-    AgentName, Channel, ChannelKind, Envelope, InboxItem, MAX_HOPS, MailFilter, Message,
-    MessageKind, NewMessage, NewRoom, PURGE_AFTER, Receipt, Role, Room, RoomMember, RoomState,
-    channel_label, check_room_name,
+    AgentName, Channel, ChannelKind, DEFAULT_HOPS, Envelope, InboxItem, MAX_HOPS, MailFilter,
+    Message, MessageKind, NewMessage, NewRoom, PURGE_AFTER, Receipt, Role, Room, RoomMember,
+    RoomState, channel_label, check_room_name,
 };
 pub use place::Place;
 pub use runs::{
@@ -38,7 +38,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 9;
+const VERSION: i64 = 10;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -361,9 +361,15 @@ ALTER TABLE runs ADD COLUMN rex_block TEXT;
 CREATE INDEX runs_wake ON runs(project, wake_agent, state);
 ";
 
+// Version 10: a room may set how many agent replies in a row it takes
+// before a person has to step in. Empty means the default.
+const HOPS: &str = "
+ALTER TABLE rooms ADD COLUMN max_hops INTEGER;
+";
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 9] = [
-    SCHEMA, ACCESS, PLACE, TASKS, RUNS, APPROVALS, SKILLS, MAIL, WAKE,
+const STEPS: [&str; 10] = [
+    SCHEMA, ACCESS, PLACE, TASKS, RUNS, APPROVALS, SKILLS, MAIL, WAKE, HOPS,
 ];
 
 pub struct Db {
