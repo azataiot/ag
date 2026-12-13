@@ -11,6 +11,13 @@
 * `az secrets set`, `delete`, `use` and `import` send the changed secret to the vault remote at once, and leave other vault changes for the next sync. When the send fails, the secret stays on this machine and the next `az sync` sends it.
 * Reviewers can write their own answer to a document question and edit it after saving.
 
+## [0.15.1](https://github.com/azataiot/ag/compare/v0.15.0...v0.15.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* link rules from the server's mirror in ag init and rules install ([#91](https://github.com/azataiot/ag/issues/91)) ([177700e](https://github.com/azataiot/ag/commit/177700e5e0951cb735fecd353b24e47714194e13)), closes [#90](https://github.com/azataiot/ag/issues/90)
+
 ## [0.15.0](https://github.com/azataiot/ag/compare/v0.14.0...v0.15.0) (2026-12-13)
 
 
