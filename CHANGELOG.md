@@ -11,6 +11,28 @@
 * `az secrets set`, `delete`, `use` and `import` send the changed secret to the vault remote at once, and leave other vault changes for the next sync. When the send fails, the secret stays on this machine and the next `az sync` sends it.
 * Reviewers can write their own answer to a document question and edit it after saving.
 
+## [0.13.0](https://github.com/azataiot/ag/compare/v0.12.0...v0.13.0) (2026-12-13)
+
+
+### Features
+
+* **guard:** hold agents' pushes to protected branches until a person says yes ([#64](https://github.com/azataiot/ag/issues/64)) ([3fe087e](https://github.com/azataiot/ag/commit/3fe087e1233a5dbfe1fb217d302c6fff62773617))
+* **secrets:** ask the person's yes before an agent uses guarded secrets ([#66](https://github.com/azataiot/ag/issues/66)) ([ef9ea2e](https://github.com/azataiot/ag/commit/ef9ea2eb03470d07c80055d7a7d66a251a511ce6))
+* **secrets:** keep the global-secret allow list in the store ([#68](https://github.com/azataiot/ag/issues/68)) ([e7cb655](https://github.com/azataiot/ag/commit/e7cb6553bf50a5645f1fc95afbe2da93ac20d1cf))
+* **serve:** a console shell with a sidebar, dark theme, command palette and shortcuts ([#69](https://github.com/azataiot/ag/issues/69)) ([fcd7875](https://github.com/azataiot/ag/commit/fcd7875326b45df631f8b167292dfaec1ce12995))
+* **serve:** answer agents' questions in the web view and ask over MCP ([#63](https://github.com/azataiot/ag/issues/63)) ([d25ba0e](https://github.com/azataiot/ag/commit/d25ba0e9b6742f291e4ffd280094e16de517f26c))
+* **serve:** board and approvals as a control center, with keys to answer ([#70](https://github.com/azataiot/ag/issues/70)) ([4e0aba0](https://github.com/azataiot/ag/commit/4e0aba007fb8898f0fb3c2fb033b07b1da0bde12))
+* **server:** add approvals that agents ask and people decide ([#62](https://github.com/azataiot/ag/issues/62)) ([01f975e](https://github.com/azataiot/ag/commit/01f975ebbfc95ea5eea7c3bc3b5bdc7d701c4af4))
+* **server:** write skills one at a time on the server, with installs and a yes for global changes ([#72](https://github.com/azataiot/ag/issues/72)) ([148ea46](https://github.com/azataiot/ag/commit/148ea46f2b8d0974ebae336246fb997a93437cb2))
+* **serve:** sign in to the web view with a token form ([#59](https://github.com/azataiot/ag/issues/59)) ([0fe8182](https://github.com/azataiot/ag/commit/0fe818212fe9ff8a6b43f89eb46e0f1f2f8044f7))
+* **skills:** check each skill's frontmatter with ag skills check ([#71](https://github.com/azataiot/ag/issues/71)) ([7d63c0d](https://github.com/azataiot/ag/commit/7d63c0da89ce169ddc0d9dbf3c9649ba4aa20e36))
+* **skills:** write hub and project skills from the CLI, and sync only what changed ([#73](https://github.com/azataiot/ag/issues/73)) ([8c7662d](https://github.com/azataiot/ag/commit/8c7662d52a6a59ea0d9965fc19ee43545a152b18))
+
+
+### Bug Fixes
+
+* **search:** make snippets only for the hits shown ([#61](https://github.com/azataiot/ag/issues/61)) ([890c3f0](https://github.com/azataiot/ag/commit/890c3f00c8011bfa8cf4dd6116cd353c745f205f))
+
 ## [0.12.0](https://github.com/azataiot/ag/compare/v0.11.0...v0.12.0) (2026-12-12)
 
 
