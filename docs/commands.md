@@ -29,6 +29,12 @@
 | `ag memory link`, `list`, `show`, `read`, `restore` | Agent memory in the store, or memory notes on an ag server |
 | `ag skills list`, `link`, `install` | Skills of the store and of this project |
 | `ag skills check [path]` | Check each skill's SKILL.md: its frontmatter, name and description. Fails on an error |
+| `ag skills new <name> -d <description>` | Write a new skill with its SKILL.md. `--global` for a hub skill, `--project` for another project |
+| `ag skills show`, `history <name>` | Print a skill, or one version of it with `--at <commit>`; list every version with who wrote it |
+| `ag skills edit <name>` | Open the skill's SKILL.md in `$EDITOR`, then write it back against the version it was opened at |
+| `ag skills pull <name>`, `push [path]` | Copy a skill into a folder to change it, then write the folder back. A copy that is out of date is refused |
+| `ag skills rm <name>` | Delete a skill |
+| `ag skills enable`, `disable <name>` | Give a hub skill to every agent with `--global`, or to this project only |
 | `ag rules install` | Link the global rules file for each agent |
 | `ag hooks install` | Write the ag hook entries into the settings of an agent |
 | `ag key init`, `recovery`, `approve` | The keys of this machine |

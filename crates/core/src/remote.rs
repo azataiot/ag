@@ -289,8 +289,9 @@ impl Remote {
     }
 
     // Fetches the user scope's rules and skills, and a project's when one
-    // is named, into the mirror. The lines name skill files the server
-    // left out.
+    // is named, into the mirror. A server that keeps an index of its skills
+    // sends only the skills that changed since the mirror last held them.
+    // The lines name skill files the server left out.
     pub fn fetch_kit(&self, project: Option<&str>) -> Result<Vec<String>> {
         let mirror = self.mirror();
         let mut lines = Vec::new();
@@ -300,17 +301,153 @@ impl Remote {
         }
         for scope in scopes {
             let rules = self.rules(scope)?;
-            let skills = self.skills(scope)?;
-            for skipped in &skills.skipped {
-                lines.push(format!("ag: the server left out the skill file {skipped}"));
-            }
             let at = match scope {
                 Some(p) => crate::docs::Scope::Project(p),
                 None => crate::docs::Scope::User,
             };
+            let (skills, listed) = match self.skill_index(scope) {
+                Ok(index) => {
+                    let held = crate::kit::read_skills(&mirror, at)
+                        .map(|s| s.skills)
+                        .unwrap_or_default();
+                    let mut skills = Vec::new();
+                    for entry in &index.skills {
+                        let same = held.iter().find(|h| {
+                            h.name == entry.name
+                                && h.revision.as_deref() == Some(entry.revision.as_str())
+                        });
+                        match same {
+                            Some(held) => skills.push(held.clone()),
+                            None => skills.push(self.skill(scope, &entry.name)?),
+                        }
+                    }
+                    let listed = match scope {
+                        None => index.global.clone(),
+                        Some(_) => Some(index.installed.clone()),
+                    };
+                    let found = crate::kit::Skills {
+                        skills,
+                        skipped: index.skipped,
+                    };
+                    (found, Some(listed))
+                }
+                // An older server has no index: take every skill whole.
+                Err(_) => (self.skills(scope)?, None),
+            };
+            for skipped in &skills.skipped {
+                lines.push(format!("ag: the server left out the skill file {skipped}"));
+            }
             crate::kit::mirror(&mirror, at, &rules, &skills)?;
+            if let Some(listed) = listed {
+                crate::hub::mirror_manifest(&mirror, at, listed.as_deref())?;
+            }
+            // Tell the hub which versions this machine holds. An older
+            // server, or one that cannot record it, does not stop the fetch.
+            let held: Vec<SyncedSkill> = skills
+                .skills
+                .iter()
+                .filter_map(|s| {
+                    Some(SyncedSkill {
+                        name: s.name.clone(),
+                        revision: s.revision.clone()?,
+                    })
+                })
+                .collect();
+            let _ = self.report_synced(scope, &held);
         }
         Ok(lines)
+    }
+
+    // Each skill of a scope with its revision, and the hub's lists.
+    pub fn skill_index(&self, project: Option<&str>) -> Result<crate::hub::Index> {
+        self.get(&format!("{}/skills?index=true", scope_path(project)?))
+    }
+
+    pub fn skill(&self, project: Option<&str>, name: &str) -> Result<crate::kit::Skill> {
+        self.get(&skill_path(project, name)?)
+    }
+
+    // Writes one whole skill against the revision it was based on. An
+    // agent's change to a hub skill may come back waiting for a yes.
+    pub fn put_skill(
+        &self,
+        project: Option<&str>,
+        name: &str,
+        files: &[crate::kit::SkillFile],
+        base: Option<&str>,
+    ) -> Result<SkillAnswer> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            files: &'a [crate::kit::SkillFile],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            base: Option<&'a str>,
+        }
+        self.send("PUT", &skill_path(project, name)?, &Body { files, base })
+    }
+
+    pub fn delete_skill(
+        &self,
+        project: Option<&str>,
+        name: &str,
+        base: &str,
+    ) -> Result<SkillAnswer> {
+        let path = format!("{}?base={}", skill_path(project, name)?, encode(base));
+        let answer: Option<SkillAnswer> = self.call("DELETE", &path, None)?;
+        Ok(answer.unwrap_or_default())
+    }
+
+    // Makes a hub skill global (no project), or installs it in a project;
+    // `yes` false takes it out again.
+    pub fn install_skill(
+        &self,
+        project: Option<&str>,
+        name: &str,
+        yes: bool,
+    ) -> Result<SkillAnswer> {
+        crate::docs::check_part(name)?;
+        let path = format!("{}/installs/{name}", scope_path(project)?);
+        let method = if yes { "PUT" } else { "DELETE" };
+        self.call(method, &path, None)
+    }
+
+    pub fn skill_history(
+        &self,
+        project: Option<&str>,
+        name: &str,
+    ) -> Result<Vec<crate::hub::Change>> {
+        self.get(&format!("{}/history", skill_path(project, name)?))
+    }
+
+    pub fn skill_at(
+        &self,
+        project: Option<&str>,
+        name: &str,
+        commit: &str,
+    ) -> Result<crate::kit::Skill> {
+        if !commit.bytes().all(|b| b.is_ascii_hexdigit()) || commit.is_empty() {
+            return Err(Error::invalid(format!("{commit:?} is not a commit")));
+        }
+        self.get(&format!("{}/at/{commit}", skill_path(project, name)?))
+    }
+
+    fn report_synced(&self, project: Option<&str>, skills: &[SyncedSkill]) -> Result<()> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            machine: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            project: Option<&'a str>,
+            skills: &'a [SyncedSkill],
+        }
+        let _: Option<serde_json::Value> = self.send(
+            "POST",
+            "/skills/synced",
+            &Body {
+                machine: &self.machine,
+                project,
+                skills,
+            },
+        )?;
+        Ok(())
     }
 
     pub fn comments(&self, project: Option<&str>, doc: &str) -> Result<Comments> {
@@ -417,7 +554,12 @@ impl Remote {
             (status, text)
         };
         if (200..300).contains(&status) {
-            return serde_json::from_str(&text).map_err(|e| {
+            let text = if status == 204 || text.trim().is_empty() {
+                "null"
+            } else {
+                text.as_str()
+            };
+            return serde_json::from_str(text).map_err(|e| {
                 Error::new(format!(
                     "the ag server at {} sent an answer ag cannot read: {e}",
                     self.url
@@ -769,6 +911,35 @@ fn doc_path(project: Option<&str>, doc: &str) -> Result<String> {
         }
         None => format!("/u/docs/{doc}"),
     })
+}
+
+fn skill_path(project: Option<&str>, name: &str) -> Result<String> {
+    crate::docs::check_part(name)?;
+    Ok(format!("{}/skills/{name}", scope_path(project)?))
+}
+
+#[derive(Serialize)]
+struct SyncedSkill {
+    name: String,
+    revision: String,
+}
+
+// What the server answers a write of a skill or an install: what it did, or
+// the approval the change waits for.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SkillAnswer {
+    #[serde(default)]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub created: bool,
+    #[serde(default)]
+    pub changed: bool,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub approval: Option<Approval>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 fn scope_path(project: Option<&str>) -> Result<String> {
