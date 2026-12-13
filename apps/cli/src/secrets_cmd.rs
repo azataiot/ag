@@ -175,6 +175,7 @@ pub fn secrets(home: &Home, cwd: &std::path::Path, action: SecretsAction) -> Res
             if explain {
                 run::explain(home, &project.name, env.as_deref(), &globals, keep_existing)?.into()
             } else {
+                crate::approvals_cmd::secrets_gate(&project, env.as_deref(), &command)?;
                 let code = run::run(
                     home,
                     &project.name,
