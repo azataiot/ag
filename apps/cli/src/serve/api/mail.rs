@@ -3,6 +3,8 @@
 // `GET /mail/stream` open and gets each message as it arrives. Every write
 // wakes the waiters through the server's mail watch.
 
+pub(super) mod mcp;
+
 use super::approvals::{MAX_WAIT, with_db};
 use super::{blocking, failed, problem, reader, writer};
 use crate::serve::{App, Shared, Viewer};

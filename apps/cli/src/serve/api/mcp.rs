@@ -551,6 +551,9 @@ async fn call(
     name: &str,
     arguments: Value,
 ) -> Result<ag_core::Result<Value>, Unknown> {
+    if super::mail::mcp::has(name) {
+        return Ok(super::mail::mcp::call(app, actor, name, arguments).await);
+    }
     if !TOOLS.iter().any(|t| t.0 == name) {
         return Err(Unknown(format!("no tool {name}")));
     }
@@ -1167,6 +1170,7 @@ fn tools() -> Vec<Value> {
                 "annotations": {"readOnlyHint": read_only, "openWorldHint": false},
             })
         })
+        .chain(super::mail::mcp::tools())
         .collect()
 }
 

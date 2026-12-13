@@ -1,6 +1,7 @@
 mod agy;
 mod events;
 mod grok;
+pub mod mail;
 
 use crate::{Error, Result};
 use std::path::{Path, PathBuf};
