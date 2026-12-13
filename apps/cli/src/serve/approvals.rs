@@ -137,8 +137,9 @@ fn render_page(app: &App, viewer: &Viewer, error: Option<String>) -> Response {
         Err(e) => return app.fail_error(&e),
     };
     let waiting = open.iter().filter(|r| r.may_decide).count();
-    let layout =
-        Layout::new("Approvals", vec![home_crumb(), Crumb::here("Approvals")]).with_badge(waiting);
+    let layout = Layout::new("Approvals", vec![home_crumb(), Crumb::here("Approvals")])
+        .with_badge(waiting)
+        .with_section("approvals");
     let mut response = render(ApprovalsPage {
         layout,
         open,

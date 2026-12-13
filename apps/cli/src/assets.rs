@@ -222,6 +222,17 @@ pub(crate) static STYLE: LazyLock<StaticAsset> = LazyLock::new(|| {
 pub(crate) static BASE_JS: LazyLock<StaticAsset> =
     LazyLock::new(|| StaticAsset::new("base", "js", JS_TYPE, include_str!("../templates/base.js")));
 
+// Runs before the first paint, so the theme and the sidebar's width are
+// right from the start.
+pub(crate) static SHELL_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
+    StaticAsset::new(
+        "shell",
+        "js",
+        JS_TYPE,
+        include_str!("../templates/shell.js"),
+    )
+});
+
 pub(crate) static UI_FEEDBACK_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
     StaticAsset::new(
         "ui-feedback",
@@ -304,12 +315,13 @@ pub(crate) static DOC_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
     )
 });
 
-pub(crate) fn all() -> [&'static StaticAsset; 14] {
+pub(crate) fn all() -> [&'static StaticAsset; 15] {
     [
         &NOTO_NASKH_ARABIC,
         &NOTO_SANS_ARABIC,
         &STYLE,
         &BASE_JS,
+        &SHELL_JS,
         &UI_FEEDBACK_JS,
         &INSPECTOR_JS,
         &DOC_SHARED_JS,

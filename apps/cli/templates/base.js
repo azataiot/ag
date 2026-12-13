@@ -1,23 +1,303 @@
+// The console around every page: the sidebar, its live counts, the theme,
+// the command palette and the keys that work anywhere.
+(function () {
+  var root = document.documentElement, body = document.body;
+  var side = document.getElementById("ag_side");
+  var store = null;
+  try { store = window.localStorage; } catch (e) { store = null; }
+  function save(key, value) { try { if (store) { if (value == null) store.removeItem(key); else store.setItem(key, value); } } catch (e) { /* private mode */ } }
+  function load(key) { try { return store && store.getItem(key); } catch (e) { return null; } }
+  var listeners = [];
+  var ag = window.agConsole = { nav: null, onNav: function (f) { listeners.push(f); if (ag.nav) f(ag.nav); } };
+
+  // The sidebar stays beside the page on wide screens, and slides over it
+  // on narrow ones and on a doc, whose reader needs the whole width.
+  var wide = window.matchMedia ? window.matchMedia("(min-width: 900px)") : { matches: true };
+  function docked() { return !!side && wide.matches && !body.classList.contains("doc-page"); }
+  var opener = document.getElementById("ag_side-open"), scrim = document.getElementById("ag_side-scrim");
+  var toggle = document.getElementById("ag_side-toggle");
+  function setDrawer(open) {
+    if (!side) return;
+    root.toggleAttribute("data-side-open", open);
+    if (scrim) scrim.hidden = !open;
+    if (opener) opener.setAttribute("aria-expanded", String(open));
+    if (open) { var first = side.querySelector("[aria-current=page]") || side.querySelector(".side-link"); if (first) first.focus(); }
+    else if (opener && side.contains(document.activeElement)) opener.focus();
+  }
+  function setRail(rail) {
+    if (rail) root.setAttribute("data-side", "rail"); else root.removeAttribute("data-side");
+    save("ag.side", rail ? "rail" : null);
+    if (toggle) {
+      var label = rail ? "Expand sidebar" : "Collapse sidebar";
+      toggle.setAttribute("aria-label", label);
+      toggle.title = label + " (\\)";
+    }
+  }
+  ag.toggleSide = function () {
+    if (!side) return;
+    if (docked()) setRail(root.getAttribute("data-side") !== "rail");
+    else setDrawer(!root.hasAttribute("data-side-open"));
+  };
+  if (side) {
+    setRail(root.getAttribute("data-side") === "rail");
+    if (toggle) toggle.addEventListener("click", function () { if (docked()) ag.toggleSide(); else setDrawer(false); });
+    if (opener) opener.addEventListener("click", function () { setDrawer(true); });
+    if (scrim) scrim.addEventListener("click", function () { setDrawer(false); });
+    side.addEventListener("keydown", function (e) { if (e.key === "Escape" && root.hasAttribute("data-side-open")) { e.preventDefault(); setDrawer(false); } });
+    if (wide.addEventListener) wide.addEventListener("change", function () { setDrawer(false); });
+  }
+
+  // Theme: the system's, light or dark, in that order.
+  var themeBtn = document.getElementById("ag_theme");
+  var system = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  var names = { system: "follows the system", light: "light", dark: "dark" };
+  function applyTheme(pref) {
+    var dark = pref === "dark" || (pref === "system" && !!system && system.matches);
+    root.setAttribute("data-theme", dark ? "dark" : "light");
+    root.setAttribute("data-theme-pref", pref);
+    if (themeBtn) { themeBtn.setAttribute("aria-label", "Theme: " + names[pref]); themeBtn.title = "Theme: " + names[pref] + " (Shift T)"; }
+  }
+  ag.cycleTheme = function () {
+    var now = root.getAttribute("data-theme-pref") || "system";
+    var next = now === "system" ? "light" : now === "light" ? "dark" : "system";
+    save("ag.theme", next === "system" ? null : next);
+    applyTheme(next);
+    if (window.a3t) window.a3t.toast("Theme: " + names[next]);
+  };
+  applyTheme(root.getAttribute("data-theme-pref") || "system");
+  if (system && system.addEventListener) system.addEventListener("change", function () { applyTheme(root.getAttribute("data-theme-pref") || "system"); });
+  if (themeBtn) themeBtn.addEventListener("click", ag.cycleTheme);
+
+  // Keyboard shortcuts help.
+  var keysDlg = document.getElementById("ag_keys-dlg");
+  ag.showKeys = function () {
+    if (!keysDlg || !keysDlg.showModal) return;
+    if (keysDlg.open) keysDlg.close(); else keysDlg.showModal();
+  };
+  if (keysDlg) keysDlg.addEventListener("click", function (e) { if (e.target === keysDlg || e.target.closest("[data-keys-close]")) keysDlg.close(); });
+  var keysBtn = document.getElementById("ag_keys");
+  if (keysBtn) keysBtn.addEventListener("click", ag.showKeys);
+
+  // Projects and live counts.
+  var projectList = document.getElementById("ag_side-projects");
+  var fresh = document.getElementById("ag_fresh"), live = document.getElementById("ag_live");
+  var first = null;
+  function here(name) {
+    var path = location.pathname, base = "/p/" + encodeURIComponent(name);
+    if (path === base || path.indexOf(base + "/") === 0) return true;
+    return path === "/board" && new URLSearchParams(location.search).get("project") === name;
+  }
+  function drawProjects(projects) {
+    if (!projectList) return;
+    projectList.textContent = "";
+    if (!projects.length) {
+      var none = document.createElement("li");
+      none.className = "side-none";
+      none.textContent = "No projects yet";
+      projectList.appendChild(none);
+      return;
+    }
+    projects.forEach(function (name, i) {
+      var li = document.createElement("li"), a = document.createElement("a"), dot = document.createElement("span"), label = document.createElement("span");
+      a.className = "side-link side-project";
+      a.href = "/p/" + encodeURIComponent(name);
+      a.title = i < 9 ? name + " (G " + (i + 1) + ")" : name;
+      if (here(name)) a.setAttribute("aria-current", "page");
+      dot.className = "side-dot k" + (Math.abs(hash(name)) % 7);
+      dot.setAttribute("aria-hidden", "true");
+      dot.textContent = name.charAt(0).toUpperCase();
+      label.className = "side-text";
+      label.dir = "auto";
+      label.textContent = name;
+      a.appendChild(dot); a.appendChild(label);
+      li.appendChild(a); projectList.appendChild(li);
+    });
+  }
+  function hash(text) { var h = 0; for (var i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) | 0; return h; }
+  function drawCounts(counts) {
+    document.querySelectorAll("[data-count]").forEach(function (el) {
+      var n = counts ? counts[el.getAttribute("data-count")] || 0 : 0;
+      el.textContent = n > 99 ? "99+" : String(n);
+      el.hidden = n === 0;
+    });
+    if (live) live.hidden = !counts;
+  }
+  function changed(a, b) {
+    if (!a || !b) return false;
+    return ["approvals", "working", "claimed", "open", "runs"].some(function (k) { return a[k] !== b[k]; });
+  }
+  function took(nav) {
+    ag.nav = nav;
+    drawProjects(nav.projects || []);
+    drawCounts(nav.counts);
+    if (nav.counts) {
+      if (!first) first = nav.counts;
+      else if (fresh && document.querySelector("[data-live]") && changed(first, nav.counts)) fresh.hidden = false;
+    }
+    listeners.forEach(function (f) { f(nav); });
+  }
+  var cached = null;
+  try { cached = JSON.parse(sessionStorage.getItem("ag.nav") || "null"); } catch (e) { cached = null; }
+  if (cached && cached.nav && Date.now() - cached.at < 120000) { ag.nav = cached.nav; drawProjects(cached.nav.projects || []); drawCounts(cached.nav.counts); }
+  function poll() {
+    if (!window.fetch || !side) return;
+    fetch("/nav", { headers: { Accept: "application/json" } })
+      .then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
+      .then(function (nav) {
+        try { sessionStorage.setItem("ag.nav", JSON.stringify({ at: Date.now(), nav: nav })); } catch (e) { /* full */ }
+        took(nav);
+      })
+      .catch(function () { /* the sidebar keeps what it has */ });
+  }
+  poll();
+  setInterval(function () { if (!document.hidden && ag.nav && ag.nav.counts) poll(); }, 20000);
+  document.addEventListener("visibilitychange", function () { if (!document.hidden && ag.nav && ag.nav.counts) poll(); });
+  ag.reload = function () { location.reload(); };
+  var freshGo = document.getElementById("ag_fresh-go");
+  if (freshGo) freshGo.addEventListener("click", ag.reload);
+
+  // Lists: j and k walk the rows of the page, Enter or o opens one.
+  var cursor = null;
+  function rows() {
+    return Array.prototype.filter.call(document.querySelectorAll("main .list > li:not([hidden]) > .row, main [data-row]"), function (el) {
+      return el.offsetParent !== null;
+    });
+  }
+  function select(el) {
+    if (cursor) cursor.classList.remove("is-cursor");
+    cursor = el;
+    if (!el) return;
+    el.classList.add("is-cursor");
+    if (el.tagName !== "A" && !el.hasAttribute("tabindex")) el.setAttribute("tabindex", "-1");
+    el.focus({ preventScroll: true });
+    el.scrollIntoView({ block: "nearest" });
+    document.dispatchEvent(new CustomEvent("ag-select", { detail: el }));
+  }
+  ag.step = function (delta) {
+    var list = rows();
+    if (!list.length) return false;
+    var i = list.indexOf(cursor);
+    if (i < 0) i = list.indexOf(document.activeElement);
+    select(list[i < 0 ? (delta > 0 ? 0 : list.length - 1) : Math.max(0, Math.min(list.length - 1, i + delta))]);
+    return true;
+  };
+  ag.selected = function () { return cursor && document.contains(cursor) ? cursor : null; };
+  function open(el, newTab) {
+    var link = el.tagName === "A" ? el : el.querySelector("a[href]");
+    if (!link) return;
+    if (newTab) window.open(link.href, "_blank"); else link.click();
+  }
+  document.addEventListener("focusin", function (e) {
+    if (cursor && e.target !== cursor && !cursor.contains(e.target)) { cursor.classList.remove("is-cursor"); cursor = null; }
+  });
+
+  function editable(t) {
+    return t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+  }
+  function layerOpen() { return !!document.querySelector("dialog[open], [popover]:popover-open"); }
+  var chord = 0, chordTimer = 0;
+  var go = { i: "/", b: "/board", a: "/approvals", s: "/search" };
+  document.addEventListener("keydown", function (e) {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+    if (editable(e.target)) {
+      if (e.key === "Escape" && e.target.closest && !e.target.closest("dialog")) e.target.blur();
+      return;
+    }
+    if (layerOpen()) return;
+    var key = e.key;
+    if (chord) {
+      chord = 0; clearTimeout(chordTimer); root.removeAttribute("data-chord");
+      if (key === "Shift") { chord = 1; return; }
+      // The key after g belongs to the chord, never to the page.
+      e.preventDefault(); e.stopImmediatePropagation();
+      var lower = key.toLowerCase();
+      if (go[lower] && (lower === "i" || lower === "s" || (ag.nav ? ag.nav.server : document.querySelector('a.side-link[href="/board"]')))) { location.href = go[lower]; return; }
+      if (/^[1-9]$/.test(key)) {
+        var target = document.querySelectorAll("#ag_side-projects a")[Number(key) - 1];
+        if (target) location.href = target.href;
+      }
+      return;
+    }
+    // A doc keeps its own keys: [ ] n N c t d h and ?.
+    var doc = body.classList.contains("doc-page");
+    if (key === "g" && !e.shiftKey) {
+      chord = 1; root.setAttribute("data-chord", "g");
+      chordTimer = setTimeout(function () { chord = 0; root.removeAttribute("data-chord"); }, 1200);
+      e.preventDefault();
+    } else if (key === "\\") { e.preventDefault(); ag.toggleSide(); }
+    else if (key === "T" && e.shiftKey) { e.preventDefault(); ag.cycleTheme(); }
+    else if (key === "?" && !doc) { e.preventDefault(); ag.showKeys(); }
+    else if (key === "/" && ag.find) { e.preventDefault(); ag.find(""); }
+    else if (doc) { /* the reader's keys */ }
+    else if (key === "j" || (key === "ArrowDown" && cursor)) { if (ag.step(1)) e.preventDefault(); }
+    else if (key === "k" || (key === "ArrowUp" && cursor)) { if (ag.step(-1)) e.preventDefault(); }
+    else if ((key === "Enter" || key === "o") && ag.selected() && document.activeElement === cursor) {
+      if (key === "Enter" && cursor.tagName === "A") return;
+      e.preventDefault(); open(cursor, false);
+    }
+    else if (key === "r" && fresh && !fresh.hidden) { e.preventDefault(); ag.reload(); }
+    else if (key === "Escape" && cursor) { select(null); }
+  });
+}());
+
+// The command palette: jump to a section, a project or a command, or
+// search the docs, from one box.
 (function () {
   var dlg = document.getElementById("a3t_find"), input = document.getElementById("a3t_find-q"), list = document.getElementById("a3t_find-list");
   if (!dlg || !dlg.showModal || !window.fetch) return;
-  var timer = 0, seq = 0, active = -1, items = [];
+  var ag = window.agConsole || { onNav: function () {} };
+  var timer = 0, seq = 0, active = -1, items = [], entries = [];
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
-  function show() { if (!dlg.open) dlg.showModal(); input.focus(); input.select(); }
+  function show(q) {
+    if (!dlg.open) dlg.showModal();
+    if (typeof q === "string") { input.value = q; }
+    input.focus(); input.select();
+    stale(); run();
+  }
+  ag.find = show;
+  function commands() {
+    var nav = ag.nav || {}, server = nav.server || !!document.querySelector('a.side-link[href="/board"]');
+    var out = [
+      { label: "Inbox", hint: "G I", icon: "→", href: "/", words: "home needs" },
+      { label: "All docs", hint: "G S", icon: "→", href: "/search", words: "search find" }
+    ];
+    if (server) {
+      out.splice(1, 0,
+        { label: "Board", hint: "G B", icon: "→", href: "/board", words: "sessions tasks runs runners agents work" },
+        { label: "Approvals", hint: "G A", icon: "→", href: "/approvals", words: "questions yes deny approve" });
+    }
+    (nav.projects || []).forEach(function (p, i) {
+      out.push({ label: p, sub: "Project", hint: i < 9 ? "G " + (i + 1) : "", icon: "#", href: "/p/" + encodeURIComponent(p), words: "project open" });
+      if (server) out.push({ label: p + " on the board", sub: "Board", icon: "→", href: "/board?project=" + encodeURIComponent(p), words: "project board tasks" });
+    });
+    out.push(
+      { label: "Switch theme", sub: "Light, dark or system", hint: "⇧ T", icon: "◐", run: function () { ag.cycleTheme && ag.cycleTheme(); }, words: "dark light mode appearance" },
+      { label: "Show or hide the sidebar", hint: "\\", icon: "▤", run: function () { ag.toggleSide && ag.toggleSide(); }, words: "collapse expand navigation" },
+      { label: "Keyboard shortcuts", hint: "?", icon: "⌨", run: function () { ag.showKeys && ag.showKeys(); }, words: "keys help" },
+      { label: "Reload this page", icon: "↻", run: function () { location.reload(); }, words: "refresh" }
+    );
+    if (document.getElementById("a3t_agent-prompt")) out.push({ label: "Copy agent prompt", icon: "⧉", run: function () { document.getElementById("a3t_agent-prompt").click(); }, words: "agent clipboard" });
+    return out;
+  }
+  function matches(c, q) {
+    var hay = (c.label + " " + (c.sub || "") + " " + (c.words || "")).toLowerCase();
+    return q.toLowerCase().split(/\s+/).every(function (w) { return !w || hay.indexOf(w) >= 0; });
+  }
   function pick(i) {
     active = i;
     items.forEach(function (li, j) { li.setAttribute("aria-selected", String(j === i)); });
     if (items[i]) { input.setAttribute("aria-activedescendant", items[i].id); items[i].scrollIntoView({ block: "nearest" }); }
     else input.removeAttribute("aria-activedescendant");
   }
-  function note(text) { list.textContent = ""; items = []; pick(-1); if (text) list.appendChild(el("li", "find-none", text)); }
-  function draw(hits) {
-    if (!hits.length) return note("No matches");
-    list.textContent = "";
-    items = hits.map(function (h, i) {
-      var li = el("li"), a = el("a", "find-hit"), main = el("span", "find-main"), meta = el("span", "find-meta"), snip = el("span", "snippet");
-      li.id = "find-" + i; li.setAttribute("role", "option");
-      a.href = h.url; a.tabIndex = -1;
+  function note(text) { var li = el("li", "find-none", text); li.setAttribute("role", "presentation"); list.appendChild(li); }
+  function group(text) { var li = el("li", "find-group", text); li.setAttribute("role", "presentation"); list.appendChild(li); }
+  function add(entry) {
+    var i = items.length, li = el("li"), a = el(entry.href ? "a" : "button", "find-hit" + (entry.hit ? "" : " find-cmd"));
+    li.id = "find-" + i; li.setAttribute("role", "option");
+    if (entry.href) a.href = entry.href; else a.type = "button";
+    a.tabIndex = -1;
+    if (entry.hit) {
+      var h = entry.hit, main = el("span", "find-main"), meta = el("span", "find-meta"), snip = el("span", "snippet");
       a.appendChild(el("span", "kind sm " + h.kind_class, h.kind_letter));
       var title = el("span", "find-title", h.title);
       title.dir = "auto";
@@ -28,28 +308,57 @@
       snip.dir = "auto";
       h.snippet.forEach(function (s) { snip.appendChild(s.matched ? el("mark", "", s.text) : document.createTextNode(s.text)); });
       if (h.snippet.length) main.appendChild(snip);
-      a.appendChild(main); li.appendChild(a); list.appendChild(li);
-      li.addEventListener("mousemove", function () { if (active !== i) pick(i); });
-      return li;
-    });
-    pick(0);
+      a.appendChild(main);
+    } else {
+      a.appendChild(el("span", "find-icon", entry.icon || "→"));
+      var label = el("span", "find-main");
+      var t = el("span", "find-title", entry.label);
+      t.dir = "auto";
+      label.appendChild(t);
+      if (entry.sub) label.appendChild(el("span", "find-meta", entry.sub));
+      a.appendChild(label);
+      if (entry.hint) a.appendChild(el("kbd", "find-kbd", entry.hint));
+    }
+    a.addEventListener("click", function (e) { if (entry.run) { e.preventDefault(); dlg.close(); entry.run(); } });
+    li.appendChild(a); list.appendChild(li);
+    li.addEventListener("mousemove", function () { if (active !== i) pick(i); });
+    items.push(li); entries.push(entry);
+  }
+  function draw(q, hits) {
+    var keep = hits && active >= 0 && entries[active] && !entries[active].hit ? active : -1;
+    list.textContent = ""; items = []; entries = [];
+    var cmds = commands().filter(function (c) { return !q || matches(c, q); });
+    if (q) cmds = cmds.slice(0, 6);
+    if (cmds.length) { group(q ? "Jump to" : "Jump to or run"); cmds.forEach(add); }
+    if (hits) {
+      if (hits.length) { group("Docs"); hits.forEach(function (h) { add({ href: h.url, hit: h }); }); }
+      else if (!cmds.length) note("No matches");
+    } else if (q && hits === undefined) {
+      note("Searching docs…");
+    }
+    pick(keep >= 0 && keep < items.length ? keep : items.length ? 0 : -1);
   }
   function run() {
     var q = input.value.trim(), mine = ++seq;
-    if (!q) return note("");
-    fetch("/search/results?q=" + encodeURIComponent(q))
-      .then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
-      .then(function (d) { if (mine === seq) draw(d.hits); })
-      .catch(function () { if (mine === seq) note("Search failed. Try again."); });
+    draw(q, q ? undefined : null);
+    if (!q) return;
+    clearTimeout(timer);
+    timer = setTimeout(function () {
+      fetch("/search/results?q=" + encodeURIComponent(q))
+        .then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
+        .then(function (d) { if (mine === seq) draw(q, d.hits); })
+        .catch(function () { if (mine === seq) { draw(q, null); note("Search failed. Try again."); } });
+    }, 150);
   }
   function go(e) {
-    var a = items[active] && items[active].querySelector("a"), q = input.value.trim();
-    var url = a ? a.href : q ? "/search?q=" + encodeURIComponent(q) : null;
+    var entry = entries[active], q = input.value.trim();
+    if (entry && entry.run) { dlg.close(); entry.run(); return; }
+    var url = entry ? entry.href : q ? "/search?q=" + encodeURIComponent(q) : null;
     if (!url) return;
     if (e.metaKey || e.ctrlKey) window.open(url, "_blank"); else location.href = url;
   }
-  function stale() { seq++; pick(-1); items = []; }
-  input.addEventListener("input", function () { clearTimeout(timer); stale(); timer = setTimeout(run, 150); });
+  function stale() { seq++; }
+  input.addEventListener("input", function () { stale(); run(); });
   input.addEventListener("keydown", function (e) {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
@@ -64,10 +373,12 @@
   document.querySelectorAll("[data-find]").forEach(function (b) {
     b.addEventListener("click", function (e) { e.preventDefault(); show(); });
     if (b.tagName === "INPUT") b.addEventListener("input", function () {
-      input.value = b.value; b.value = ""; stale(); show(); run();
+      var q = b.value; b.value = ""; show(q);
     });
   });
+  ag.onNav(function () { if (dlg.open) run(); });
 }());
+
 
 (function () {
   function toast(msg) {

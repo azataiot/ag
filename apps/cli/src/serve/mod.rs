@@ -6,6 +6,7 @@ mod docs;
 mod feedback;
 mod identity;
 mod inspector;
+mod nav;
 mod pages;
 mod search;
 mod sign_in;
@@ -40,6 +41,7 @@ pub(crate) fn serve(
         .map(identity::ServerMode::open)
         .transpose()?
         .map(Arc::new);
+    crate::view::set_server_mode(server.is_some());
     let owner = match server {
         Some(_) => String::new(),
         None => ag_core::user_settings::UserSettings::load()?
@@ -104,6 +106,7 @@ pub(crate) fn serve(
             .route("/board", get(board::board))
             .route("/approvals", get(approvals::page))
             .route("/approvals/{id}/{action}", post(approvals::decide))
+            .route("/nav", get(nav::nav))
             .route("/search", get(search::search_page))
             .route("/search/results", get(search::search_results))
             .route("/p/{project}", get(docs::project))
