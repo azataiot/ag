@@ -96,7 +96,7 @@ fn serve_rev(app: &App, scope: Scope, name: &str) -> Response {
     let blob = docs::blob(&app.home, &found).unwrap_or_default();
     let loaded = comments::load(&found.comments_dir()).unwrap_or_default();
     let open = loaded.threads.iter().filter(|t| t.is_open()).count();
-    let sent = comments::open_round(&loaded).is_some();
+    let sent = ag_core::review::open_for(&app.home, &found, &loaded).is_some();
     axum::Json(RevResponse {
         blob,
         open,

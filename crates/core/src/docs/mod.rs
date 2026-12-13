@@ -9,7 +9,9 @@ mod route;
 mod tests;
 
 pub use fold::{all_flat_docs, flat_doc_line, flat_docs, fold, fold_with};
-pub use frontmatter::{body, frontmatter, is_finished, same_value, set_status_if_in_review};
+pub use frontmatter::{
+    body, frontmatter, is_finished, review_subject, same_value, set_status_if_in_review,
+};
 pub use history::{
     History, blob, changed_at, commit_times, content_id, history, read_blob, revision_text,
 };
