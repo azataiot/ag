@@ -8,7 +8,7 @@
 
 use crate::secrets_cmd::Outcome;
 use ag_core::remote::{self, Remote};
-use ag_core::server::db::{Claimed, MAX_CHUNK, NewRun, NewRunner, Run, RunEnd, RunState};
+use ag_core::server::db::{Claimed, MAX_CHUNK, NewRun, NewRunner, Run, RunEnd, RunState, RunWake};
 use ag_core::{Error, Project, Result};
 use clap::Subcommand;
 use serde::Deserialize;
@@ -106,6 +106,10 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct HarnessConfig {
     pub command: Vec<String>,
+    // How it resumes a closed session for mail, with {resume} and
+    // {prompt} in its words.
+    #[serde(default)]
+    pub resume: Option<Vec<String>>,
 }
 
 fn server() -> Result<Remote> {
@@ -142,9 +146,45 @@ fn command_of(config: &Config, harness: &str) -> Option<Vec<String>> {
             "{mcp_config}",
         ],
         "codex" => &["codex", "exec", "--full-auto", "{prompt}"],
+        // Not a harness: Rex types a nudge into an agent's live pane.
+        "rex" => &["rex", "send", "--submit", "-b", "{block}", "{prompt}"],
         _ => return None,
     };
     Some(words.iter().map(|w| w.to_string()).collect())
+}
+
+// The command that resumes a closed session of a harness, for mail that
+// wakes its agent.
+fn resume_of(config: &Config, harness: &str) -> Option<Vec<String>> {
+    if let Some(found) = config.harness.get(harness) {
+        return found.resume.clone();
+    }
+    let words: &[&str] = match harness {
+        "claude" => &[
+            "claude",
+            "--resume",
+            "{resume}",
+            "-p",
+            "{prompt}",
+            "--permission-mode",
+            "acceptEdits",
+        ],
+        "codex" => &["codex", "exec", "resume", "{resume}", "{prompt}"],
+        _ => return None,
+    };
+    Some(words.iter().map(|w| w.to_string()).collect())
+}
+
+// Puts a wake's session and Rex block in a command's words, before the
+// prompt goes in.
+fn with_wake(words: &[String], wake: &RunWake) -> Vec<String> {
+    words
+        .iter()
+        .map(|w| {
+            w.replace("{resume}", wake.resume.as_deref().unwrap_or_default())
+                .replace("{block}", wake.rex_block.as_deref().unwrap_or_default())
+        })
+        .collect()
 }
 
 // Fills in a command's words. With no browser there is no MCP config, so
@@ -311,7 +351,7 @@ pub fn runner(cwd: &Path, action: RunnerAction) -> Result<Vec<String>> {
             }
             let repos = repos(cwd, &named, &config)?;
             let harnesses: Vec<String> = if harnesses.is_empty() {
-                ["claude", "codex"]
+                ["claude", "codex", "rex"]
                     .iter()
                     .map(|h| h.to_string())
                     .chain(config.harness.keys().cloned())
@@ -327,7 +367,7 @@ pub fn runner(cwd: &Path, action: RunnerAction) -> Result<Vec<String>> {
             };
             if harnesses.is_empty() {
                 return Err(Error::invalid(
-                    "no harness to run: none of claude and codex is on PATH; name one with --harness",
+                    "no harness to run: none of claude, codex and rex is on PATH; name one with --harness",
                 ));
             }
             for harness in &harnesses {
@@ -442,6 +482,9 @@ impl Runner {
 
     fn start(&self, claimed: &Claimed) -> Result<RunEnd> {
         let run = &claimed.run;
+        if let Some(wake) = &run.wake {
+            return self.wake(claimed, wake);
+        }
         let repo = self.repos.get(&run.project).ok_or_else(|| {
             Error::not_found(format!("this runner has no repo for {}", run.project))
         })?;
@@ -494,6 +537,52 @@ impl Runner {
         let _ = std::fs::remove_dir_all(&files);
         end.exit_code = result?;
         Ok(end)
+    }
+
+    // Mail wakes an agent: the harness resumes its closed session in the
+    // folder it worked in, or Rex types the prompt into its idle pane.
+    // Neither makes a worktree or a branch.
+    fn wake(&self, claimed: &Claimed, wake: &RunWake) -> Result<RunEnd> {
+        let run = &claimed.run;
+        let (words, folder) = if wake.kind == "nudge" {
+            let words = command_of(&self.config, "rex")
+                .ok_or_else(|| Error::not_found("this runner has no command for rex"))?;
+            std::fs::create_dir_all(&self.folder).map_err(|e| Error::io(&self.folder, e))?;
+            (words, self.folder.clone())
+        } else {
+            let words = resume_of(&self.config, &run.harness).ok_or_else(|| {
+                Error::not_found(format!(
+                    "this runner cannot resume a session of {}: give a resume command under [harness.{}]",
+                    run.harness, run.harness
+                ))
+            })?;
+            let folder = wake
+                .folder
+                .as_deref()
+                .map(PathBuf::from)
+                .filter(|f| f.is_dir())
+                .or_else(|| self.repos.get(&run.project).cloned())
+                .ok_or_else(|| {
+                    Error::not_found(format!(
+                        "no folder to resume @{} in: its session's folder is not here, and this runner has no repo for {}",
+                        wake.agent, run.project
+                    ))
+                })?;
+            (words, folder)
+        };
+        let words = fill(
+            &with_wake(&words, wake),
+            &run.prompt,
+            None,
+            run.id,
+            run.task,
+        );
+        let exit_code = self.harness(run, &words, &folder, &claimed.token, None)?;
+        Ok(RunEnd {
+            exit_code,
+            note: Some(format!("woke @{} for message {}", wake.agent, wake.mail)),
+            ..Default::default()
+        })
     }
 
     // Runs the harness to its end and returns its exit code; a harness that

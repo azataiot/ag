@@ -658,6 +658,9 @@ async fn allow_rooms(
 #[derive(Deserialize)]
 struct Wake {
     wake: String,
+    // The Rex block a Rex wake types into.
+    #[serde(default)]
+    block: Option<String>,
 }
 
 async fn set_wake(
@@ -670,7 +673,7 @@ async fn set_wake(
     let actor = actor!(write viewer, headers);
     write(app, actor, StatusCode::OK, move |db, by| {
         let name = name.trim_start_matches('@');
-        db.set_agent_wake(by, &project, name, &input.wake)?;
+        db.set_agent_wake(by, &project, name, &input.wake, input.block.as_deref())?;
         db.agent_name(&project, name)
     })
     .await
@@ -681,6 +684,9 @@ struct AgentState {
     state: String,
     #[serde(default)]
     note: Option<String>,
+    // The folder the session works in, where a runner resumes it.
+    #[serde(default)]
+    folder: Option<String>,
 }
 
 // An agent session's hooks say what it is doing.
@@ -692,7 +698,12 @@ async fn set_state(
 ) -> Response {
     let actor = actor!(write viewer, headers);
     write(app, actor, StatusCode::OK, move |db, by| {
-        let names = db.set_agent_state(by, &input.state, input.note.as_deref())?;
+        let names = db.set_agent_state(
+            by,
+            &input.state,
+            input.note.as_deref(),
+            input.folder.as_deref(),
+        )?;
         Ok(serde_json::json!({ "names": names }))
     })
     .await

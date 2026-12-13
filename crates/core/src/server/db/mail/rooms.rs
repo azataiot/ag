@@ -13,7 +13,7 @@ use rusqlite::{OptionalExtension, Row, params};
 
 const AGENT_SELECT: &str = "SELECT a.project, a.name, p.name, a.session_id, s.ended_at,
     s.agent, s.machine, s.harness_session, a.wake, a.may_open_rooms, a.state, a.state_note,
-    a.state_at, a.bound_at
+    a.state_at, a.bound_at, a.folder, a.rex_block
     FROM agent_names a JOIN people p ON p.id = a.person_id
     LEFT JOIN sessions s ON s.id = a.session_id";
 
@@ -35,6 +35,8 @@ fn agent_row(row: &Row) -> rusqlite::Result<AgentName> {
         state_note: row.get(11)?,
         state_at: row.get(12)?,
         bound_at: row.get(13)?,
+        folder: row.get(14)?,
+        rex_block: row.get(15)?,
     })
 }
 
@@ -216,7 +218,13 @@ impl Db {
     }
 
     // A session's hooks say what it is doing, for every name it holds.
-    pub fn set_agent_state(&self, by: &Actor, state: &str, note: Option<&str>) -> Result<usize> {
+    pub fn set_agent_state(
+        &self,
+        by: &Actor,
+        state: &str,
+        note: Option<&str>,
+        folder: Option<&str>,
+    ) -> Result<usize> {
         let Some(session) = by.session_id() else {
             return Err(Error::invalid("only an agent session reports its state"));
         };
@@ -229,16 +237,42 @@ impl Db {
         if let Some(note) = note {
             check_text(note, "state note", 1_000, true)?;
         }
-        self.conn
+        if let Some(folder) = folder {
+            check_text(folder, "folder", 4_000, false)?;
+        }
+        let changed = self
+            .conn
             .execute(
-                "UPDATE agent_names SET state = ?2, state_note = ?3, state_at = ?4 WHERE session_id = ?1",
-                params![session, state, note, now()],
+                "UPDATE agent_names SET state = ?2, state_note = ?3, state_at = ?4,
+                 folder = COALESCE(?5, folder) WHERE session_id = ?1",
+                params![session, state, note, now(), folder],
             )
-            .map_err(sql)
+            .map_err(sql)?;
+        // An agent that stopped listening may have mail that waits for it.
+        if state == "gone" || state == "idle" {
+            self.wake_waiting(by, session)?;
+        }
+        Ok(changed)
     }
 
     // How mail reaches an agent: its own session, or the person behind it.
-    pub fn set_agent_wake(&self, by: &Actor, project: &str, name: &str, wake: &str) -> Result<()> {
+    // A Rex wake names the block (pane) that the agent runs in.
+    pub fn set_agent_wake(
+        &self,
+        by: &Actor,
+        project: &str,
+        name: &str,
+        wake: &str,
+        rex_block: Option<&str>,
+    ) -> Result<()> {
+        if let Some(block) = rex_block {
+            super::wake::check_block(block)?;
+        }
+        if wake == "rex" && rex_block.is_none() {
+            return Err(Error::invalid(
+                "a Rex wake needs the agent's block: give it with --block",
+            ));
+        }
         if !WAKES.contains(&wake) {
             return Err(Error::invalid(format!(
                 "{wake:?} is not a way to wake an agent: use {}",
@@ -257,8 +291,9 @@ impl Db {
         }
         self.conn
             .execute(
-                "UPDATE agent_names SET wake = ?3 WHERE project = ?1 AND name = ?2",
-                params![project, name, wake],
+                "UPDATE agent_names SET wake = ?3, rex_block = COALESCE(?4, rex_block)
+                 WHERE project = ?1 AND name = ?2",
+                params![project, name, wake, rex_block],
             )
             .map_err(sql)?;
         Ok(())

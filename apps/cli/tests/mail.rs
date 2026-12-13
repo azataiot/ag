@@ -754,3 +754,183 @@ fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
 fn session_token(api: &Api, person: &str, agent: &str) -> String {
     session(api, person, agent)
 }
+
+// Mail for an agent that cannot hear it: a runner resumes its closed
+// session in the folder it worked in, and Rex types a nudge into an idle
+// pane. Each prompt names a message id, never its text.
+#[test]
+fn mail_wakes_a_closed_session_through_a_runner_and_an_idle_pane_through_rex() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let ana = text(&ag(&["person", "add", "Ana"]))
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+    let api = api(&server.base);
+
+    let folder = sb.root.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("ag.toml"), "[project]\nname = \"demo\"\n").unwrap();
+    common::git(&folder, &["init", "--quiet", "--initial-branch=main"]);
+    let bin = sb.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_ag"), bin.join("ag")).unwrap();
+    // A stand-in for Claude Code that resumes: it says what it got and
+    // reads the message as the woken agent.
+    std::fs::write(
+        bin.join("claude"),
+        "#!/bin/sh\n\
+         echo \"resumed $2 in $(pwd)\"\n\
+         echo \"prompt: $4\"\n\
+         ag mail inbox --unread\n",
+    )
+    .unwrap();
+    let rex_log = sb.root.join("rex.log");
+    std::fs::write(
+        bin.join("rex"),
+        format!("#!/bin/sh\necho \"$*\" >> {}\n", rex_log.display()),
+    )
+    .unwrap();
+    for tool in ["claude", "rex"] {
+        std::fs::set_permissions(bin.join(tool), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = common::path_with(&bin);
+    let cli = |session: Option<&str>, args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut command = sb.command(env!("CARGO_BIN_EXE_ag"), "dev", &folder, args);
+        command.env("PATH", &path);
+        if let Some(session) = session {
+            command.env("CLAUDE_CODE_SESSION_ID", session);
+        }
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let hook = |session: &str, event: &str| {
+        let input = json!({"cwd": folder.to_str().unwrap(), "hook_event_name": event});
+        cli(Some(session), &["mail", "hook", event], &input.to_string())
+    };
+    text(&cli(
+        None,
+        &["remote", "set", &server.base, "--machine", "dev"],
+        "",
+    ));
+    text(&cli(None, &["remote", "login"], &format!("{ana}\n")));
+
+    // @sleepy wakes by a runner; its session ends.
+    text(&cli(Some("c-7"), &["mail", "name", "sleepy"], ""));
+    let set = text(&cli(Some("c-7"), &["mail", "wake", "sleepy", "runner"], ""));
+    assert!(set.contains("wakes by runner"), "{set}");
+    // @pane wakes by Rex, and is idle.
+    text(&cli(Some("c-8"), &["mail", "name", "pane"], ""));
+    let refused = cli(Some("c-8"), &["mail", "wake", "pane", "rex"], "");
+    assert!(!refused.status.success());
+    let set = text(&cli(
+        Some("c-8"),
+        &["mail", "wake", "pane", "rex", "--block", "pane-1"],
+        "",
+    ));
+    assert!(set.contains("wakes by rex in pane-1"), "{set}");
+    api.ok(
+        "POST",
+        "/p/demo/rooms",
+        &ana,
+        json!({"name": "fix", "purpose": "Fix login", "members": ["@sleepy", "@pane"]}),
+    );
+    assert_eq!(text(&hook("c-7", "end")).trim(), "");
+    assert_eq!(text(&hook("c-8", "stop")).trim(), "");
+
+    let sent = api.ok(
+        "POST",
+        "/p/demo/mail",
+        &ana,
+        json!({"to": ["@sleepy"], "body": "Fix the login test"}),
+    );
+    let mail = sent["id"].as_i64().unwrap();
+    let runs = text(&cli(None, &["runs"], ""));
+    assert!(runs.contains("1\tqueued\tdemo\tclaude"), "{runs}");
+    assert!(!runs.contains("Fix the login test"), "{runs}");
+
+    let runner = |harness: &str| {
+        text(&cli(
+            None,
+            &[
+                "runner",
+                "start",
+                "--once",
+                "--wait",
+                "3",
+                "--harness",
+                harness,
+            ],
+            "",
+        ))
+    };
+    let done = runner("claude");
+    assert!(done.contains("run 1 done"), "{done}");
+    let log = text(&cli(None, &["runs", "log", "1"], ""));
+    assert!(
+        log.contains(&format!("resumed c-7 in {}", folder.display())),
+        "{log}"
+    );
+    assert!(log.contains(&format!("run `ag mail read {mail}`")), "{log}");
+    assert!(log.contains("Fix the login test"), "{log}");
+    let agents = text(&cli(None, &["mail", "agents", "--project", "demo"], ""));
+    // The resumed session ended with the run, so @sleepy is gone again,
+    // and the mail it left unread wakes it no more.
+    assert!(agents.contains("@sleepy\tAna\taway\tgone"), "{agents}");
+
+    // An idle pane gets one nudge; mail while it works waits.
+    let sent = api.ok(
+        "POST",
+        "/p/demo/mail",
+        &ana,
+        json!({"to": ["@pane"], "body": "Review it"}),
+    );
+    let nudged = sent["id"].as_i64().unwrap();
+    let done = runner("rex");
+    assert!(done.contains("run 2 done"), "{done}");
+    let typed = std::fs::read_to_string(&rex_log).unwrap();
+    assert!(
+        typed.contains(&format!(
+            "send --submit -b pane-1 New ag mail for @pane: run `ag mail read {nudged}`"
+        )),
+        "{typed}"
+    );
+    assert!(!typed.contains("Review it"), "{typed}");
+    api.ok(
+        "POST",
+        "/p/demo/mail",
+        &ana,
+        json!({"to": ["@pane"], "body": "And the docs"}),
+    );
+    assert_eq!(text(&hook("c-7", "end")).trim(), "");
+    let runs = text(&cli(None, &["runs", "list", "--state", "all"], ""));
+    assert!(
+        !runs.contains("\n3\t") && !runs.starts_with("3\t"),
+        "{runs}"
+    );
+    let agents = text(&cli(None, &["mail", "agents", "--project", "demo"], ""));
+    assert!(agents.contains("@pane\tAna\tlive\tworking"), "{agents}");
+}

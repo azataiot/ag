@@ -17,6 +17,7 @@
 
 mod messages;
 mod rooms;
+mod wake;
 
 use super::{Db, sql};
 use crate::server::Actor;
@@ -257,6 +258,12 @@ pub struct AgentName {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_at: Option<i64>,
     pub bound_at: i64,
+    // The folder its session works in, as its hooks said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    // The Rex block (pane) a Rex wake types into.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rex_block: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

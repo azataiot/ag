@@ -157,6 +157,31 @@ pub struct Run {
     // How many bytes of output the run sent in all.
     #[serde(default)]
     pub output_bytes: i64,
+    // A run that mail asked for, to wake an agent that cannot hear it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<RunWake>,
+}
+
+// How a wake run reaches its agent: by resuming the agent's closed session
+// with its harness, or by typing a nudge into its live Rex pane. Either
+// way the prompt names a message id, never the message's text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunWake {
+    // resume or nudge.
+    pub kind: String,
+    // The agent's name in the project, without its @.
+    pub agent: String,
+    // The message that asked for the wake.
+    pub mail: i64,
+    // The harness session to resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<String>,
+    // The folder the agent's session worked in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    // The Rex block (pane) to type into.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rex_block: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,7 +232,8 @@ pub struct RunLog {
 
 const RUN_SELECT: &str = "SELECT r.id, r.project, p.name, r.asked_by, r.harness, r.prompt,
     r.task_id, r.machine, rn.name, r.session_id, r.branch, r.worktree, r.state, r.exit_code,
-    r.note, r.created_at, r.started_at, r.ended_at, r.stop_requested_at, r.output_total
+    r.note, r.created_at, r.started_at, r.ended_at, r.stop_requested_at, r.output_total,
+    r.wake, r.wake_agent, r.wake_mail, r.resume, r.folder, r.rex_block
     FROM runs r
     JOIN people p ON p.id = r.person_id
     LEFT JOIN runners rn ON rn.id = r.runner_id";
@@ -234,6 +260,17 @@ fn run_row(row: &Row) -> rusqlite::Result<Run> {
         ended_at: row.get(17)?,
         stop_requested: row.get::<_, Option<i64>>(18)?.is_some(),
         output_bytes: row.get(19)?,
+        wake: match row.get::<_, Option<String>>(20)? {
+            Some(kind) => Some(RunWake {
+                kind,
+                agent: row.get::<_, Option<String>>(21)?.unwrap_or_default(),
+                mail: row.get::<_, Option<i64>>(22)?.unwrap_or_default(),
+                resume: row.get(23)?,
+                folder: row.get(24)?,
+                rex_block: row.get(25)?,
+            }),
+            None => None,
+        },
     })
 }
 
@@ -550,7 +587,10 @@ impl Db {
         let mut found = Vec::new();
         for run in rows {
             let run = run.map_err(sql)?;
-            if runner.harnesses.contains(&run.harness) && runner.projects.contains(&run.project) {
+            // A wake run works in the agent's own folder or pane, so it
+            // needs no repo of the project.
+            let place = run.wake.is_some() || runner.projects.contains(&run.project);
+            if runner.harnesses.contains(&run.harness) && place {
                 found.push(run);
             }
         }
@@ -569,16 +609,20 @@ impl Db {
             )
             .map_err(sql)?;
         for run in self.waiting_for(&runner, by.person_id)? {
+            let resume = run.wake.as_ref().and_then(|w| w.resume.clone());
             let (session, token) = self.start_session(
                 by,
                 &NewSession {
                     agent: run.harness.clone(),
                     machine: runner.name.clone(),
-                    harness_session: None,
+                    harness_session: resume,
                     project: Some(run.project.clone()),
                     ttl: None,
                 },
             )?;
+            if let Some(wake) = &run.wake {
+                self.woken(&run.project, wake, &session.id)?;
+            }
             let expires_at: i64 = self
                 .conn
                 .query_row(
@@ -817,6 +861,17 @@ impl Db {
                 ..agent
             };
             self.end_session(&owner, session)?;
+            // A resumed session that ended is gone again, until mail
+            // wakes it once more.
+            if run.wake.as_ref().is_some_and(|w| w.kind == "resume") {
+                self.conn
+                    .execute(
+                        "UPDATE agent_names SET state = 'gone', state_note = NULL, state_at = ?2
+                         WHERE session_id = ?1",
+                        params![session, now()],
+                    )
+                    .map_err(sql)?;
+            }
         }
         self.record(
             by,
