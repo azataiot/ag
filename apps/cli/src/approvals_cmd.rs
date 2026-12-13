@@ -1,0 +1,295 @@
+// `ag approvals`: the questions agents ask people on the ag server. An agent
+// asks before a risky step, a merge into a protected branch, or the use of
+// guarded secrets; a person approves or denies it here or in the web view;
+// the agent waits for the answer and then tries again.
+
+use ag_core::remote::Remote;
+use ag_core::server::db::{Approval, ApprovalKind, ApprovalState, NewApproval};
+use ag_core::{Error, Result};
+use clap::Subcommand;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use crate::tasks_cmd::here;
+
+// How long one read waits on the server; `wait` reads again until its own
+// timeout runs out.
+const SERVER_WAIT: u64 = 50;
+
+#[derive(Subcommand)]
+pub enum ApprovalsAction {
+    /// The questions still open: of this folder's project, or of every project
+    List {
+        /// open (pending and approved, the default), pending, approved,
+        /// denied, used, expired or all
+        #[arg(long, default_value = "open")]
+        state: String,
+        #[arg(long)]
+        project: Option<String>,
+        /// Every project, even inside one
+        #[arg(long, conflicts_with = "project")]
+        everywhere: bool,
+    },
+    /// One question and its answer
+    Show {
+        id: i64,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Wait for a person to answer a question; fails if they deny it
+    Wait {
+        id: i64,
+        /// Seconds to wait at most
+        #[arg(long, default_value_t = 600)]
+        timeout: u64,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Say yes to a question (people only, not agents)
+    Approve {
+        id: i64,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Say no to a question (people only, not agents)
+    Deny {
+        id: i64,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Ask a person for a yes, from an agent's session
+    Ask {
+        /// What to do, exactly: the command, or the secrets layer
+        subject: String,
+        /// secret, merge or step
+        #[arg(long, default_value = "step")]
+        kind: String,
+        /// Why, for the person who decides
+        #[arg(long, default_value = "")]
+        details: String,
+        /// Wait this many seconds for the answer
+        #[arg(long)]
+        wait: Option<u64>,
+        #[arg(long)]
+        project: Option<String>,
+    },
+}
+
+fn server() -> Result<Remote> {
+    Remote::configured()?.ok_or_else(|| {
+        Error::invalid("approvals live on an ag server: set one with `ag remote set <url>`")
+    })
+}
+
+// The project of a question: the one named, else the one the server knows
+// it by, so a question is reached by its number from anywhere.
+fn project_of(remote: &Remote, id: i64, named: Option<String>) -> Result<String> {
+    if let Some(project) = named {
+        return Ok(project);
+    }
+    remote
+        .approvals(None, "all")?
+        .into_iter()
+        .find(|a| a.id == id)
+        .map(|a| a.project)
+        .ok_or_else(|| Error::not_found(format!("no approval {id} that you can read")))
+}
+
+// An agent never decides. The server refuses an agent session's token; this
+// also stops an agent's shell that would fall back to its person's token.
+fn check_person(remote: &Remote) -> Result<()> {
+    let agent_vars = ag_core::agent::present(|name| std::env::var(name).ok());
+    if remote.has_session_token() || !agent_vars.is_empty() {
+        return Err(Error::permission(
+            "an agent never approves: a person does, in the web view or in their own terminal",
+        ));
+    }
+    Ok(())
+}
+
+pub fn run(cwd: &Path, action: ApprovalsAction) -> Result<Vec<String>> {
+    let remote = server()?;
+    let lines = match action {
+        ApprovalsAction::List {
+            state,
+            project,
+            everywhere,
+        } => {
+            let project = if everywhere {
+                None
+            } else {
+                project.or_else(|| here(cwd))
+            };
+            let found = remote.approvals(project.as_deref(), &state)?;
+            if found.is_empty() {
+                vec!["no approvals".to_string()]
+            } else {
+                found.iter().map(line).collect()
+            }
+        }
+        ApprovalsAction::Show { id, project } => {
+            let project = project_of(&remote, id, project)?;
+            shown(&remote.approval(&project, id, 0)?)
+        }
+        ApprovalsAction::Wait {
+            id,
+            timeout,
+            project,
+        } => {
+            let project = project_of(&remote, id, project)?;
+            answered(wait(&remote, &project, id, timeout)?)?
+        }
+        ApprovalsAction::Approve { id, note, project } => {
+            check_person(&remote)?;
+            let project = project_of(&remote, id, project)?;
+            vec![line(&remote.approval_action(
+                &project,
+                id,
+                "approve",
+                note.as_deref(),
+            )?)]
+        }
+        ApprovalsAction::Deny { id, note, project } => {
+            check_person(&remote)?;
+            let project = project_of(&remote, id, project)?;
+            vec![line(&remote.approval_action(
+                &project,
+                id,
+                "deny",
+                note.as_deref(),
+            )?)]
+        }
+        ApprovalsAction::Ask {
+            subject,
+            kind,
+            details,
+            wait: wait_for,
+            project,
+        } => {
+            let project = project.or_else(|| here(cwd)).ok_or_else(|| {
+                Error::invalid("name the project with --project, or run this in a project")
+            })?;
+            let asked = remote.ask_approval(
+                &project,
+                &NewApproval {
+                    kind: Some(ApprovalKind::parse(&kind)?),
+                    subject,
+                    details,
+                    ..Default::default()
+                },
+            )?;
+            match wait_for {
+                Some(timeout) if asked.state == ApprovalState::Pending => {
+                    answered(wait(&remote, &project, asked.id, timeout)?)?
+                }
+                _ => vec![
+                    line(&asked),
+                    format!(
+                        "a person answers it in the web view; `ag approvals wait {}` waits for them",
+                        asked.id
+                    ),
+                ],
+            }
+        }
+    };
+    Ok(lines)
+}
+
+// Reads a question until it is no longer pending or `timeout` runs out.
+fn wait(remote: &Remote, project: &str, id: i64, timeout: u64) -> Result<Approval> {
+    let until = Instant::now() + Duration::from_secs(timeout);
+    loop {
+        let left = until.saturating_duration_since(Instant::now()).as_secs();
+        let approval = remote.approval(project, id, left.min(SERVER_WAIT))?;
+        if approval.state != ApprovalState::Pending || left == 0 {
+            return Ok(approval);
+        }
+    }
+}
+
+// The answer as lines, or an error when it is not a yes, so a script that
+// waits stops there.
+fn answered(approval: Approval) -> Result<Vec<String>> {
+    let note = approval
+        .note
+        .as_deref()
+        .map(|n| format!(": {n}"))
+        .unwrap_or_default();
+    let who = approval.decided_by.clone().unwrap_or_default();
+    match approval.state {
+        ApprovalState::Approved | ApprovalState::Used => Ok(vec![format!(
+            "approval {} approved by {who}{note}",
+            approval.id
+        )]),
+        ApprovalState::Denied => Err(Error::conflict(format!(
+            "approval {} denied by {who}{note}",
+            approval.id
+        ))),
+        ApprovalState::Expired => Err(Error::conflict(format!(
+            "approval {} expired with no answer",
+            approval.id
+        ))),
+        ApprovalState::Pending => Err(Error::conflict(format!(
+            "approval {} still waits for a person",
+            approval.id
+        ))),
+    }
+}
+
+fn shown(approval: &Approval) -> Vec<String> {
+    let mut lines = vec![line(approval)];
+    lines.push(format!("asked by {}", approval.asked_by));
+    lines.push(format!(
+        "asked at {}, {} at {}",
+        ag_core::server::utc(approval.created_at),
+        if approval.state == ApprovalState::Pending {
+            "lapses"
+        } else {
+            "good until"
+        },
+        ag_core::server::utc(approval.expires_at)
+    ));
+    if approval.subject.contains('\n') {
+        lines.push(String::new());
+        lines.extend(approval.subject.lines().map(str::to_string));
+    }
+    if !approval.details.is_empty() {
+        lines.push(String::new());
+        lines.extend(approval.details.lines().map(str::to_string));
+    }
+    if let (Some(who), Some(at)) = (&approval.decided_by, approval.decided_at) {
+        let note = approval
+            .note
+            .as_deref()
+            .map(|n| format!(": {n}"))
+            .unwrap_or_default();
+        lines.push(String::new());
+        lines.push(format!(
+            "{} by {who} at {}{note}",
+            if approval.state == ApprovalState::Denied {
+                "denied"
+            } else {
+                "approved"
+            },
+            ag_core::server::utc(at)
+        ));
+    }
+    lines
+}
+
+// "4  pending  demo  merge  run git push origin main  claude, started by Ana, on dev"
+fn line(approval: &Approval) -> String {
+    format!(
+        "{}\t{}\t{}\t{}\t{}\t{}",
+        approval.id,
+        approval.state.as_str(),
+        approval.project,
+        approval.kind.as_str(),
+        approval.what(),
+        approval.asked_by
+    )
+}

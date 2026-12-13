@@ -1,0 +1,226 @@
+// Approvals over the API. An agent session asks for a yes in a project, and
+// a person approves or denies it; the agent waits for the answer by reading
+// its question with `?wait=`. `GET /approvals` lists the questions of every
+// project the caller reads, the open ones by default.
+
+use super::{blocking, failed, reader, writer};
+use crate::serve::{App, Shared, Viewer};
+use ag_core::server::Actor;
+use ag_core::server::db::{Approval, ApprovalFilter, Db, Level, NewApproval};
+use axum::Json;
+use axum::Router;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use serde::Deserialize;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+// How long a read waits for a person's answer, at most.
+pub(super) const MAX_WAIT: u64 = 50;
+
+pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Router<Arc<App>> {
+    router
+        .route(&at("/approvals"), get(list_all))
+        .route(&at("/p/{project}/approvals"), get(list_project).post(ask))
+        .route(&at("/p/{project}/approvals/{id}"), get(show_one))
+        .route(&at("/p/{project}/approvals/{id}/{action}"), post(act_on))
+}
+
+pub(super) const ACTIONS: [&str; 3] = ["approve", "deny", "use"];
+
+#[derive(Deserialize, Default)]
+pub(super) struct ListQuery {
+    #[serde(default)]
+    pub(super) state: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct ShowQuery {
+    // Seconds to wait while the question is pending.
+    #[serde(default)]
+    pub(super) wait: Option<u64>,
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct Decision {
+    #[serde(default)]
+    pub(super) note: Option<String>,
+}
+
+pub(super) fn with_db<T>(
+    app: &App,
+    work: impl FnOnce(&Db) -> ag_core::Result<T>,
+) -> ag_core::Result<T> {
+    let Some(mode) = &app.server else {
+        return Err(ag_core::Error::not_found(
+            "approvals live on an ag server, and this is a store's web view",
+        ));
+    };
+    let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
+    work(&db)
+}
+
+// The approvals of one project, or of every project the viewer reads.
+pub(super) fn list(
+    app: &App,
+    viewer: &Viewer,
+    project: Option<&str>,
+    state: Option<&str>,
+) -> ag_core::Result<Vec<Approval>> {
+    let filter = ApprovalFilter::parse(state.unwrap_or_default())?;
+    let reach = app.reach(viewer)?;
+    let found = with_db(app, |db| match project {
+        Some(project) => db.approvals(Some(&[project.to_string()]), filter),
+        None => db.approvals(None, filter),
+    })?;
+    Ok(found
+        .into_iter()
+        .filter(|a| reach.can(&a.project, Level::Read))
+        .collect())
+}
+
+pub(super) fn of_project(db: &Db, project: &str, id: i64) -> ag_core::Result<Approval> {
+    let approval = db.approval(id)?;
+    if approval.project != project {
+        return Err(ag_core::Error::not_found(format!(
+            "no approval {id} in the project {project}"
+        )));
+    }
+    Ok(approval)
+}
+
+pub(super) fn act(
+    app: &App,
+    actor: &Actor,
+    project: &str,
+    id: i64,
+    action: &str,
+    note: Option<&str>,
+) -> ag_core::Result<Approval> {
+    let note = note.filter(|n| !n.trim().is_empty());
+    with_db(app, |db| {
+        of_project(db, project, id)?;
+        match action {
+            "approve" => db.decide_approval(actor, id, true, note),
+            "deny" => db.decide_approval(actor, id, false, note),
+            "use" => db.use_approval(actor, id),
+            other => Err(ag_core::Error::not_found(format!(
+                "no approval action {other}: use {}",
+                ACTIONS.join(", ")
+            ))),
+        }
+    })
+}
+
+// Reads a question, and while it is pending, looks again every half a
+// second until `wait` runs out, so the database is free between looks.
+pub(super) async fn wait_for(
+    app: &Arc<App>,
+    project: &str,
+    id: i64,
+    wait: Duration,
+) -> ag_core::Result<Approval> {
+    let until = Instant::now() + wait;
+    loop {
+        let looked = {
+            let (app, project) = (app.clone(), project.to_string());
+            tokio::task::spawn_blocking(move || with_db(&app, |db| of_project(db, &project, id)))
+                .await
+                .map_err(|e| ag_core::Error::new(e.to_string()))?
+        }?;
+        if looked.state != ag_core::server::db::ApprovalState::Pending || Instant::now() >= until {
+            return Ok(looked);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+async fn list_all(State(app): Shared, viewer: Viewer, Query(q): Query<ListQuery>) -> Response {
+    if let Err(response) = reader(viewer.clone()) {
+        return response;
+    }
+    blocking(
+        move || match list(&app, &viewer, None, q.state.as_deref()) {
+            Ok(found) => Json(found).into_response(),
+            Err(e) => failed(&app, &e),
+        },
+    )
+    .await
+}
+
+async fn list_project(
+    State(app): Shared,
+    viewer: Viewer,
+    Path(project): Path<String>,
+    Query(q): Query<ListQuery>,
+) -> Response {
+    if let Err(response) = reader(viewer.clone()) {
+        return response;
+    }
+    blocking(
+        move || match list(&app, &viewer, Some(&project), q.state.as_deref()) {
+            Ok(found) => Json(found).into_response(),
+            Err(e) => failed(&app, &e),
+        },
+    )
+    .await
+}
+
+async fn ask(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(project): Path<String>,
+    Json(input): Json<NewApproval>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(
+        move || match with_db(&app, |db| db.ask_approval(&actor, &project, &input)) {
+            Ok(approval) => (StatusCode::CREATED, Json(approval)).into_response(),
+            Err(e) => failed(&app, &e),
+        },
+    )
+    .await
+}
+
+async fn show_one(
+    State(app): Shared,
+    viewer: Viewer,
+    Path((project, id)): Path<(String, i64)>,
+    Query(q): Query<ShowQuery>,
+) -> Response {
+    if let Err(response) = reader(viewer) {
+        return response;
+    }
+    let wait = Duration::from_secs(q.wait.unwrap_or(0).min(MAX_WAIT));
+    match wait_for(&app, &project, id, wait).await {
+        Ok(approval) => Json(approval).into_response(),
+        Err(e) => failed(&app, &e),
+    }
+}
+
+async fn act_on(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path((project, id, action)): Path<(String, i64, String)>,
+    input: Option<Json<Decision>>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let input = input.map(|Json(input)| input).unwrap_or_default();
+    blocking(
+        move || match act(&app, &actor, &project, id, &action, input.note.as_deref()) {
+            Ok(approval) => Json(approval).into_response(),
+            Err(e) => failed(&app, &e),
+        },
+    )
+    .await
+}
