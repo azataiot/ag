@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 const CSS_TYPE: &str = "text/css; charset=utf-8";
 const JS_TYPE: &str = "text/javascript; charset=utf-8";
 const WOFF2_TYPE: &str = "font/woff2";
+const WASM_TYPE: &str = "application/wasm";
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 
 pub(crate) struct StaticAsset {
@@ -315,7 +316,36 @@ pub(crate) static DOC_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
     )
 });
 
-pub(crate) fn all() -> [&'static StaticAsset; 15] {
+// CodeMirror 6, bundled by apps/cli/codemirror/build.js. It is kept
+// compressed in the repository and served with a hash of its contents.
+static CODEMIRROR_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
+    let mut raw = Vec::new();
+    let gz: &[u8] = include_bytes!("../assets/codemirror-6.mjs.gz");
+    std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(gz), &mut raw)
+        .expect("the CodeMirror bundle is valid gzip");
+    StaticAsset::from_bytes("codemirror-6", "js", JS_TYPE, Cow::Owned(raw))
+});
+
+// The skill checker of crates/skillcheck, built for the browser by
+// crates/skillcheck/build-wasm.sh.
+pub(crate) static SKILLCHECK_WASM: LazyLock<StaticAsset> = LazyLock::new(|| {
+    StaticAsset::from_bytes(
+        "skillcheck",
+        "wasm",
+        WASM_TYPE,
+        Cow::Borrowed(include_bytes!("../assets/skillcheck.wasm")),
+    )
+});
+
+pub(crate) static SKILL_EDITOR_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
+    StaticAsset::js_module(
+        "skill-editor",
+        include_str!("../templates/skill-editor.js"),
+        &[("./codemirror.js", &CODEMIRROR_JS)],
+    )
+});
+
+pub(crate) fn all() -> [&'static StaticAsset; 18] {
     [
         &NOTO_NASKH_ARABIC,
         &NOTO_SANS_ARABIC,
@@ -332,6 +362,9 @@ pub(crate) fn all() -> [&'static StaticAsset; 15] {
         &DOC_QUESTIONS_JS,
         &DOC_COMMENTS_JS,
         &DOC_JS,
+        &CODEMIRROR_JS,
+        &SKILLCHECK_WASM,
+        &SKILL_EDITOR_JS,
     ]
 }
 
@@ -367,6 +400,53 @@ mod tests {
 
         h.append(header::ACCEPT_ENCODING, "gzip;q=0".parse().unwrap());
         assert!(!accepts_gzip(&h));
+    }
+
+    // The digest that the build scripts write beside what they build: each
+    // source's name, a newline, its bytes and a newline, in order.
+    fn sources_digest(dir: &std::path::Path, names: &[&str]) -> String {
+        let mut hash = Sha256::new();
+        for name in names {
+            hash.update(format!("{name}\n"));
+            hash.update(std::fs::read(dir.join(name)).unwrap());
+            hash.update(b"\n");
+        }
+        hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn the_built_editor_assets_match_their_sources() {
+        let cli = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let recorded = |file: &str| {
+            std::fs::read_to_string(cli.join("assets").join(file))
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        assert_eq!(
+            recorded("codemirror-6.sources"),
+            sources_digest(
+                &cli.join("codemirror"),
+                &[
+                    "build.js",
+                    "codemirror.js",
+                    "package-lock.json",
+                    "package.json"
+                ]
+            ),
+            "the CodeMirror bundle is older than its sources: run `npm ci && node build.js` in apps/cli/codemirror"
+        );
+        assert_eq!(
+            recorded("skillcheck.wasm.sources"),
+            sources_digest(
+                &cli.join("../../crates/skillcheck"),
+                &["Cargo.toml", "src/lib.rs"]
+            ),
+            "the checker for the browser is older than its sources: run crates/skillcheck/build-wasm.sh"
+        );
+        assert!(SKILLCHECK_WASM.raw.starts_with(b"\0asm"));
+        let editor = std::str::from_utf8(&SKILL_EDITOR_JS.raw).unwrap();
+        assert!(editor.contains(&CODEMIRROR_JS.href));
     }
 
     #[test]

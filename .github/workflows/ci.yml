@@ -73,6 +73,8 @@ jobs:
           log=$(mktemp)
           cargo test -p ag-cli --test web -- --ignored --exact saving_after_a_document_edit_focuses_the_inserted_question | tee "$log"
           grep -q '1 passed;' "$log"
+          cargo test -p ag-cli --test server -- --ignored --exact the_skill_editor_checks_and_saves_in_a_browser | tee "$log"
+          grep -q '1 passed;' "$log"
 
   release-workspace:
     runs-on: ubuntu-latest

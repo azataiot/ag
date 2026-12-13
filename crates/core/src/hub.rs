@@ -159,6 +159,18 @@ pub struct Written {
     pub warnings: Vec<String>,
 }
 
+// What a skill says it is for: the description in its SKILL.md, if it has
+// one that reads.
+pub fn describe(files: &[SkillFile]) -> Option<String> {
+    let main = files.iter().find(|f| f.path == "SKILL.md")?;
+    ag_skillcheck::check(&main.text, None).description
+}
+
+// Why a skill cannot have this name, if it cannot.
+pub fn name_problem(name: &str) -> Option<String> {
+    ag_skillcheck::name_problem(name)
+}
+
 // Checks a skill before it is written: its name, its files and its SKILL.md.
 // The error names every problem the checker found.
 pub fn check_files(name: &str, files: &[SkillFile]) -> Result<ag_skillcheck::Report> {

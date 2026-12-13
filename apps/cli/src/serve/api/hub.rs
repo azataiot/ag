@@ -57,7 +57,7 @@ fn part(parts: &Parts, key: &str) -> Option<String> {
     parts.0.get(key).cloned()
 }
 
-pub(super) fn known(app: &App, scope: Scope) -> ag_core::Result<()> {
+pub(in crate::serve) fn known(app: &App, scope: Scope) -> ag_core::Result<()> {
     if let Scope::Project(p) = scope {
         ag_core::docs::check_part(p)?;
         if !app.home.project(p).is_dir() {
@@ -68,7 +68,7 @@ pub(super) fn known(app: &App, scope: Scope) -> ag_core::Result<()> {
 }
 
 // What a write came to: done, or waiting for a person's yes.
-pub(super) enum Outcome<T> {
+pub(in crate::serve) enum Outcome<T> {
     Done(T),
     Waiting(Box<Approval>),
 }
@@ -79,12 +79,12 @@ struct WaitingBody {
     approval: Approval,
 }
 
-pub(super) fn waiting_response(approval: Approval) -> Response {
+pub(in crate::serve) fn waiting_response(approval: Approval) -> Response {
     let error = waiting_message(&approval);
     (StatusCode::ACCEPTED, Json(WaitingBody { error, approval })).into_response()
 }
 
-pub(super) fn waiting_message(approval: &Approval) -> String {
+pub(in crate::serve) fn waiting_message(approval: &Approval) -> String {
     match approval.state {
         ApprovalState::Denied => format!(
             "{} said no to this change (approval {}): leave it, or ask them about it",
@@ -142,17 +142,17 @@ fn short(revision: &str) -> &str {
 }
 
 #[derive(Serialize)]
-pub(super) struct SkillWritten {
-    pub(super) name: String,
-    pub(super) revision: String,
-    pub(super) created: bool,
-    pub(super) changed: bool,
+pub(in crate::serve) struct SkillWritten {
+    pub(in crate::serve) name: String,
+    pub(in crate::serve) revision: String,
+    pub(in crate::serve) created: bool,
+    pub(in crate::serve) changed: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(super) warnings: Vec<String>,
+    pub(in crate::serve) warnings: Vec<String>,
 }
 
 // Writes one whole skill, for the API and the MCP tools alike.
-pub(super) fn put_skill(
+pub(in crate::serve) fn put_skill(
     app: &App,
     actor: &Actor,
     project: Option<&str>,
@@ -201,7 +201,7 @@ pub(super) fn put_skill(
     }))
 }
 
-pub(super) fn remove_skill(
+pub(in crate::serve) fn remove_skill(
     app: &App,
     actor: &Actor,
     project: Option<&str>,
@@ -235,11 +235,11 @@ pub(super) fn remove_skill(
 }
 
 #[derive(Serialize)]
-pub(super) struct InstallDone {
-    pub(super) changed: bool,
+pub(in crate::serve) struct InstallDone {
+    pub(in crate::serve) changed: bool,
 }
 
-pub(super) fn set_install(
+pub(in crate::serve) fn set_install(
     app: &App,
     actor: &Actor,
     project: Option<&str>,

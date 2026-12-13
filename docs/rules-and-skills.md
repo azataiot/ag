@@ -73,3 +73,11 @@ The server is the one place a skill is written. The copies in the mirror are rea
 People and agents write skills through the same route: the `ag skills` commands, the [MCP tools](server.md#mcp) and the web view. An agent may change its own project's skills. A change to a hub skill, to the global list or to the global rules reaches every agent of every project, so an agent's change waits for a yes from its person, as an [approval](approvals.md) of kind `skill` that shows the change. The agent sends the same change again once it is approved.
 
 The server adds one hub skill of its own, `ag`, which tells agents how to work with ag. It follows ag's updates until someone changes it; from then on it is yours. Deleted, it stays deleted.
+
+### In the browser
+
+The web view's **Skills** page, at `/skills` (`G` then `K`), lists the hub skills with the projects that install each one and the machines that hold it, then each project's own skills and the hub skills it installs. From there you make a skill, put a hub skill in or out of the global list, and install or uninstall a hub skill for a project.
+
+A skill opens in an editor with Markdown and YAML highlighting, a list of its files, undo, search and `⌘S` or `Ctrl+S` to save. It checks `SKILL.md` as you type, with the same checker as `ag skills check`, built to WebAssembly, and a save with an error is refused before it leaves the page. **Changes** shows your edits against the version you opened, and **History** lists the earlier versions, with who saved each one, to compare with or to start from.
+
+A save names the version it was read at. When someone saved the skill since you opened it, the save is refused and **Compare with theirs** shows your edits against their version, so you can save yours over it on purpose. A browser signs in as a person, so its changes to hub skills need no approval.

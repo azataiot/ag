@@ -3347,6 +3347,256 @@ fn a_person_writes_skills_from_the_cli_and_machines_follow() {
     assert!(!repo.join(".claude/skills/deploy").exists());
 }
 
+#[test]
+#[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
+fn the_skill_editor_checks_and_saves_in_a_browser() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    let server = start(&sb, data);
+    let status = std::process::Command::new("node")
+        .arg(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/skill-editor.cjs"),
+        )
+        .arg(&server.base)
+        .arg(&token)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn a_person_writes_skills_in_the_web_view() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+    let http = client();
+    let url = |path: &str| format!("{}{path}", server.base);
+    let signed = http
+        .post(&url("/sign-in"))
+        .header("Origin", &server.base)
+        .send_form([("token", token.as_str()), ("next", "/skills")])
+        .unwrap();
+    let cookie = signed
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let get = |path: &str| {
+        let mut got = http
+            .get(&url(path))
+            .header("Cookie", &cookie)
+            .call()
+            .unwrap();
+        let status = got.status().as_u16();
+        let location = got
+            .headers()
+            .get("location")
+            .map(|l| l.to_str().unwrap().to_string());
+        let body = got.body_mut().read_to_string().unwrap_or_default();
+        (status, body, location)
+    };
+    let post = |path: &str, origin: &str, body: serde_json::Value| {
+        let request = ureq::http::Request::builder()
+            .method("POST")
+            .uri(url(path))
+            .header("Cookie", &cookie)
+            .header("Origin", origin)
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .unwrap();
+        let mut response = http.run(request).unwrap();
+        let status = response.status().as_u16();
+        let text = response.body_mut().read_to_string().unwrap_or_default();
+        (
+            status,
+            serde_json::from_str(&text).unwrap_or(serde_json::Value::Null),
+        )
+    };
+    let form = |path: &str, fields: &[(&str, &str)]| {
+        let answered = http
+            .post(&url(path))
+            .header("Cookie", &cookie)
+            .header("Origin", &server.base)
+            .send_form(fields.iter().copied())
+            .unwrap();
+        let location = answered
+            .headers()
+            .get("location")
+            .map(|l| l.to_str().unwrap().to_string());
+        (answered.status().as_u16(), location)
+    };
+    let skill = |name: &str, body: &str| {
+        serde_json::json!([{"path": "SKILL.md", "text": format!(
+            "---\nname: {name}\ndescription: Reviews a diff for bugs. Use when asked for a review.\n---\n{body}\n")}])
+    };
+
+    // The hub starts with the ag skill, which every agent gets.
+    let (status, page, _) = get("/skills");
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains(r#"href="/u/skills/ag""#), "{page}");
+    assert!(page.contains("every agent"), "{page}");
+
+    // A new skill opens in the editor with a SKILL.md to fill in.
+    let (status, _, location) = get("/skills/new?name=review&where=");
+    assert_eq!(status, 303);
+    assert_eq!(location.as_deref(), Some("/u/skills/review?new=1"));
+    let (status, _, _) = get("/skills/new?name=Bad_Name&where=");
+    assert_eq!(status, 409);
+    let (status, _, _) = get("/u/skills/review");
+    assert_eq!(status, 404);
+    let (status, editor, _) = get("/u/skills/review?new=1");
+    assert_eq!(status, 200, "{editor}");
+    assert!(editor.contains(r#"id="ag_skill-data""#), "{editor}");
+    assert!(
+        editor.contains(r#"name: review\ndescription: \n"#),
+        "{editor}"
+    );
+    let wasm = editor
+        .split(r#""wasm":""#)
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_string();
+    let script = editor
+        .split(r#"<script type="module" src=""#)
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_string();
+    for (asset, kind) in [(&wasm, "application/wasm"), (&script, "text/javascript")] {
+        let got = http
+            .get(&url(asset))
+            .header("Cookie", &cookie)
+            .call()
+            .unwrap();
+        assert_eq!(got.status().as_u16(), 200, "{asset}");
+        let content_type = got.headers().get("content-type").unwrap().to_str().unwrap();
+        assert!(content_type.starts_with(kind), "{asset}: {content_type}");
+    }
+
+    // Saving writes it as Ana's, and only from this site's own pages.
+    let (status, _) = post(
+        "/u/skills/review",
+        "https://elsewhere.example",
+        serde_json::json!({"files": skill("review", "Read it.")}),
+    );
+    assert_eq!(status, 403);
+    let (status, saved) = post(
+        "/u/skills/review",
+        &server.base,
+        serde_json::json!({"files": skill("review", "Read it.")}),
+    );
+    assert_eq!(status, 201, "{saved}");
+    let first = saved["revision"].as_str().unwrap().to_string();
+    let (status, saved) = post(
+        "/u/skills/review",
+        &server.base,
+        serde_json::json!({"files": skill("review", "Read it twice."), "base": first}),
+    );
+    assert_eq!(status, 200, "{saved}");
+    let second = saved["revision"].as_str().unwrap().to_string();
+    // A save on the version before is refused, so no change is lost.
+    let (status, stale) = post(
+        "/u/skills/review",
+        &server.base,
+        serde_json::json!({"files": skill("review", "Mine."), "base": first}),
+    );
+    assert_eq!(status, 409, "{stale}");
+    let (status, bad) = post(
+        "/u/skills/review",
+        &server.base,
+        serde_json::json!({"files": skill("other", "Mine."), "base": second}),
+    );
+    assert_eq!(status, 400, "{bad}");
+    // The editor reads the history and earlier versions through the API.
+    let (status, history, _) = get("/api/v1/u/skills/review/history");
+    assert_eq!(status, 200);
+    let history: serde_json::Value = serde_json::from_str(&history).unwrap();
+    assert_eq!(history.as_array().map(Vec::len), Some(2), "{history}");
+    assert_eq!(history[0]["author"], "Ana");
+    let commit = history[1]["commit"].as_str().unwrap();
+    let (status, old, _) = get(&format!("/api/v1/u/skills/review/at/{commit}"));
+    assert_eq!(status, 200);
+    assert!(old.contains("Read it.\\n"), "{old}");
+
+    // A hub skill goes to every agent until it is taken back; then a
+    // project installs it.
+    let (status, location) = form("/u/installs/review", &[("on", "no")]);
+    assert_eq!(status, 303);
+    assert_eq!(location.as_deref(), Some("/skills#s-review"));
+    let (_, page, _) = get("/skills");
+    assert!(page.contains("not installed"), "{page}");
+    let (status, location) = form("/p/demo/installs", &[("name", "review"), ("on", "yes")]);
+    assert_eq!(status, 303);
+    assert_eq!(location.as_deref(), Some("/skills#p-demo"));
+    let (_, page, _) = get("/skills");
+    assert!(page.contains("from the hub"), "{page}");
+    assert!(
+        page.contains(r#"action="/p/demo/installs/review""#),
+        "{page}"
+    );
+
+    // A project's own skill, written from its page.
+    let (status, _, location) = get("/skills/new?name=deploy&where=demo");
+    assert_eq!(status, 303);
+    assert_eq!(location.as_deref(), Some("/p/demo/skills/deploy?new=1"));
+    let (status, saved) = post(
+        "/p/demo/skills/deploy",
+        &server.base,
+        serde_json::json!({"files": skill("deploy", "Ship it.")}),
+    );
+    assert_eq!(status, 201, "{saved}");
+    let (_, page, _) = get("/skills");
+    assert!(page.contains(r#"href="/p/demo/skills/deploy""#), "{page}");
+    let (status, editor, _) = get("/p/demo/skills/deploy");
+    assert_eq!(status, 200);
+    assert!(editor.contains("A skill of demo"), "{editor}");
+
+    // Deleting names the version it removes.
+    let (status, _) = post(
+        "/u/skills/review/delete",
+        &server.base,
+        serde_json::json!({"base": first}),
+    );
+    assert_eq!(status, 409);
+    let (status, _) = post(
+        "/u/skills/review/delete",
+        &server.base,
+        serde_json::json!({"base": second}),
+    );
+    assert_eq!(status, 204);
+    let (status, _, _) = get("/u/skills/review");
+    assert_eq!(status, 404);
+}
+
 fn is_root() -> bool {
     std::process::Command::new("id")
         .arg("-u")
