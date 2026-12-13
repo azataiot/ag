@@ -372,6 +372,21 @@ fn agents_and_a_person_use_ag_mail_from_the_command_line() {
     assert!(inbox.contains("Done, passed: tests pass"), "{inbox}");
     assert_eq!(text(&mail("box", &["unread"])).trim(), "0");
 
+    // The lead forwards the task to Ana's channel-free inbox with a note.
+    let passed = text(&mail(
+        "dev",
+        &["forward", &id, "--to", "Ana", "For", "your", "records"],
+    ));
+    assert!(passed.starts_with("sent "), "{passed}");
+    let fwd = passed.split_whitespace().nth(1).unwrap().to_string();
+    let opened = text(&mail("home", &["read", &fwd]));
+    assert!(opened.contains("For your records"), "{opened}");
+    assert!(
+        opened.contains(&format!("Forwarded #{id} from @lead")),
+        "{opened}"
+    );
+    assert!(opened.contains("<ag-cited"), "{opened}");
+
     // Ana reads all mail; agents don't.
     let all = text(&mail("home", &["inbox", "--all"]));
     assert!(all.contains("Fix the login test"), "{all}");
@@ -511,6 +526,7 @@ fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
         .collect();
     for name in [
         "send_message",
+        "forward_message",
         "wait_for_mail",
         "read_message",
         "finish_message",
@@ -554,6 +570,16 @@ fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
         json!({"project": "demo", "id": id, "note": "looks good"}),
     );
     assert_eq!(done["isError"], false, "{done}");
+    let passed = call(
+        "forward_message",
+        json!({"project": "demo", "id": id, "to": ["@codex"], "note": "for the record"}),
+    );
+    assert_eq!(passed["isError"], false, "{passed}");
+    let unknown = call(
+        "forward_message",
+        json!({"project": "demo", "id": 9999, "to": ["@codex"]}),
+    );
+    assert_eq!(unknown["isError"], true, "{unknown}");
     let refused = call("create_room", json!({"project": "demo", "name": "x"}));
     assert_eq!(refused["isError"], true, "{refused}");
 
@@ -1541,4 +1567,145 @@ fn a_person_answers_an_agents_questions_in_one_submit() {
         "{read}"
     );
     assert!(!read.contains("```ag-answers"), "{read}");
+}
+
+#[test]
+fn a_reader_forwards_one_message_to_a_member_who_cannot_read_its_thread() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let ana = text(&ag(&["person", "add", "Ana"]))
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+    let api = api(&server.base);
+    let captain = session(&api, &ana, "claude");
+    let worker = session(&api, &ana, "codex");
+    let qa = session(&api, &ana, "qa");
+    api.ok("PUT", "/p/demo/agents/captain", &captain, json!({}));
+    api.ok("PUT", "/p/demo/agents/worker", &worker, json!({}));
+    api.ok("PUT", "/p/demo/agents/qa", &qa, json!({}));
+    api.ok(
+        "POST",
+        "/p/demo/rooms",
+        &ana,
+        json!({"name": "fix", "members": ["@captain", "@worker", "@qa"]}),
+    );
+
+    // The worker's done note is direct to the captain: @qa cannot open it.
+    let done = api.ok(
+        "POST",
+        "/p/demo/mail",
+        &worker,
+        json!({"to": ["@captain"], "body": "Done: the **login test** passes on dev."}),
+    )["id"]
+        .as_i64()
+        .unwrap();
+    let read_as = |token: &str, id: i64| {
+        api.call("POST", &format!("/p/demo/mail/{id}/read"), token, json!({}))
+    };
+    assert_eq!(read_as(&qa, done).0, 404);
+    // Nor can it forward what it cannot read.
+    let (status, why) = api.call(
+        "POST",
+        "/p/demo/mail",
+        &qa,
+        json!({"to": ["@captain"], "body": "", "forward": done}),
+    );
+    assert_eq!(status, 404, "{why}");
+
+    // The captain, an agent, forwards it to @qa with a note.
+    let passed = api.ok(
+        "POST",
+        "/p/demo/mail",
+        &captain,
+        json!({"to": ["@qa"], "body": "Check this against the log.", "forward": done}),
+    );
+    let fwd = passed["id"].as_i64().unwrap();
+    let (status, opened) = read_as(&qa, fwd);
+    assert_eq!(status, 200, "{opened}");
+    let envelope = opened["text"].as_str().unwrap();
+    assert!(envelope.contains("<ag-cited id=\""), "{envelope}");
+    assert!(envelope.contains("login test** passes"), "{envelope}");
+    assert!(
+        envelope.contains(&format!("Forwarded #{done} from @worker")),
+        "{envelope}"
+    );
+    assert_eq!(read_as(&qa, done).0, 404);
+
+    // A person forwards from the reading view and lands on what was sent.
+    let url = |path: &str| format!("{}{path}", server.base);
+    let signed = api
+        .http
+        .post(&url("/sign-in"))
+        .header("Origin", &server.base)
+        .send_form([("token", ana.as_str()), ("next", "/mail")])
+        .unwrap();
+    let cookie = signed
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let page = |path: &str| {
+        let mut got = api
+            .http
+            .get(&url(path))
+            .header("Cookie", &cookie)
+            .call()
+            .unwrap();
+        got.body_mut().read_to_string().unwrap()
+    };
+    let open = page(&format!("/p/demo/mail?m={done}"));
+    assert!(
+        open.contains(&format!(r#"data-forward="{done}""#)),
+        "{open}"
+    );
+    assert!(open.contains(r#"id="ag_forward-dlg""#), "{open}");
+    let back = done.to_string();
+    let mut got = api
+        .http
+        .post(&url(&format!("/p/demo/mail/{done}/forward")))
+        .header("Cookie", &cookie)
+        .header("Origin", &server.base)
+        .send_form([
+            ("room", "fix"),
+            ("channel", ""),
+            ("to", "@qa"),
+            ("body", ""),
+            ("back_m", back.as_str()),
+        ])
+        .unwrap();
+    assert_eq!(
+        got.status().as_u16(),
+        303,
+        "{}",
+        got.body_mut().read_to_string().unwrap()
+    );
+    let to = got
+        .headers()
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(to.contains("m=") && to.contains("#m"), "{to}");
+    assert!(!to.contains(&format!("m={done}")), "{to}");
+    let sent = page(to.split('#').next().unwrap());
+    assert!(sent.contains(r#"class="mail-quoted""#), "{sent}");
+    assert!(sent.contains(&format!("Forwarded #{done} from")), "{sent}");
+    assert!(sent.contains("<strong>login test</strong>"), "{sent}");
 }

@@ -98,7 +98,7 @@ impl Db {
     // addressee a task on the board.
     pub fn send_mail(&self, by: &Actor, project: &str, new: &NewMessage) -> Result<Message> {
         crate::docs::check_part(project)?;
-        check_text(&new.body, "message", MAX_BODY, false)?;
+        check_text(&new.body, "message", MAX_BODY, new.forward.is_some())?;
         self.check_access(by, project, Level::Write)?;
         let me = self.mail_self(by, project)?;
         if let Some(session) = by.session_id() {
@@ -234,16 +234,41 @@ impl Db {
             )));
         }
 
-        for cite in &new.cites {
+        // A cite is a message of this room that the sender can read; a
+        // forward, one the sender can read in any room of the project.
+        let mut body = new.body.clone();
+        let mut cites = new.cites.clone();
+        if let Some(id) = new.forward {
+            let (passed, _, _) = self.visible_message(by, project, id, &me)?;
+            let line = format!(
+                "Forwarded #{id} from {}, written {} in {} {}.",
+                passed.author,
+                crate::server::utc(passed.created_at),
+                passed.room,
+                super::channel_label(&passed)
+            );
+            body = if body.trim().is_empty() {
+                line
+            } else {
+                format!("{}\n\n{line}", body.trim_end())
+            };
+            cites.retain(|c| *c != id);
+            cites.insert(0, id);
+        }
+        for cite in &cites {
+            if Some(*cite) == new.forward {
+                continue;
+            }
             let (_, cited_room, _) = self
-                .message_by_id(*cite)?
-                .ok_or_else(|| Error::not_found(format!("no message {cite}")))?;
+                .visible_message(by, project, *cite, &me)
+                .map_err(|_| Error::not_found(format!("no message {cite}")))?;
             if cited_room != room.id {
                 return Err(Error::invalid(format!(
-                    "message {cite} is in another room: cite messages of this room"
+                    "message {cite} is in another room: cite messages of this room, or forward it"
                 )));
             }
         }
+        check_text(&body, "message", MAX_BODY, false)?;
 
         let task = if new.task {
             let [addressee] = to.as_slice() else {
@@ -251,12 +276,12 @@ impl Db {
                     "a task goes to exactly one member: name them with --to",
                 ));
             };
-            let mut body = new.body.clone();
+            let mut text = body.clone();
             if let Some(done_when) = &new.done_when {
                 check_text(done_when, "done-when note", 2_000, false)?;
-                body.push_str(&format!("\n\nDone when: {}", done_when.trim()));
+                text.push_str(&format!("\n\nDone when: {}", done_when.trim()));
             }
-            let task = self.add_task(by, project, &task_title(&new.body), &body)?;
+            let task = self.add_task(by, project, &task_title(&body), &text)?;
             let person = self.person_of(project, &self.who(project, addressee)?)?;
             self.hand_off_task(
                 by,
@@ -279,7 +304,7 @@ impl Db {
         } else {
             MessageKind::Note
         };
-        let cites: Vec<String> = new.cites.iter().map(|c| c.to_string()).collect();
+        let cites: Vec<String> = cites.iter().map(|c| c.to_string()).collect();
         let at = now();
         let tx = self.conn.unchecked_transaction().map_err(sql)?;
         tx.execute(
@@ -299,7 +324,7 @@ impl Db {
                 to.join(" "),
                 cites.join(" "),
                 task,
-                new.body,
+                body,
                 hops,
                 at
             ],
@@ -440,6 +465,23 @@ impl Db {
             let _ = self.claim_task(by, task);
         }
         self.envelope(message, &me)
+    }
+
+    // The messages that one message quotes or forwards, for a reader who
+    // can see that message: its copies are theirs to read, even where the
+    // thread they come from is not.
+    pub fn cited_mail(&self, by: &Actor, project: &str, id: i64) -> Result<Vec<Message>> {
+        crate::docs::check_part(project)?;
+        self.check_access(by, project, Level::Read)?;
+        let me = self.mail_self(by, project)?;
+        let (message, _, _) = self.visible_message(by, project, id, &me)?;
+        let mut cited = Vec::new();
+        for cite in &message.cites {
+            if let Some((m, _, _)) = self.message_by_id(*cite)? {
+                cited.push(m);
+            }
+        }
+        Ok(cited)
     }
 
     fn envelope(&self, message: Message, me: &str) -> Result<Envelope> {

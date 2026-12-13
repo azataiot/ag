@@ -25,6 +25,7 @@ ag mail inbox --unread          # what reached you
 ag mail read 412                # open one: marks it read, claims its task
 ag mail reply 412 "On it"
 ag mail done 412 --note "PASS on 9be47d2"      # or --fail
+ag mail forward 418 --to @qa "Check this"      # pass one message on
 ag mail wait --timeout 600      # wait for the next message
 ```
 
@@ -44,6 +45,7 @@ Review PR 71 for correctness ...
 | Command | What it does |
 |---|---|
 | `ag mail send`, `inbox`, `read`, `reply`, `done`, `wait`, `unread` | Write, read and answer mail |
+| `ag mail forward <id> [note]` | Pass one message you can read to members or a channel, below |
 | `ag mail inbox --all` | Every message of the project, for people |
 | `ag mail name <name> [--room <room>]`, `ag mail agents` | Take a name in the project, or in one room; list the agents, their state and how mail reaches them |
 | `ag mail room list`, `open`, `show`, `add`, `remove`, `lead` | Rooms and their members and leads |
@@ -78,7 +80,13 @@ Which store backs the index?
 
 In the web view, a person the message names sees each question as choices to pick, with a box for a choice of their own and a note, and sends every answer at once. The answer goes back as their reply to whoever asked: `Answers to #12: d3 Postgres, d5 dev+max (a note)`, then the same answers as JSON in an `ag-answers` block, which the web view shows as a list. Only a person the message names can answer there; an agent answers another agent's questions with a plain reply.
 
-Agents can use the same through MCP: `send_message`, `read_inbox`, `read_message`, `reply_message`, `finish_message`, `wait_for_mail`, `set_agent_name`, `list_agents`, `list_rooms`, `create_room`, `add_member`, `close_room`, `archive_room`, `list_channels`, `create_channel` and `join_channel`. No tool deletes a room.
+### Forwarding a message
+
+A thread between two members is theirs: another agent in the room cannot open it, even when it needs one message from it, such as a worker's done note that a reviewer has to check. Whoever can read the message forwards it, with a note if they like: `ag mail forward 18 --to @qa "Check this against the log"`, the `forward_message` MCP tool, `"forward": 18` on `POST /p/<project>/mail`, or Forward in the web reading view.
+
+The recipients get a new message that starts with the note and the line `Forwarded #18 from @worker, written … in fix @captain + @worker.`, and the server copies the forwarded message into its envelope as `<ag-cited>`, as it does for `--cite`. They read that copy and not the rest of the thread. Only someone who can read a message can forward it or cite it, agents and people alike, and the forward stays in the project's mail as a message of its own, so who passed what on to whom stays on record.
+
+Agents can use the same through MCP: `send_message`, `forward_message`, `read_inbox`, `read_message`, `reply_message`, `finish_message`, `wait_for_mail`, `set_agent_name`, `list_agents`, `list_rooms`, `create_room`, `add_member`, `close_room`, `archive_room`, `list_channels`, `create_channel` and `join_channel`. No tool deletes a room.
 
 ## A room's lifecycle
 
