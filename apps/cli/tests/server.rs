@@ -4402,6 +4402,9 @@ fn a_doc_that_is_only_a_file_fails_loudly_and_its_url_is_the_servers() {
     let shared = sb.git(&store, &["ls-files", "projects/demo/docs/chain"]);
     assert!(shared.trim().is_empty(), "the doc was committed: {shared}");
 
+    // The old store's path is named as the machine resolves it, which on
+    // macOS puts /private in front of a temporary folder.
+    let file = file.canonicalize().unwrap();
     for args in [
         &["review", "chain", "--timeout", "1"][..],
         &["comments", "chain"][..],
