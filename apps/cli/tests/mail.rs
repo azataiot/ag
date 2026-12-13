@@ -891,7 +891,12 @@ fn mail_wakes_a_closed_session_through_a_runner_and_an_idle_pane_through_rex() {
     assert!(done.contains("run 1 done"), "{done}");
     let log = text(&cli(None, &["runs", "log", "1"], ""));
     assert!(
-        log.contains(&format!("resumed c-7 in {}", folder.display())),
+        // The harness prints its working folder as the system resolves it:
+        // on macOS the temp folder sits behind the /var symlink.
+        log.contains(&format!(
+            "resumed c-7 in {}",
+            folder.canonicalize().unwrap().display()
+        )),
         "{log}"
     );
     assert!(log.contains(&format!("run `ag mail read {mail}`")), "{log}");
