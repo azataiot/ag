@@ -57,7 +57,7 @@ fn part(parts: &Parts, key: &str) -> Option<String> {
     parts.0.get(key).cloned()
 }
 
-fn known(app: &App, scope: Scope) -> ag_core::Result<()> {
+pub(super) fn known(app: &App, scope: Scope) -> ag_core::Result<()> {
     if let Scope::Project(p) = scope {
         ag_core::docs::check_part(p)?;
         if !app.home.project(p).is_dir() {
@@ -80,7 +80,12 @@ struct WaitingBody {
 }
 
 pub(super) fn waiting_response(approval: Approval) -> Response {
-    let error = match approval.state {
+    let error = waiting_message(&approval);
+    (StatusCode::ACCEPTED, Json(WaitingBody { error, approval })).into_response()
+}
+
+pub(super) fn waiting_message(approval: &Approval) -> String {
+    match approval.state {
         ApprovalState::Denied => format!(
             "{} said no to this change (approval {}): leave it, or ask them about it",
             approval.decided_by.as_deref().unwrap_or("a person"),
@@ -90,8 +95,7 @@ pub(super) fn waiting_response(approval: Approval) -> Response {
             "this changes what every agent reads, so it waits for {}'s yes: approval {} in {}. Send the same change again once they approve it",
             approval.person, approval.id, approval.project
         ),
-    };
-    (StatusCode::ACCEPTED, Json(WaitingBody { error, approval })).into_response()
+    }
 }
 
 // Lets a person through. An agent's global change goes through once its

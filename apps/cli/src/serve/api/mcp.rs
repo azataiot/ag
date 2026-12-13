@@ -1,5 +1,6 @@
 // The ag server as an MCP server, over Streamable HTTP at `/mcp`: search,
-// docs, comments, review rounds and memory notes, as tools an agent calls.
+// docs, comments, review rounds, memory notes and skills, as tools an agent
+// calls.
 //
 // An agent's MCP client sends a token as a bearer header. A person's token
 // starts an agent session when the client initializes: the session's id
@@ -16,6 +17,7 @@
 // allows.
 
 use super::approvals;
+use super::hub::{self as skill_hub, Outcome};
 use super::memory::{self, NoteWrite};
 use super::review::{self, NewComment, NewReply, Target};
 use super::runs;
@@ -525,6 +527,14 @@ struct Args {
     details: Option<String>,
     #[serde(default)]
     approval: Option<i64>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    files: Option<Vec<ag_core::kit::SkillFile>>,
+    #[serde(default)]
+    installed: Option<bool>,
+    #[serde(default)]
+    commit: Option<String>,
 }
 
 fn need<T>(value: Option<T>, name: &str) -> ag_core::Result<T> {
@@ -768,7 +778,115 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
             project,
             args.state.as_deref(),
         )?),
+        "list_skills" => {
+            let scope = scope_of(project);
+            skill_hub::known(app, scope)?;
+            to_value(ag_core::hub::read_index(&app.home, scope)?)
+        }
+        "read_skill" => {
+            let scope = scope_of(project);
+            skill_hub::known(app, scope)?;
+            let name = need(args.name, "name")?;
+            match args.commit {
+                Some(commit) => to_value(ag_core::hub::skill_at(&app.home, scope, &name, &commit)?),
+                None => to_value(ag_core::hub::read_skill(&app.home, scope, &name)?),
+            }
+        }
+        "skill_history" => {
+            let scope = scope_of(project);
+            skill_hub::known(app, scope)?;
+            let limit = args.limit.unwrap_or(50).clamp(1, 100);
+            to_value(ag_core::hub::history(
+                &app.home,
+                scope,
+                &need(args.name, "name")?,
+                limit,
+            )?)
+        }
+        "write_skill" => {
+            let name = need(args.name, "name")?;
+            let files = match (args.files, args.text) {
+                (Some(files), None) => files,
+                (None, Some(text)) => {
+                    with_skill_md(app, project, &name, args.base.as_deref(), text)?
+                }
+                _ => {
+                    return Err(ag_core::Error::invalid(
+                        "pass `files` for the whole skill, or `text` for its SKILL.md alone",
+                    ));
+                }
+            };
+            skill_outcome(skill_hub::put_skill(
+                app,
+                &actor,
+                project,
+                &name,
+                &files,
+                Some(&need(args.base, "base")?),
+            )?)
+        }
+        "delete_skill" => skill_outcome(skill_hub::remove_skill(
+            app,
+            &actor,
+            project,
+            &need(args.name, "name")?,
+            Some(&need(args.base, "base")?),
+        )?),
+        "install_skill" => skill_outcome(skill_hub::set_install(
+            app,
+            &actor,
+            project,
+            &need(args.name, "name")?,
+            args.installed.unwrap_or(true),
+        )?),
         other => Err(ag_core::Error::invalid(format!("no tool {other}"))),
+    }
+}
+
+// A new SKILL.md, with the skill's other files as they are: what an agent
+// most often changes, without sending every file back.
+fn with_skill_md(
+    app: &App,
+    project: Option<&str>,
+    name: &str,
+    base: Option<&str>,
+    text: String,
+) -> ag_core::Result<Vec<ag_core::kit::SkillFile>> {
+    let mut files = match base {
+        Some("new") | None => Vec::new(),
+        Some(_) => ag_core::hub::read_skill(&app.home, scope_of(project), name)?.files,
+    };
+    files.retain(|f| f.path != "SKILL.md");
+    files.insert(
+        0,
+        ag_core::kit::SkillFile {
+            path: "SKILL.md".to_string(),
+            text,
+            executable: false,
+        },
+    );
+    Ok(files)
+}
+
+// A write that waits for a person's yes is no failure: the agent learns
+// which question to follow with read_approval, and sends the same write
+// again once it is approved.
+fn skill_outcome<T: serde::Serialize>(outcome: Outcome<T>) -> ag_core::Result<Value> {
+    match outcome {
+        Outcome::Done(done) => {
+            let mut value = to_value(done)?;
+            if let Some(object) = value.as_object_mut() {
+                object.insert("state".to_string(), json!("done"));
+                Ok(value)
+            } else {
+                Ok(json!({ "state": "done" }))
+            }
+        }
+        Outcome::Waiting(approval) => Ok(json!({
+            "state": "waiting",
+            "message": skill_hub::waiting_message(&approval),
+            "approval": to_value(*approval)?,
+        })),
     }
 }
 
@@ -784,7 +902,7 @@ type Tool = (
 const PROJECT: &str = r#""project": {"type": "string", "description": "The project's name. Leave it out for the person's own docs or memory."}"#;
 const DOC: &str = r#""doc": {"type": "string", "description": "The doc's name, as list_docs or search gives it."}"#;
 
-const TOOLS: [Tool; 26] = [
+const TOOLS: [Tool; 32] = [
     (
         "whoami",
         "Who this connection acts as: the person, and the agent and machine when it is an agent session.",
@@ -967,7 +1085,52 @@ const TOOLS: [Tool; 26] = [
         r#""project": {"type": "string", "description": "The project's name. Leave it out for every project."}, "state": {"type": "string", "enum": ["open", "pending", "approved", "denied", "used", "expired", "all"]}"#,
         &[],
     ),
+    (
+        "list_skills",
+        "The skills of the hub, or of one project, each with its revision. For the hub, `global` lists the hub skills every agent gets (all when absent); for a project, `installed` lists the hub skills it gets on top.",
+        true,
+        "SKILL_PROJECT",
+        &[],
+    ),
+    (
+        "read_skill",
+        "One skill's files and its revision, now or at a commit from skill_history. Pass the revision as `base` when you write or delete the skill.",
+        true,
+        r#"SKILL_PROJECT, SKILL_NAME, "commit": {"type": "string", "description": "A commit from skill_history, for an older version."}"#,
+        &["name"],
+    ),
+    (
+        "skill_history",
+        "Every version of a skill, newest first: its commit, when (unix seconds), who and what.",
+        true,
+        r#"SKILL_PROJECT, SKILL_NAME, "limit": {"type": "integer", "minimum": 1, "maximum": 100}"#,
+        &["name"],
+    ),
+    (
+        "write_skill",
+        "Write a skill: `text` for a new SKILL.md with its other files kept, or `files` for the whole skill. SKILL.md needs frontmatter with `name` (the skill's name) and `description` (what it is for and when to use it). Pass `base`: the revision you read, or \"new\". A change to a hub skill waits for your person's yes: the answer's state is waiting, with the approval to follow with read_approval; send the same write again once it is approved.",
+        false,
+        r#"SKILL_PROJECT, SKILL_NAME, "text": {"type": "string", "description": "The whole SKILL.md."}, "files": {"type": "array", "items": {"type": "object", "properties": {"path": {"type": "string"}, "text": {"type": "string"}, "executable": {"type": "boolean"}}, "required": ["path", "text"]}, "description": "Every file of the skill, SKILL.md among them; a file left out is deleted."}, "base": {"type": "string"}"#,
+        &["name", "base"],
+    ),
+    (
+        "delete_skill",
+        "Delete a skill, at the revision you read. Deleting a hub skill waits for your person's yes, as write_skill does.",
+        false,
+        r#"SKILL_PROJECT, SKILL_NAME, "base": {"type": "string"}"#,
+        &["name", "base"],
+    ),
+    (
+        "install_skill",
+        "Give a hub skill to a project's agents, or with no project to every agent; `installed` false takes it away. A change for every agent waits for your person's yes, as write_skill does.",
+        false,
+        r#""project": {"type": "string", "description": "The project to install it in. Leave it out for every agent."}, SKILL_NAME, "installed": {"type": "boolean", "description": "False takes it away. Default true."}"#,
+        &["name"],
+    ),
 ];
+
+const SKILL_PROJECT: &str = r#""project": {"type": "string", "description": "The project whose own skill it is. Leave it out for a hub skill, which any agent can get."}"#;
+const SKILL_NAME: &str = r#""name": {"type": "string", "description": "The skill's name: lowercase letters, digits and hyphens, as its folder is named."}"#;
 
 const RUN: &str = r#""run": {"type": "integer", "description": "The run's number, as list_runs or start_run gives it."}"#;
 
@@ -982,6 +1145,8 @@ fn tools() -> Vec<Value> {
         .iter()
         .map(|(name, description, read_only, properties, required)| {
             let properties = properties
+                .replace("SKILL_PROJECT", SKILL_PROJECT)
+                .replace("SKILL_NAME", SKILL_NAME)
                 .replace("TASK_PROJECT", TASK_PROJECT)
                 .replace("PROJECT", PROJECT)
                 .replace("DOC", DOC)

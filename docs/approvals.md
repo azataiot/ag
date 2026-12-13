@@ -6,13 +6,14 @@ Approvals need an ag server, and are new in this release: their commands and API
 
 ## What asks
 
-Three things ask, each from an agent's session. A person never asks: they just go ahead.
+Four things ask, each from an agent's session. A person never asks: they just go ahead.
 
 | Kind | Asked by | Who may answer |
 |---|---|---|
 | `merge` | The guard hook, before an agent pushes to a protected branch or runs `gh pr merge` | Anyone who can write in the project |
 | `step` | The guard hook, before an agent runs a command that matches a listed pattern, or the agent itself with `ag approvals ask` | Anyone who can write in the project |
 | `secret` | `ag secrets run --env E`, when `E` is a guarded environment | Only the person who started the agent |
+| `skill` | The server, when an agent changes a hub skill, the hub's global list or the global rules. The question shows the change. See [Rules and skills](rules-and-skills.md#with-an-ag-server) | Only the person who started the agent |
 
 A project opts in with its `ag.toml`:
 
