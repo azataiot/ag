@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 
 pub const LINK_NAME: &str = "a3t";
 
+// What `ag init` writes as a new project's skills.toml.
+pub const MANIFEST_START: &str = "# Hub skills this project's repo gets on top of the global ones.\n# `ag skills enable <skill>` adds one.\ninstall = []\n";
+
 pub fn init(home: &Home, project: &Project) -> Result<PathBuf> {
     home.settings()?;
     if !home.root.join(".git").exists() {
@@ -25,6 +28,11 @@ pub fn init(home: &Home, project: &Project) -> Result<PathBuf> {
     }
     for folder in PROJECT_FOLDERS.into_iter().chain([LOCAL_FOLDER]) {
         std::fs::create_dir_all(dir.join(folder))?;
+    }
+    // The project's list of hub skills, empty until `ag skills enable`.
+    let manifest = dir.join(crate::hub::MANIFEST);
+    if std::fs::symlink_metadata(&manifest).is_err() {
+        std::fs::write(&manifest, MANIFEST_START)?;
     }
     let link = project.root.join(LINK_NAME);
     let already_linked = match std::fs::symlink_metadata(&link) {

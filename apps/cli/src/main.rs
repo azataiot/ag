@@ -448,6 +448,33 @@ fn main() -> ExitCode {
     }
 }
 
+// Links the project's skills into the repo, from the server's copy when this
+// machine uses one, and says how to write them. A failed fetch or link does
+// not undo the init: the session-start hook tries again.
+fn init_skills(home: &Home, project: &Project) -> Vec<String> {
+    let linked = match ag_core::remote::Remote::configured() {
+        Ok(Some(remote)) => remote
+            .fetch_kit(Some(&project.name))
+            .and_then(|_| ag_core::skills::link(&remote.mirror(), &project.name, &project.root)),
+        Ok(None) => ag_core::skills::link(home, &project.name, &project.root),
+        Err(e) => Err(e),
+    };
+    let mut lines = match linked {
+        Ok(lines) => lines
+            .into_iter()
+            .filter(|l| l != "skills: nothing to change")
+            .collect(),
+        Err(e) => vec![format!(
+            "skills: not linked yet ({e}); the session-start hook links them"
+        )],
+    };
+    lines.push(
+        "skills: `ag skills new <name>` writes this project's own skill, `ag skills enable <hub skill>` adds a hub skill, and each session start syncs them"
+            .to_string(),
+    );
+    lines
+}
+
 // The commands that an ag server answers when this machine uses one. Any
 // other command, or a machine with no server, gets the Cli back.
 fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>, Cli>> {
@@ -665,6 +692,7 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
                     worktree_include::LINK.target().display()
                 ));
             }
+            lines.extend(init_skills(&home, &project));
             lines
         }
         Command::Path { user: true } => vec![home.user().display().to_string()],

@@ -53,6 +53,8 @@ ag skills enable review             # this project's repo gets it
 
 ### Writing skills
 
+`ag init` makes the project's `skills` folder and an empty `skills.toml`, links the project's skills into the repo, and prints how to write them. On a machine that uses a server, it fetches the project's skills from the server first.
+
 `ag skills new`, `edit`, `pull`, `push` and `rm` write a skill in one go, against the version it was read at, so two people cannot overwrite each other: a copy that is out of date is refused, and you read the skill again. Every version stays in the history (`ag skills history`, `ag skills show --at <commit>`).
 
 ```bash

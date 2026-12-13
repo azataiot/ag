@@ -5,7 +5,7 @@
 | Command | What it does |
 |---|---|
 | `ag setup` | Clone the store and the vault, and write the settings of this machine |
-| `ag init` | Link this repo to its project folder as `./a3t` |
+| `ag init` | Link this repo to its project folder as `./a3t`, start the project's `skills.toml` and link its skills |
 | `ag sync` | Commit ag’s own changes, pull with rebase and push, for the store and the vault |
 | `ag sync --here` | The same, for the project of this folder only. The edits of other projects stay on this machine. When the remote changed one of those files too, the two edits are merged in the file, and a file left with conflict markers is held back until they are gone |
 | `ag sync --plan` | List the changed files of each project, and which project `--here` takes. Changes nothing |
