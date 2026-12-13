@@ -81,7 +81,7 @@ pub fn commit_times(home: &Home) -> Result<std::collections::HashMap<String, i64
     Ok(times)
 }
 
-pub(super) fn doc_folder_key(path: &str) -> Option<&str> {
+pub fn doc_folder_key(path: &str) -> Option<&str> {
     if let Some(rest) = path.strip_prefix("user/docs/") {
         let name_end = rest.find('/').unwrap_or(rest.len());
         return (name_end > 0).then(|| &path[.."user/docs/".len() + name_end]);

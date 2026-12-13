@@ -30,7 +30,7 @@ async fn find(
             hidden: app.reach(&viewer)?.hidden(),
             ..search::Filter::everything()
         };
-        search::search(&app.home, &text, SEARCH_LIMIT, &filter)
+        app.search(&text, SEARCH_LIMIT, &filter)
     })
     .await
     .map_err(|e| ag_core::Error::new(e.to_string()))?

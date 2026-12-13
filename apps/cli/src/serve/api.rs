@@ -411,6 +411,11 @@ struct DocEntry {
     title: String,
     kind: Option<String>,
     status: Option<String>,
+    // The SHA-256 of the doc's text, as a read returns it, so a mirror
+    // fetches only the docs whose revision changed.
+    revision: String,
+    // Seconds since the epoch.
+    changed_at: i64,
 }
 
 #[derive(Serialize)]
@@ -440,24 +445,28 @@ async fn list(app: Arc<App>, viewer: Viewer, project: Option<String>) -> Respons
     .await
 }
 
+// The server's catalog answers without opening any doc. A project that does
+// not exist is still an error, not an empty list.
 fn doc_list(app: &App, project: Option<&str>) -> ag_core::Result<DocList> {
-    let listed = docs::docs(&app.home, scope_of(project))?;
+    if let Some(project) = project {
+        docs::docs_dir_of(&app.home, project)?;
+    }
+    let rows = search::rows(&app.home, scope_of(project))?;
+    let mut docs: Vec<DocEntry> = rows
+        .into_iter()
+        .map(|r| DocEntry {
+            title: r.title,
+            kind: Some(r.kind).filter(|k| !k.is_empty()),
+            status: Some(r.status).filter(|s| !s.is_empty()),
+            revision: r.revision,
+            changed_at: r.changed_at,
+            name: r.name,
+        })
+        .collect();
+    docs.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(DocList {
-        docs: listed
-            .items
-            .into_iter()
-            .map(|d| DocEntry {
-                title: d.title(),
-                kind: d.meta.get("kind").cloned(),
-                status: d.meta.get("status").cloned(),
-                name: d.name,
-            })
-            .collect(),
-        unreadable: listed
-            .unreadable
-            .iter()
-            .map(|u| super::shown(&app.home, u))
-            .collect(),
+        docs,
+        unreadable: Vec::new(),
     })
 }
 
@@ -681,7 +690,7 @@ fn found(app: &App, viewer: &Viewer, query: &SearchQuery) -> ag_core::Result<Vec
         hidden: app.reach(viewer)?.hidden(),
     };
     let limit = query.limit.unwrap_or(20).clamp(1, SEARCH_LIMIT);
-    let hits = search::search(&app.home, &query.q, limit, &filter)?;
+    let hits = app.search(&query.q, limit, &filter)?;
     Ok(hits
         .into_iter()
         .map(|h| Found {

@@ -3,7 +3,7 @@ use crate::serve::pages::pages_origin;
 use crate::serve::{App, Shared, Viewer, blocking, home_crumb, project_crumb, query_value, render};
 use crate::view::{self, Ago, Chip, Crumb, Layout, Row};
 use ag_core::docs::Scope;
-use ag_core::{Home, comments, datasets, docs, pages, sheets};
+use ag_core::{Home, datasets, docs, pages, search, sheets};
 use askama::Template;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -27,47 +27,96 @@ fn listed<T>(
     }
 }
 
-fn threads_of(doc: &docs::Doc, unread: &mut Vec<String>) -> Vec<comments::Thread> {
-    loaded_of(doc, unread).threads
-}
-
+// One doc in a listing. A store's web view reads it from the doc and its
+// comments; an ag server reads it from its catalog, without opening a file.
 struct Entry {
-    doc: docs::Doc,
     project: Option<String>,
+    name: String,
+    title: String,
+    kind: String,
+    status: String,
+    disposition: String,
+    linked: Vec<String>,
+    open: usize,
+    waiting: usize,
     at: i64,
-    threads: Vec<comments::Thread>,
 }
 
 impl Entry {
+    fn of_doc(
+        home: &Home,
+        doc: docs::Doc,
+        project: Option<&str>,
+        times: &HashMap<String, i64>,
+        unread: &mut Vec<String>,
+    ) -> Entry {
+        let threads = loaded_of(&doc, unread).threads;
+        let at = docs::changed_at(home, &doc, times);
+        let field = |k: &str| {
+            doc.meta
+                .get(k)
+                .map(|v| v.trim().to_string())
+                .unwrap_or_default()
+        };
+        Entry {
+            project: project.map(str::to_string),
+            title: doc.title(),
+            kind: field("type"),
+            status: field("status"),
+            disposition: field("disposition"),
+            linked: docs::linked_projects(&doc),
+            open: threads.iter().filter(|t| t.is_open()).count(),
+            waiting: threads.iter().filter(|t| t.waits_on_owner()).count(),
+            name: doc.name,
+            at,
+        }
+    }
+
+    fn of_row(row: search::DocRow) -> Entry {
+        Entry {
+            project: row.project,
+            name: row.name,
+            title: row.title,
+            kind: row.kind,
+            status: row.status,
+            disposition: row.disposition,
+            linked: row.projects,
+            open: row.open,
+            waiting: row.waiting,
+            at: row.changed_at,
+        }
+    }
+
     fn href(&self) -> String {
         match &self.project {
-            Some(p) => format!("/p/{p}/docs/{}", self.doc.name),
-            None => format!("/u/docs/{}", self.doc.name),
+            Some(p) => format!("/p/{p}/docs/{}", self.name),
+            None => format!("/u/docs/{}", self.name),
         }
     }
 
     fn meta(&self, key: &str) -> &str {
-        self.doc.meta.get(key).map(|v| v.trim()).unwrap_or("")
+        match key {
+            "type" => &self.kind,
+            "status" => &self.status,
+            "disposition" => &self.disposition,
+            _ => "",
+        }
     }
 
-    fn open(&self) -> usize {
-        self.threads.iter().filter(|t| t.is_open()).count()
-    }
-
-    fn waiting(&self) -> usize {
-        self.threads.iter().filter(|t| t.waits_on_owner()).count()
+    fn is_finished(&self) -> bool {
+        docs::is_finished(&self.status, &self.disposition)
     }
 
     fn awaits_approval(&self) -> bool {
-        self.meta("status").trim() == "awaiting_approval"
+        self.status == "awaiting_approval"
     }
 
     fn needs_owner(&self) -> bool {
-        self.awaits_approval() || self.waiting() > 0
+        self.awaits_approval() || self.waiting > 0
     }
 
     fn row(&self, now: i64, context: Option<String>, needs: bool) -> Row {
-        let (reason, reason_kind) = match (needs, self.waiting()) {
+        let (reason, reason_kind) = match (needs, self.waiting) {
             (false, _) => (None, ""),
             (true, 0) => (Some("awaiting approval".to_string()), "approval"),
             (true, 1) => (Some("agent waits on you".to_string()), "agent"),
@@ -75,15 +124,15 @@ impl Entry {
         };
         Row {
             href: self.href(),
-            title: self.doc.title(),
-            kind: view::kind(self.meta("type")),
-            status: view::doc_badge(self.meta("status")),
+            title: self.title.clone(),
+            kind: view::kind(&self.kind),
+            status: view::doc_badge(&self.status),
             context,
             reason,
             reason_kind,
             linked: false,
-            disposition: Some(self.meta("disposition").to_string()).filter(|d| !d.is_empty()),
-            open: self.open(),
+            disposition: Some(self.disposition.clone()).filter(|d| !d.is_empty()),
+            open: self.open,
             when: view::ago(now, self.at),
             at: self.at,
         }
@@ -97,29 +146,38 @@ impl Entry {
     }
 }
 
-fn entries(
-    home: &Home,
-    list: Vec<docs::Doc>,
-    project: Option<&str>,
-    times: &HashMap<String, i64>,
+// The docs of a scope. An ag server reads its catalog; a store's web view
+// reads each doc and its comments.
+fn scope_entries(
+    app: &App,
+    scope: Scope,
+    times: &mut Option<std::sync::Arc<HashMap<String, i64>>>,
     unread: &mut Vec<String>,
 ) -> Vec<Entry> {
-    list.into_iter()
-        .map(|doc| {
-            let threads = threads_of(&doc, unread);
-            let at = docs::changed_at(home, &doc, times);
-            Entry {
-                doc,
-                project: project.map(str::to_string),
-                at,
-                threads,
+    let (project, label) = match scope {
+        Scope::Project(p) => (Some(p), format!("project {p}")),
+        Scope::User => (None, "your docs".to_string()),
+    };
+    if app.server.is_some() {
+        return match search::rows(&app.home, scope) {
+            Ok(rows) => rows.into_iter().map(Entry::of_row).collect(),
+            Err(e) => {
+                unread.push(format!("{label}: {e}"));
+                Vec::new()
             }
-        })
+        };
+    }
+    let list = listed(docs::docs(&app.home, scope), &label, unread);
+    let times = times
+        .get_or_insert_with(|| app.commit_times(unread))
+        .clone();
+    list.into_iter()
+        .map(|doc| Entry::of_doc(&app.home, doc, project, &times, unread))
         .collect()
 }
 
 fn newest_first(list: &mut [Entry]) {
-    list.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.doc.name.cmp(&b.doc.name)));
+    list.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.name.cmp(&b.name)));
 }
 
 struct ProjectCard {
@@ -163,30 +221,21 @@ fn render_index(app: &App, viewer: &Viewer) -> Response {
     let mut all = Vec::new();
     let mut cards = Vec::new();
     let mut unread = Vec::new();
-    let times = app.commit_times(&mut unread);
+    let mut times = None;
     for p in docs::unservable_projects(&app.home).unwrap_or_default() {
         unread.push(format!(
             "project {p:?}: a project name with characters other than letters, digits, `.`, `_` and `-` has no page"
         ));
     }
-    let user_list = listed(docs::docs(&app.home, Scope::User), "your docs", &mut unread);
-    let mut user = entries(&app.home, user_list, None, &times, &mut unread);
+    let mut user = scope_entries(app, Scope::User, &mut times, &mut unread);
     for p in &projects {
-        let list = listed(
-            docs::docs(&app.home, Scope::Project(p)),
-            &format!("project {p}"),
-            &mut unread,
-        );
-        let list = entries(&app.home, list, Some(p), &times, &mut unread);
-        let linked: Vec<&Entry> = user
-            .iter()
-            .filter(|e| docs::linked_projects(&e.doc).contains(p))
-            .collect();
+        let list = scope_entries(app, Scope::Project(p), &mut times, &mut unread);
+        let linked: Vec<&Entry> = user.iter().filter(|e| e.linked.contains(p)).collect();
         let shown = || list.iter().chain(linked.iter().copied());
         cards.push(ProjectCard {
             name: p.clone(),
             docs: shown().count(),
-            open: shown().map(Entry::open).sum(),
+            open: shown().map(|e| e.open).sum(),
             when: shown().map(|e| e.at).max().map(|t| view::ago(now, t)),
         });
         all.extend(list);
@@ -195,7 +244,7 @@ fn render_index(app: &App, viewer: &Viewer) -> Response {
     let user_docs = user
         .iter()
         .map(|e| {
-            let linked = docs::linked_projects(&e.doc);
+            let linked = &e.linked;
             e.row(now, (!linked.is_empty()).then(|| linked.join(", ")), false)
         })
         .collect();
@@ -275,7 +324,7 @@ fn chips(list: &[Entry], filter: &HashMap<String, String>, key: &str) -> Vec<Chi
         .collect();
     values.sort_unstable_by_key(|v| v.to_ascii_lowercase());
     values.dedup_by(|a, b| docs::same_value(a, b));
-    let hides = grouped && list.iter().any(|e| e.doc.is_finished());
+    let hides = grouped && list.iter().any(Entry::is_finished);
     // A disposition can hide its docs, so one value in use is enough for chips.
     let needed = if key == "disposition" { 1 } else { 2 };
     if values.len() < needed && !filter.contains_key(key) && !hides {
@@ -328,7 +377,7 @@ fn shows(entry: &Entry, filter: &HashMap<String, String>) -> bool {
     // A chosen disposition shows its docs, finished or not, as in `ag search`.
     let status_shown = match filter.get("status").map(String::as_str) {
         None if filter.contains_key("disposition") => true,
-        None | Some(ACTIVE) => !entry.doc.is_finished(),
+        None | Some(ACTIVE) => !entry.is_finished(),
         Some(ANY) => true,
         Some(want) => docs::same_value(status, want),
     };
@@ -354,24 +403,22 @@ pub(in crate::serve) async fn project(
 }
 
 fn render_project(app: &App, project: String, filter: HashMap<String, String>) -> Response {
-    let listing = match docs::docs(&app.home, Scope::Project(&project)) {
-        Ok(listing) => listing,
-        Err(e) => return app.fail_error(&e),
-    };
+    // A missing project is an error page, not an empty list.
+    if let Err(e) = docs::docs_dir_of(&app.home, &project) {
+        return app.fail_error(&e);
+    }
     let now = view::now();
-    let mut unread = listing.unreadable;
-    let list = listing.items;
-    let times = app.commit_times(&mut unread);
-    let own = entries(&app.home, list, Some(&project), &times, &mut unread);
+    let mut unread = Vec::new();
+    let mut times = None;
+    let own = scope_entries(app, Scope::Project(&project), &mut times, &mut unread);
     // An unreadable user doc cannot say which projects it links, so every
     // project page names it.
-    let linked_list = listed(docs::docs(&app.home, Scope::User), "your docs", &mut unread)
+    let linked: Vec<Entry> = scope_entries(app, Scope::User, &mut times, &mut unread)
         .into_iter()
-        .filter(|d| docs::linked_projects(d).contains(&project))
+        .filter(|e| e.linked.contains(&project))
         .collect();
-    let linked = entries(&app.home, linked_list, None, &times, &mut unread);
     let doc_total = own.len() + linked.len();
-    let open = own.iter().chain(&linked).map(Entry::open).sum();
+    let open = own.iter().chain(&linked).map(|e| e.open).sum();
     let mut rows: Vec<(bool, Row)> = own
         .iter()
         .map(|e| (false, e))
@@ -380,7 +427,7 @@ fn render_project(app: &App, project: String, filter: HashMap<String, String>) -
         .map(|(is_linked, e)| {
             let mut row = e.row(now, None, false);
             row.linked = is_linked;
-            (e.open() > 0, row)
+            (e.open > 0, row)
         })
         .collect();
     rows.sort_by(|(a_open, a), (b_open, b)| b_open.cmp(a_open).then(b.at.cmp(&a.at)));

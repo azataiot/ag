@@ -152,7 +152,6 @@ pub(in crate::serve) fn doc_page(
     };
     let now = view::now();
     let mut unread = Vec::new();
-    let times = app.commit_times(&mut unread);
     let loaded = loaded_of(&found, &mut unread);
     let sent = ag_core::review::open_for(&app.home, &found, &loaded).is_some();
     let subject = docs::review_subject(&text);
@@ -313,7 +312,7 @@ pub(in crate::serve) fn doc_page(
         layout: Layout::new(&page_title, crumbs).with_agent_prompt(prompt),
         kind: view::kind(meta("type")),
         status: view::doc_badge(meta("status")),
-        when: Some(view::ago(now, docs::changed_at(&app.home, &found, &times))),
+        when: Some(view::ago(now, app.changed_at(&found, &mut unread))),
         sent,
         doc_url,
         send_url,
