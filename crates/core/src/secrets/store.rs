@@ -323,7 +323,14 @@ fn all_layers(home: &Home, project: Option<&str>) -> Result<Vec<Layer>> {
     Ok(layers)
 }
 
-pub fn list(home: &Home, project: Option<&str>, pattern: Option<&str>) -> Result<Vec<String>> {
+// `allowed` names the global items that the project may use: their lines
+// end with `allowed`.
+pub fn list(
+    home: &Home,
+    project: Option<&str>,
+    pattern: Option<&str>,
+    allowed: &[String],
+) -> Result<Vec<String>> {
     let mut layers = vec![Layer::Global];
     if let Some(p) = project {
         layers = all_layers(home, Some(p))?;
@@ -340,8 +347,13 @@ pub fn list(home: &Home, project: Option<&str>, pattern: Option<&str>) -> Result
             let kind = current(&item)?
                 .map(|v| format!("{:?}", v.kind))
                 .unwrap_or_default();
+            let mark = if project.is_some() && layer == Layer::Global && allowed.contains(&name) {
+                "  allowed"
+            } else {
+                ""
+            };
             lines.push(format!(
-                "{name}  {}  {kind}  {count} version(s)",
+                "{name}  {}  {kind}  {count} version(s){mark}",
                 layer.label()
             ));
         }
@@ -384,13 +396,19 @@ pub struct Resolved {
     pub kind: Kind,
 }
 
+// True when the global layer holds a value or a file under this name.
+pub fn global_is_set(home: &Home, name: &str) -> Result<bool> {
+    check_name(name)?;
+    Ok(current(&Layer::Global.dir(home).join(name))?.is_some_and(|v| v.kind != Kind::Deleted))
+}
+
 pub struct Resolution {
     pub items: Vec<Resolved>,
     pub hidden: Vec<String>,
 }
 
 // Lookup order: the environment, then base, then the global items the
-// project lists in az.toml. A delete marker in a higher layer hides the
+// project may use. A delete marker in a higher layer hides the
 // lower layers for that name, and `run` also removes that name from the
 // environment the command inherits.
 pub fn resolve(
@@ -443,7 +461,7 @@ pub fn resolve(
             }),
             _ => {
                 return Err(Error::new(format!(
-                    "{name} is listed in az.toml [secrets] global but is not set"
+                    "{name} is a global secret this project may use, but it is not set: set it with `ag secrets set --global {name}`"
                 )));
             }
         }

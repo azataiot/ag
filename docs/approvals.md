@@ -61,4 +61,4 @@ An agent connected over [MCP](server.md#mcp) asks with `request_approval` (`subj
 
 ## What it does not do
 
-The gate is a check that agents meet in their normal tools. It does not stop a person, and it does not stop a program that pushes or decrypts on its own without the guard hook or `ag secrets run`. Protect the branches on your git host too, and keep production keys off machines where agents run unattended.
+The gate is a check that agents meet in their normal tools. It does not stop a person, and it does not stop a program that pushes or decrypts on its own without the guard hook or `ag secrets run`. The settings live in `ag.toml`, which an agent can edit in its own checkout, so review changes to that file like any other. Protect the branches on your git host too, and keep production keys off machines where agents run unattended.

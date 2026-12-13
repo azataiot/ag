@@ -33,6 +33,20 @@ pub struct Layout {
     pub base_script_href: &'static str,
     pub ui_feedback_href: &'static str,
     pub agent_prompt: Option<String>,
+    pub shell_script_href: &'static str,
+    // An ag server's web view has a board and approvals in its sidebar; a
+    // store's own web view has neither.
+    pub server: bool,
+    // The sidebar entry this page belongs to: inbox, board, approvals or
+    // search. Empty for a project's pages, which the sidebar marks itself.
+    pub section: &'static str,
+}
+
+// Set once when `ag serve` or `ag server start` starts, before any page.
+static SERVER_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_server_mode(on: bool) {
+    SERVER_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 impl Layout {
@@ -45,7 +59,15 @@ impl Layout {
             base_script_href: &assets::BASE_JS.href,
             ui_feedback_href: &assets::UI_FEEDBACK_JS.href,
             agent_prompt: None,
+            shell_script_href: &assets::SHELL_JS.href,
+            server: SERVER_MODE.load(std::sync::atomic::Ordering::Relaxed),
+            section: "",
         }
+    }
+
+    pub fn with_section(mut self, section: &'static str) -> Self {
+        self.section = section;
+        self
     }
 
     pub fn with_agent_prompt(mut self, prompt: String) -> Self {

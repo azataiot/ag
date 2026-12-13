@@ -78,6 +78,31 @@ impl Project {
         }
     }
 
+    // The global secrets that `[secrets] global` of the project file lists,
+    // the former place of the list. The list now lives in the store.
+    pub fn listed_globals(&self) -> Vec<String> {
+        self.table
+            .get("secrets")
+            .and_then(|s| s.get("global"))
+            .and_then(|g| g.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|i| i.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn allow_list_notice(&self) -> Option<String> {
+        (!self.listed_globals().is_empty()).then(|| {
+            format!(
+                "{} names global secrets in [secrets] global, a file the repo commits: run `ag migrate` to move the list into the store",
+                self.file.display()
+            )
+        })
+    }
+
     pub fn store(&self) -> Result<Store> {
         match self.table.get("project").and_then(|p| p.get("store")) {
             None => Ok(Store::Other(None)),

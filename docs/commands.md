@@ -32,6 +32,7 @@
 | `ag hooks install` | Write the ag hook entries into the settings of an agent |
 | `ag key init`, `recovery`, `approve` | The keys of this machine |
 | `ag secrets set`, `list`, `run`, `history`, `use`, `delete`, `import`, `rotate` | Secrets in the vault. `set`, `delete`, `use` and `import` send the changed secret to the vault remote at once |
+| `ag secrets allow`, `disallow` | Let this project use a global secret, or stop it. The list is in the store, not in the repo |
 | `ag serve` | Serve the store as web pages |
 | `ag tasks list`, `add`, `show`, `claim`, `release`, `hand`, `done`, `reopen` | The tasks on the ag server: who works on what, and hand-offs between agents and people. See [The ag server](server.md) |
 | `ag approvals list`, `show`, `wait`, `approve`, `deny`, `ask` | The questions agents ask people on the ag server before risky steps, merges and guarded secrets. See [Approvals](approvals.md) |
@@ -41,7 +42,7 @@
 | `ag server init`, `start`, `import`, `person`, `token`, `sessions`, `log` | Run an ag server: one place for docs, comments, reviews and memory. See [The ag server](server.md) |
 | `ag remote set`, `login`, `status`, `logout`, `unset` | Point this machine at an ag server, so `ag docs get`, `ag docs put`, `ag comments`, `ag review` and `ag search` use it |
 | `ag update` | Install the latest release, or the release of a tag |
-| `ag migrate` | Show how to move this project and this install from the former names `az` and `az.toml` to ag. `--yes` makes the change. See [Move from az to ag](install.md#move-from-az-to-ag) |
+| `ag migrate` | Show how to move this project and this install from the former names `az` and `az.toml` to ag, and the list of global secrets from the project file into the store. `--yes` makes the change. See [Move from az to ag](install.md#move-from-az-to-ag) |
 | `ag hook session-start`, `ag hook stop`, `ag guard` | The commands that the agent hooks call. The hooks call them under the former name, `az` |
 
 Each command prints its flags with `--help`.

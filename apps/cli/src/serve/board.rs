@@ -219,7 +219,7 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
     }
     crumbs.push(Crumb::here("Board"));
     render(BoardPage {
-        layout: Layout::new("Board", crumbs),
+        layout: Layout::new("Board", crumbs).with_section("board"),
         project,
         working,
         claimed,

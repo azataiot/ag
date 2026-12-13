@@ -10,7 +10,6 @@ name = "myapp"        # the project folder in the store: letters, digits, '.', '
 store = "a3t"         # the session hooks work only with this value
 
 [secrets]
-global = ["OPENAI_API_KEY"]   # the global secrets that this project uses
 approve = ["production"]      # envs whose secrets an agent uses only with its person's yes
 
 [approvals]                   # agent commands that wait for a yes on the ag server
@@ -55,7 +54,7 @@ With no base, a new branch starts at the current checkout’s `HEAD`. `[git.work
 |---|---|---|
 | `~/.a3t/config.toml` | the machine name, the two remotes, the own web address of this machine | `ag setup` |
 | `~/.config/a3t/config.toml` | your name as owner, the hub endpoint, namespace and token name; your worktree defaults under `[wt]` | `ag setup --owner`, `--hub-*`; `[wt]` by hand |
-| `~/.a3t/user/settings.toml` | the web address for every machine. It syncs with the store | `ag setup --web-url` |
+| `~/.a3t/user/settings.toml` | the web address, and the global secrets that each project may use, for every machine. It syncs with the store | `ag setup --web-url`, `ag secrets allow` |
 
 ### Environment variables
 

@@ -215,7 +215,9 @@ fn render_index(app: &App, viewer: &Viewer) -> Response {
         .map(|e| e.row(now, Some(e.context()), false))
         .collect();
     render(IndexPage {
-        layout: Layout::new("Inbox", vec![Crumb::here("ag")]).with_badge(needs.len()),
+        layout: Layout::new("Inbox", vec![Crumb::here("ag")])
+            .with_badge(needs.len())
+            .with_section("inbox"),
         board: app.server.is_some(),
         to_answer: crate::serve::approvals::rows(app, viewer, None)
             .map(|(open, _)| open.iter().filter(|a| a.may_decide).count())
