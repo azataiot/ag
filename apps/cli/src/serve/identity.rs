@@ -272,11 +272,17 @@ pub(super) async fn require(
     next.run(req).await
 }
 
-// The project a path belongs to: `/p/<project>/…` for a page, and
-// `/api/v1/p/<project>/…` for the API, with the name decoded as the
-// router decodes it.
+// The project a path belongs to: `/p/<project>/…` for a page,
+// `/api/v1/p/<project>/…` for the API and `/legacy/<store>/p/<project>/…`
+// for an old store's copy, with the name decoded as the router decodes it.
+// An old store's project counts as the server's project of that name, so
+// a closed project stays closed in its old copy, and an import into it
+// needs write access.
 fn project_of(path: &str) -> Option<String> {
-    let rest = path.strip_prefix(super::api::PREFIX).unwrap_or(path);
+    let rest = match path.strip_prefix("/legacy/") {
+        Some(legacy) => &legacy[legacy.find('/')?..],
+        None => path.strip_prefix(super::api::PREFIX).unwrap_or(path),
+    };
     let rest = rest.strip_prefix("/p/")?;
     let raw = rest.split('/').next().unwrap_or_default();
     let name = percent_encoding::percent_decode_str(raw)
@@ -298,6 +304,12 @@ mod tests {
             Some("myapp")
         );
         assert_eq!(project_of("/u/docs/plan"), None);
+        assert_eq!(
+            project_of("/legacy/a3t/p/myapp/docs/plan").as_deref(),
+            Some("myapp")
+        );
+        assert_eq!(project_of("/legacy/a3t/u/docs/plan"), None);
+        assert_eq!(project_of("/legacy"), None);
         assert_eq!(project_of("/api/v1/search"), None);
         assert_eq!(project_of("/p/"), None);
         assert_eq!(project_of("/pages/x"), None);

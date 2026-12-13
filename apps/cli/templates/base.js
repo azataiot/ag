@@ -196,7 +196,7 @@
   }
   function layerOpen() { return !!document.querySelector("dialog[open], [popover]:popover-open"); }
   var chord = 0, chordTimer = 0;
-  var go = { i: "/", b: "/board", a: "/approvals", m: "/mail", k: "/skills", s: "/search" };
+  var go = { i: "/", b: "/board", a: "/approvals", m: "/mail", k: "/skills", s: "/search", l: "/legacy" };
   document.addEventListener("keydown", function (e) {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
     if (editable(e.target)) {
@@ -211,6 +211,8 @@
       // The key after g belongs to the chord, never to the page.
       e.preventDefault(); e.stopImmediatePropagation();
       var lower = key.toLowerCase();
+      // Legacy is there only on a server that mounts old stores.
+      if (lower === "l") { if (document.querySelector('a.side-link[href="/legacy"]')) location.href = go.l; return; }
       if (go[lower] && (lower === "i" || lower === "s" || (ag.nav ? ag.nav.server : document.querySelector('a.side-link[href="/board"]')))) { location.href = go[lower]; return; }
       if (/^[1-9]$/.test(key)) {
         var target = document.querySelectorAll("#ag_side-projects a")[Number(key) - 1];
@@ -328,6 +330,9 @@
         { label: "Approvals", hint: "G A", icon: "→", href: "/approvals", words: "questions yes deny approve" },
         { label: "Mail", hint: "G M", icon: "→", href: "/mail", words: "mail rooms channels messages inbox agents" },
         { label: "Skills", hint: "G K", icon: "→", href: "/skills", words: "skills hub global install edit" });
+    }
+    if (document.querySelector('a.side-link[href="/legacy"]')) {
+      out.push({ label: "Legacy", hint: "G L", icon: "→", href: "/legacy", words: "old store a3t read-only import" });
     }
     (nav.projects || []).forEach(function (p, i) {
       out.push({ label: p, sub: "Project", hint: i < 9 ? "G " + (i + 1) : "", icon: "#", href: "/p/" + encodeURIComponent(p), words: "project open" });

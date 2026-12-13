@@ -1,18 +1,5 @@
 {% extends "base.html" %}
-{% block content %}
-<div class="head">
-<h1>Search</h1>
-</div>
-<form class="find-field" action="/search" role="search">
-<input type="search" name="q" dir="auto" value="{{ q }}" placeholder="Search docs" aria-label="Search docs" autocomplete="off">
-</form>
-{% if !q.is_empty() %}
-<section aria-label="Results">
-{% if hits.is_empty() %}
-<p class="none">No matches for “{{ q }}”.</p>
-{% else %}
-<ul class="list">
-{%- for h in hits %}
+{% macro hit(h) %}
 <li><a class="row" href="{{ h.href }}" data-ui-key="search-result" data-ui-item="{{ h.href }}" data-ui-label="{{ h.title }}">
 <span class="kind {{ h.kind.class }}" title="{{ h.kind.label }}" aria-hidden="true">{{ h.kind.letter }}</span>
 <span class="row-main">
@@ -23,9 +10,41 @@
 {%- endif %}
 </span>
 </a></li>
-{%- endfor %}
+{% endmacro %}
+{% block content %}
+<div class="head">
+<h1>Search</h1>
+</div>
+<form class="find-field" action="/search" role="search">
+<input type="search" name="q" dir="auto" value="{{ q }}" placeholder="Search docs" aria-label="Search docs" autocomplete="off">
+{% if legacy_only %}<input type="hidden" name="in" value="legacy">{% endif %}
+</form>
+{% if has_legacy %}
+<nav class="chips" aria-label="Where to search"><a class="chip{% if !legacy_only %} on{% endif %}" href="/search?q={{ q|urlencode }}"{% if !legacy_only %} aria-current="true"{% endif %}>This server</a><a class="chip{% if legacy_only %} on{% endif %}" href="/search?in=legacy&amp;q={{ q|urlencode }}"{% if legacy_only %} aria-current="true"{% endif %} data-ui-key="search-legacy">Old stores only</a></nav>
+{% endif %}
+{% if !q.is_empty() %}
+{% if !legacy_only %}
+<section aria-label="Results">
+{% if hits.is_empty() %}
+<p class="none">No matches for “{{ q }}”.</p>
+{% else %}
+<ul class="list">
+{%- for h in hits %}{% call hit(h) %}{% endcall %}{%- endfor %}
 </ul>
 {% endif %}
 </section>
+{% endif %}
+{% if has_legacy && (legacy_only || !legacy.is_empty()) %}
+<section aria-label="Old stores, read only" data-ui-key="search-legacy-group">
+<div class="sec"><h2>Old stores, read only</h2>{% if !legacy.is_empty() %}<span class="count">{{ legacy.len() }}</span>{% endif %}</div>
+{% if legacy.is_empty() %}
+<p class="none">No old doc matches “{{ q }}”.</p>
+{% else %}
+<ul class="list">
+{%- for h in legacy %}{% call hit(h) %}{% endcall %}{%- endfor %}
+</ul>
+{% endif %}
+</section>
+{% endif %}
 {% endif %}
 {% endblock %}

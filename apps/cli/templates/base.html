@@ -28,6 +28,9 @@
 <a class="side-link" href="/skills" title="Skills (G K)"{% if layout.section == "skills" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M4 3.5h9l3 3v10H4z"/><path d="M7 9h6M7 12h6M7 6h3"/></svg><span class="side-text">Skills</span><kbd class="side-key">G K</kbd></a>
 {%- endif %}
 <a class="side-link" href="/search" title="Search (G S)"{% if layout.section == "search" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 5h12M4 10h12M4 15h7"/></svg><span class="side-text">All docs</span><kbd class="side-key">G S</kbd></a>
+{%- if layout.legacy %}
+<a class="side-link" href="/legacy" title="Legacy: old stores, read-only (G L)"{% if layout.section == "legacy" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3.5 5.5h13v10.5h-13z"/><path d="M2.5 3.5h15v2h-15z"/><path d="M8 9h4"/></svg><span class="side-text">Legacy</span><kbd class="side-key">G L</kbd></a>
+{%- endif %}
 </div>
 <div class="side-group">
 <p class="side-label">Projects</p>
@@ -111,6 +114,9 @@
 <dt><kbd>G</kbd><kbd>K</kbd></dt><dd>Skills</dd>
 {%- endif %}
 <dt><kbd>G</kbd><kbd>S</kbd></dt><dd>All docs</dd>
+{%- if layout.legacy %}
+<dt><kbd>G</kbd><kbd>L</kbd></dt><dd>Legacy: old stores, read-only</dd>
+{%- endif %}
 <dt><kbd>G</kbd><kbd>1</kbd>–<kbd>9</kbd></dt><dd>A project, in sidebar order</dd>
 </dl></section>
 <section><h3>Lists</h3><dl class="sc-grid">

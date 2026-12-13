@@ -4632,3 +4632,206 @@ fn green_merges_let_an_agent_merge_a_checked_and_reviewed_pull_request() {
     assert_eq!(code, Some(0), "{err}");
     assert!(!shown.contains("green merges"), "{shown}");
 }
+
+#[test]
+fn the_web_view_shows_an_old_stores_docs_apart_and_imports_one() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    let bearer = format!("Bearer {token}");
+    let plan = data_dir.join("projects/demo/docs/plan/index.md");
+    std::fs::create_dir_all(plan.parent().unwrap()).unwrap();
+    std::fs::write(&plan, "---\ntitle: Plan\n---\n\nThe server's plan.\n").unwrap();
+
+    // An old store with a doc of the same name, one of its own, a user doc
+    // and a page.
+    let old = sb.root.join("old-store");
+    let write = |rel: &str, body: &str| {
+        let path = old.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    };
+    write(
+        "projects/demo/docs/plan/index.md",
+        "---\ntitle: Old plan\n---\n\nThe old plan.\n",
+    );
+    write(
+        "projects/demo/docs/roadmap/index.md",
+        "---\ntitle: Roadmap\nstatus: draft\n---\n\nQuarterly zeppelin goals.\n\n![chart](pic.png)\n",
+    );
+    write("projects/demo/docs/roadmap/pic.png", "png");
+    write("user/docs/notes/index.md", "# Notes\n\nZeppelin notes.\n");
+    write("projects/demo/pages/site/index.html", "<p>old site</p>");
+    let before = std::fs::read_to_string(old.join("projects/demo/docs/roadmap/index.md")).unwrap();
+    std::fs::write(
+        data_dir.join("config.toml"),
+        format!("[legacy]\nstores = [{:?}]\n", old.to_str().unwrap()),
+    )
+    .unwrap();
+
+    let server = start(&sb, data);
+    let http = client();
+    let url = |path: &str| format!("{}{path}", server.base);
+    let get = |path: &str| {
+        let mut got = http
+            .get(&url(path))
+            .header("Authorization", &bearer)
+            .call()
+            .unwrap();
+        let status = got.status().as_u16();
+        (status, got.body_mut().read_to_string().unwrap_or_default())
+    };
+
+    // The nav has its own Legacy item, and the section lists the old docs.
+    let (status, home) = get("/");
+    assert_eq!(status, 200);
+    assert!(home.contains(r#"href="/legacy""#), "{home}");
+    assert!(!home.contains("Roadmap"), "the inbox shows an old doc");
+    let (status, legacy) = get("/legacy");
+    assert_eq!(status, 200, "{legacy}");
+    assert!(legacy.contains("old-store"), "{legacy}");
+    assert!(
+        legacy.contains("/legacy/old-store/p/demo/docs/roadmap"),
+        "{legacy}"
+    );
+    assert!(
+        legacy.contains("/legacy/old-store/u/docs/notes"),
+        "{legacy}"
+    );
+    assert!(
+        legacy.contains("/legacy/old-store/p/demo/pages/site/"),
+        "{legacy}"
+    );
+    assert!(
+        legacy.contains("imported"),
+        "the old plan has a server copy: {legacy}"
+    );
+
+    // The server's own pages never show the old docs.
+    let (_, project) = get("/p/demo");
+    assert!(!project.contains("Roadmap"), "{project}");
+    let (_, server_plan) = get("/p/demo/docs/plan");
+    assert!(
+        server_plan.contains("The server&#39;s plan.")
+            || server_plan.contains("The server's plan.")
+    );
+    assert!(!server_plan.contains("The old plan."));
+    let (status, _) = get("/p/demo/docs/roadmap");
+    assert_eq!(status, 404, "no fallback to the old store");
+
+    // An old doc reads on its own page, with its files and an Import button.
+    let (status, page) = get("/legacy/old-store/p/demo/docs/roadmap");
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("Quarterly zeppelin goals."), "{page}");
+    assert!(page.contains("read-only copy from the old store"), "{page}");
+    assert!(
+        page.contains("/legacy/old-store/p/demo/docs/roadmap/files/pic.png"),
+        "{page}"
+    );
+    assert!(
+        page.contains("/legacy/old-store/p/demo/docs/roadmap/import"),
+        "{page}"
+    );
+    let (status, pic) = get("/legacy/old-store/p/demo/docs/roadmap/files/pic.png");
+    assert_eq!((status, pic.as_str()), (200, "png"));
+    let mut site = http
+        .get(&url("/legacy/old-store/p/demo/pages/site/"))
+        .header("Authorization", &bearer)
+        .call()
+        .unwrap();
+    assert_eq!(site.status().as_u16(), 200);
+    let csp = site
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(csp.contains("sandbox"), "{csp}");
+    assert!(
+        site.body_mut()
+            .read_to_string()
+            .unwrap()
+            .contains("old site")
+    );
+
+    // Search keeps the old hits in their own group, or alone on request.
+    let (_, found) = get("/search?q=zeppelin");
+    assert!(found.contains("Old stores, read only"), "{found}");
+    assert!(
+        found.contains("/legacy/old-store/p/demo/docs/roadmap"),
+        "{found}"
+    );
+    let mut results = http
+        .get(&url("/search/results?q=zeppelin"))
+        .header("Authorization", &bearer)
+        .call()
+        .unwrap();
+    let results = json(&mut results);
+    assert_eq!(results["hits"].as_array().unwrap().len(), 0, "{results}");
+    assert!(
+        !results["legacy"].as_array().unwrap().is_empty(),
+        "{results}"
+    );
+    let (_, alone) = get("/search?in=legacy&q=plan");
+    assert!(
+        alone.contains("/legacy/old-store/p/demo/docs/plan"),
+        "{alone}"
+    );
+    assert!(!alone.contains(r#"href="/p/demo/docs/plan""#), "{alone}");
+
+    // Import makes a server doc and leaves the old copy as it was.
+    let imported = http
+        .post(&url("/legacy/old-store/p/demo/docs/roadmap/import"))
+        .header("Authorization", &bearer)
+        .header("Origin", &server.base)
+        .send_form([("go", "1")])
+        .unwrap();
+    assert_eq!(imported.status().as_u16(), 303);
+    assert_eq!(
+        imported
+            .headers()
+            .get("location")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "/p/demo/docs/roadmap"
+    );
+    let copied = data_dir.join("projects/demo/docs/roadmap");
+    assert!(copied.join("index.md").is_file() && copied.join("pic.png").is_file());
+    let (status, server_doc) = get("/p/demo/docs/roadmap");
+    assert_eq!(status, 200);
+    assert!(server_doc.contains("Quarterly zeppelin goals."));
+    let (_, marked) = get("/legacy/old-store/p/demo/docs/roadmap");
+    assert!(
+        marked.contains("open the server&#39;s copy") || marked.contains("open the server's copy"),
+        "{marked}"
+    );
+    let again = http
+        .post(&url("/legacy/old-store/p/demo/docs/roadmap/import"))
+        .header("Authorization", &bearer)
+        .header("Origin", &server.base)
+        .send_form([("go", "1")])
+        .unwrap();
+    assert_eq!(again.status().as_u16(), 409);
+    assert_eq!(
+        std::fs::read_to_string(old.join("projects/demo/docs/roadmap/index.md")).unwrap(),
+        before
+    );
+    let log = std::process::Command::new("git")
+        .args(["-C", data, "log", "-1", "--format=%an|%s"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&log.stdout).trim(),
+        "Ana|doc.import projects/demo/docs/roadmap"
+    );
+}

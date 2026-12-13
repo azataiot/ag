@@ -3,8 +3,8 @@ mod listings;
 mod page;
 mod writes;
 
-pub(super) use listings::{index, project, sheet};
-pub(super) use page::doc_page;
+pub(super) use listings::{index, project, render_sheet, sheet};
+pub(super) use page::{doc_file, doc_page};
 
 use super::{App, shown};
 use ag_core::docs::Scope;

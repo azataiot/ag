@@ -40,6 +40,8 @@ pub struct Layout {
     // The sidebar entry this page belongs to: inbox, board, approvals or
     // search. Empty for a project's pages, which the sidebar marks itself.
     pub section: &'static str,
+    // An ag server that mounts old stores read-only has a Legacy entry.
+    pub legacy: bool,
 }
 
 // Set once when `ag serve` or `ag server start` starts, before any page.
@@ -47,6 +49,12 @@ static SERVER_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 
 pub fn set_server_mode(on: bool) {
     SERVER_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+static LEGACY_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_legacy_mode(on: bool) {
+    LEGACY_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 impl Layout {
@@ -62,6 +70,7 @@ impl Layout {
             shell_script_href: &assets::SHELL_JS.href,
             server: SERVER_MODE.load(std::sync::atomic::Ordering::Relaxed),
             section: "",
+            legacy: LEGACY_MODE.load(std::sync::atomic::Ordering::Relaxed),
         }
     }
 

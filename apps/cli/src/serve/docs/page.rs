@@ -15,15 +15,22 @@ pub(super) async fn doc(State(app): Shared, viewer: Viewer, Path(path): Path<Doc
 }
 
 pub(super) async fn doc_asset(State(app): Shared, Path(path): Path<DocAssetPath>) -> Response {
-    blocking(move || doc_file(&app, path.scope(), &path.doc, &path.asset)).await
+    blocking(move || doc_file(&app, &app.home, path.scope(), &path.doc, &path.asset)).await
 }
 
 // Every file of a doc folder runs in a sandbox, so its scripts never reach
 // the origin of the web view. An SVG can carry a script too. An HTML view
-// may run its own scripts there. Any other file is a download.
-fn doc_file(app: &App, scope: Scope, name: &str, asset: &str) -> Response {
+// may run its own scripts there. Any other file is a download. An old
+// store's doc files go the same way, from that store.
+pub(in crate::serve) fn doc_file(
+    app: &App,
+    home: &ag_core::Home,
+    scope: Scope,
+    name: &str,
+    asset: &str,
+) -> Response {
     use axum::http::header;
-    let (len, body) = match docs::find(&app.home, scope, name)
+    let (len, body) = match docs::find(home, scope, name)
         .and_then(|doc| docs::asset(&doc, asset))
         .and_then(|path| crate::serve::stream_file(&path))
     {

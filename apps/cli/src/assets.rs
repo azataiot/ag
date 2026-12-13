@@ -316,6 +316,14 @@ pub(crate) static DOC_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
     )
 });
 
+pub(crate) static LEGACY_DOC_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
+    StaticAsset::js_module(
+        "legacy-doc",
+        include_str!("../templates/legacy-doc.js"),
+        &[("./doc/zoom.js", &DOC_ZOOM_JS)],
+    )
+});
+
 // CodeMirror 6, bundled by apps/cli/codemirror/build.js. It is kept
 // compressed in the repository and served with a hash of its contents.
 static CODEMIRROR_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
@@ -345,7 +353,7 @@ pub(crate) static SKILL_EDITOR_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
     )
 });
 
-pub(crate) fn all() -> [&'static StaticAsset; 18] {
+pub(crate) fn all() -> [&'static StaticAsset; 19] {
     [
         &NOTO_NASKH_ARABIC,
         &NOTO_SANS_ARABIC,
@@ -362,6 +370,7 @@ pub(crate) fn all() -> [&'static StaticAsset; 18] {
         &DOC_QUESTIONS_JS,
         &DOC_COMMENTS_JS,
         &DOC_JS,
+        &LEGACY_DOC_JS,
         &CODEMIRROR_JS,
         &SKILLCHECK_WASM,
         &SKILL_EDITOR_JS,
