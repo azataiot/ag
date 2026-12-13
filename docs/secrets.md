@@ -42,7 +42,13 @@ The list is not in `ag.toml`, because a repo commits that file, and a name tells
 
 ## Secrets that need a yes
 
-An agent uses the secrets of an environment that `approve` lists only with a yes from the person who started it, asked on the [ag server](server.md). Each run asks again. People run as before. See [Approvals](approvals.md).
+An agent uses the secrets of a guarded environment only with a yes from the person who started it, asked on the [ag server](server.md). Each run asks again. People run as before. Guard an environment on the server, where an agent cannot undo it:
+
+```sh
+ag approvals rules add --secret production
+```
+
+An `approve` list in `ag.toml` guards its environments too, and adds to the server's list. See [Approvals](approvals.md#the-rules).
 
 ```toml
 [secrets]

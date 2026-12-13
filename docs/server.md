@@ -123,6 +123,7 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 | `POST /p/<project>/approvals` | From an agent session, ask for a yes: `kind` (`secret`, `merge` or `step`), `subject`, `details`, `ttl` in seconds, and `use`, which spends a yes that already waits. Answers 201 with the approval |
 | `GET /p/<project>/approvals/{n}?wait=N` | Read an approval, waiting up to 50 seconds while it is pending |
 | `POST /p/<project>/approvals/{n}/{approve, deny or use}` | A person answers, with `note`; the asking session spends a yes with `use`. See [Approvals](approvals.md) |
+| `GET /p/<project>/approval-rules`, `PUT /p/<project>/approval-rules` | A project's approval rules: `branches`, `commands` and `secrets`. Anyone who reads the project reads them; a `PUT` sets all three at once, from a person's token only. See [Approvals](approvals.md#the-rules) |
 | `/runners`, `/runs`, `/browser` | Runners and the runs they do. See [Runners](runners.md#the-api) |
 | `GET /{scope}/skills` | The skills with their files: `u` is the hub skills, a project its own. Files that are not text or are over 1 MiB are named in `skipped` |
 

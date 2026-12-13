@@ -5,6 +5,7 @@
 
 use super::{blocking, failed, reader, writer};
 use crate::serve::{App, Shared, Viewer};
+use ag_core::gate::Rules;
 use ag_core::server::Actor;
 use ag_core::server::db::{Approval, ApprovalFilter, Db, Level, NewApproval};
 use axum::Json;
@@ -26,6 +27,10 @@ pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Ro
         .route(&at("/p/{project}/approvals"), get(list_project).post(ask))
         .route(&at("/p/{project}/approvals/{id}"), get(show_one))
         .route(&at("/p/{project}/approvals/{id}/{action}"), post(act_on))
+        .route(
+            &at("/p/{project}/approval-rules"),
+            get(show_rules).put(set_rules),
+        )
 }
 
 pub(super) const ACTIONS: [&str; 3] = ["approve", "deny", "use"];
@@ -219,6 +224,43 @@ async fn act_on(
     blocking(
         move || match act(&app, &actor, &project, id, &action, input.note.as_deref()) {
             Ok(approval) => Json(approval).into_response(),
+            Err(e) => failed(&app, &e),
+        },
+    )
+    .await
+}
+
+// A project's approval rules: what makes its agents wait for a yes. Anyone
+// who reads the project reads them, so an agent's guard knows what to ask.
+async fn show_rules(State(app): Shared, viewer: Viewer, Path(project): Path<String>) -> Response {
+    let actor = match reader(viewer) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(
+        move || match with_db(&app, |db| db.approval_rules(&actor, &project)) {
+            Ok(rules) => Json(rules).into_response(),
+            Err(e) => failed(&app, &e),
+        },
+    )
+    .await
+}
+
+// Sets them, all at once: only a person's token does, never an agent's.
+async fn set_rules(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(project): Path<String>,
+    Json(input): Json<Rules>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(
+        move || match with_db(&app, |db| db.set_approval_rules(&actor, &project, &input)) {
+            Ok(rules) => Json(rules).into_response(),
             Err(e) => failed(&app, &e),
         },
     )

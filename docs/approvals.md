@@ -15,7 +15,32 @@ Four things ask, each from an agent's session. A person never asks: they just go
 | `secret` | `ag secrets run --env E`, when `E` is a guarded environment | Only the person who started the agent |
 | `skill` | The server, when an agent changes a hub skill, the hub's global list or the global rules. The question shows the change. See [Rules and skills](rules-and-skills.md#with-an-ag-server) | Only the person who started the agent |
 
-A project opts in with its `ag.toml`:
+## The rules
+
+A project's approval rules say what makes its agents wait: the branches that a push or a merge into needs a yes, the commands that do, and the secrets environments whose use does. The rules live on the ag server, where only a person changes them, so an agent cannot loosen them by editing a file in its checkout.
+
+| Rule | Example | An agent waits before |
+|---|---|---|
+| `branches` | `main`, `release/*` | Pushing to a matching branch. While any branch is protected, `gh pr merge` waits too |
+| `commands` | `terraform apply*` | Running a command that matches |
+| `secrets` | `production` | `ag secrets run --env production` |
+
+`*` matches any run of characters and `?` one character. A project with no rules asks for nothing.
+
+Set them from a shell of your own, or on the approvals page of the web view:
+
+| Command | What it does |
+|---|---|
+| `ag approvals rules [--project P]` | The rules on the server, who set them and when, and what the project's `ag.toml` adds |
+| `ag approvals rules add --branch B --command C --secret E` | Protect more. Repeat each flag as needed |
+| `ag approvals rules remove --branch B --command C --secret E` | Protect less |
+| `ag approvals rules import` | Copy the rules in this project's `ag.toml` to the server |
+
+Anyone who reads the project reads its rules. Only a person who can write in the project changes them. The server refuses an agent session's token, `ag approvals rules add`, `remove` and `import` refuse to run in an agent's shell, and the guard hook stops an agent that tries them. The server's event log records each change with the person who made it.
+
+### Rules in ag.toml
+
+Before this release, a project listed its rules in its `ag.toml`. The guard still reads them there:
 
 ```toml
 [approvals]
@@ -26,7 +51,15 @@ commands = ["terraform apply*", "kubectl delete *"]
 approve = ["production"]
 ```
 
-`*` matches any run of characters and `?` one character. A project with no `[approvals]` table, and an env that `approve` does not list, ask for nothing.
+The file can only add to the server's rules. The guard uses both lists together, so whatever either one protects stays protected. An agent that empties the file removes only what the file alone listed; anything on the server still holds. When the file and the server disagree, the stricter rule wins: to stop protecting something, remove it from the server and from the file.
+
+To carry a project's rules over, run `ag approvals rules import` in its folder from your own shell. It adds the file's rules to the server's and changes nothing in the file. `ag approvals rules` lists what the file still adds that the server lacks. You can then leave the file as it is, or take the tables out of it.
+
+### When the server cannot be read
+
+The guard reads the server's rules at most once a minute and keeps the last copy on the machine, in the client folder (`~/.ag/approval-rules`). A change that you make with `ag approvals rules` reaches the guard on your machine at once, and on other machines within a minute.
+
+When the server cannot be read, the guard uses its last copy. With no copy, it protects main, so an agent's push to main waits. A command that needs a yes is refused, since no one can be asked. An agent's `ag secrets run --env` is refused while the server's rules cannot be read and there is no copy. A machine with no ag server set goes by its `ag.toml` alone.
 
 ## How an agent waits
 
@@ -40,7 +73,7 @@ The agent runs `ag approvals wait 7`, which ends when a person answers, and then
 
 Asking the same thing twice gives the same question while it waits. A question waits an hour for an answer (up to a day with the API's `ttl`), and a yes is good for 30 minutes. A question lapses when the agent's session ends.
 
-When the server cannot be reached, or the machine has no server set, the command is refused. An agent may not run `ag approvals approve` or `deny`, however it sets its environment.
+When the server cannot be reached, or the machine has no server set, the command is refused. An agent may not run `ag approvals approve`, `deny` or a change of the rules, however it sets its environment.
 
 ## Answer a question
 
@@ -62,4 +95,4 @@ An agent connected over [MCP](server.md#mcp) asks with `request_approval` (`subj
 
 ## What it does not do
 
-The gate is a check that agents meet in their normal tools. It does not stop a person, and it does not stop a program that pushes or decrypts on its own without the guard hook or `ag secrets run`. The settings live in `ag.toml`, which an agent can edit in its own checkout, so review changes to that file like any other. Protect the branches on your git host too, and keep production keys off machines where agents run unattended.
+The gate is a check that agents meet in their normal tools. It does not stop a person, and it does not stop a program that pushes or decrypts on its own without the guard hook or `ag secrets run`. The rules on the server are out of an agent's reach, but rules that only `ag.toml` lists are not: import them. An agent that can change files in your home folder could still remove the guard hook itself or its copy of the rules. Protect the branches on your git host too, and keep production keys off machines where agents run unattended.

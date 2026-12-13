@@ -1,29 +1,54 @@
 // The approvals gate: which shell commands an agent runs wait for a
-// person's yes on the ag server. A project opts in with an `[approvals]`
-// table in its ag.toml:
+// person's yes on the ag server, and which secrets layers an agent uses
+// only after one.
+//
+// The rules that count live on the ag server, where only a person changes
+// them (`ag approvals rules`, or the approvals page of the web view), so an
+// agent cannot loosen them by editing a file in its checkout. A project's
+// ag.toml can still list rules, in the shape the server keeps them:
 //
 //     [approvals]
 //     branches = ["main", "release/*"]
 //     commands = ["terraform apply*", "kubectl delete *"]
 //
-// A push to a listed branch, or `gh pr merge`, is a merge; a command that
-// matches one of the patterns is a step. The table with no `branches` key
-// protects main. A project without the table asks for nothing here.
+//     [secrets]
+//     approve = ["production"]
+//
+// Those only add to the server's rules, never take any away: the guard
+// uses both lists together. The `[approvals]` table with no `branches` key
+// protects main. A push to a protected branch, or `gh pr merge` while any
+// branch is protected, is a merge; a command that matches one of the
+// patterns is a step.
 
 use crate::server::db::ApprovalKind;
+use crate::{Error, Result};
+use serde::{Deserialize, Serialize};
 use toml::Table;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+// How many entries each list holds at most, and how long one may be.
+const MAX_ENTRIES: usize = 100;
+const MAX_ENTRY: usize = 200;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rules {
+    // The branches that a push or a merge into waits for a yes, as globs.
+    #[serde(default)]
     pub branches: Vec<String>,
+    // The commands that wait for a yes, as globs over the command.
+    #[serde(default)]
     pub commands: Vec<String>,
+    // The secrets layers (`ag secrets run --env`) whose use by an agent
+    // waits for a yes from the person who started it.
+    #[serde(default)]
+    pub secrets: Vec<String>,
 }
 
 impl Rules {
-    pub fn from_table(table: &Table) -> Option<Rules> {
-        let approvals = table.get("approvals")?.as_table()?;
-        let list = |key: &str| -> Option<Vec<String>> {
-            approvals.get(key)?.as_array().map(|items| {
+    // The rules that a project file lists: `[approvals]` and
+    // `[secrets] approve`. None listed gives empty rules.
+    pub fn from_table(table: &Table) -> Rules {
+        let list = |value: Option<&toml::Value>| -> Option<Vec<String>> {
+            value?.as_array().map(|items| {
                 items
                     .iter()
                     .filter_map(|i| i.as_str())
@@ -32,10 +57,95 @@ impl Rules {
                     .collect()
             })
         };
-        Some(Rules {
-            branches: list("branches").unwrap_or_else(|| vec!["main".to_string()]),
-            commands: list("commands").unwrap_or_default(),
-        })
+        let mut rules = Rules::default();
+        if let Some(approvals) = table.get("approvals").and_then(|a| a.as_table()) {
+            rules.branches =
+                list(approvals.get("branches")).unwrap_or_else(|| vec!["main".to_string()]);
+            rules.commands = list(approvals.get("commands")).unwrap_or_default();
+        }
+        rules.secrets =
+            list(table.get("secrets").and_then(|s| s.get("approve"))).unwrap_or_default();
+        rules.dedup()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.branches.is_empty() && self.commands.is_empty() && self.secrets.is_empty()
+    }
+
+    // Both rules at once: whatever either one protects stays protected.
+    pub fn union(&self, other: &Rules) -> Rules {
+        let join =
+            |a: &[String], b: &[String]| -> Vec<String> { a.iter().chain(b).cloned().collect() };
+        Rules {
+            branches: join(&self.branches, &other.branches),
+            commands: join(&self.commands, &other.commands),
+            secrets: join(&self.secrets, &other.secrets),
+        }
+        .dedup()
+    }
+
+    // What these rules hold that `other` does not.
+    pub fn without(&self, other: &Rules) -> Rules {
+        let keep = |a: &[String], b: &[String]| -> Vec<String> {
+            a.iter().filter(|x| !b.contains(x)).cloned().collect()
+        };
+        Rules {
+            branches: keep(&self.branches, &other.branches),
+            commands: keep(&self.commands, &other.commands),
+            secrets: keep(&self.secrets, &other.secrets),
+        }
+    }
+
+    // Entries trimmed, empty ones dropped, each one once, in their order.
+    pub fn dedup(self) -> Rules {
+        let clean = |items: Vec<String>| -> Vec<String> {
+            let mut out: Vec<String> = Vec::new();
+            for item in items {
+                let item = item.trim().to_string();
+                if !item.is_empty() && !out.contains(&item) {
+                    out.push(item);
+                }
+            }
+            out
+        };
+        Rules {
+            branches: clean(self.branches),
+            commands: clean(self.commands),
+            secrets: clean(self.secrets),
+        }
+    }
+
+    // Refuses rules that the server would not keep.
+    pub fn check(&self) -> Result<()> {
+        for (what, items, spaces) in [
+            ("branches", &self.branches, false),
+            ("commands", &self.commands, true),
+            ("secrets", &self.secrets, false),
+        ] {
+            if items.len() > MAX_ENTRIES {
+                return Err(Error::invalid(format!(
+                    "approval rules hold at most {MAX_ENTRIES} {what}"
+                )));
+            }
+            for item in items {
+                let bad = item.trim().is_empty()
+                    || item.len() > MAX_ENTRY
+                    || item.chars().any(char::is_control)
+                    || (!spaces && item.chars().any(char::is_whitespace));
+                if bad {
+                    return Err(Error::invalid(format!(
+                        "{item:?} is not one of the approval rules' {what}: give one {} of at most {MAX_ENTRY} bytes",
+                        if spaces { "line" } else { "word" }
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // Whether an agent's use of this secrets layer waits for a yes.
+    pub fn guards_secrets(&self, env: &str) -> bool {
+        self.secrets.iter().any(|s| s == env)
     }
 
     fn protects(&self, branch: &str) -> bool {
@@ -87,6 +197,23 @@ pub fn answers_approval(command: &str) -> bool {
     })
 }
 
+// True for a command that changes approval rules (`ag approvals rules`
+// with add, remove, set, clear or import): only a person does that.
+pub fn changes_rules(command: &str) -> bool {
+    parts(command).iter().any(|part| {
+        let words = words(part);
+        let words = skip_prefix(&words);
+        let Some((first, rest)) = words.split_first() else {
+            return false;
+        };
+        let mut args = rest.iter().filter(|w| !w.starts_with('-'));
+        is_program(first, "ag")
+            && args.next().is_some_and(|w| w == "approvals")
+            && args.next().is_some_and(|w| w == "rules")
+            && args.any(|w| matches!(w.as_str(), "add" | "remove" | "import"))
+    })
+}
+
 fn is_merge(words: &[String], current: Option<&str>, rules: &Rules) -> bool {
     let Some((first, rest)) = words.split_first() else {
         return false;
@@ -97,7 +224,7 @@ fn is_merge(words: &[String], current: Option<&str>, rules: &Rules) -> bool {
             .map(String::as_str)
             .filter(|w| !w.starts_with('-'))
             .collect();
-        return args.starts_with(&["pr", "merge"]);
+        return args.starts_with(&["pr", "merge"]) && !rules.branches.is_empty();
     }
     if !is_program(first, "git") {
         return false;
@@ -275,6 +402,7 @@ mod tests {
         Rules {
             branches: vec!["main".into(), "release/*".into()],
             commands: vec!["terraform apply*".into(), "kubectl delete *".into()],
+            secrets: vec![],
         }
     }
 
@@ -284,12 +412,74 @@ mod tests {
 
     #[test]
     fn reads_the_table() {
-        let table: Table = toml::from_str("[approvals]\ncommands = ['make deploy']").unwrap();
-        let rules = Rules::from_table(&table).unwrap();
+        let table: Table = toml::from_str(
+            "[approvals]\ncommands = ['make deploy']\n[secrets]\napprove = ['production']",
+        )
+        .unwrap();
+        let rules = Rules::from_table(&table);
         assert_eq!(rules.branches, vec!["main"]);
         assert_eq!(rules.commands, vec!["make deploy"]);
+        assert_eq!(rules.secrets, vec!["production"]);
+        assert!(rules.guards_secrets("production"));
         let none: Table = toml::from_str("[secrets]\nglobal = []").unwrap();
-        assert!(Rules::from_table(&none).is_none());
+        assert!(Rules::from_table(&none).is_empty());
+    }
+
+    #[test]
+    fn a_file_only_adds_to_the_servers_rules() {
+        let server = Rules {
+            branches: vec!["main".into()],
+            commands: vec!["terraform apply*".into()],
+            secrets: vec!["production".into()],
+        };
+        // An agent emptied the file's lists: the server's still hold.
+        let file = Rules::default();
+        assert_eq!(server.union(&file), server);
+        // A file that lists more adds it, once.
+        let file = Rules {
+            branches: vec!["main".into(), "release/*".into()],
+            commands: vec![],
+            secrets: vec!["staging".into()],
+        };
+        let both = server.union(&file);
+        assert_eq!(both.branches, vec!["main", "release/*"]);
+        assert_eq!(both.secrets, vec!["production", "staging"]);
+        assert_eq!(file.without(&server).branches, vec!["release/*"]);
+        assert!(server.without(&both).is_empty());
+    }
+
+    #[test]
+    fn checks_what_the_server_keeps() {
+        let ok = Rules {
+            branches: vec!["release/*".into()],
+            commands: vec!["kubectl delete *".into()],
+            secrets: vec!["production".into()],
+        };
+        assert!(ok.check().is_ok());
+        let spaced = Rules {
+            branches: vec!["my branch".into()],
+            ..Rules::default()
+        };
+        assert!(spaced.check().is_err());
+        let control = Rules {
+            commands: vec!["rm\u{7}".into()],
+            ..Rules::default()
+        };
+        assert!(control.check().is_err());
+    }
+
+    #[test]
+    fn no_protected_branch_no_merge() {
+        let rules = Rules {
+            commands: vec!["make deploy".into()],
+            ..Rules::default()
+        };
+        assert_eq!(needs_yes("gh pr merge 3", None, &rules), None);
+        assert_eq!(needs_yes("git push origin main", None, &rules), None);
+        assert_eq!(
+            needs_yes("make deploy", None, &rules),
+            Some(ApprovalKind::Step)
+        );
     }
 
     #[test]
@@ -341,6 +531,21 @@ mod tests {
         assert!(!answers_approval("ag approvals wait 4"));
         assert!(!answers_approval("ag approvals list"));
         assert!(!answers_approval("echo ag approvals approve"));
+    }
+
+    #[test]
+    fn changing_rules_is_noticed() {
+        assert!(changes_rules("ag approvals rules remove --branch main"));
+        assert!(changes_rules("cd x && ag approvals rules import"));
+        assert!(changes_rules(
+            "AG_TOKEN=x ag approvals rules add --secret prod"
+        ));
+        assert!(changes_rules(
+            "ag approvals rules --project demo remove --branch main"
+        ));
+        assert!(!changes_rules("ag approvals rules"));
+        assert!(!changes_rules("ag approvals rules show"));
+        assert!(!changes_rules("echo ag approvals rules remove"));
     }
 
     #[test]
