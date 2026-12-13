@@ -11,6 +11,17 @@
 * `az secrets set`, `delete`, `use` and `import` send the changed secret to the vault remote at once, and leave other vault changes for the next sync. When the send fails, the secret stays on this machine and the next `az sync` sends it.
 * Reviewers can write their own answer to a document question and edit it after saving.
 
+## [0.15.0](https://github.com/azataiot/ag/compare/v0.14.0...v0.15.0) (2026-12-13)
+
+
+### Features
+
+* **mail:** ag mail bridge, a Claude Code channel for new mail ([#84](https://github.com/azataiot/ag/issues/84)) ([b42f4e5](https://github.com/azataiot/ag/commit/b42f4e57ee10bd8bef75b3f48b66feaca9ab9fe3))
+* **mail:** import a file mailroom, a built-in crew-lead skill, and mail docs ([#89](https://github.com/azataiot/ag/issues/89)) ([56272ae](https://github.com/azataiot/ag/commit/56272ae711f04c38d74fa92b279796fe674d1f5e))
+* **mail:** wake agents by runner resume and Rex nudge ([#85](https://github.com/azataiot/ag/issues/85)) ([06b5827](https://github.com/azataiot/ag/commit/06b5827c40b0d2b0c478e14f85aea3094b96207f))
+* **web:** a mail page for rooms, channels, direct mail and the roster ([#88](https://github.com/azataiot/ag/issues/88)) ([c711961](https://github.com/azataiot/ag/commit/c7119618aa3d8fa5a6444f4616fb3b012d380c19))
+* **web:** change a project's approval rules on the approvals page ([#83](https://github.com/azataiot/ag/issues/83)) ([a2ba755](https://github.com/azataiot/ag/commit/a2ba755a6982349edc2a16352404db22119a8f03))
+
 ## [0.14.0](https://github.com/azataiot/ag/compare/v0.13.0...v0.14.0) (2026-12-13)
 
 
