@@ -344,16 +344,71 @@ pub fn gate(input: &str, process_cwd: &Path) -> Option<String> {
         ttl: None,
         consume: true,
     };
-    match remote.ask_approval(&project.name, &ask) {
+    spend_yes(&remote, &project.name, &ask, "ag guard", what)
+}
+
+// Asks for a yes and spends it when a person already gave one. Returns why
+// the agent has to wait, or None when it may go ahead now.
+fn spend_yes(
+    remote: &Remote,
+    project: &str,
+    ask: &NewApproval,
+    who: &str,
+    what: &str,
+) -> Option<String> {
+    match remote.ask_approval(project, ask) {
         Ok(a) if a.state == ApprovalState::Used => None,
         Ok(a) => Some(format!(
-            "ag guard: this {what} waits for a person's yes: approval {id} in project {project}, on the approvals page of the ag web view. Run `ag approvals wait {id}`, then run the same command again.",
+            "{who}: this {what} waits for a person's yes: approval {id} in project {project}, on the approvals page of the ag web view. Run `ag approvals wait {id}`, then run the same command again.",
             id = a.id,
-            project = project.name,
         )),
         Err(e) => Some(format!(
-            "ag guard: this {what} needs a person's yes, and the ag server could not be asked, so it is refused: {e}"
+            "{who}: this {what} needs a person's yes, and the ag server could not be asked, so it is refused: {e}"
         )),
+    }
+}
+
+// An agent's `ag secrets run` on an env that `[secrets] approve` lists
+// needs a yes from the person who started the agent, each time. People
+// run as before.
+pub fn secrets_gate(
+    project: &ag_core::Project,
+    env: Option<&str>,
+    command: &[String],
+) -> Result<()> {
+    let Some(env) = env else {
+        return Ok(());
+    };
+    let guarded = project
+        .table
+        .get("secrets")
+        .and_then(|s| s.get("approve"))
+        .and_then(|a| a.as_array())
+        .is_some_and(|items| items.iter().any(|i| i.as_str() == Some(env)));
+    if !guarded {
+        return Ok(());
+    }
+    let agent = !ag_core::agent::present(|name| std::env::var(name).ok()).is_empty();
+    let remote = Remote::configured()?;
+    if !agent && !remote.as_ref().is_some_and(Remote::has_session_token) {
+        return Ok(());
+    }
+    let what = format!("use of the {env} secrets");
+    let Some(remote) = remote else {
+        return Err(Error::permission(format!(
+            "ag secrets: this {what} needs a person's yes on an ag server, and none is set. Set one with `ag remote set <url>`."
+        )));
+    };
+    let ask = NewApproval {
+        kind: Some(ApprovalKind::Secret),
+        subject: env.to_string(),
+        details: clip(&format!("To run: {}", command.join(" ")), 2000),
+        ttl: None,
+        consume: true,
+    };
+    match spend_yes(&remote, &project.name, &ask, "ag secrets", &what) {
+        None => Ok(()),
+        Some(why) => Err(Error::permission(why)),
     }
 }
 

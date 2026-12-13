@@ -2786,3 +2786,99 @@ fn the_guard_holds_a_push_to_main_until_a_person_says_yes() {
     assert_eq!(code, Some(2));
     assert!(why.contains("could not be asked"), "{why}");
 }
+
+#[test]
+fn an_agent_needs_its_persons_yes_for_guarded_secrets() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let ana = added.lines().nth(1).unwrap().to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+
+    let app = sb.root.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        app.join("ag.toml"),
+        "[project]\nname = 'demo'\n\n[secrets]\napprove = ['production']\n",
+    )
+    .unwrap();
+    let run = |machine: &str, agent: bool, args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut command = sb.command(env!("CARGO_BIN_EXE_ag"), machine, &app, args);
+        if agent {
+            command.env("CLAUDE_CODE_SESSION_ID", "c-1");
+        } else {
+            command.env_remove("CLAUDE_CODE_SESSION_ID");
+        }
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+    for machine in ["dev", "home"] {
+        assert!(
+            run(
+                machine,
+                false,
+                &["remote", "set", &server.base, "--machine", machine],
+                ""
+            )
+            .0
+        );
+        assert!(run(machine, false, &["remote", "login"], &format!("{ana}\n")).0);
+    }
+    let secrets = |agent: bool, env: &str| {
+        run(
+            "dev",
+            agent,
+            &["secrets", "run", "--env", env, "--", "true"],
+            "",
+        )
+    };
+    let waits = |stderr: &str| stderr.contains("waits for a person's yes");
+
+    // Unguarded envs and people go ahead as before.
+    assert!(!waits(&secrets(true, "staging").1));
+    assert!(!waits(&secrets(false, "production").1));
+
+    // The agent waits for Ana's yes, which works once.
+    let (ok, why) = secrets(true, "production");
+    assert!(!ok);
+    assert!(
+        why.contains("use of the production secrets waits") && why.contains("approval 1"),
+        "{why}"
+    );
+    assert!(
+        run(
+            "home",
+            false,
+            &["approvals", "approve", "1", "--project", "demo"],
+            ""
+        )
+        .0
+    );
+    assert!(!waits(&secrets(true, "production").1));
+    let (_, why) = secrets(true, "production");
+    assert!(why.contains("approval 2"), "{why}");
+}
