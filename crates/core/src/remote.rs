@@ -10,7 +10,8 @@
 use crate::agent::Detected;
 use crate::comments::{QuestionAnswer, Round, Thread};
 use crate::server::db::{
-    Claimed, NewRun, NewRunner, Place, Run, RunEnd, RunLog, Runner, Task, TaskStep,
+    Approval, Claimed, NewApproval, NewRun, NewRunner, Place, Run, RunEnd, RunLog, Runner, Task,
+    TaskStep,
 };
 use crate::{Error, Home, Result};
 use serde::de::DeserializeOwned;
@@ -571,6 +572,49 @@ impl Remote {
             "POST",
             &format!("{}/tasks/{id}/{action}", scope_path(Some(project))?),
             &serde_json::json!({"to": to, "note": note}),
+        )
+    }
+
+    pub fn approvals(&self, project: Option<&str>, state: &str) -> Result<Vec<Approval>> {
+        let state = encode(state);
+        match project {
+            Some(project) => self.get(&format!(
+                "{}/approvals?state={state}",
+                scope_path(Some(project))?
+            )),
+            None => self.get(&format!("/approvals?state={state}")),
+        }
+    }
+
+    // This shell's agent session asks for a yes in a project.
+    pub fn ask_approval(&self, project: &str, ask: &NewApproval) -> Result<Approval> {
+        self.send(
+            "POST",
+            &format!("{}/approvals", scope_path(Some(project))?),
+            ask,
+        )
+    }
+
+    // Reads a question, waiting up to `wait` seconds while it is pending.
+    pub fn approval(&self, project: &str, id: i64, wait: u64) -> Result<Approval> {
+        self.get(&format!(
+            "{}/approvals/{id}?wait={wait}",
+            scope_path(Some(project))?
+        ))
+    }
+
+    // approve, deny or use.
+    pub fn approval_action(
+        &self,
+        project: &str,
+        id: i64,
+        action: &str,
+        note: Option<&str>,
+    ) -> Result<Approval> {
+        self.send(
+            "POST",
+            &format!("{}/approvals/{id}/{action}", scope_path(Some(project))?),
+            &serde_json::json!({"note": note}),
         )
     }
 

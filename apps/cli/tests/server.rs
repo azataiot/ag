@@ -2114,3 +2114,179 @@ fn a_runner_starts_an_agent_that_finishes_its_task() {
     let branches = sb.git(&repo, &["branch", "--list", "ag/*"]);
     assert!(branches.contains("ag/run-2"), "{branches}");
 }
+
+#[test]
+fn an_agent_asks_a_person_for_a_yes() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let token_of = |name: &str| {
+        let added = text(&ag(&["person", "add", name]));
+        added.lines().nth(1).unwrap().to_string()
+    };
+    let (ana, sam) = (token_of("Ana"), token_of("Sam"));
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    std::fs::create_dir_all(data_dir.join("projects/secret/docs")).unwrap();
+    text(&ag(&["access", "grant", "Ana", "secret"]));
+    let server = start(&sb, data);
+
+    // Ana's agent works on dev, Ana herself on home, and Sam on lab.
+    let command = |machine: &str, args: &[&str]| {
+        let mut command = sb.command(env!("CARGO_BIN_EXE_ag"), machine, &sb.root, args);
+        if machine == "dev" {
+            command.env("CLAUDE_CODE_SESSION_ID", "c-1");
+        }
+        command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        command
+    };
+    let run = |machine: &str, args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut child = command(machine, args).spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for (machine, token) in [("dev", &ana), ("home", &ana), ("lab", &sam)] {
+        text(&run(
+            machine,
+            &["remote", "set", &server.base, "--machine", machine],
+            "",
+        ));
+        text(&run(machine, &["remote", "login"], &format!("{token}\n")));
+    }
+    let failed = |out: std::process::Output| {
+        assert!(!out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stderr).to_string()
+    };
+
+    // A person never asks; they just go ahead.
+    assert!(
+        failed(run(
+            "home",
+            &[
+                "approvals",
+                "ask",
+                "git push origin main",
+                "--project",
+                "demo"
+            ],
+            ""
+        ))
+        .contains("only an agent session asks")
+    );
+    let asked = text(&run(
+        "dev",
+        &[
+            "approvals",
+            "ask",
+            "git push origin main",
+            "--kind",
+            "merge",
+            "--project",
+            "demo",
+            "--details",
+            "the fix for the login loop",
+        ],
+        "",
+    ));
+    assert!(
+        asked.contains(
+            "1\tpending\tdemo\tmerge\trun git push origin main\tclaude, started by Ana, on dev"
+        ),
+        "{asked}"
+    );
+    assert!(asked.contains("ag approvals wait 1"), "{asked}");
+    // Asking again gives the same question.
+    let again = text(&run(
+        "dev",
+        &[
+            "approvals",
+            "ask",
+            "git push origin main",
+            "--kind",
+            "merge",
+            "--project",
+            "demo",
+        ],
+        "",
+    ));
+    assert!(again.starts_with("1\tpending"), "{again}");
+
+    // The agent never decides, not even its own question.
+    assert!(
+        failed(run("dev", &["approvals", "approve", "1"], "")).contains("an agent never approves")
+    );
+
+    // The agent waits while Ana says yes.
+    let waiting = command("dev", &["approvals", "wait", "1", "--timeout", "60"])
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let open = text(&run("home", &["approvals", "list", "--everywhere"], ""));
+    assert!(open.contains("1\tpending\tdemo"), "{open}");
+    let yes = text(&run(
+        "home",
+        &["approvals", "approve", "1", "--note", "go ahead"],
+        "",
+    ));
+    assert!(yes.starts_with("1\tapproved"), "{yes}");
+    let waited = waiting.wait_with_output().unwrap();
+    assert_eq!(text(&waited).trim(), "approval 1 approved by Ana: go ahead");
+    assert!(failed(run("home", &["approvals", "deny", "1"], "")).contains("already approved"));
+
+    // Secrets are for the person behind the session to approve.
+    let secret = text(&run(
+        "dev",
+        &[
+            "approvals",
+            "ask",
+            "production",
+            "--kind",
+            "secret",
+            "--project",
+            "demo",
+        ],
+        "",
+    ));
+    assert!(secret.contains("2\tpending\tdemo\tsecret\tuse the production secrets"));
+    assert!(failed(run("lab", &["approvals", "approve", "2"], "")).contains("only Ana"));
+    text(&run(
+        "home",
+        &["approvals", "deny", "2", "--note", "not today"],
+        "",
+    ));
+    assert!(
+        failed(run("dev", &["approvals", "wait", "2"], ""))
+            .contains("approval 2 denied by Ana: not today")
+    );
+    let shown = text(&run("home", &["approvals", "show", "2"], ""));
+    assert!(shown.contains("denied by Ana at "), "{shown}");
+
+    // Sam never sees a closed project's questions.
+    text(&run(
+        "dev",
+        &["approvals", "ask", "terraform apply", "--project", "secret"],
+        "",
+    ));
+    let seen = text(&run(
+        "lab",
+        &["approvals", "list", "--everywhere", "--state", "all"],
+        "",
+    ));
+    assert!(!seen.contains("terraform"), "{seen}");
+    assert!(seen.contains("git push origin main"), "{seen}");
+    assert!(failed(run("lab", &["approvals", "show", "3"], "")).contains("no approval 3"));
+}

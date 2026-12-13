@@ -3,11 +3,16 @@
 // store folders beside it; this file holds only who did what.
 
 mod access;
+mod approvals;
 mod place;
 mod runs;
 mod tasks;
 
 pub use access::{Grant, Level, Reach};
+pub use approvals::{
+    APPROVED_TTL, Approval, ApprovalFilter, ApprovalKind, ApprovalState, DEFAULT_ASK_TTL,
+    MAX_ASK_TTL, NewApproval,
+};
 pub use place::Place;
 pub use runs::{
     BROWSER, Claimed, MAX_CHUNK, MAX_OUTPUT, NewRun, NewRunner, Run, RunEnd, RunFilter, RunLog,
@@ -23,7 +28,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 5;
+const VERSION: i64 = 6;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -170,8 +175,33 @@ CREATE TABLE settings (
 CREATE INDEX runs_state ON runs(state, person_id);
 ";
 
+// Version 6: an agent session asks a person for a yes before a risky step,
+// a merge into a protected branch, or the use of guarded secrets.
+const APPROVALS: &str = "
+CREATE TABLE approvals (
+    id INTEGER PRIMARY KEY,
+    project TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('secret', 'merge', 'step')),
+    subject TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    asked_by TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'denied', 'used')),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    decided_by TEXT,
+    decider_id INTEGER REFERENCES people(id),
+    decided_at INTEGER,
+    note TEXT,
+    used_at INTEGER
+);
+CREATE INDEX approvals_state ON approvals(state, project);
+CREATE INDEX approvals_session ON approvals(session_id, kind);
+";
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 5] = [SCHEMA, ACCESS, PLACE, TASKS, RUNS];
+const STEPS: [&str; 6] = [SCHEMA, ACCESS, PLACE, TASKS, RUNS, APPROVALS];
 
 pub struct Db {
     conn: Connection,

@@ -1,4 +1,5 @@
 mod agents_cmd;
+mod approvals_cmd;
 mod assets;
 mod data_cmd;
 mod docs_cmd;
@@ -240,6 +241,11 @@ enum Command {
     Tasks {
         #[command(subcommand)]
         action: tasks_cmd::TasksAction,
+    },
+    /// Questions agents ask people: approve or deny them, or wait for an answer
+    Approvals {
+        #[command(subcommand)]
+        action: approvals_cmd::ApprovalsAction,
     },
     /// Ask one of your runners to start an agent on some work, such as a task
     Run {
@@ -551,6 +557,9 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
     if let Command::Tasks { action } = cli.command {
         return Ok(tasks_cmd::run(&std::env::current_dir()?, action)?.into());
     }
+    if let Command::Approvals { action } = cli.command {
+        return Ok(approvals_cmd::run(&std::env::current_dir()?, action)?.into());
+    }
     if let Command::Run {
         prompt,
         task,
@@ -714,6 +723,7 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         | Command::Remote { .. }
         | Command::Sessions
         | Command::Tasks { .. }
+        | Command::Approvals { .. }
         | Command::Run { .. }
         | Command::Runs { .. }
         | Command::Runner { .. } => {
