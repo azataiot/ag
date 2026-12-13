@@ -293,3 +293,85 @@ fn line(approval: &Approval) -> String {
         approval.asked_by
     )
 }
+
+// The guard hook's part in approvals. For an agent's shell command in a
+// project with an `[approvals]` table, a push or merge into a protected
+// branch, or a listed command, asks the server for a yes and spends it at
+// once when a person already gave one. The command is refused until then,
+// and when the server cannot be asked. Returns why it is refused.
+pub fn gate(input: &str, process_cwd: &Path) -> Option<String> {
+    let event: serde_json::Value = serde_json::from_str(input).ok()?;
+    let command = command_of(&event)?;
+    if ag_core::agent::present(|name| std::env::var(name).ok()).is_empty() {
+        return None;
+    }
+    if ag_core::gate::answers_approval(command) {
+        return Some(
+            "ag guard: an agent may not answer an approval. A person answers it in the web view, or with `ag approvals approve` in their own shell."
+                .to_string(),
+        );
+    }
+    let cwd = event
+        .get("cwd")
+        .and_then(|c| c.as_str())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| process_cwd.to_path_buf());
+    let project = ag_core::Project::find_optional(&cwd).ok().flatten()?;
+    let rules = ag_core::gate::Rules::from_table(&project.table)?;
+    let current = ag_core::git::branch(&cwd).ok();
+    let kind = ag_core::gate::needs_yes(command, current.as_deref(), &rules)?;
+    let what = match kind {
+        ApprovalKind::Merge => "merge",
+        _ => "step",
+    };
+    let remote = match Remote::configured() {
+        Ok(Some(remote)) => remote,
+        Ok(None) => {
+            return Some(format!(
+                "ag guard: this {what} needs a person's yes on an ag server, and none is set. Set one with `ag remote set <url>`."
+            ));
+        }
+        Err(e) => {
+            return Some(format!(
+                "ag guard: this {what} needs a person's yes, and the ag server could not be read: {e}"
+            ));
+        }
+    };
+    let ask = NewApproval {
+        kind: Some(kind),
+        subject: clip(command.trim(), 2000),
+        details: format!("Asked by the guard hook in {}.", cwd.display()),
+        ttl: None,
+        consume: true,
+    };
+    match remote.ask_approval(&project.name, &ask) {
+        Ok(a) if a.state == ApprovalState::Used => None,
+        Ok(a) => Some(format!(
+            "ag guard: this {what} waits for a person's yes: approval {id} in project {project}, on the approvals page of the ag web view. Run `ag approvals wait {id}`, then run the same command again.",
+            id = a.id,
+            project = project.name,
+        )),
+        Err(e) => Some(format!(
+            "ag guard: this {what} needs a person's yes, and the ag server could not be asked, so it is refused: {e}"
+        )),
+    }
+}
+
+// The shell command of a tool call: Claude Code's and Codex's tool_input,
+// or agy's toolCall args.
+fn command_of(event: &serde_json::Value) -> Option<&str> {
+    let input = event
+        .get("tool_input")
+        .or_else(|| event.get("toolCall")?.get("args"))?;
+    ["command", "cmd", "CommandLine"]
+        .iter()
+        .find_map(|field| input.get(*field)?.as_str())
+}
+
+fn clip(text: &str, max: usize) -> String {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
