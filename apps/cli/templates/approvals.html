@@ -36,7 +36,11 @@
 <pre class="approval-subject"><code>{{ more }}</code></pre>
 {%- endif %}
 {%- if !a.details.is_empty() %}
+{%- if a.kind == "skill" %}
+<pre class="approval-subject"><code>{{ a.details }}</code></pre>
+{%- else %}
 <span class="snippet" dir="auto">{{ a.details }}</span>
+{%- endif %}
 {%- endif %}
 {%- if let Some(answer) = a.answer %}
 <span class="snippet" dir="auto">{{ a.badge.label }} by {{ answer }}</span>

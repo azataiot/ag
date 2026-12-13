@@ -2,13 +2,14 @@
 // store links them from the server. `u` holds the global rules and the hub
 // skills; a project holds its own AGENTS.md and skills.
 
+use super::hub::{gate, waiting_response};
 use super::{WRITE_TURN, base_of, blocking, failed, reader, scope_of, writer};
 use crate::serve::{App, Shared, Viewer};
 use ag_core::docs::Scope;
 use ag_core::kit;
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -89,6 +90,30 @@ async fn write_rules(
     blocking(move || {
         let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
         let scope = scope_of(project.as_deref());
+        // The global rules reach every agent: an agent's change to them
+        // waits for its person's yes.
+        if matches!(scope, Scope::User) && actor.agent.is_some() {
+            let before = kit::read_rules(&app.home, scope).map(|r| r.text);
+            let asked = before.and_then(|before| {
+                if before.as_deref() == Some(input.text.as_str()) {
+                    return Ok(None);
+                }
+                let revision = ag_core::docs::revision(&input.text);
+                let subject = format!("change the global rules, to version {}", &revision[..12]);
+                let details = ag_core::hub::text_diff(
+                    "AGENTS.md",
+                    before.as_deref(),
+                    Some(&input.text),
+                    3_800,
+                );
+                gate(&app, &actor, subject, details)
+            });
+            match asked {
+                Ok(None) => {}
+                Ok(Some(approval)) => return waiting_response(approval),
+                Err(e) => return failed(&app, &e),
+            }
+        }
         let written = known(&app, scope).and_then(|()| {
             kit::write_rules(
                 &app.home,
@@ -120,13 +145,34 @@ async fn write_rules(
     .await
 }
 
-async fn read_skills(State(app): Shared, viewer: Viewer, parts: Parts) -> Response {
+#[derive(Deserialize, Default)]
+struct SkillsQuery {
+    // Only each skill's name and revision, and the hub's lists, so a
+    // machine fetches just the skills that changed.
+    #[serde(default)]
+    index: bool,
+}
+
+async fn read_skills(
+    State(app): Shared,
+    viewer: Viewer,
+    parts: Parts,
+    Query(q): Query<SkillsQuery>,
+) -> Response {
     if let Err(response) = reader(viewer) {
         return response;
     }
     let project = project_of(parts);
     blocking(move || {
         let scope = scope_of(project.as_deref());
+        if q.index {
+            return match known(&app, scope)
+                .and_then(|()| ag_core::hub::read_index(&app.home, scope))
+            {
+                Ok(index) => Json(index).into_response(),
+                Err(e) => failed(&app, &e),
+            };
+        }
         match known(&app, scope).and_then(|()| kit::read_skills(&app.home, scope)) {
             Ok(found) => Json(found).into_response(),
             Err(e) => failed(&app, &e),

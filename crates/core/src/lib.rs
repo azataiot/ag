@@ -14,6 +14,7 @@ pub mod highlight;
 pub mod home;
 pub mod hook;
 pub mod hooks_install;
+pub mod hub;
 pub mod ignore;
 pub mod init;
 pub mod kit;
