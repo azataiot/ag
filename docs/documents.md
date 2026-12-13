@@ -36,7 +36,7 @@ A doc is finished when its `status` is `done`, `final`, `declined` or `supersede
 
 To answer a question in your own words, type in **Write my own answer** and save. On multiple-choice questions, you can also select suggestions. With JavaScript off, select the custom choice before saving. Use **Optional note** for context. **Edit answer** lets you revise a saved response.
 
-`ag review <doc>` waits until the owner sends a round of comments in the web view. It pulls every 30 seconds and stops after 24 hours. `--poll` and `--timeout` change the two values, in seconds. When a round arrives, it prints the verdict, each comment and the next commands.
+`ag review <doc>` waits until the owner sends a round of comments in the web view. It pulls every 30 seconds and stops after 24 hours. `--poll` and `--timeout` change the two values, in seconds. When a round arrives, it prints the verdict, each comment and the next commands. An approval holds only for the text the owner approved: every line of the doc except its `status:` line counts. When the text changes after an approval, the approval no longer counts, and `ag review` waits for a new one. A page opened on older text cannot approve newer text: Send then asks the owner to reload.
 
 A reply takes one of four statuses: `addressed`, `done`, `declined` or `open`.
 

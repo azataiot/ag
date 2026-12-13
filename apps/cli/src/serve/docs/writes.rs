@@ -46,6 +46,11 @@ struct SendForm {
     verdict: String,
     #[serde(default)]
     note: String,
+    // The review subject of the text the page showed. A round sent on a
+    // page opened before the doc changed would approve a text the owner
+    // never read, so it is refused.
+    #[serde(default)]
+    subject: String,
 }
 
 pub(super) async fn comment(
@@ -409,6 +414,7 @@ fn parse_send_form(body: &str) -> SendForm {
         match k.as_ref() {
             "verdict" => form.verdict = v.into_owned(),
             "note" => form.note = v.into_owned(),
+            "subject" => form.subject = v.into_owned(),
             _ => {}
         }
     }
@@ -462,11 +468,23 @@ fn send_round(
     } else {
         input.verdict.trim()
     };
-    let sent = docs::blob(&app.home, &found).and_then(|blob| {
+    let subject = match docs::read(&found).map(|text| docs::review_subject(&text)) {
+        Ok(subject) => subject,
+        Err(e) => return app.fail_error(&e),
+    };
+    if !input.subject.is_empty() && input.subject != subject {
+        return app.fail(
+            StatusCode::CONFLICT,
+            "the doc changed since this page was opened: reload it and read the new text before you send",
+        );
+    }
+    let sent = (|| -> ag_core::Result<String> {
+        let blob = docs::blob(&app.home, &found)?;
         let id = comments::send_verdict(
             &found.comments_dir(),
             &app.author(viewer),
             &blob,
+            &subject,
             verdict,
             &input.note,
         )?;
@@ -474,7 +492,7 @@ fn send_round(
             docs::set_status_if_in_review(&found, "approved")?;
         }
         Ok(id)
-    });
+    })();
     if let Err(e) = sent {
         return app.fail(StatusCode::BAD_REQUEST, &e.to_string());
     }
