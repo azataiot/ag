@@ -275,21 +275,33 @@ impl Remote {
         )
     }
 
-    pub fn set_agent_wake(&self, project: &str, name: &str, wake: &str) -> Result<AgentName> {
+    pub fn set_agent_wake(
+        &self,
+        project: &str,
+        name: &str,
+        wake: &str,
+        block: Option<&str>,
+    ) -> Result<AgentName> {
         crate::server::actor::check_agent_name(name)?;
         self.send(
             "PUT",
             &format!("{}/agents/{name}/wake", scope_path(Some(project))?),
-            &json!({"wake": wake}),
+            &json!({"wake": wake, "block": block}),
         )
     }
 
     // This shell's agent session says what it is doing.
-    pub fn set_agent_state(&self, state: &str, note: Option<&str>) -> Result<()> {
+    // `folder` is where the session works, so a runner can resume it there.
+    pub fn set_agent_state(
+        &self,
+        state: &str,
+        note: Option<&str>,
+        folder: Option<&str>,
+    ) -> Result<()> {
         let _: serde_json::Value = self.send(
             "POST",
             "/agents/state",
-            &json!({"state": state, "note": note}),
+            &json!({"state": state, "note": note, "folder": folder}),
         )?;
         Ok(())
     }

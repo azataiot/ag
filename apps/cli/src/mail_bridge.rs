@@ -45,7 +45,7 @@ pub fn run(project: String, name: Option<String>) -> Result<Vec<String>> {
     if let Some(name) = &name {
         let name = name.trim_start_matches('@');
         remote.name_agent(&project, name)?;
-        remote.set_agent_wake(&project, name, "channel")?;
+        remote.set_agent_wake(&project, name, "channel", None)?;
     }
     let remote = Arc::new(remote);
     let out: Out = Arc::new(Mutex::new(std::io::stdout()));
@@ -106,7 +106,7 @@ pub fn run(project: String, name: Option<String>) -> Result<Vec<String>> {
         }
     }
     // The session closed its end: the agent is gone.
-    let _ = remote.set_agent_state("gone", None);
+    let _ = remote.set_agent_state("gone", None, None);
     Ok(Vec::new())
 }
 

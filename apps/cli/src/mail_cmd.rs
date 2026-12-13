@@ -130,6 +130,17 @@ pub enum MailAction {
         #[arg(long)]
         project: Option<String>,
     },
+    /// How mail reaches one of your agents: pull, hook, channel, runner
+    /// (resume its closed session) or rex (nudge its idle pane)
+    Wake {
+        name: String,
+        route: String,
+        /// The Rex block (ID or label) the agent runs in, for rex
+        #[arg(long)]
+        block: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// Rooms: open, list and steer them
     Room {
         #[command(subcommand)]
@@ -502,6 +513,17 @@ pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
                 found.iter().map(agent_line).collect()
             }
         }
+        MailAction::Wake {
+            name,
+            route,
+            block,
+            project: named,
+        } => {
+            let project = project(cwd, named)?;
+            let name = name.trim_start_matches('@');
+            let agent = remote.set_agent_wake(&project, name, &route, block.as_deref())?;
+            vec![agent_line(&agent)]
+        }
         MailAction::AllowRooms {
             name,
             stop,
@@ -794,12 +816,16 @@ fn channel_line(c: &Channel) -> String {
 
 fn agent_line(a: &AgentName) -> String {
     format!(
-        "@{}\t{}\t{}\t{}\twakes by {}{}",
+        "@{}\t{}\t{}\t{}\twakes by {}{}{}",
         a.name,
         a.person,
         if a.live { "live" } else { "away" },
         a.state.as_deref().unwrap_or("-"),
         a.wake,
+        match (&a.rex_block, a.wake.as_str()) {
+            (Some(block), "rex") => format!(" in {block}"),
+            _ => String::new(),
+        },
         if a.may_open_rooms {
             "\tmay open rooms"
         } else {
@@ -835,8 +861,9 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent) -> Result<Vec<String
         HookEvent::End => Some("gone"),
         HookEvent::SessionStart | HookEvent::Stop => None,
     };
+    let at = folder.to_str();
     if let Some(state) = state {
-        remote.set_agent_state(state, None)?;
+        remote.set_agent_state(state, None, at)?;
         return Ok(Vec::new());
     }
     let Some(project) = here(folder) else {
@@ -855,7 +882,7 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent) -> Result<Vec<String
         new.iter().partition(|item| item.addressed);
     // Mail only for context never keeps an agent from stopping.
     if matches!(event, HookEvent::Stop) && asks.is_empty() {
-        remote.set_agent_state("idle", None)?;
+        remote.set_agent_state("idle", None, at)?;
         return Ok(Vec::new());
     }
     if asks.is_empty() && context.is_empty() {

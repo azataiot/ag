@@ -331,6 +331,7 @@ impl Db {
             &format!("{project}/{}#m{id}", room.name),
             None,
         )?;
+        self.wake_for(by, project, id)?;
         Ok(self.message_by_id(id)?.expect("just written").0)
     }
 

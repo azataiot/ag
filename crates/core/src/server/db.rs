@@ -25,7 +25,7 @@ pub use mail::{
 pub use place::Place;
 pub use runs::{
     BROWSER, Claimed, MAX_CHUNK, MAX_OUTPUT, NewRun, NewRunner, Run, RunEnd, RunFilter, RunLog,
-    RunState, Runner, check_browser_endpoint,
+    RunState, RunWake, Runner, check_browser_endpoint,
 };
 pub use skill_syncs::SkillSync;
 pub use tasks::{Task, TaskFilter, TaskState, TaskStep};
@@ -38,7 +38,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 8;
+const VERSION: i64 = 9;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -345,8 +345,26 @@ CREATE TABLE receipts (
 CREATE INDEX receipts_member ON receipts(project, member, read_at);
 ";
 
+// Version 9: mail wakes an agent that cannot hear it. A runner resumes a
+// closed session, or types a nudge into a live Rex pane. An agent name
+// keeps the folder its session works in and its Rex block; a wake run
+// says whom it wakes, for which message, and how.
+const WAKE: &str = "
+ALTER TABLE agent_names ADD COLUMN folder TEXT;
+ALTER TABLE agent_names ADD COLUMN rex_block TEXT;
+ALTER TABLE runs ADD COLUMN wake TEXT CHECK (wake IN ('resume', 'nudge'));
+ALTER TABLE runs ADD COLUMN wake_agent TEXT;
+ALTER TABLE runs ADD COLUMN wake_mail INTEGER;
+ALTER TABLE runs ADD COLUMN resume TEXT;
+ALTER TABLE runs ADD COLUMN folder TEXT;
+ALTER TABLE runs ADD COLUMN rex_block TEXT;
+CREATE INDEX runs_wake ON runs(project, wake_agent, state);
+";
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 8] = [SCHEMA, ACCESS, PLACE, TASKS, RUNS, APPROVALS, SKILLS, MAIL];
+const STEPS: [&str; 9] = [
+    SCHEMA, ACCESS, PLACE, TASKS, RUNS, APPROVALS, SKILLS, MAIL, WAKE,
+];
 
 pub struct Db {
     conn: Connection,
