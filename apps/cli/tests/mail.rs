@@ -1389,3 +1389,156 @@ fn a_file_mailroom_is_imported_into_an_archived_room() {
     );
     assert!(!again.status.success());
 }
+
+#[test]
+fn a_person_answers_an_agents_questions_in_one_submit() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let ana = text(&ag(&["person", "add", "Ana"]))
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+    let api = api(&server.base);
+    let captain = session(&api, &ana, "claude");
+    api.ok("PUT", "/p/demo/agents/captain", &captain, json!({}));
+    api.ok(
+        "POST",
+        "/p/demo/rooms",
+        &ana,
+        json!({"name": "plan", "purpose": "Plan the store", "members": ["@captain"]}),
+    );
+
+    // A question that does not parse is refused with what to fix.
+    let (status, why) = api.call(
+        "POST",
+        "/p/demo/mail",
+        &captain,
+        json!({"to": ["Ana"], "body": ":::question mode=single key=d3\nWhich store?\n- [ ] A\n- [ ] B\n:::"}),
+    );
+    assert_eq!(status, 400, "{why}");
+    assert!(why.to_string().contains("Recommended"), "{why}");
+
+    let ask = "Three calls before I go on.\n\n:::question mode=single key=d3\nWhich store?\n- [ ] SQLite (Recommended)\n- [ ] Postgres\n:::\n\n:::question mode=multiple key=d5\nWhich hosts?\n- [ ] dev (Recommended)\n- [ ] max\n:::\n\n:::question mode=boolean key=d1\nShip today?\n- [ ] Yes (Recommended)\n- [ ] No\n:::\n";
+    let sent = api.ok(
+        "POST",
+        "/p/demo/mail",
+        &captain,
+        json!({"to": ["Ana"], "body": ask}),
+    );
+    let id = sent["id"].as_i64().unwrap();
+
+    let url = |path: &str| format!("{}{path}", server.base);
+    let signed = api
+        .http
+        .post(&url("/sign-in"))
+        .header("Origin", &server.base)
+        .send_form([("token", ana.as_str()), ("next", "/mail")])
+        .unwrap();
+    let cookie = signed
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let page = |path: &str| {
+        let mut got = api
+            .http
+            .get(&url(path))
+            .header("Cookie", &cookie)
+            .call()
+            .unwrap();
+        got.body_mut().read_to_string().unwrap()
+    };
+    let post = |path: &str, form: &[(&str, &str)]| {
+        let mut got = api
+            .http
+            .post(&url(path))
+            .header("Cookie", &cookie)
+            .header("Origin", &server.base)
+            .send_form(form.iter().copied())
+            .unwrap();
+        let status = got.status().as_u16();
+        let to = got
+            .headers()
+            .get("location")
+            .map(|l| l.to_str().unwrap().to_string())
+            .unwrap_or_default();
+        (status, to, got.body_mut().read_to_string().unwrap())
+    };
+
+    // The reading view shows each question as choices that belong to one
+    // form, with the recommended one marked.
+    let open = page(&format!("/p/demo/mail?m={id}"));
+    let form = format!(r#"form="ag_answer-{id}""#);
+    assert!(open.contains(&form), "{open}");
+    assert!(open.contains(r#"name="q-d3" value="SQLite""#), "{open}");
+    assert!(open.contains(r#"type="checkbox" name="q-d5""#), "{open}");
+    assert!(open.contains("Recommended"), "{open}");
+    assert!(
+        open.contains(&format!(r#"action="/p/demo/mail/{id}/answer""#)),
+        "{open}"
+    );
+    assert!(!open.contains(":::question"), "{open}");
+
+    // A missing answer shows the page again with why.
+    let path = format!("/p/demo/mail/{id}/answer");
+    let back = id.to_string();
+    let (status, _, again) = post(&path, &[("q-d3", "SQLite"), ("back_m", &back)]);
+    assert_eq!(status, 409, "{again}");
+    assert!(again.contains("still open"), "{again}");
+
+    let (status, to, _) = post(
+        &path,
+        &[
+            ("q-d3", "Postgres"),
+            ("own-d3", ""),
+            ("note-d3", ""),
+            ("q-d5", "dev"),
+            ("q-d5", "max"),
+            ("own-d5", ""),
+            ("note-d5", "both for now"),
+            ("q-d1", "Yes"),
+            ("own-d1", ""),
+            ("note-d1", ""),
+            ("back_m", &back),
+        ],
+    );
+    assert_eq!(status, 303);
+    assert!(to.starts_with(&format!("/p/demo/mail?m={id}#m")), "{to}");
+
+    // The agent gets one reply: the picks in a line and as JSON.
+    let unread = api.ok("GET", "/p/demo/mail?unread=true", &captain, json!({}));
+    let body = unread.to_string();
+    assert!(
+        body.contains(&format!(
+            "Answers to #{id}: d3 Postgres, d5 dev+max (both for now), d1 Yes"
+        )),
+        "{body}"
+    );
+    assert!(body.contains("```ag-answers"), "{body}");
+    assert!(body.contains(r#"\"choices\":[\"dev\",\"max\"]"#), "{body}");
+
+    // The page shows the answers as a list and picks them again.
+    let read = page(&format!("/p/demo/mail?m={id}"));
+    assert!(read.contains(r#"class="mail-answers""#), "{read}");
+    assert!(read.contains("Send new answers"), "{read}");
+    assert!(
+        read.contains(r#"name="q-d3" value="Postgres" form="#),
+        "{read}"
+    );
+    assert!(!read.contains("```ag-answers"), "{read}");
+}

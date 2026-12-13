@@ -1,6 +1,7 @@
 mod fold;
 mod frontmatter;
 mod history;
+mod mail_questions;
 mod put;
 mod questions;
 mod render;
@@ -16,6 +17,10 @@ pub use history::{
     History, blob, changed_at, commit_times, content_id, doc_folder_key, history, read_blob,
     revision_text,
 };
+pub use mail_questions::{
+    ANSWERS_FENCE, AnswerSheet, MailAnswer, answer_body, answers_from_form, answers_in,
+    check_answers, mail_questions,
+};
 pub use put::{Base, Put, put, revision};
 pub use questions::{
     ParsedQuestions, QuestionBlock, QuestionOption, document_questions, next_question,
@@ -23,7 +28,8 @@ pub use questions::{
 };
 pub use render::{
     CachedLinks, Heading, LinkIdentity, MarkdownLinkCache, MermaidBlock, RenderedDoc,
-    mermaid_blocks, render, render_diff_block, render_mail, render_markdown, render_rich,
+    mermaid_blocks, render, render_diff_block, render_mail, render_mail_questions, render_markdown,
+    render_rich,
 };
 pub use route::{Route, url};
 

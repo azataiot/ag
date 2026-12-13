@@ -96,6 +96,10 @@ pub(super) struct MessageRow {
     // The page marks it read once it is shown; a task handed to the
     // viewer waits for their own Mark read, which claims it.
     auto_read: bool,
+    // It asks the viewer questions they may answer here.
+    asks: bool,
+    // The viewer answered them before.
+    answered: bool,
     room: String,
     label: String,
     author: String,
@@ -403,6 +407,8 @@ fn message_row(
         initial: initial(&m.author),
         tone: tone(&m.author),
         auto_read: false,
+        asks: false,
+        answered: false,
         room: m.room.clone(),
         label: channel_label(m),
         author: m.author.clone(),
@@ -635,7 +641,7 @@ fn render_page(
             {
                 Some(at) => (
                     Some(read_conversation(
-                        project, shown, id, at, &convs, rows, &found,
+                        project, shown, at, &convs, rows, &found, &me,
                     )),
                     None,
                 ),
@@ -804,12 +810,14 @@ fn thread_row(project: &str, shown: &View, rows: &[MessageRow], t: &threads::Thr
 fn read_conversation(
     project: &str,
     shown: &View,
-    focus: i64,
     at: usize,
     convs: &[threads::Thread],
     rows: Vec<MessageRow>,
     found: &[Message],
+    me: &str,
 ) -> Reading {
+    // The message asked for: it is in this conversation.
+    let focus = shown.m.unwrap_or_default();
     let t = &convs[at];
     let first = &found[t.root()];
     let latest = &rows[t.latest()];
@@ -834,7 +842,26 @@ fn read_conversation(
         .enumerate()
         .filter_map(|(n, &i)| {
             slots[i].take().map(|mut m| {
-                m.html = docs::render_mail(&m.body, &format!("m{}", m.id));
+                // Questions for the viewer show as choices to pick, with
+                // their last answers picked again.
+                let asked = !docs::mail_questions(&m.body).0.is_empty();
+                m.asks = asked && !m.closed && found[i].to.iter().any(|t| t == me);
+                let prior = found
+                    .iter()
+                    .rev()
+                    .filter(|r| r.reply_to == Some(m.id) && r.author == me)
+                    .filter_map(|r| docs::answers_in(&r.body))
+                    .find(|sheet| sheet.message == m.id)
+                    .map(|sheet| sheet.answers)
+                    .unwrap_or_default();
+                m.answered = !prior.is_empty();
+                let form = format!("ag_answer-{}", m.id);
+                m.html = docs::render_mail_questions(
+                    &m.body,
+                    &format!("m{}", m.id),
+                    m.asks.then_some(form.as_str()),
+                    &prior,
+                );
                 m.snippet = threads::snippet(&m.body, false);
                 m.open = m.id == focus || m.unread || n == last;
                 m.auto_read = m.unread && !(m.task.is_some() && m.for_you);
@@ -860,7 +887,7 @@ fn read_conversation(
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub(super) struct SendForm {
     #[serde(default)]
     room: String,
@@ -1007,16 +1034,43 @@ pub(super) async fn send(
     .await
 }
 
+// The form's fields, taken by hand: an answer form names its fields
+// after the questions it answers.
+fn send_form(pairs: &[(String, String)]) -> SendForm {
+    let mut form = SendForm::default();
+    for (name, value) in pairs {
+        let field = match name.as_str() {
+            "room" => &mut form.room,
+            "channel" => &mut form.channel,
+            "to" => &mut form.to,
+            "body" => &mut form.body,
+            "back_room" => &mut form.back_room,
+            "back_channel" => &mut form.back_channel,
+            "back_show" => &mut form.back_show,
+            "back_sort" => &mut form.back_sort,
+            "back_m" => &mut form.back_m,
+            "task" => {
+                form.task = Some(value.clone());
+                continue;
+            }
+            _ => continue,
+        };
+        *field = value.clone();
+    }
+    form
+}
+
 pub(super) async fn on_message(
     State(app): Shared,
     viewer: Viewer,
     headers: HeaderMap,
     Path((project, id, action)): Path<(String, i64, String)>,
-    Form(form): Form<SendForm>,
+    Form(pairs): Form<Vec<(String, String)>>,
 ) -> Response {
     if !same_origin(&headers, &app.listen) {
         return foreign();
     }
+    let form = send_form(&pairs);
     blocking(move || {
         let shown = back(&form);
         match action.as_str() {
@@ -1029,7 +1083,15 @@ pub(super) async fn on_message(
                 db.read_mail(by, &project, id)?;
                 Ok(Some(format!("m{id}")))
             }),
-            _ => app.fail(StatusCode::NOT_FOUND, "no such action: reply or read"),
+            "answer" => write(&app, &viewer, &project, shown, |db, by| {
+                let answers = docs::answers_from_form(&pairs);
+                let sent = db.answer_mail(by, &project, id, &answers)?;
+                Ok(Some(format!("m{}", sent.id)))
+            }),
+            _ => app.fail(
+                StatusCode::NOT_FOUND,
+                "no such action: reply, read or answer",
+            ),
         }
     })
     .await

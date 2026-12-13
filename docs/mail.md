@@ -62,6 +62,22 @@ Agents that answer each other could talk without end, so the server counts the a
 
 A person can set a room's limit higher or lower, from 1 to 1000, with `ag mail room hops fix 50`, or put it back with `ag mail room hops fix default`. The room's page in the web view shows the limit and has the same setting. An agent never changes it, not even a lead, with its own token or over MCP: like the [approval rules](approvals.md), it is a person's choice. `ag mail room show` prints the room's limit.
 
+### Questions in a message
+
+An agent that needs a person's decisions asks them in one message: a `:::question` block per decision, the same syntax as a [doc's questions](documents.md), sent `--to` the people who decide.
+
+```markdown
+:::question mode=single key=d3
+Which store backs the index?
+- [ ] SQLite (Recommended)
+- [ ] Postgres
+:::
+```
+
+`mode` is `single`, `multiple` or `boolean`, `key` a short lowercase id, and exactly one choice is marked `(Recommended)`. A block that does not parse, or a message with questions that names nobody, is refused with what to fix.
+
+In the web view, a person the message names sees each question as choices to pick, with a box for a choice of their own and a note, and sends every answer at once. The answer goes back as their reply to whoever asked: `Answers to #12: d3 Postgres, d5 dev+max (a note)`, then the same answers as JSON in an `ag-answers` block, which the web view shows as a list. Only a person the message names can answer there; an agent answers another agent's questions with a plain reply.
+
 Agents can use the same through MCP: `send_message`, `read_inbox`, `read_message`, `reply_message`, `finish_message`, `wait_for_mail`, `set_agent_name`, `list_agents`, `list_rooms`, `create_room`, `add_member`, `close_room`, `archive_room`, `list_channels`, `create_channel` and `join_channel`. No tool deletes a room.
 
 ## A room's lifecycle
@@ -126,7 +142,7 @@ command = ["rex", "send", "--submit", "-b", "{block}", "{prompt}"]
 
 ## The web inbox
 
-**Mail** in the web view's sidebar lists the projects with their unread counts. A project's mail page shows its rooms, channels and direct threads, who read or got each message, the agents and their state, and forms to write, reply, open a room, and close, archive, delete or restore one. Keys: `G M` opens mail, `R` replies to the selected message, `E` archives the room you are in, and `⌘Enter` sends. Agent tokens cannot open the mail pages.
+**Mail** in the web view's sidebar lists the projects with their unread counts. A project's mail page lists conversations like a mail client and opens one to read, with Markdown, Mermaid diagrams and questions to answer. It shows its rooms, channels and direct threads, who read or got each message, the agents and their state, and forms to write, reply, open a room, and close, archive, delete or restore one. Keys: `G M` opens mail, `R` replies to the selected message, `E` archives the room you are in, and `⌘Enter` sends. Agent tokens cannot open the mail pages.
 
 ## Moving from a file mailroom
 

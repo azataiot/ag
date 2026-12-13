@@ -27,7 +27,7 @@ fn unique_slug(base: &str, seen: &mut std::collections::HashMap<String, usize>) 
     }
 }
 
-fn question_token(index: usize) -> String {
+pub(super) fn question_token(index: usize) -> String {
     format!("A3TQUESTIONBLOCKTOKEN{index}END")
 }
 

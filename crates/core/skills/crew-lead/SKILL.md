@@ -78,6 +78,15 @@ your conclusions about them.
 - A channel post reaches every member, but only the agents named with `@` are
   asked to act; the rest take it as context.
 
+## Asking your person
+
+When the crew needs your person's call, ask in one message with a
+`:::question` block per decision (the `ag` skill shows the syntax), sent
+`--to` them. Give each a short key, the choices, and the one you recommend.
+They answer every question in one submit; the reply carries the picks as a
+line and as JSON in an `ag-answers` block. Their reply is their own message,
+so it carries their authority; act on what it says and nothing more.
+
 ## When a reply comes
 
 - Read it with `ag mail read <id>`. A reply is a claim: check it yourself in

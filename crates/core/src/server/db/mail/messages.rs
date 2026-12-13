@@ -169,6 +169,21 @@ impl Db {
             }
         }
 
+        // Questions go to the people and agents a message names, and each
+        // has to parse, so the one who asked learns now what to fix.
+        let (questions, errors) = crate::docs::mail_questions(&new.body);
+        if !errors.is_empty() {
+            return Err(Error::invalid(format!(
+                "fix the questions: {}",
+                errors.join("; ")
+            )));
+        }
+        if !questions.is_empty() && to.is_empty() {
+            return Err(Error::invalid(
+                "name who answers the questions: a message with questions needs --to",
+            ));
+        }
+
         let channel = match (&new.channel, &parent) {
             (Some(name), _) => {
                 let name = name.trim_start_matches('#');
@@ -662,6 +677,43 @@ impl Db {
                 reply_to: Some(id),
                 ..NewMessage::default()
             },
+        )
+    }
+
+    // A person the message names answers its questions, all at once. The
+    // answers go back as a reply to whoever asked: a line of picks, then
+    // the same answers as JSON in an `ag-answers` block.
+    pub fn answer_mail(
+        &self,
+        by: &Actor,
+        project: &str,
+        id: i64,
+        answers: &[crate::docs::MailAnswer],
+    ) -> Result<Message> {
+        let me = self.mail_self(by, project)?;
+        let (parent, _, _) = self.visible_message(by, project, id, &me)?;
+        if by.agent.is_some() {
+            return Err(Error::permission(
+                "a person answers questions in mail: reply with the picks instead",
+            ));
+        }
+        let (questions, _) = crate::docs::mail_questions(&parent.body);
+        if questions.is_empty() {
+            return Err(Error::invalid(format!("#{id} asks no questions")));
+        }
+        if !parent.to.contains(&me) {
+            return Err(Error::permission(format!(
+                "the questions in #{id} are for {}",
+                parent.to.join(", ")
+            )));
+        }
+        let answers = crate::docs::check_answers(&questions, answers)?;
+        self.reply_mail(
+            by,
+            project,
+            id,
+            &crate::docs::answer_body(id, &answers),
+            &[],
         )
     }
 

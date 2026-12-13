@@ -692,3 +692,72 @@ fn mail_wakes_the_codex_of_its_own_room() {
         .unwrap();
     assert_eq!(blocks(), ["pane-beta", "pane-fix"]);
 }
+
+#[test]
+fn a_named_person_answers_an_agents_questions_in_one_reply() {
+    let db = Db::in_memory();
+    let (ana, lead, codex) = crew(&db);
+    let ask = "Two calls for you.\n\n:::question mode=single key=d3\nWhich store?\n- [ ] A (Recommended)\n- [ ] B\n:::\n\n:::question mode=boolean key=d5\nShip today?\n- [ ] Yes (Recommended)\n- [ ] No\n:::\n";
+
+    // A question that does not parse, or names nobody, is refused.
+    let broken = "x\n\n:::question mode=single key=d3\nWhich?\n- [ ] A\n- [ ] B\n:::\n";
+    let e = db
+        .send_mail(&lead, "demo", &note("fix", &["Ana"], broken))
+        .unwrap_err();
+    assert!(e.to_string().contains("Recommended"), "{e}");
+    let e = db
+        .send_mail(&lead, "demo", &note("fix", &[], ask))
+        .unwrap_err();
+    assert!(e.to_string().contains("name who answers"), "{e}");
+
+    let sent = db
+        .send_mail(
+            &lead,
+            "demo",
+            &NewMessage {
+                channel: Some("general".into()),
+                ..note("fix", &["Ana"], ask)
+            },
+        )
+        .unwrap();
+    let pick = |q: &str, c: &str| crate::docs::MailAnswer {
+        question: q.into(),
+        choices: vec![c.into()],
+        ..Default::default()
+    };
+    // Only a person it names answers; an agent replies in words.
+    assert_eq!(
+        db.answer_mail(&codex, "demo", sent.id, &[pick("d3", "A")])
+            .unwrap_err()
+            .kind(),
+        crate::ErrorKind::Permission
+    );
+    let bo = person(&db, "Bo");
+    db.grant("Ana", "demo", Level::Write).unwrap();
+    db.grant("Bo", "demo", Level::Write).unwrap();
+    assert_eq!(
+        db.answer_mail(&bo, "demo", sent.id, &[pick("d3", "A"), pick("d5", "Yes")])
+            .unwrap_err()
+            .kind(),
+        crate::ErrorKind::Permission
+    );
+    // Every question needs an answer.
+    let e = db
+        .answer_mail(&ana, "demo", sent.id, &[pick("d3", "B")])
+        .unwrap_err();
+    assert!(e.to_string().contains("d5 still open"), "{e}");
+
+    let reply = db
+        .answer_mail(&ana, "demo", sent.id, &[pick("d3", "B"), pick("d5", "Yes")])
+        .unwrap();
+    assert_eq!(reply.reply_to, Some(sent.id));
+    assert_eq!(reply.to, ["@lead"]);
+    assert!(
+        reply
+            .body
+            .starts_with(&format!("Answers to #{}: d3 B, d5 Yes", sent.id))
+    );
+    let sheet = crate::docs::answers_in(&reply.body).unwrap();
+    assert_eq!(sheet.message, sent.id);
+    assert_eq!(sheet.answers[1].prompt, "Ship today?");
+}

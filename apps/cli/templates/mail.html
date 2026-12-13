@@ -55,6 +55,9 @@
 </summary>
 <div class="mail-msg-body">
 <div class="prose mail-prose" dir="auto">{{ m.html|safe }}</div>
+{%- if m.asks && may_write %}
+<form method="post" action="/p/{{ project }}/mail/{{ m.id }}/answer" id="ag_answer-{{ m.id }}" class="mail-answer-form">{% call keep() %}{% endcall %}<button type="submit">{% if m.answered %}Send new answers{% else %}Send answers{% endif %}</button><span class="mail-muted">They go back to {{ m.author }} as one reply.</span></form>
+{%- endif %}
 <p class="mail-msg-foot">#{{ m.id }} <span class="dot-sep">{{ m.author_kind }}</span>{% if let Some(t) = m.task %}<span class="dot-sep">task #{{ t }}</span>{% endif %}{% if let Some(rt) = m.reply_to %}<span class="dot-sep"><a href="#m{{ rt }}">reply to #{{ rt }}</a></span>{% endif %}{% if !m.receipts.is_empty() %}<span class="dot-sep">{{ m.receipts }}</span>{% endif %}</p>
 <div class="mail-actions">
 {%- if may_write && !m.closed %}

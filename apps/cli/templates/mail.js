@@ -180,6 +180,13 @@
       if (nodes.length) return window.mermaid.run({ nodes: nodes });
     }).catch(function () { /* the source stays */ });
   }
+  // Typing an answer of one's own picks it.
+  reading.addEventListener("input", function (e) {
+    var t = e.target;
+    if (!t.classList || !t.classList.contains("q-custom-text") || !t.value.trim()) return;
+    var own = t.parentNode.querySelector("input[value='']");
+    if (own && !own.checked) own.checked = true;
+  });
   var codes = reading.querySelectorAll(".mail-prose pre code.language-mermaid");
   if (codes.length && window.mermaid) {
     codes.forEach(function (c) {
