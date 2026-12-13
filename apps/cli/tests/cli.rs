@@ -75,6 +75,36 @@ fn init_creates_project_folders_and_an_ignored_link_and_is_idempotent() {
 }
 
 #[test]
+fn init_starts_the_project_skill_list_links_its_skills_and_says_how_to_write_them() {
+    let s = Sandbox::new();
+    s.setup("east");
+    let repo = s.repo("work", "[project]\nname = \"demo\"\n");
+    let project = s.a3t_home("east").join("projects/demo");
+    write(
+        &project.join("skills/deploy/SKILL.md"),
+        "---\nname: deploy\ndescription: Deploy the app. Use when asked to ship.\n---\n\n# Deploy\n",
+    );
+    let out = s.az("east", &repo, &["init"]);
+    assert_ok(&out);
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(said.contains("ag skills new <name>"), "{said}");
+    let list = std::fs::read_to_string(project.join("skills.toml")).unwrap();
+    assert!(list.contains("install = []"), "{list}");
+    assert_eq!(
+        std::fs::read_link(repo.join(".claude/skills/deploy")).unwrap(),
+        project.join("skills/deploy")
+    );
+
+    // A list the project already has stays as it is.
+    write(&project.join("skills.toml"), "install = [\"review\"]\n");
+    assert_ok(&s.az("east", &repo, &["init"]));
+    assert_eq!(
+        std::fs::read_to_string(project.join("skills.toml")).unwrap(),
+        "install = [\"review\"]\n"
+    );
+}
+
+#[test]
 fn init_without_az_toml_names_the_missing_file() {
     let s = Sandbox::new();
     s.setup("east");
