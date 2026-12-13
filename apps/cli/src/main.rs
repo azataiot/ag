@@ -4,6 +4,7 @@ mod assets;
 mod data_cmd;
 mod docs_cmd;
 mod hub_cmd;
+mod mail_bridge;
 mod mail_cmd;
 mod remote_cmd;
 mod runner_cmd;

@@ -150,6 +150,15 @@ pub enum MailAction {
         #[arg(long)]
         remove: bool,
     },
+    /// Serve new mail to Claude Code as a channel, so an idle session wakes
+    /// when mail comes; also asks people on ag about its tool prompts
+    Bridge {
+        /// Name this agent in the project, and wake it by the channel
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// Run by an agent's hooks: deliver new mail, and tell the server what
     /// the agent is doing
     #[command(hide = true)]
@@ -351,6 +360,13 @@ pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
     if let MailAction::Hooks { agent, all, remove } = action {
         return install_hooks(agent, all, !remove);
     }
+    if let MailAction::Bridge {
+        name,
+        project: named,
+    } = action
+    {
+        return crate::mail_bridge::run(project(cwd, named)?, name);
+    }
     let remote = server()?;
     let lines = match action {
         MailAction::Send {
@@ -506,7 +522,9 @@ pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
         }
         MailAction::Room { action } => room(cwd, &remote, action)?,
         MailAction::Channel { action } => channel(cwd, &remote, action)?,
-        MailAction::Hook { .. } | MailAction::Hooks { .. } => Vec::new(),
+        MailAction::Hook { .. } | MailAction::Hooks { .. } | MailAction::Bridge { .. } => {
+            Vec::new()
+        }
     };
     Ok(lines)
 }
