@@ -109,6 +109,7 @@ pub(crate) fn serve(
             }))
             .route("/board", get(board::board))
             .route("/approvals", get(approvals::page))
+            .route("/approvals/rules/{project}", post(approvals::set_rules))
             .route("/approvals/{id}/{action}", post(approvals::decide))
             .route("/skills", get(skills::page))
             .route("/skills/new", get(skills::start))

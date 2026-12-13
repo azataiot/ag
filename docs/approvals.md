@@ -77,7 +77,7 @@ When the server cannot be reached, or the machine has no server set, the command
 
 ## Answer a question
 
-In the web view, `/approvals` lists the questions that wait, with Approve and Deny and a note, then the ones answered lately. The inbox counts the questions that wait for you, and the board shows them for each project.
+In the web view, `/approvals` lists the questions that wait, with Approve and Deny and a note, then the ones answered lately, then each project's approval rules. A person who writes in a project changes its rules there, one entry a line; an agent's session gets no form, and the server refuses its post. The inbox counts the questions that wait for you, and the board shows them for each project.
 
 In a shell of your own:
 

@@ -25,6 +25,43 @@
 <ul class="list">{% for a in answered %}{% call approval_row(a) %}{% endcall %}{% endfor %}</ul>
 </section>
 {% endif %}
+
+{% if !rules.is_empty() %}
+<section aria-labelledby="rules">
+<div class="sec"><h2 id="rules">Approval rules</h2></div>
+<p class="sub">An agent waits for a yes before a push or merge into a protected branch, a guarded command, or the use of a guarded secrets layer. A project's ag.toml can add rules but never loosen these, and only a person changes them.</p>
+<ul class="list">{% for r in rules %}
+<li id="rules-{{ r.project }}"><div class="row">
+<span class="row-main">
+<span class="row-title"><a href="/p/{{ r.project }}">{{ r.project }}</a></span>
+{%- if r.is_empty() %}
+<span class="snippet">No rules on the server.</span>
+{%- else %}
+{%- if !r.branches.is_empty() %}<span class="snippet" dir="auto">Protected branches: {{ r.branches.replace("\n", ", ") }}</span>{% endif %}
+{%- if !r.commands.is_empty() %}<span class="snippet" dir="auto">Guarded commands: {{ r.commands.replace("\n", ", ") }}</span>{% endif %}
+{%- if !r.secrets.is_empty() %}<span class="snippet" dir="auto">Guarded secrets layers: {{ r.secrets.replace("\n", ", ") }}</span>{% endif %}
+{%- endif %}
+{%- if let Some((who, when)) = r.changed %}
+<span class="row-meta"><span dir="auto">Set by {{ who }}</span><span class="dot-sep" title="{{ when.full }}">{{ when.short }}</span></span>
+{%- endif %}
+{%- if r.may_change %}
+<details><summary>Change</summary>
+<form method="post" action="/approvals/rules/{{ r.project }}" class="compose">
+<div class="field"><label for="ag_branches-{{ r.project }}">Protected branches, one a line</label>
+<textarea id="ag_branches-{{ r.project }}" name="branches" autocomplete="off">{{ r.branches }}</textarea></div>
+<div class="field"><label for="ag_commands-{{ r.project }}">Guarded commands, one a line</label>
+<textarea id="ag_commands-{{ r.project }}" name="commands" autocomplete="off">{{ r.commands }}</textarea></div>
+<div class="field"><label for="ag_secrets-{{ r.project }}">Guarded secrets layers, one a line</label>
+<textarea id="ag_secrets-{{ r.project }}" name="secrets" autocomplete="off">{{ r.secrets }}</textarea></div>
+<div class="actions"><button type="submit">Save rules</button></div>
+</form>
+</details>
+{%- endif %}
+</span>
+</div></li>
+{% endfor %}</ul>
+</section>
+{% endif %}
 {% endblock %}
 
 {% macro approval_row(a) %}

@@ -3158,6 +3158,66 @@ fn approval_rules_live_on_the_server_where_an_agent_cannot_loosen_them() {
     let (code, why) = guard("lab", "git push origin release/2");
     assert_eq!(code, Some(2), "{why}");
 
+    // On the web, Ana sees the rules and changes them with the page's form.
+    // An agent's token and another site's post are refused.
+    let signed = http
+        .post(&format!("{}/sign-in", server.base))
+        .header("Origin", &server.base)
+        .send_form([("token", ana.as_str()), ("next", "/approvals")])
+        .unwrap();
+    let cookie = signed
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let mut page = http
+        .get(&format!("{}/approvals", server.base))
+        .header("Cookie", &cookie)
+        .call()
+        .unwrap();
+    let page = page.body_mut().read_to_string().unwrap();
+    assert!(page.contains("Protected branches: release/*"), "{page}");
+    assert!(page.contains(r#"action="/approvals/rules/demo""#), "{page}");
+    let form = [
+        ("branches", "release/*\r\n"),
+        ("commands", "make deploy"),
+        ("secrets", "production"),
+    ];
+    let by_agent = http
+        .post(&format!("{}/approvals/rules/demo", server.base))
+        .header("Authorization", format!("Bearer {agent_token}"))
+        .header("Origin", &server.base)
+        .send_form(form)
+        .unwrap();
+    assert_eq!(by_agent.status().as_u16(), 403);
+    let foreign = http
+        .post(&format!("{}/approvals/rules/demo", server.base))
+        .header("Cookie", &cookie)
+        .header("Origin", "https://elsewhere.example")
+        .send_form(form)
+        .unwrap();
+    assert_eq!(foreign.status().as_u16(), 403);
+    let saved = http
+        .post(&format!("{}/approvals/rules/demo", server.base))
+        .header("Cookie", &cookie)
+        .header("Origin", &server.base)
+        .send_form(form)
+        .unwrap();
+    assert_eq!(saved.status().as_u16(), 303);
+    assert_eq!(
+        saved.headers().get("location").unwrap(),
+        "/approvals#rules-demo"
+    );
+    let (_, read) = send("GET", "/p/demo/approval-rules", &ana, None);
+    assert_eq!(read["commands"], serde_json::json!(["make deploy"]));
+    assert_eq!(read["branches"], serde_json::json!(["release/*"]));
+    assert_eq!(read["changed_by"], "Ana");
+
     // With the server gone and no copy of its rules, main is protected.
     drop(server);
     let (code, why) = guard("home", "git push origin main");
