@@ -26,6 +26,30 @@ pub enum RulesAction {
         #[arg(long)]
         all: bool,
     },
+    /// Print a project's AGENTS.md, or the global rules with `--global`, and
+    /// its revision on stderr for `ag rules put --base`
+    Get {
+        /// The global rules, which every agent reads
+        #[arg(long, alias = "user", conflicts_with = "project")]
+        global: bool,
+        /// The project whose AGENTS.md it is; else the current folder's
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Write a project's AGENTS.md, or the global rules with `--global`,
+    /// whole from a file, or from stdin with `-`
+    Put {
+        file: std::path::PathBuf,
+        /// The global rules, which every agent reads
+        #[arg(long, alias = "user", conflicts_with = "project")]
+        global: bool,
+        /// The project whose AGENTS.md it is; else the current folder's
+        #[arg(long)]
+        project: Option<String>,
+        /// The revision you read, or `new` for rules that must not exist yet
+        #[arg(long)]
+        base: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -296,8 +320,11 @@ pub fn hooks(home: &Home, action: HooksAction) -> Result<Vec<String>> {
     Ok(lines)
 }
 
-pub fn rules(home: &Home, action: RulesAction) -> Result<Vec<String>> {
-    let RulesAction::Install { agent, all } = action;
+pub fn rules(home: &Home, cwd: &Path, action: RulesAction) -> Result<Vec<String>> {
+    let (agent, all) = match action {
+        RulesAction::Install { agent, all } => (agent, all),
+        other => return crate::rules_cmd::local(home, cwd, other),
+    };
     let user_home = ag_core::home::user_home()?;
     chosen_agents(agent, all)?
         .into_iter()

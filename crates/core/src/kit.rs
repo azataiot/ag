@@ -290,16 +290,14 @@ pub fn safe_relative(path: &str) -> Result<PathBuf> {
     Ok(parsed.to_path_buf())
 }
 
-// Puts a scope's rules and skills into the mirror, replacing what the mirror
-// held for that scope. A skill folder keeps its path, so links into the
-// mirror stay valid; a skill the server no longer has goes away, and the
-// links to it with it.
-pub fn mirror(mirror: &Home, scope: Scope, found_rules: &Rules, found: &Skills) -> Result<()> {
+// Puts a scope's rules into the mirror, or takes them out when there are
+// none, so the AGENTS.md linked from the mirror shows the server's text.
+pub fn mirror_rules(mirror: &Home, scope: Scope, text: Option<&str>) -> Result<()> {
     if let Scope::Project(p) = scope {
         crate::docs::check_part(p)?;
     }
     let rules_at = rules_file(mirror, scope);
-    match &found_rules.text {
+    match text {
         Some(text) => {
             if let Some(parent) = rules_at.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
@@ -312,6 +310,15 @@ pub fn mirror(mirror: &Home, scope: Scope, found_rules: &Rules, found: &Skills) 
             Err(e) => return Err(Error::io(&rules_at, e)),
         },
     }
+    Ok(())
+}
+
+// Puts a scope's rules and skills into the mirror, replacing what the mirror
+// held for that scope. A skill folder keeps its path, so links into the
+// mirror stay valid; a skill the server no longer has goes away, and the
+// links to it with it.
+pub fn mirror(mirror: &Home, scope: Scope, found_rules: &Rules, found: &Skills) -> Result<()> {
+    mirror_rules(mirror, scope, found_rules.text.as_deref())?;
     let dir = skills_dir(mirror, scope);
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
     // What the mirror holds now, to leave a skill alone that has not changed.

@@ -18,6 +18,7 @@
 
 use super::approvals;
 use super::hub::{self as skill_hub, Outcome};
+use super::kit;
 use super::memory::{self, NoteWrite};
 use super::review::{self, NewComment, NewReply, Target};
 use super::runs;
@@ -676,6 +677,14 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
                 base: args.base,
             },
         )?),
+        "read_rules" => to_value(kit::rules_of(app, project)?),
+        "write_rules" => skill_outcome(kit::put_rules(
+            app,
+            &actor,
+            project,
+            &need(args.text, "text")?,
+            args.base.as_deref(),
+        )?),
         "list_comments" => to_value(review::comments_of(app, &target()?)?),
         "add_comment" => to_value(review::add_comment(
             app,
@@ -905,7 +914,7 @@ type Tool = (
 const PROJECT: &str = r#""project": {"type": "string", "description": "The project's name. Leave it out for the person's own docs or memory."}"#;
 const DOC: &str = r#""doc": {"type": "string", "description": "The doc's name, as list_docs or search gives it."}"#;
 
-const TOOLS: [Tool; 32] = [
+const TOOLS: [Tool; 34] = [
     (
         "whoami",
         "Who this connection acts as: the person, and the agent and machine when it is an agent session.",
@@ -947,6 +956,20 @@ const TOOLS: [Tool; 32] = [
         false,
         r#"PROJECT, DOC, "text": {"type": "string"}, "base": {"type": "string"}"#,
         &["doc", "text"],
+    ),
+    (
+        "read_rules",
+        "The rules every agent reads: a project's AGENTS.md, or with no project the global rules. Answers the text and its revision; both are null when there are no rules yet. Pass the revision as `base` when you write them.",
+        true,
+        r#""project": {"type": "string", "description": "The project whose AGENTS.md it is. Leave it out for the global rules."}"#,
+        &[],
+    ),
+    (
+        "write_rules",
+        "Write a project's AGENTS.md, or with no project the global rules, whole. Pass `base`: the revision you read, or \"new\" when there are no rules yet. Rules that changed since you read them are refused: read them again and merge. A change to the global rules waits for your person's yes: the answer's state is waiting, with the approval to follow with read_approval; send the same write again once it is approved.",
+        false,
+        r#""project": {"type": "string", "description": "The project whose AGENTS.md it is. Leave it out for the global rules."}, "text": {"type": "string"}, "base": {"type": "string"}"#,
+        &["text"],
     ),
     (
         "list_comments",

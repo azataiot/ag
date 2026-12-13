@@ -456,6 +456,16 @@ fn not_on_server(
     if e.kind() != ag_core::ErrorKind::NotFound || !e.to_string().contains("has no doc") {
         return e;
     }
+    // AGENTS.md is the rules, which `ag rules` reads and writes.
+    if ag_core::docs::names_rules(doc) {
+        let global = project.is_none();
+        let named = flag.strip_prefix(" --project ");
+        let rules_flag = crate::rules_cmd::flag(global && !flag.is_empty(), named);
+        return Error::not_found(format!(
+            "{doc} is not a doc: AGENTS.md is {}, which ag keeps apart from the docs. Read them with `ag rules get{rules_flag}`, and write them with `ag rules put{rules_flag} <file> --base <revision>`, or use the read_rules and write_rules tools",
+            crate::rules_cmd::label(project)
+        ));
+    }
     let scope = project.map_or(ag_core::docs::Scope::User, ag_core::docs::Scope::Project);
     let stores = ag_core::legacy::on_this_machine(cwd).unwrap_or_default();
     if let Some((store, found)) = ag_core::legacy::find_anywhere(&stores, scope, doc) {

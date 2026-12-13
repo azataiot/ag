@@ -426,12 +426,14 @@ impl Remote {
         self.get(&format!("{}/rules", scope_path(project)?))
     }
 
+    // Writes a scope's rules whole. An agent's change to the global rules
+    // comes back waiting for its person's yes, with nothing written.
     pub fn put_rules(
         &self,
         project: Option<&str>,
         text: &str,
         base: Option<&str>,
-    ) -> Result<DocWritten> {
+    ) -> Result<RulesAnswer> {
         #[derive(Serialize)]
         struct Body<'a> {
             text: &'a str,
@@ -1178,6 +1180,22 @@ fn skill_path(project: Option<&str>, name: &str) -> Result<String> {
 struct SyncedSkill {
     name: String,
     revision: String,
+}
+
+// What the server answers a write of rules: what it did, or the approval
+// the change waits for.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RulesAnswer {
+    #[serde(default)]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub created: bool,
+    #[serde(default)]
+    pub changed: bool,
+    #[serde(default)]
+    pub approval: Option<Approval>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 // What the server answers a write of a skill or an install: what it did, or

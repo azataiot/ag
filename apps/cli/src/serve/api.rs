@@ -517,7 +517,8 @@ async fn read(app: Arc<App>, viewer: Viewer, project: Option<String>, name: Stri
 }
 
 fn doc_text(app: &App, project: Option<&str>, name: &str) -> ag_core::Result<DocText> {
-    let doc = docs::find(&app.home, scope_of(project), name)?;
+    let doc =
+        docs::find(&app.home, scope_of(project), name).map_err(|e| docs::rules_not_doc(name, e))?;
     let text = docs::read(&doc)?;
     let (project, name) = docs::stored_names(&app.home, &doc);
     Ok(DocText {

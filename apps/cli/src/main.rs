@@ -9,6 +9,7 @@ mod mail_cmd;
 mod mail_import;
 mod mermaid;
 mod remote_cmd;
+mod rules_cmd;
 mod runner_cmd;
 mod secrets_cmd;
 mod serve;
@@ -217,7 +218,7 @@ enum Command {
         #[command(subcommand)]
         action: HooksAction,
     },
-    /// The global rules file: link it to the place each agent reads
+    /// The rules agents read: a project's AGENTS.md or the global rules, to read, write or link
     Rules {
         #[command(subcommand)]
         action: RulesAction,
@@ -589,11 +590,14 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
             lines.extend(agents_cmd::skills(&remote.mirror(), cwd, action)?);
             lines
         }
-        Command::Rules { action } => {
+        Command::Rules {
+            action: action @ RulesAction::Install { .. },
+        } => {
             let mut lines = remote.fetch_kit(None)?;
-            lines.extend(agents_cmd::rules(&remote.mirror(), action)?);
+            lines.extend(agents_cmd::rules(&remote.mirror(), cwd, action)?);
             lines
         }
+        Command::Rules { action } => rules_cmd::remote(&remote, cwd, action)?,
         _ => unreachable!("only the served commands reach here"),
     };
     Ok(Ok(lines))
@@ -846,7 +850,7 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
             unreachable!("handled above")
         }
         Command::Hooks { action } => agents_cmd::hooks(&home, action)?,
-        Command::Rules { action } => agents_cmd::rules(&home, action)?,
+        Command::Rules { action } => agents_cmd::rules(&home, &cwd, action)?,
         Command::Serve {
             listen,
             allow_hosts,
