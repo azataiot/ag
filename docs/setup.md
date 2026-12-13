@@ -50,7 +50,7 @@ Then, in the repo:
 ```bash
 ag init                  # link ./a3t to ~/.a3t/projects/myapp
 ag config get branch     # read [workflow] settings, with defaults
-ag sync                  # commit a3t's own changes, pull with rebase, push
+ag sync                  # commit ag's own changes, pull with rebase, push
 ag doctor                # show the clones, the links and the agent hooks
 ```
 

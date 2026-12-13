@@ -5387,7 +5387,7 @@ fn a_token_is_required_on_every_route_as_a_bearer_header() {
         assert_eq!(refused.status, 401, "{path}");
         assert_eq!(
             refused.header("www-authenticate"),
-            Some("Bearer realm=\"a3t\""),
+            Some("Bearer realm=\"ag\""),
             "{path}"
         );
         assert_eq!(request(&server, "GET", path, &bad).status, 401, "{path}");
@@ -5590,4 +5590,266 @@ fn a_sync_tells_a_host_that_needs_a_token_when_the_machine_has_it() {
         .unwrap();
     assert_ok(&out);
     assert!(!stdout(&out).contains("not told"), "{}", stdout(&out));
+}
+
+#[test]
+fn the_header_names_ag_as_the_start_page() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    doc(
+        &s.a3t_home("alpha"),
+        "myapp",
+        "plan-x",
+        "plan",
+        "draft",
+        "# Plan X",
+    );
+    let server = serve(&s, "alpha");
+    let (status, start) = get(&server, "/");
+    assert_eq!(status, 200);
+    assert!(
+        start.contains(r#"aria-current="page" dir="auto">ag</span>"#),
+        "{start}"
+    );
+    let (status, project) = get(&server, "/p/myapp");
+    assert_eq!(status, 200);
+    assert!(project.contains(r#"<a href="/">ag</a>"#), "{project}");
+    for page in [&start, &project] {
+        assert!(
+            !page.contains(">a3t</a>") && !page.contains(">a3t</span>"),
+            "{page}"
+        );
+    }
+}
+
+struct Exchange {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Exchange {
+    fn header(&self, name: &str) -> Option<&str> {
+        header(&self.headers, name)
+    }
+}
+
+fn exchange(
+    server: &Server,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    form: &[(&str, &str)],
+) -> Exchange {
+    let agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .build()
+        .new_agent();
+    let url = format!("{}{path}", server.base);
+    let mut resp = if method == "POST" {
+        let mut req = agent.post(&url);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        req.send_form(form.iter().copied())
+    } else {
+        let mut req = agent.get(&url);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        req.call()
+    }
+    .unwrap();
+    Exchange {
+        status: resp.status().as_u16(),
+        headers: resp
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
+            .collect(),
+        body: resp.body_mut().read_to_string().unwrap_or_default(),
+    }
+}
+
+const BROWSER: (&str, &str) = ("Accept", "text/html,application/xhtml+xml");
+
+#[test]
+fn a_browser_without_the_token_gets_a_sign_in_form_with_help() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    doc(
+        &s.a3t_home("alpha"),
+        "myapp",
+        "plan-x",
+        "plan",
+        "draft",
+        "# Plan X",
+    );
+    let server = serve_with(&s, "alpha", &["--token", TOKEN]);
+
+    let page = exchange(&server, "GET", "/p/myapp/docs/plan-x", &[BROWSER], &[]);
+    assert_eq!(page.status, 401);
+    assert_eq!(page.header("www-authenticate"), Some("Bearer realm=\"ag\""));
+    assert!(
+        page.body
+            .contains(r#"<form method="post" action="/sign-in""#),
+        "{}",
+        page.body
+    );
+    assert!(page.body.contains(r#"type="password""#), "{}", page.body);
+    assert!(page.body.contains(r#"name="token""#), "{}", page.body);
+    assert!(
+        page.body
+            .contains(r#"name="next" value="/p/myapp/docs/plan-x""#),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body.contains("--token"),
+        "the help names where the token comes from: {}",
+        page.body
+    );
+    assert!(!page.body.contains("Plan X"), "{}", page.body);
+
+    let style = asset_href(&page.body, "/assets/style-");
+    let css = exchange(&server, "GET", &style, &[], &[]);
+    assert_eq!(
+        css.status, 200,
+        "the stylesheet of the sign-in page needs no token"
+    );
+
+    let form = exchange(&server, "GET", "/sign-in?next=/p/myapp", &[BROWSER], &[]);
+    assert_eq!(form.status, 200);
+    assert!(
+        form.body.contains(r#"name="next" value="/p/myapp""#),
+        "{}",
+        form.body
+    );
+
+    let api = exchange(&server, "GET", "/p/myapp/docs/plan-x", &[], &[]);
+    assert_eq!(api.status, 401);
+    assert!(
+        !api.body.contains("<form"),
+        "a client that is not a browser gets no form"
+    );
+}
+
+#[test]
+fn the_sign_in_form_sets_the_cookie_and_returns_to_the_page() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    doc(
+        &s.a3t_home("alpha"),
+        "myapp",
+        "plan-x",
+        "plan",
+        "draft",
+        "# Plan X",
+    );
+    let server = serve_with(&s, "alpha", &["--token", TOKEN]);
+    let base = server.base.clone();
+    let origin = ("Origin", base.as_str());
+
+    let wrong = exchange(
+        &server,
+        "POST",
+        "/sign-in",
+        &[BROWSER, origin],
+        &[
+            ("token", "0123456789abcdef0123456789abcdeX"),
+            ("next", "/p/myapp/docs/plan-x"),
+        ],
+    );
+    assert_eq!(wrong.status, 401);
+    assert!(wrong.header("set-cookie").is_none());
+    assert!(wrong.body.contains("not accepted"), "{}", wrong.body);
+    assert!(
+        wrong
+            .body
+            .contains(r#"name="next" value="/p/myapp/docs/plan-x""#),
+        "{}",
+        wrong.body
+    );
+
+    for from in [None, Some("null"), Some("http://evil.example")] {
+        let mut headers = vec![BROWSER];
+        headers.extend(from.map(|o| ("Origin", o)));
+        let foreign = exchange(
+            &server,
+            "POST",
+            "/sign-in",
+            &headers,
+            &[("token", TOKEN), ("next", "/")],
+        );
+        assert_eq!(foreign.status, 403, "origin {from:?}");
+        assert!(foreign.header("set-cookie").is_none());
+    }
+
+    let shown = exchange(
+        &server,
+        "GET",
+        "/sign-in?next=%2Fp%2Fmyapp%3Faz_token%3Dleaked%26tab%3D2",
+        &[BROWSER],
+        &[],
+    );
+    assert!(
+        shown.body.contains(r#"name="next" value="/p/myapp?tab=2""#),
+        "{}",
+        shown.body
+    );
+    assert!(!shown.body.contains("leaked"), "{}", shown.body);
+    let kept = exchange(
+        &server,
+        "POST",
+        "/sign-in",
+        &[BROWSER, origin],
+        &[("token", TOKEN), ("next", "/p/myapp?ag_token=leaked")],
+    );
+    assert_eq!(kept.status, 303);
+    assert_eq!(kept.header("location"), Some("/p/myapp"));
+
+    let good = exchange(
+        &server,
+        "POST",
+        "/sign-in",
+        &[BROWSER, origin],
+        &[("token", TOKEN), ("next", "/p/myapp/docs/plan-x")],
+    );
+    assert_eq!(good.status, 303);
+    assert_eq!(good.header("location"), Some("/p/myapp/docs/plan-x"));
+    let cookie = good
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    assert!(!cookie.contains(TOKEN), "the cookie is not the token");
+    let page = exchange(
+        &server,
+        "GET",
+        "/p/myapp/docs/plan-x",
+        &[("Cookie", &cookie)],
+        &[],
+    );
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("Plan X"));
+
+    for next in [
+        "//evil.example/x",
+        "https://evil.example/",
+        "/\\evil.example",
+        "p/myapp",
+    ] {
+        let away = exchange(
+            &server,
+            "POST",
+            "/sign-in",
+            &[BROWSER, origin],
+            &[("token", TOKEN), ("next", next)],
+        );
+        assert_eq!(away.status, 303, "{next}");
+        assert_eq!(away.header("location"), Some("/"), "{next}");
+    }
 }

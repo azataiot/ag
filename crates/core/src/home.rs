@@ -90,7 +90,7 @@ impl Home {
         for part in [path.parent(), Some(path.as_path())].into_iter().flatten() {
             if crate::docs::is_link(part) {
                 return Err(Error::new(format!(
-                    "{} is a link: a3t does not read or write the store settings through it",
+                    "{} is a link: ag does not read or write the store settings through it",
                     part.display()
                 )));
             }

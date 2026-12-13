@@ -29,7 +29,7 @@ The vault has these limits:
 - **Sandboxed files**: each file of a doc folder, and each page on the main host, runs in a browser sandbox. Its scripts cannot act as you on the web view.
 - **Store only**: the server refuses a path that leaves the store, sync keeps symlinks out of the store, and no page shows a path outside the store.
 - **Read-only sheets**: the web view cannot change a sheet.
-- **Access token, if you set one**: with `--token` or `A3T_SERVE_TOKEN`, every request needs the token, as a bearer header or the cookie that a login link sets. The server compares it in constant time. See [Access token](web-view.md#access-token).
+- **Access token, if you set one**: with `--token` or `A3T_SERVE_TOKEN`, every request needs the token, as a bearer header or the cookie that the sign-in form or a login link sets. The form posts the token, so it stays out of the address bar. A sign-in from another site is refused, and the form returns only to a path of the same server. Only the bundled files under `/assets/` answer without a token. The server compares it in constant time. See [Access token](web-view.md#access-token).
 
 ## What `serve` does not protect
 

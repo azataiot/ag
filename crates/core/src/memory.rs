@@ -129,7 +129,7 @@ pub fn walk(dir: &Path, skip: &[&str]) -> Result<Vec<PathBuf>> {
             let path = entry.path();
             if kind.is_symlink() {
                 return Err(Error::new(format!(
-                    "{} is a symlink, which a3t does not copy",
+                    "{} is a symlink, which ag does not copy",
                     path.display()
                 )));
             } else if kind.is_dir() {
@@ -372,7 +372,7 @@ pub fn link(
         }
         LinkState::LinkedElsewhere(other) if !adopt_link => {
             return Err(Error::new(format!(
-                "{} links to {}. Pass --adopt-link to copy its files into a3t and link here",
+                "{} links to {}. Pass --adopt-link to copy its files into the store and link here",
                 native.display(),
                 other.display()
             )));
