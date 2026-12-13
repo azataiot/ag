@@ -4835,3 +4835,121 @@ fn the_web_view_shows_an_old_stores_docs_apart_and_imports_one() {
         "Ana|doc.import projects/demo/docs/roadmap"
     );
 }
+
+#[test]
+fn a_tab_holds_one_event_stream_that_sends_the_sidebar_and_each_change() {
+    use std::io::BufRead;
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    let bearer = format!("Bearer {token}");
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+    let url = |path: &str| format!("{}{path}", server.base);
+
+    // The stream reads on its own thread, and hands each event over.
+    let (events, received) = std::sync::mpsc::channel::<(String, String)>();
+    let stream = client()
+        .get(&url("/events"))
+        .header("Authorization", &bearer)
+        .call()
+        .unwrap();
+    assert_eq!(stream.status().as_u16(), 200);
+    assert!(
+        stream
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream")
+    );
+    std::thread::spawn(move || {
+        let mut stream = stream;
+        let reader = std::io::BufReader::new(stream.body_mut().as_reader());
+        let mut name = String::new();
+        for line in reader.lines() {
+            let Ok(line) = line else { return };
+            if let Some(n) = line.strip_prefix("event: ") {
+                name = n.to_string();
+            } else if let Some(d) = line.strip_prefix("data: ")
+                && events.send((name.clone(), d.to_string())).is_err()
+            {
+                return;
+            }
+        }
+    });
+    let next = |want: &str| loop {
+        let (name, data) = received
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap_or_else(|_| panic!("no {want} event"));
+        if name == want {
+            return data;
+        }
+    };
+
+    // The sidebar comes first, with its counts.
+    let nav: serde_json::Value = serde_json::from_str(&next("nav")).unwrap();
+    assert_eq!(nav["server"], true, "{nav}");
+    assert_eq!(nav["counts"]["open"], 0, "{nav}");
+
+    // A write wakes the stream at once: a doc says that something changed,
+    // and a task brings the sidebar again with its new count.
+    let wrote = client()
+        .put(&url("/api/v1/p/demo/docs/plan"))
+        .header("Authorization", &bearer)
+        .header("Content-Type", "application/json")
+        .send(serde_json::json!({"text": "# Plan\n", "base": "new"}).to_string())
+        .unwrap();
+    assert!(wrote.status().is_success(), "{}", wrote.status());
+    next("changed");
+    let task = client()
+        .post(&url("/api/v1/p/demo/tasks"))
+        .header("Authorization", &bearer)
+        .header("Content-Type", "application/json")
+        .send(serde_json::json!({"title": "Ship the plan"}).to_string())
+        .unwrap();
+    assert!(task.status().is_success(), "{}", task.status());
+    let nav: serde_json::Value = serde_json::from_str(&next("nav")).unwrap();
+    assert_eq!(nav["counts"]["open"], 1, "{nav}");
+    next("changed");
+
+    // The stream is for an ag server's people, and needs a token.
+    let refused = client().get(&url("/events")).call().unwrap();
+    assert_ne!(refused.status().as_u16(), 200);
+}
+
+#[test]
+#[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
+fn a_live_page_patches_its_rows_from_the_event_stream_in_a_browser() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    let plan = data_dir.join("projects/demo/docs/plan/index.md");
+    std::fs::create_dir_all(plan.parent().unwrap()).unwrap();
+    std::fs::write(&plan, "---\ntitle: Plan\n---\n\nShip it.\n").unwrap();
+    let server = start(&sb, data);
+    let status = std::process::Command::new("node")
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/live-events.cjs"))
+        .arg(&server.base)
+        .arg(&token)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}

@@ -75,6 +75,8 @@ jobs:
           grep -q '1 passed;' "$log"
           cargo test -p ag-cli --test server -- --ignored --exact the_skill_editor_checks_and_saves_in_a_browser | tee "$log"
           grep -q '1 passed;' "$log"
+          cargo test -p ag-cli --test server -- --ignored --exact a_live_page_patches_its_rows_from_the_event_stream_in_a_browser | tee "$log"
+          grep -q '1 passed;' "$log"
 
   release-workspace:
     runs-on: ubuntu-latest
