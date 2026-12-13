@@ -5557,3 +5557,232 @@ fn the_agents_page_shows_who_works_where_in_the_projects_one_reads() {
     assert!(!shown.contains("on dev"), "{shown}");
     assert_eq!(page(&sam, "?project=secret").0, 403);
 }
+
+// The docs of one list on a web page, in order, and its "Load older" link.
+fn listed_docs(page: &str) -> (Vec<String>, Option<String>) {
+    let unescape = |s: &str| {
+        s.replace("&#x2f;", "/")
+            .replace("&#x2F;", "/")
+            .replace("&#47;", "/")
+            .replace("&amp;", "&")
+            .replace("&#38;", "&")
+    };
+    let list = page
+        .split("id=\"docs-list\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</ul>").next())
+        .unwrap_or("");
+    let rows = list
+        .split("data-ui-item=\"")
+        .skip(1)
+        .map(|item| unescape(item.split('"').next().unwrap()))
+        .collect();
+    let older = page
+        .split_once("data-older=\"docs-list\"")
+        .and_then(|(head, _)| head.rsplit("href=\"").next())
+        .and_then(|href| href.split('"').next())
+        .map(unescape);
+    (rows, older)
+}
+
+// Docs written by hand before the server starts, each a minute newer than
+// the one before, so their order is known.
+fn write_docs(data_dir: &std::path::Path, project: &str, names: &[String], first: i64) {
+    for (i, name) in names.iter().enumerate() {
+        let path = data_dir.join(format!("projects/{project}/docs/{name}/index.md"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            format!("---\ntitle: {name}\ntype: note\n---\n\nText.\n"),
+        )
+        .unwrap();
+        let at =
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs((first + 60 * i as i64) as u64);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    }
+}
+
+#[test]
+fn the_inbox_and_a_project_list_docs_from_the_database_100_at_a_time() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let token = |name: &str| {
+        let added = text(&ag(&["person", "add", name]));
+        format!("Bearer {}", added.lines().nth(1).unwrap())
+    };
+    let (ana, sam) = (token("Ana"), token("Sam"));
+    let first = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        - 1_000_000;
+    // The newest doc of all sits in a project that Ana may not read.
+    write_docs(&data_dir, "team", &["secret".to_string()], first);
+    text(&ag(&["access", "grant", "Sam", "team", "--read"]));
+    let server = start(&sb, data);
+    // The server commits what it finds at its start, so these come after it
+    // and keep the times of their files.
+    let names: Vec<String> = (0..250).map(|i| format!("doc-{i:03}")).collect();
+    write_docs(&data_dir, "demo", &names, first);
+    assert!(text(&ag(&["reindex"])).contains("indexed 251 docs"));
+    let http = client();
+    let page = |path: &str, auth: &str| {
+        let mut response = http
+            .get(&format!("{}{path}", server.base))
+            .header("Authorization", auth)
+            .call()
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 200, "{path}");
+        response.body_mut().read_to_string().unwrap()
+    };
+    let demo = |range: std::ops::Range<usize>| -> Vec<String> {
+        range
+            .rev()
+            .map(|i| format!("/p/demo/docs/doc-{i:03}"))
+            .collect()
+    };
+
+    let index = page("/", &ana);
+    let (rows, older) = listed_docs(&index);
+    assert_eq!(rows, demo(150..250), "the newest 100, newest first");
+    assert!(!index.contains("/p/team"), "a closed project stays hidden");
+    assert!(
+        index.contains("250 docs in 1 project"),
+        "the count is of all docs"
+    );
+    let older = older.expect("a link to older docs");
+    assert!(older.starts_with("?before="), "{older}");
+
+    let second = page(&format!("/{older}"), &ana);
+    let (rows, older) = listed_docs(&second);
+    assert_eq!(rows, demo(50..150), "the next 100, with no overlap");
+    let older = older.expect("one more page");
+    let (rows, older) = listed_docs(&page(&format!("/{older}"), &ana));
+    assert_eq!(rows, demo(0..50));
+    assert_eq!(older, None, "the last page has no link");
+
+    // A window that a script keeps after loading older rows: every row down
+    // to the one it names, so a live patch keeps what was added.
+    let (rows, _) = listed_docs(&page("/?through=1:%2Fnone", &ana));
+    assert_eq!(rows.len(), 250, "all of Ana's docs, under the cap");
+    let through = format!("{}:demo%2Fdoc-150", first + 60 * 150);
+    let (rows, older) = listed_docs(&page(&format!("/?through={through}"), &ana));
+    assert_eq!(rows, demo(150..250));
+    assert!(older.is_some_and(|o| o.contains("doc-150")));
+    assert_eq!(
+        http.get(&format!("{}/?before=nonsense", server.base))
+            .header("Authorization", &ana)
+            .call()
+            .unwrap()
+            .status()
+            .as_u16(),
+        400
+    );
+
+    let (rows, _) = listed_docs(&page("/", &sam));
+    assert_eq!(rows[0], "/p/team/docs/secret", "Sam reads the team");
+
+    // A new write shows at the top of the first page at once.
+    let body = serde_json::json!({"text": "---\ntitle: Fresh\n---\n\nNew.\n", "base": "new"});
+    let request = ureq::http::Request::builder()
+        .method("PUT")
+        .uri(format!("{}/api/v1/p/demo/docs/fresh", server.base))
+        .header("Authorization", &ana)
+        .header("Content-Type", "application/json")
+        .body(body.to_string())
+        .unwrap();
+    assert_eq!(http.run(request).unwrap().status().as_u16(), 201);
+    let (rows, _) = listed_docs(&page("/", &ana));
+    assert_eq!(rows[0], "/p/demo/docs/fresh");
+    assert_eq!(rows[1..], demo(151..250)[..]);
+
+    // A project's page pages the same way and keeps its filters.
+    let project = page("/p/demo?type=note", &ana);
+    assert!(project.contains("data-live"), "a server patches it live");
+    let (rows, older) = listed_docs(&project);
+    assert_eq!(rows, demo(150..250), "the fresh doc has no type");
+    let older = older.unwrap();
+    assert!(older.starts_with("?type=note&before="), "{older}");
+    let (rows, older) = listed_docs(&page(&format!("/p/demo{older}"), &ana));
+    assert_eq!(rows, demo(50..150));
+    assert!(older.is_some());
+    let (rows, _) = listed_docs(&page("/p/demo", &ana));
+    assert_eq!(rows.len(), 100);
+    assert_eq!(rows[0], "/p/demo/docs/fresh");
+    assert_eq!(
+        http.get(&format!("{}/p/team", server.base))
+            .header("Authorization", &ana)
+            .call()
+            .unwrap()
+            .status()
+            .as_u16(),
+        403
+    );
+}
+
+// Milestone 7: the inbox answers in well under 100 ms at 20,000 docs in a
+// release build. A debug build is slower, so the bound here is loose; it
+// fails when a page reads every doc again.
+#[test]
+fn the_inbox_stays_fast_at_20000_docs() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let ana = format!("Bearer {}", added.lines().nth(1).unwrap());
+    for i in 0..20_000 {
+        let path = data_dir.join(format!("projects/p{}/docs/doc-{i:05}/index.md", i % 20));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            format!("---\ntitle: Doc {i}\nstatus: draft\n---\n\nText {i}.\n"),
+        )
+        .unwrap();
+    }
+    let started = std::time::Instant::now();
+    let server = start(&sb, data);
+    eprintln!("started in {:?}", started.elapsed());
+    let http = client();
+    let timed = |path: &str| {
+        let started = std::time::Instant::now();
+        let mut response = http
+            .get(&format!("{}{path}", server.base))
+            .header("Authorization", &ana)
+            .call()
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 200, "{path}");
+        let page = response.body_mut().read_to_string().unwrap();
+        let took = started.elapsed();
+        eprintln!("{path}: {took:?}");
+        (page, took)
+    };
+    let (index, first) = timed("/");
+    let (rows, older) = listed_docs(&index);
+    assert_eq!(rows.len(), 100);
+    assert!(index.contains("20000 docs in 20 projects"));
+    let (_, again) = timed("/");
+    let (project, in_project) = timed("/p/p3");
+    assert_eq!(listed_docs(&project).0.len(), 100);
+    let (_, deep) = timed(&format!("/{}", older.unwrap()));
+    for took in [first, again, in_project, deep] {
+        assert!(took < std::time::Duration::from_millis(1500), "{took:?}");
+    }
+}

@@ -4,10 +4,13 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, UNIX_EPOCH};
 
+mod list;
+pub use list::{Catalog, Count, Cursor, ListFilter, Listing, Page, Status, Values, place};
+
 // The index is derived from the doc files and never enters git, so a schema
 // change only drops it and builds it again.
 const INDEX: &str = "index.sqlite";
-const SCHEMA: i64 = 7;
+const SCHEMA: i64 = 8;
 const MARK_OPEN: char = '\u{1}';
 const MARK_CLOSE: char = '\u{2}';
 
@@ -340,9 +343,13 @@ fn open_file(path: &std::path::Path) -> Result<Connection> {
                      open INTEGER NOT NULL,
                      waiting INTEGER NOT NULL,
                      changed_at INTEGER NOT NULL,
-                     revision TEXT NOT NULL
+                     revision TEXT NOT NULL,
+                     place TEXT NOT NULL
                  );
-                 CREATE INDEX doc_rows_project ON doc_rows(project);
+                 CREATE INDEX doc_rows_newest ON doc_rows(changed_at DESC, place);
+                 CREATE INDEX doc_rows_project ON doc_rows(project, changed_at DESC, place);
+                 CREATE INDEX doc_rows_needs ON doc_rows(changed_at)
+                     WHERE status = 'awaiting_approval' OR waiting > 0;
                  CREATE TABLE catalog_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                  PRAGMA user_version = {SCHEMA};"
             ))
@@ -577,6 +584,15 @@ impl DocRow {
             None => format!("/u/docs/{}", self.name),
         }
     }
+
+    /// Where the doc sits in a list that runs newest first.
+    pub fn cursor(&self) -> Cursor {
+        Cursor::of(self.project.as_deref(), &self.name, self.changed_at)
+    }
+
+    fn place(&self) -> String {
+        place(self.project.as_deref(), &self.name)
+    }
 }
 
 /// What a rebuild found: how many docs it listed, and what it could not read.
@@ -779,40 +795,43 @@ pub fn row(home: &Home, scope: Scope, name: &str) -> Result<Option<DocRow>> {
 fn select_rows(db: &Connection, filter: &str, args: impl rusqlite::Params) -> Result<Vec<DocRow>> {
     let mut statement = db
         .prepare(&format!(
-            "SELECT project, name, title, kind, status, disposition, projects, open, waiting, \
-             changed_at, revision FROM doc_rows {filter} ORDER BY changed_at DESC, name"
+            "SELECT {ROW_COLUMNS} FROM doc_rows {filter} ORDER BY changed_at DESC, name"
         ))
         .map_err(db_error)?;
-    let rows = statement
-        .query_map(args, |row| {
-            let projects: String = row.get(6)?;
-            Ok(DocRow {
-                project: row.get(0)?,
-                name: row.get(1)?,
-                title: row.get(2)?,
-                kind: row.get(3)?,
-                status: row.get(4)?,
-                disposition: row.get(5)?,
-                projects: projects
-                    .split('\n')
-                    .filter(|p| !p.is_empty())
-                    .map(str::to_string)
-                    .collect(),
-                open: row.get::<_, i64>(7)? as usize,
-                waiting: row.get::<_, i64>(8)? as usize,
-                changed_at: row.get(9)?,
-                revision: row.get(10)?,
-            })
-        })
-        .map_err(db_error)?;
+    let rows = statement.query_map(args, doc_row).map_err(db_error)?;
     rows.collect::<rusqlite::Result<_>>().map_err(db_error)
+}
+
+const ROW_COLUMNS: &str = "project, name, title, kind, status, disposition, projects, open, \
+     waiting, changed_at, revision";
+
+// One catalog row, from a query that selects `ROW_COLUMNS` first.
+fn doc_row(row: &rusqlite::Row) -> rusqlite::Result<DocRow> {
+    let projects: String = row.get(6)?;
+    Ok(DocRow {
+        project: row.get(0)?,
+        name: row.get(1)?,
+        title: row.get(2)?,
+        kind: row.get(3)?,
+        status: row.get(4)?,
+        disposition: row.get(5)?,
+        projects: projects
+            .split('\n')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect(),
+        open: row.get::<_, i64>(7)? as usize,
+        waiting: row.get::<_, i64>(8)? as usize,
+        changed_at: row.get(9)?,
+        revision: row.get(10)?,
+    })
 }
 
 fn put_row(tx: &rusqlite::Transaction, folder: &str, row: &DocRow) -> Result<()> {
     tx.execute(
         "INSERT OR REPLACE INTO doc_rows (folder, project, name, title, kind, status, \
-         disposition, projects, open, waiting, changed_at, revision) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+         disposition, projects, open, waiting, changed_at, revision, place) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             folder,
             row.project,
@@ -825,7 +844,8 @@ fn put_row(tx: &rusqlite::Transaction, folder: &str, row: &DocRow) -> Result<()>
             row.open as i64,
             row.waiting as i64,
             row.changed_at,
-            row.revision
+            row.revision,
+            row.place()
         ],
     )
     .map_err(db_error)?;

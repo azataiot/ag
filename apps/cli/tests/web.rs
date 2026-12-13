@@ -1720,7 +1720,7 @@ fn the_project_page_hides_sections_with_no_rows() {
 }
 
 #[test]
-fn recent_lists_the_ten_newest_docs_and_keeps_those_that_need_you() {
+fn recent_lists_the_newest_docs_first_and_keeps_those_that_need_you() {
     let s = Sandbox::new();
     s.setup("alpha");
     let home = s.a3t_home("alpha");
@@ -1741,10 +1741,46 @@ fn recent_lists_the_ten_newest_docs_and_keeps_those_that_need_you() {
     let server = serve(&s, "alpha");
     let (_, index) = get(&server, "/");
     let recent = section(&index, "recent");
-    assert_eq!(recent.matches("class=\"row\"").count(), 10, "{recent}");
+    assert_eq!(recent.matches("class=\"row\"").count(), 11, "{recent}");
+    let (newest, oldest) = (
+        recent.find("/docs/d10\"").unwrap(),
+        recent.find("/docs/d00\"").unwrap(),
+    );
+    assert!(newest < oldest, "{recent}");
+    assert!(!index.contains("data-older"), "{index}");
+}
+
+#[test]
+fn a_stores_web_view_pages_its_docs_100_at_a_time() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let home = s.a3t_home("alpha");
+    for i in 0..105 {
+        doc(&home, "myapp", &format!("d{i:03}"), "note", "draft", "x");
+    }
+    commit_at(&s, &home, "projects/myapp", "2026-01-01T00:00:00+0000");
+    let server = serve(&s, "alpha");
+    let rows = |page: &str| page.matches("class=\"row\"").count();
+    let (_, index) = get(&server, "/");
+    // One commit gives every doc one time, so they follow by name.
+    assert_eq!(rows(section(&index, "recent")), 100);
+    assert!(index.contains("/docs/d099\"") && !index.contains("/docs/d100\""));
+    let older = index
+        .split_once("rel=\"next\"")
+        .and_then(|(head, _)| head.rsplit("href=\"").next())
+        .and_then(|href| href.split('"').next())
+        .unwrap()
+        .replace("&#38;", "&");
+    let (status, next) = get(&server, &format!("/{older}"));
+    assert_eq!(status, 200, "{older}");
+    assert_eq!(rows(section(&next, "recent")), 5);
+    assert!(next.contains("/docs/d100\"") && !next.contains("/docs/d099\""));
+    let (_, project) = get(&server, "/p/myapp");
+    assert!(project.contains("/docs/d099\"") && !project.contains("/docs/d100\""));
+    assert!(project.contains("data-older"), "{project}");
     assert!(
-        recent.contains("/docs/d10\"") && !recent.contains("/docs/d00\""),
-        "{recent}"
+        !project.contains("data-live"),
+        "a store's web view is not live"
     );
 }
 
