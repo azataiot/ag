@@ -140,8 +140,10 @@ pub(super) fn row(db: &Db, viewer: &Viewer, now: i64, a: &Approval) -> ApprovalR
     }
 }
 
-// The open questions the viewer reads, newest first, and the ones answered
-// lately.
+// The questions the viewer reads that still wait for a person's yes or no,
+// newest first, and the ones answered lately. A yes the agent has not used
+// yet is answered: it leads that list, and every one of them shows, since
+// the agent may still use it.
 pub(super) fn rows(
     app: &App,
     viewer: &Viewer,
@@ -154,19 +156,25 @@ pub(super) fn rows(
     let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
     let found = db.approvals(None, ApprovalFilter::All)?;
     let now = view::now();
-    let (open, answered): (Vec<&Approval>, Vec<&Approval>) = found
+    let shown: Vec<&Approval> = found
         .iter()
         .filter(|a| reach.can(&a.project, Level::Read))
         .filter(|a| project.is_none_or(|p| p == a.project))
-        .partition(|a| !a.state.is_final());
-    Ok((
-        open.into_iter().map(|a| row(&db, viewer, now, a)).collect(),
-        answered
-            .into_iter()
-            .take(ANSWERED_SHOWN)
-            .map(|a| row(&db, viewer, now, a))
-            .collect(),
-    ))
+        .collect();
+    let of = |state: ApprovalState| shown.iter().filter(move |a| a.state == state);
+    let open = of(ApprovalState::Pending)
+        .map(|a| row(&db, viewer, now, a))
+        .collect();
+    let answered = of(ApprovalState::Approved)
+        .chain(
+            shown
+                .iter()
+                .filter(|a| a.state.is_final())
+                .take(ANSWERED_SHOWN),
+        )
+        .map(|a| row(&db, viewer, now, a))
+        .collect();
+    Ok((open, answered))
 }
 
 // The approval rules of every project the viewer reads. Only a person, never
