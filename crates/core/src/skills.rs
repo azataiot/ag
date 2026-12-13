@@ -68,11 +68,13 @@ fn state(path: &Path, target: &Path) -> State {
     }
 }
 
-// Links each skill of `source` into `dir`. An entry that is not a link to the
-// skill stays as it is. A link into `source` whose skill is gone goes away.
-fn link_into(source: &Path, dir: &Path) -> Result<Vec<(String, State)>> {
+// Links each wanted skill of `source` into `dir`. An entry that is not a
+// link to the skill stays as it is. A link into `source` whose skill is gone,
+// or is no longer wanted, goes away.
+fn link_into(source: &Path, wanted: &[String], dir: &Path) -> Result<Vec<(String, State)>> {
     let mut out = Vec::new();
-    for skill in skill_names(source) {
+    for skill in wanted {
+        let skill = skill.clone();
         let path = dir.join(&skill);
         let target = source.join(&skill);
         let mut found = state(&path, &target);
@@ -92,16 +94,16 @@ fn link_into(source: &Path, dir: &Path) -> Result<Vec<(String, State)>> {
         let Ok(t) = std::fs::read_link(&path) else {
             continue;
         };
-        if t.starts_with(source) && matches!(t.try_exists(), Ok(false)) {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let gone = matches!(t.try_exists(), Ok(false));
+        let unwanted = t.parent() == Some(source) && !wanted.contains(&name);
+        if t.starts_with(source) && (gone || unwanted) {
             match std::fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e.into()),
             }
-            out.push((
-                entry.file_name().to_string_lossy().to_string(),
-                State::Removed,
-            ));
+            out.push((name, State::Removed));
         }
     }
     Ok(out)
@@ -138,7 +140,16 @@ pub fn link(home: &Home, project: &str, repo: &Path) -> Result<Vec<String>> {
             report.push(format!("{base}: a symlink, so no skill is linked there"));
             continue;
         }
-        for (skill, state) in link_into(&source, &dir)? {
+        let own = skill_names(&source);
+        let mut states = link_into(&source, &own, &dir)?;
+        // Hub skills the project installs, unless it has its own by the
+        // same name.
+        let installed: Vec<String> = installed_hub(home, project)?
+            .into_iter()
+            .filter(|n| !own.contains(n))
+            .collect();
+        states.extend(link_into(&hub(home), &installed, &dir)?);
+        for (skill, state) in states {
             let entry = format!("{base}/{skill}");
             match state {
                 State::Linked | State::Present => add_repo_exclude(repo, &entry)?,
@@ -171,11 +182,20 @@ fn hub(home: &Home) -> PathBuf {
     home.root.join("skills")
 }
 
+// The hub skills a project installs that the hub has.
+fn installed_hub(home: &Home, project: &str) -> Result<Vec<String>> {
+    let listed =
+        crate::hub::read_manifest(home, crate::docs::Scope::Project(project))?.unwrap_or_default();
+    let have = skill_names(&hub(home));
+    Ok(listed.into_iter().filter(|n| have.contains(n)).collect())
+}
+
 // Links each hub skill into the global skills folder of each chosen agent
 // that is installed. A folder that two agents share is linked once. A folder
 // that fails does not stop the others, and the error names each one.
 pub fn install_global(home: &Home, agents: &[Agent], user_home: &Path) -> Result<Vec<String>> {
     let source = hub(home);
+    let wanted = crate::hub::global_names(home)?;
     let mut report = Vec::new();
     let mut failed = Vec::new();
     let mut done: Vec<PathBuf> = Vec::new();
@@ -197,7 +217,7 @@ pub fn install_global(home: &Home, agents: &[Agent], user_home: &Path) -> Result
             report.push(format!("{base}: a symlink, so no skill is linked there"));
             continue;
         }
-        match link_into(&source, &dir) {
+        match link_into(&source, &wanted, &dir) {
             Ok(states) => {
                 for (skill, state) in states {
                     report.extend(report_line(&base, &skill, state));
@@ -219,7 +239,7 @@ pub fn install_global(home: &Home, agents: &[Agent], user_home: &Path) -> Result
 // One line per agent. A store with no hub skill gives no line.
 pub fn global_status(home: &Home, user_home: &Path) -> Vec<String> {
     let source = hub(home);
-    let skills = skill_names(&source);
+    let skills = crate::hub::global_names(home).unwrap_or_else(|_| skill_names(&source));
     if skills.is_empty() {
         return Vec::new();
     }
@@ -347,7 +367,7 @@ mod tests {
 
         // Remove execute permission on source so try_exists(&skill) returns EACCES.
         std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let _ = link_into(&source, &target_dir);
+        let _ = link_into(&source, &["demo".to_string()], &target_dir);
         let _ = std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755));
 
         assert!(

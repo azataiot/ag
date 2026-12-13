@@ -3073,3 +3073,216 @@ fn the_hub_is_where_skills_are_written_and_a_global_change_waits_for_a_yes() {
     let (_, index) = send("GET", "/p/demo/skills?index=true", &ana, None);
     assert!(index.get("installed").is_none(), "{index}");
 }
+
+#[test]
+fn a_person_writes_skills_from_the_cli_and_machines_follow() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let host = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&host(&["init"]));
+    let added = text(&host(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/skills")).unwrap();
+    std::fs::create_dir_all(data_dir.join("skills/review")).unwrap();
+    std::fs::write(
+        data_dir.join("skills/review/SKILL.md"),
+        "---\nname: review\ndescription: Review a change.\n---\n# Review\n",
+    )
+    .unwrap();
+    let server = start(&sb, data);
+
+    let run = |args: &[&str], input: &str, cwd: &std::path::Path| {
+        use std::io::Write;
+        let mut child = sb
+            .command(env!("CARGO_BIN_EXE_ag"), "dev", cwd, args)
+            .env("EDITOR", "sed -i -e 's/# Hello/# Hello there/'")
+            .env_remove("VISUAL")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    text(&run(
+        &["remote", "set", &server.base, "--machine", "dev"],
+        "",
+        &sb.root,
+    ));
+    text(&run(&["remote", "login"], &format!("{token}\n"), &sb.root));
+    let claude = sb.root.join("home/.claude");
+    std::fs::create_dir_all(&claude).unwrap();
+    let repo = sb.repo("app", "[project]\nname = \"demo\"\nstore = \"a3t\"\n");
+
+    // A new hub skill, written from the CLI, reaches the agents here.
+    let made = text(&run(
+        &[
+            "skills",
+            "new",
+            "hello",
+            "--global",
+            "-d",
+            "Say hello. Use to greet.",
+        ],
+        "",
+        &repo,
+    ));
+    assert!(made.contains("wrote the hub skill hello"), "{made}");
+    let bad = run(
+        &["skills", "new", "Bad_Name", "--global", "-d", "x"],
+        "",
+        &repo,
+    );
+    assert!(!bad.status.success());
+    assert!(run(&["hook", "session-start"], "", &repo).status.success());
+    let linked = claude.join("skills/hello/SKILL.md");
+    assert!(
+        std::fs::read_to_string(&linked)
+            .unwrap()
+            .contains("# Hello"),
+        "the hub skill reaches every agent"
+    );
+    // The copy here is read-only: skills change on the server.
+    assert!(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&linked)
+            .is_err()
+            || is_root()
+    );
+
+    // Edit opens $EDITOR on a copy and writes it back against its version.
+    let edited = text(&run(&["skills", "edit", "hello", "--global"], "", &repo));
+    assert!(edited.contains("changed the hub skill hello"), "{edited}");
+    let shown = text(&run(&["skills", "show", "hello", "--global"], "", &repo));
+    assert!(shown.contains("# Hello there"), "{shown}");
+    let history = text(&run(&["skills", "history", "hello", "--global"], "", &repo));
+    assert_eq!(history.lines().count(), 2, "{history}");
+    assert!(history.contains("UTC  Ana"), "{history}");
+    let first = history
+        .lines()
+        .last()
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap();
+    let old = text(&run(
+        &["skills", "show", "hello", "--global", "--at", first],
+        "",
+        &repo,
+    ));
+    assert!(!old.contains("there"), "{old}");
+
+    // A pulled copy goes back with push; a stale one is refused.
+    let copy = sb.root.join("hello-copy");
+    let stale = sb.root.join("hello-stale");
+    for to in [&copy, &stale] {
+        text(&run(
+            &[
+                "skills",
+                "pull",
+                "hello",
+                "--global",
+                "--to",
+                to.to_str().unwrap(),
+            ],
+            "",
+            &repo,
+        ));
+    }
+    std::fs::create_dir_all(copy.join("scripts")).unwrap();
+    std::fs::write(copy.join("scripts/hi.sh"), "echo hi\n").unwrap();
+    let pushed = text(&run(&["skills", "push", copy.to_str().unwrap()], "", &repo));
+    assert!(pushed.contains("changed the hub skill hello"), "{pushed}");
+    let again = text(&run(&["skills", "push", copy.to_str().unwrap()], "", &repo));
+    assert!(again.contains("already"), "{again}");
+    std::fs::write(
+        stale.join("SKILL.md"),
+        "---\nname: hello\ndescription: Old.\n---\n",
+    )
+    .unwrap();
+    let refused = run(&["skills", "push", stale.to_str().unwrap()], "", &repo);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("changed since you read it"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
+    // A project's own skill, pushed from a folder that has no record yet.
+    let own = sb.root.join("own/deploy");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(
+        own.join("SKILL.md"),
+        "---\nname: deploy\ndescription: Deploy the app.\n---\n# Deploy\n",
+    )
+    .unwrap();
+    let pushed = text(&run(
+        &["skills", "push", own.parent().unwrap().to_str().unwrap()],
+        "",
+        &repo,
+    ));
+    assert!(
+        pushed.contains("wrote the skill deploy of demo"),
+        "{pushed}"
+    );
+    assert!(own.join(".ag-skill.toml").exists());
+
+    // A hub skill taken from every agent and given to this project instead.
+    let off = text(&run(
+        &["skills", "disable", "review", "--global"],
+        "",
+        &repo,
+    ));
+    assert!(off.contains("no longer"), "{off}");
+    let on = text(&run(&["skills", "enable", "review"], "", &repo));
+    assert!(on.contains("demo now gets the hub skill review"), "{on}");
+    assert!(run(&["hook", "session-start"], "", &repo).status.success());
+    assert!(!claude.join("skills/review").exists());
+    assert!(claude.join("skills/hello/scripts/hi.sh").exists());
+    assert!(repo.join(".claude/skills/review/SKILL.md").exists());
+    assert!(repo.join(".claude/skills/deploy/SKILL.md").exists());
+
+    // The server knows which machine holds which version.
+    let http = client();
+    let mut synced = http
+        .get(&format!("{}/api/v1/skills/synced", server.base))
+        .header("Authorization", &format!("Bearer {token}"))
+        .call()
+        .unwrap();
+    let synced = json(&mut synced);
+    let held: Vec<_> = synced["syncs"]
+        .as_array()
+        .unwrap_or_else(|| synced.as_array().unwrap())
+        .iter()
+        .filter(|s| s["machine"] == "dev")
+        .map(|s| s["skill"].as_str().unwrap().to_string())
+        .collect();
+    assert!(held.contains(&"hello".to_string()), "{synced}");
+
+    let removed = text(&run(&["skills", "rm", "deploy"], "", &repo));
+    assert!(
+        removed.contains("deleted the skill deploy of demo"),
+        "{removed}"
+    );
+    assert!(run(&["hook", "session-start"], "", &repo).status.success());
+    assert!(!repo.join(".claude/skills/deploy").exists());
+}
+
+fn is_root() -> bool {
+    std::process::Command::new("id")
+        .arg("-u")
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
+}

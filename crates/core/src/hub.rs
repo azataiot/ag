@@ -396,6 +396,25 @@ fn write_manifest(home: &Home, scope: Scope, names: &[String]) -> Result<PathBuf
     Ok(file)
 }
 
+// Puts a server's list into a machine's mirror: for the hub, the skills
+// every agent gets (None: all of them); for a project, the hub skills it
+// installs.
+pub fn mirror_manifest(mirror: &Home, scope: Scope, names: Option<&[String]>) -> Result<()> {
+    match names {
+        Some(names) if !(matches!(scope, Scope::Project(_)) && names.is_empty()) => {
+            write_manifest(mirror, scope, names).map(|_| ())
+        }
+        _ => {
+            let file = manifest_file(mirror, scope);
+            match std::fs::remove_file(&file) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(Error::io(&file, e)),
+            }
+        }
+    }
+}
+
 pub struct Installed {
     pub file: PathBuf,
     pub changed: bool,

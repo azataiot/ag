@@ -202,6 +202,39 @@ pub fn read_skills(home: &Home, scope: Scope) -> Result<Skills> {
     Ok(out)
 }
 
+// One skill folder on this machine, read as a skill: for pushing a copy that
+// someone edited. Hidden entries, links and files that are not text are left
+// out and named.
+pub fn read_folder(root: &Path) -> Result<(Vec<SkillFile>, Vec<String>)> {
+    let mut paths = Vec::new();
+    walk(root, root, &mut paths)?;
+    paths.sort();
+    let mut files = Vec::new();
+    let mut skipped = Vec::new();
+    for (rel, path) in paths {
+        let meta = std::fs::symlink_metadata(&path).map_err(|e| Error::io(&path, e))?;
+        if !meta.is_file() {
+            skipped.push(format!("{rel}: not a plain file"));
+            continue;
+        }
+        if meta.len() > MAX_FILE {
+            skipped.push(format!("{rel}: larger than 1 MiB"));
+            continue;
+        }
+        let bytes = std::fs::read(&path).map_err(|e| Error::io(&path, e))?;
+        let Ok(text) = String::from_utf8(bytes) else {
+            skipped.push(format!("{rel}: not text"));
+            continue;
+        };
+        files.push(SkillFile {
+            path: rel,
+            text,
+            executable: is_executable(&meta),
+        });
+    }
+    Ok((files, skipped))
+}
+
 #[cfg(unix)]
 fn is_executable(meta: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -242,7 +275,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<()>
 }
 
 // A path from the server, checked before it names a file on this machine.
-pub(crate) fn safe_relative(path: &str) -> Result<PathBuf> {
+pub fn safe_relative(path: &str) -> Result<PathBuf> {
     let parsed = Path::new(path);
     let plain = !path.is_empty()
         && !path.contains('\\')
@@ -281,8 +314,22 @@ pub fn mirror(mirror: &Home, scope: Scope, found_rules: &Rules, found: &Skills) 
     }
     let dir = skills_dir(mirror, scope);
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+    // What the mirror holds now, to leave a skill alone that has not changed.
+    let held: Vec<Skill> = read_skills(mirror, scope)
+        .map(|s| s.skills)
+        .unwrap_or_default();
     for skill in &found.skills {
         crate::docs::check_part(&skill.name)?;
+        let wanted = skill
+            .revision
+            .clone()
+            .unwrap_or_else(|| crate::hub::skill_revision(&skill.files));
+        if held
+            .iter()
+            .any(|h| h.name == skill.name && h.revision.as_deref() == Some(wanted.as_str()))
+        {
+            continue;
+        }
         let fresh = dir.join(format!(".{}.new", skill.name));
         remove_dir(&fresh)?;
         for file in &skill.files {
@@ -291,7 +338,9 @@ pub fn mirror(mirror: &Home, scope: Scope, found_rules: &Rules, found: &Skills) 
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
             }
-            let mode = if file.executable { 0o755 } else { 0o644 };
+            // The copy is read-only: a skill is changed on the server, with
+            // `ag skills edit`, and never in the mirror.
+            let mode = if file.executable { 0o555 } else { 0o444 };
             crate::fs_util::write_atomic(&path, file.text.as_bytes(), Some(mode), true)?;
         }
         let at = dir.join(&skill.name);
@@ -414,7 +463,14 @@ mod tests {
             "Be brief.\n"
         );
         let copied = skills_dir(&copy, scope).join("deploy/scripts/run.sh");
-        assert_eq!(std::fs::read_to_string(copied).unwrap(), "echo hi\n");
+        assert_eq!(std::fs::read_to_string(&copied).unwrap(), "echo hi\n");
+        // The copy is read-only, and a skill that did not change is left as
+        // it is the next time.
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let meta = std::fs::metadata(&copied).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o444);
+        mirror(&copy, scope, &found_rules, &found).unwrap();
+        assert_eq!(std::fs::metadata(&copied).unwrap().ino(), meta.ino());
 
         // A skill the server dropped leaves the mirror.
         mirror(

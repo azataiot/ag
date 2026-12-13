@@ -100,6 +100,84 @@ pub enum SkillsAction {
         /// the hub skills and this project's skills
         path: Option<std::path::PathBuf>,
     },
+    /// Write a new skill: a SKILL.md with its name and description
+    New {
+        name: String,
+        /// What the skill is for and when an agent should use it
+        #[arg(long, short)]
+        description: String,
+        #[command(flatten)]
+        at: crate::hub_cmd::Where,
+    },
+    /// Print a skill, as it is now or at one version
+    Show {
+        name: String,
+        /// A commit from `ag skills history`
+        #[arg(long = "at", value_name = "COMMIT")]
+        commit: Option<String>,
+        #[command(flatten)]
+        at: crate::hub_cmd::Where,
+    },
+    /// Every version of a skill: when, who and what
+    History {
+        name: String,
+        #[command(flatten)]
+        at: crate::hub_cmd::Where,
+    },
+    /// Open a skill's SKILL.md in $EDITOR, then write it back
+    Edit {
+        name: String,
+        #[command(flatten)]
+        at: crate::hub_cmd::Where,
+    },
+    /// Copy a skill into a folder to change it, then `ag skills push` it
+    Pull {
+        name: String,
+        /// The folder to copy it into, by default ./<name>
+        #[arg(long)]
+        to: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        at: crate::hub_cmd::Where,
+    },
+    /// Write a skill folder, or each skill in a folder, back
+    Push {
+        /// A skill's folder or a folder of skills, by default this folder
+        path: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        at: crate::hub_cmd::Where,
+    },
+    /// Delete a skill
+    Rm {
+        name: String,
+        #[command(flatten)]
+        at: crate::hub_cmd::Where,
+    },
+    /// Give a hub skill to every agent (--global) or to this project
+    Enable {
+        name: String,
+        #[command(flatten)]
+        at: crate::hub_cmd::Where,
+    },
+    /// Take a hub skill from every agent (--global) or from this project
+    Disable {
+        name: String,
+        #[command(flatten)]
+        at: crate::hub_cmd::Where,
+    },
+}
+
+impl SkillsAction {
+    // The actions that write to or read from the hub itself, in a store or
+    // on a server, rather than this machine's copies.
+    pub fn is_hub(&self) -> bool {
+        !matches!(
+            self,
+            SkillsAction::List
+                | SkillsAction::Link
+                | SkillsAction::Install { .. }
+                | SkillsAction::Check { .. }
+        )
+    }
 }
 
 // A hook must never fail a session, so every problem is a line and the exit
@@ -310,9 +388,7 @@ pub fn skills(home: &Home, cwd: &Path, action: SkillsAction) -> Result<Vec<Strin
     match action {
         SkillsAction::List => Ok(skills::list(home, &project.name)),
         SkillsAction::Link => skills::link(home, &project.name, &project.root),
-        SkillsAction::Install { .. } | SkillsAction::Check { .. } => {
-            unreachable!("handled above")
-        }
+        _ => unreachable!("handled above or by hub_cmd"),
     }
 }
 

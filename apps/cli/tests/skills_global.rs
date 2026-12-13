@@ -256,3 +256,46 @@ fn skills_check_names_each_problem_and_fails_on_an_error() {
     );
     assert_ok(&one);
 }
+
+#[test]
+fn with_no_server_the_skill_commands_write_the_store() {
+    let s = Sandbox::new();
+    s.setup("east");
+    write(
+        &hub(&s).join("alpha/SKILL.md"),
+        "---\nname: alpha\ndescription: A.\n---\n",
+    );
+    agent_folders(&s, &[".claude"]);
+    let repo = s.repo("app", A3T);
+    assert_ok(&s.az("east", &repo, &["init"]));
+
+    let made = s.az(
+        "east",
+        &repo,
+        &["skills", "new", "deploy", "-d", "Deploy the app."],
+    );
+    assert_ok(&made);
+    assert!(stdout(&made).contains("wrote the skill deploy of myapp"));
+    let own = s
+        .a3t_home("east")
+        .join("projects/myapp/skills/deploy/SKILL.md");
+    assert!(
+        std::fs::read_to_string(own)
+            .unwrap()
+            .contains("description: Deploy the app.")
+    );
+
+    // Only the hub skills the list names go to every agent.
+    assert_ok(&s.az("east", &repo, &["skills", "disable", "alpha", "--global"]));
+    assert_ok(&s.az("east", &repo, &["skills", "install", "claude"]));
+    assert!(!user_home(&s).join(".claude/skills/alpha").exists());
+    assert_ok(&s.az("east", &repo, &["skills", "enable", "alpha"]));
+    assert_ok(&s.az("east", &repo, &["skills", "link"]));
+    assert!(repo.join(".claude/skills/alpha/SKILL.md").exists());
+    assert!(repo.join(".claude/skills/deploy/SKILL.md").exists());
+
+    let gone = s.az("east", &repo, &["skills", "rm", "deploy"]);
+    assert_ok(&gone);
+    assert_ok(&s.az("east", &repo, &["skills", "link"]));
+    assert!(!repo.join(".claude/skills/deploy").exists());
+}

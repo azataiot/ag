@@ -3,6 +3,7 @@ mod approvals_cmd;
 mod assets;
 mod data_cmd;
 mod docs_cmd;
+mod hub_cmd;
 mod remote_cmd;
 mod runner_cmd;
 mod secrets_cmd;
@@ -499,6 +500,9 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
         Command::Memory { action } => remote_cmd::memory(&remote, cwd, action)?,
         // Rules and skills come from the server's copy on this machine,
         // fetched fresh first.
+        Command::Skills { action } if action.is_hub() => {
+            hub_cmd::run(&hub_cmd::Hub::Server(&remote), cwd, action)?
+        }
         Command::Skills { action } => {
             let here = ag_core::Project::find_optional(cwd)?;
             let mut lines = remote.fetch_kit(here.as_ref().map(|p| p.name.as_str()))?;
@@ -753,6 +757,9 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         Command::Pages { action } => data_cmd::pages(&home, &cwd, action)?,
         Command::Data { action } => data_cmd::data(&home, &cwd, action)?,
         Command::Memory { action } => agents_cmd::memory(&home, &cwd, action)?,
+        Command::Skills { action } if action.is_hub() => {
+            hub_cmd::run(&hub_cmd::Hub::Store(&home), &cwd, action)?
+        }
         Command::Skills { action } => agents_cmd::skills(&home, &cwd, action)?,
         Command::Comments {
             doc,
