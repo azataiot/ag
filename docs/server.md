@@ -24,6 +24,8 @@ The data folder has the layout of a store (`projects/`, `user/`, `skills/`, `mem
 | `ag server person add`, `list`, `remove` | The people of this server. Removing a person stops all their tokens and agent sessions |
 | `ag server token add`, `list`, `revoke` | A person's tokens. A token is shown once; the server keeps only its digest |
 | `ag server access grant`, `revoke`, `list` | Who may read or write each project. See [Who reaches a project](#who-reaches-a-project) |
+| `ag server import --docs` | Copy only the docs the server lacks, each with its comments and files. A doc the server has at another revision is listed, never overwritten |
+| `ag server reindex` | Read every doc again into the search index and the doc list. The server indexes docs at start and on each write, so run this only after files in the data folder changed by hand |
 | `ag server fold` | Make each flat doc an import brought in a folder, as `ag docs fold` does in a store, with the moves in the history. It runs only while the server is stopped |
 | `ag server sessions` | The agent sessions that have not ended, with the project, branch and worktree each one last reported |
 | `ag server log` | The newest writes, with who made each |
@@ -56,11 +58,14 @@ ag remote login                      # paste your token; it is saved in ~/.ag/to
 ag remote status                     # the server, you, and who this shell writes as
 ```
 
+The server keeps each doc's row and its search text in `index.sqlite`, updated in the same write that changes the doc, so search and the console's lists never read the doc folders.
+
 From then on these commands go to the server instead of the store:
 
 | Command | With a server |
 |---|---|
-| `ag docs get <doc> [--project P]` | Print the doc's text. Its revision goes to stderr |
+| `ag docs list [--project P]` | List the scope's docs with their titles and statuses, and bring changed ones into this machine's copy |
+| `ag docs get <doc> [--project P]` | Print the doc's text. Its revision goes to stderr. When the server cannot be reached, the doc comes from this machine's copy, with a note that says so |
 | `ag docs put <doc> <file or -> [--project P] [--base REV]` | Write the doc's whole text. With `--base`, a doc that changed since that revision is refused, so read it again and merge |
 | `ag comments <doc>`, `add`, `reply` | Read, add and answer comments |
 | `ag review <doc>`, `--done` | Wait for a round, and say it is answered |
@@ -69,6 +74,8 @@ From then on these commands go to the server instead of the store:
 | `ag memory list`, `ag memory read <path> [--user]` | The memory notes of the person and of this project, and one note's text. `ag memory show` reads agent folders in a store, so it points to these |
 
 Rules and skills come from the server too. The session-start hook fetches the global rules, the hub skills and the project's rules and skills into `~/.ag/mirror`, links the project's `AGENTS.md` and skills into the repo, and links the hub skills for each installed agent, as a store's hook does. `ag skills list`, `ag skills link`, `ag skills install` and `ag rules install` fetch first and then work from that copy. A repo with its own `AGENTS.md` keeps it, and a link the store made gives way to the server's. When the server cannot be reached, the links stay as the last fetch left them.
+
+Docs are kept on each machine the same way, read-only, in `~/.ag/mirror/docs`. The session-start hook and `ag docs list` fetch only the docs whose revision changed and drop the ones the server no longer has, and `ag docs get` keeps the doc it read. When the server cannot be reached, `ag docs get` and `ag docs list` answer from that copy and say how old it is. Write docs with `ag docs put`: the copies are read-only, and a fetch replaces them.
 
 In a shell that belongs to an agent (Claude Code, Codex, Grok or Antigravity, as `ag doctor` detects), the first write starts an agent session with your token and later writes use the session's own token, kept in `~/.ag/sessions/`. The agent's session-start hook starts it early when the hooks are installed. The session-start and stop hooks also tell the server where the session works: the project, the git worktree, its branch and its commit. `ag sessions` lists the sessions that work now, and where, leaving out the projects closed to you.
 

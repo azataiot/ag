@@ -352,7 +352,7 @@ pub enum Scope<'a> {
 }
 
 impl Scope<'_> {
-    fn label(&self) -> String {
+    pub(crate) fn label(&self) -> String {
         match self {
             Scope::Project(name) => name.to_string(),
             Scope::User => "your user scope".to_string(),

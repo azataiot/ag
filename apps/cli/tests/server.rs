@@ -130,6 +130,161 @@ fn the_server_lists_and_finds_docs_from_its_index_and_reindex_reads_hand_edits()
     assert!(names(&get("/search?q=zebra")).is_empty());
 }
 
+#[test]
+fn import_docs_copies_what_the_server_lacks_and_names_what_differs() {
+    let sb = Sandbox::new();
+    sb.setup("mac");
+    let store = sb.a3t_home("mac");
+    let write = |root: &std::path::Path, rel: &str, body: &str| {
+        let at = root.join(rel);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, body).unwrap();
+    };
+    write(
+        &store,
+        "projects/demo/docs/plan/index.md",
+        "# Plan\n\nShip it.\n",
+    );
+    write(
+        &store,
+        "projects/demo/docs/plan/comments/c1.md",
+        "a comment\n",
+    );
+    write(&store, "projects/demo/docs/same/index.md", "# Same\n");
+    write(&store, "projects/demo/docs/edited/index.md", "# Store's\n");
+    write(&store, "user/docs/mine/index.md", "# Mine\n");
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    text(&sb.az("host", &sb.root, &["server", "--data", data, "init"]));
+    write(&data_dir, "projects/demo/docs/same/index.md", "# Same\n");
+    write(
+        &data_dir,
+        "projects/demo/docs/edited/index.md",
+        "# Server's\n",
+    );
+    let from = store.to_str().unwrap();
+    let said = text(&sb.az(
+        "host",
+        &sb.root,
+        &["server", "--data", data, "import", "--from", from, "--docs"],
+    ));
+    assert!(said.contains("copied 2 docs"), "{said}");
+    assert!(
+        said.contains("demo/plan") && said.contains("user/mine"),
+        "{said}"
+    );
+    assert!(said.contains("1 docs are already on the server"), "{said}");
+    assert!(
+        said.contains("demo/edited is on the server at another revision"),
+        "{said}"
+    );
+    assert!(
+        data_dir
+            .join("projects/demo/docs/plan/comments/c1.md")
+            .is_file()
+    );
+    assert!(data_dir.join("user/docs/mine/index.md").is_file());
+    assert_eq!(
+        std::fs::read_to_string(data_dir.join("projects/demo/docs/edited/index.md")).unwrap(),
+        "# Server's\n"
+    );
+    let again = text(&sb.az(
+        "host",
+        &sb.root,
+        &["server", "--data", data, "import", "--from", from, "--docs"],
+    ));
+    assert!(again.contains("no doc to copy"), "{again}");
+    assert!(
+        again.contains("3 docs are already on the server"),
+        "{again}"
+    );
+}
+
+#[test]
+fn a_machine_keeps_a_read_only_copy_of_the_servers_docs() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    let plan = data_dir.join("projects/demo/docs/plan/index.md");
+    std::fs::create_dir_all(plan.parent().unwrap()).unwrap();
+    std::fs::write(&plan, "---\ntitle: Plan\nstatus: draft\n---\n\nShip it.\n").unwrap();
+    let mut server = start(&sb, data);
+    let run = |args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut child = sb
+            .command(env!("CARGO_BIN_EXE_ag"), "dev", &sb.root, args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    text(&run(
+        &["remote", "set", &server.base, "--machine", "dev"],
+        "",
+    ));
+    text(&run(&["remote", "login"], &format!("{token}\n")));
+
+    let listed = text(&run(&["docs", "list", "--project", "demo"], ""));
+    assert!(listed.contains("plan  Plan  [draft]"), "{listed}");
+    let copy = find_file(&sb.root, "mirror/docs/projects/demo/docs/plan/index.md")
+        .expect("the list keeps a copy");
+    assert!(std::fs::metadata(&copy).unwrap().permissions().readonly());
+
+    let _ = server.child.kill();
+    let _ = server.child.wait();
+    let read = run(&["docs", "get", "plan", "--project", "demo"], "");
+    assert!(
+        read.status.success(),
+        "{}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+    assert!(String::from_utf8_lossy(&read.stdout).contains("Ship it."));
+    let note = String::from_utf8_lossy(&read.stderr);
+    assert!(note.contains("read-only copy"), "{note}");
+    let offline = text(&run(&["docs", "list", "--project", "demo"], ""));
+    assert!(offline.contains("plan  Plan  [draft]"), "{offline}");
+    assert!(offline.contains("read-only copy"), "{offline}");
+    let missing = run(&["docs", "get", "ghost", "--project", "demo"], "");
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("this machine has no copy of ghost"),
+        "{}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+}
+
+fn find_file(root: &std::path::Path, tail: &str) -> Option<std::path::PathBuf> {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+            let path = entry.path();
+            if path.to_string_lossy().ends_with(tail) {
+                return Some(path);
+            }
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push(path);
+            }
+        }
+    }
+    None
+}
+
 struct Running {
     child: std::process::Child,
     base: String,

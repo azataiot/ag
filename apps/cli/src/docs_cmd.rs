@@ -38,6 +38,13 @@ pub enum DocsAction {
     },
     /// Make each flat doc `<name>.md` a folder `<name>/index.md`, with its comments and records
     Fold,
+    /// List a scope's docs: with a server, the server's, kept on this machine to read offline
+    List {
+        #[arg(long, conflicts_with = "project")]
+        user: bool,
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// Print a doc's text, and its revision on stderr for `ag docs put --base`
     Get {
         doc: String,
@@ -290,6 +297,27 @@ pub fn docs(home: &Home, cwd: &Path, action: DocsAction) -> Result<Vec<String>> 
             checked(&doc, &docs::read(&found)?)
         }
         DocsAction::Fold => ag_core::docs::fold(home),
+        DocsAction::List { user, project } => {
+            let project = doc_project(cwd, user, project.as_deref())?;
+            let scope = project.as_deref().map_or(Scope::User, Scope::Project);
+            let listed = ag_core::docs::docs(home, scope)?;
+            let mut lines: Vec<String> = listed
+                .items
+                .iter()
+                .map(|d| {
+                    list_line(
+                        &d.name,
+                        &d.title(),
+                        d.meta.get("status").map(String::as_str),
+                    )
+                })
+                .collect();
+            if lines.is_empty() {
+                lines.push("no docs".to_string());
+            }
+            lines.extend(listed.unreadable.iter().map(|u| format!("cannot read {u}")));
+            Ok(lines)
+        }
         DocsAction::Get { doc, user, project } => {
             use ag_core::docs;
             let project = doc_project(cwd, user, project.as_deref())?;
@@ -378,6 +406,19 @@ pub fn outgoing_problems(home: &Home, docs: &[(Option<String>, String)]) -> Vec<
 }
 
 // The docs of store paths, each once.
+// One doc in `ag docs list`: its name, its title when that says more, and
+// its status.
+pub(crate) fn list_line(name: &str, title: &str, status: Option<&str>) -> String {
+    let mut line = name.to_string();
+    if title != name {
+        line.push_str(&format!("  {title}"));
+    }
+    if let Some(status) = status.filter(|s| !s.is_empty()) {
+        line.push_str(&format!("  [{status}]"));
+    }
+    line
+}
+
 pub fn docs_of(paths: &[String]) -> Vec<(Option<String>, String)> {
     let mut docs: Vec<(Option<String>, String)> = paths.iter().filter_map(|p| doc_of(p)).collect();
     docs.sort();

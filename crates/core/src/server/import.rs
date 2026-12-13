@@ -32,7 +32,9 @@ pub struct Options {
     pub replace: bool,
 }
 
-pub fn import(server: &Server, from: &Home, options: &Options) -> Result<Report> {
+// The store's and the server's folders, checked to be two separate ones and
+// the store to be a store.
+fn folders(server: &Server, from: &Home) -> Result<(PathBuf, PathBuf)> {
     if !server.is_initialized() {
         return Err(Error::not_found(format!(
             "{} is not an ag server's data folder: run `ag server init` first",
@@ -52,6 +54,11 @@ pub fn import(server: &Server, from: &Home, options: &Options) -> Result<Report>
             source.display()
         )));
     }
+    Ok((source, target))
+}
+
+pub fn import(server: &Server, from: &Home, options: &Options) -> Result<Report> {
+    let (source, target) = folders(server, from)?;
     let mut plan = Vec::new();
     for rel in shared_files(&source, &AGENT_FOLDERS)? {
         plan.push((source.join(&rel), rel));
@@ -130,6 +137,155 @@ pub fn import(server: &Server, from: &Home, options: &Options) -> Result<Report>
         .map(|s| s.machine)
         .unwrap_or_else(|_| "a store".to_string());
     report.commit = history::commit(&target, &Author::Server, &format!("import: from {machine}"))?;
+    Ok(report)
+}
+
+#[derive(Debug, Default)]
+pub struct DocsReport {
+    // Docs the server lacked, copied whole with their comments.
+    pub imported: Vec<String>,
+    // Docs the server already has at the store's revision.
+    pub same: usize,
+    // Docs the server has at another revision, left as they are.
+    pub conflicts: Vec<Conflict>,
+    // Docs or folders of the store that could not be read.
+    pub unreadable: Vec<String>,
+    pub history: Option<String>,
+    pub commit: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Conflict {
+    pub doc: String,
+    pub store: String,
+    pub server: String,
+}
+
+// `ag server import --docs`: brings over the docs that a store has and the
+// server lacks, each folder whole. A doc the server holds at another
+// revision is named, never overwritten: the server's copy is the one people
+// and agents have been writing since.
+pub fn import_docs(server: &Server, from: &Home) -> Result<DocsReport> {
+    let (source, target) = folders(server, from)?;
+    let store = Home {
+        root: source.clone(),
+    };
+    let server_home = Home {
+        root: target.clone(),
+    };
+    let mut report = DocsReport::default();
+    let mut scopes: Vec<Option<String>> = vec![None];
+    scopes.extend(crate::docs::projects(&store)?.into_iter().map(Some));
+    let mut copies: Vec<PathBuf> = Vec::new();
+    for project in &scopes {
+        let scope = match project {
+            Some(p) => crate::docs::Scope::Project(p),
+            None => crate::docs::Scope::User,
+        };
+        let listed = match crate::docs::docs(&store, scope) {
+            Ok(listed) => listed,
+            Err(e) if e.kind() == crate::ErrorKind::NotFound => continue,
+            Err(e) => {
+                report.unreadable.push(format!("{}: {e}", scope.label()));
+                continue;
+            }
+        };
+        report.unreadable.extend(listed.unreadable);
+        for doc in listed.items {
+            let label = match project {
+                Some(p) => format!("{p}/{}", doc.name),
+                None => format!("user/{}", doc.name),
+            };
+            let text = match crate::docs::read(&doc) {
+                Ok(text) => text,
+                Err(e) => {
+                    report.unreadable.push(format!("{label}: {e}"));
+                    continue;
+                }
+            };
+            let store_revision = crate::docs::revision(&text);
+            match crate::docs::find(&server_home, scope, &doc.name) {
+                Ok(held) => {
+                    let server_revision = crate::docs::read(&held)
+                        .map(|t| crate::docs::revision(&t))
+                        .unwrap_or_else(|e| format!("unreadable ({e})"));
+                    if server_revision == store_revision {
+                        report.same += 1;
+                    } else {
+                        report.conflicts.push(Conflict {
+                            doc: label,
+                            store: store_revision,
+                            server: server_revision,
+                        });
+                    }
+                    continue;
+                }
+                Err(e) if e.kind() == crate::ErrorKind::NotFound => {}
+                Err(e) => {
+                    report
+                        .unreadable
+                        .push(format!("{label} on the server: {e}"));
+                    continue;
+                }
+            }
+            let rel = doc
+                .path
+                .strip_prefix(&source)
+                .map_err(|_| Error::new(format!("{} is outside the store", doc.path.display())))?
+                .to_path_buf();
+            let is_folder = rel.file_name().is_some_and(|n| n == "index.md");
+            let files = match (is_folder, rel.parent()) {
+                (true, Some(folder)) => {
+                    let folder = folder.to_string_lossy().to_string();
+                    shared_files(&source, &[folder.as_str()])?
+                }
+                _ => vec![rel.clone()],
+            };
+            if files.is_empty() {
+                // Written but never shared: a sync would not carry it either.
+                copies.push(rel);
+            } else {
+                copies.extend(files);
+            }
+            report.imported.push(label);
+        }
+    }
+    if report.imported.is_empty() {
+        return Ok(report);
+    }
+    for rel in &copies {
+        let from = source.join(rel);
+        let meta = match std::fs::symlink_metadata(&from) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(Error::io(&from, e)),
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        if let Some(link) = link_on_the_way(&target, rel) {
+            return Err(Error::conflict(format!(
+                "{} is a link on the server: import does not write through it",
+                link.display()
+            )));
+        }
+        let to = target.join(rel);
+        let bytes = std::fs::read(&from).map_err(|e| Error::io(&from, e))?;
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+        }
+        crate::fs_util::write_atomic(&to, &bytes, unix_mode(&meta), true)?;
+    }
+    report.history = fetch_history(&source, &target);
+    let machine = from
+        .settings()
+        .map(|s| s.machine)
+        .unwrap_or_else(|_| "a store".to_string());
+    report.commit = history::commit(
+        &target,
+        &Author::Server,
+        &format!("import: {} docs from {machine}", report.imported.len()),
+    )?;
     Ok(report)
 }
 
