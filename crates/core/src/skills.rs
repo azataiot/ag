@@ -258,6 +258,76 @@ pub fn global_status(home: &Home, user_home: &Path) -> Vec<String> {
         .collect()
 }
 
+// A skill's SKILL.md, checked: its frontmatter, its name against its folder,
+// and its description. A folder with no SKILL.md, or one that cannot be read,
+// gives a report with that error.
+pub fn check(skill_dir: &Path) -> ag_skillcheck::Report {
+    let folder = skill_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned());
+    let file = skill_dir.join("SKILL.md");
+    match std::fs::read_to_string(&file) {
+        Ok(text) => ag_skillcheck::check(&text, folder.as_deref()),
+        Err(e) => ag_skillcheck::Report {
+            problems: vec![ag_skillcheck::Problem {
+                level: ag_skillcheck::Level::Error,
+                line: 1,
+                field: None,
+                message: format!("cannot read {}: {e}", file.display()),
+            }],
+            ..Default::default()
+        },
+    }
+}
+
+// The skills that a path names: a SKILL.md, a skill's folder, or a folder of
+// skills.
+pub fn found_at(path: &Path) -> Vec<PathBuf> {
+    if path.file_name().is_some_and(|n| n == "SKILL.md") {
+        return path.parent().map(Path::to_path_buf).into_iter().collect();
+    }
+    if path.join("SKILL.md").is_file() {
+        return vec![path.to_path_buf()];
+    }
+    let mut found: Vec<PathBuf> = std::fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("SKILL.md").is_file())
+        .collect();
+    found.sort();
+    found
+}
+
+// Checks the hub skills and a project's skills. Each problem is a line
+// that names the skill; the bool says whether any was an error.
+pub fn check_all(home: &Home, project: Option<&str>) -> (Vec<String>, bool) {
+    let mut places = vec![("hub".to_string(), hub(home))];
+    if let Some(project) = project {
+        places.push((project.to_string(), home.project(project).join("skills")));
+    }
+    let mut lines = Vec::new();
+    let mut failed = false;
+    let mut count = 0;
+    for (label, dir) in places {
+        for skill in found_at(&dir) {
+            count += 1;
+            let name = skill
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let report = check(&skill);
+            failed |= !report.ok();
+            lines.extend(report.lines(&format!("{label}: {name}/SKILL.md")));
+        }
+    }
+    if lines.is_empty() {
+        lines.push(format!("skills: {count} checked, no problem"));
+    }
+    (lines, failed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::link_into;

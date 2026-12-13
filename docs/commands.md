@@ -28,6 +28,7 @@
 | `ag data push`, `add`, `pull`, `list` | Datasets and models on a Xet hub |
 | `ag memory link`, `list`, `show`, `read`, `restore` | Agent memory in the store, or memory notes on an ag server |
 | `ag skills list`, `link`, `install` | Skills of the store and of this project |
+| `ag skills check [path]` | Check each skill's SKILL.md: its frontmatter, name and description. Fails on an error |
 | `ag rules install` | Link the global rules file for each agent |
 | `ag hooks install` | Write the ag hook entries into the settings of an agent |
 | `ag key init`, `recovery`, `approve` | The keys of this machine |

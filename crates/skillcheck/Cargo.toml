@@ -1,0 +1,12 @@
+[package]
+name = "ag-skillcheck"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Checks the frontmatter of a skill's SKILL.md, the same way on the server, in the CLI and in the browser"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]

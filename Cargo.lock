@@ -54,6 +54,7 @@ dependencies = [
 name = "ag-core"
 version = "0.12.0"
 dependencies = [
+ "ag-skillcheck",
  "age",
  "getrandom 0.4.3",
  "jsonschema",
@@ -79,6 +80,10 @@ dependencies = [
  "url",
  "zeroize",
 ]
+
+[[package]]
+name = "ag-skillcheck"
+version = "0.12.0"
 
 [[package]]
 name = "age"
