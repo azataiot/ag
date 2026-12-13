@@ -785,8 +785,8 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
             // Only these two read the folder's project: a plain sync works
             // from any folder, also one with a broken az.toml.
             let current = || Project::find_optional(&cwd).map(|p| p.map(|p| p.name));
-            // With a server, a doc pushed to the store does not reach it:
-            // the sync says so for each doc it pushes that the server lacks.
+            // With a server, the sync keeps doc edits on this machine and
+            // says so; the docs it would have pushed are still checked.
             let remote = if plan {
                 None
             } else {
@@ -809,17 +809,6 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
             } else {
                 sync::sync(&home)?
             };
-            if let Some(remote) = &remote {
-                let here = if here { current()? } else { None };
-                let pushed: Vec<_> = pushed
-                    .iter()
-                    .filter(|(p, _)| here.is_none() || p == &here)
-                    .cloned()
-                    .collect();
-                for warning in docs_cmd::not_on_server(remote, &pushed) {
-                    lines.push(warning);
-                }
-            }
             // The docs the sync pushed are checked too, diagrams and all,
             // from the files the sync listed, so no git command is added.
             if !plan {
