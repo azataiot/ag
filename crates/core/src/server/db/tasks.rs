@@ -247,6 +247,39 @@ impl Db {
         Ok(found)
     }
 
+    // At most `limit` tasks whose title or text holds every word of
+    // `text`, from the projects the actor reads: work still to do first,
+    // then the newest change.
+    pub fn search_tasks(&self, by: &Actor, text: &str, limit: usize) -> Result<Vec<Task>> {
+        let words = super::like_words(text);
+        if words.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let reach = self.reach(by)?;
+        let matched = super::like_clause(words.len(), &["t.title", "t.body"]);
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "{TASK_SELECT} WHERE {matched}
+                 ORDER BY t.state = 'done', t.updated_at DESC, t.id DESC"
+            ))
+            .map_err(sql)?;
+        let mut rows = stmt
+            .query(rusqlite::params_from_iter(words.iter()))
+            .map_err(sql)?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next().map_err(sql)? {
+            let task = task_row(row).map_err(sql)?;
+            if reach.reads(&task.project) {
+                found.push(task);
+                if found.len() == limit {
+                    break;
+                }
+            }
+        }
+        Ok(found)
+    }
+
     pub fn task_steps(&self, id: i64) -> Result<Vec<TaskStep>> {
         let mut stmt = self
             .conn

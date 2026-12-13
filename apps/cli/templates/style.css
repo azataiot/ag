@@ -631,6 +631,11 @@ mark { background: var(--hl); color: inherit; border-radius: 3px; padding: 0 1px
 .find::backdrop { background: var(--scrim); }
 .find > input { flex: none; width: 100%; min-height: 54px; padding: 0 18px; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--ink); font: 17px/1.4 var(--sans); }
 .find > input:focus { outline: none; }
+.find-kinds { flex: none; display: flex; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.find-kinds::-webkit-scrollbar { display: none; }
+.find-kinds .chip { min-height: 0; line-height: 1.3; }
+.find-kinds .chip:hover { background: var(--surface); }
+.find-kinds .chip[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
 .find-list { flex: 1; min-height: 0; margin: 0; padding: 6px; list-style: none; overflow-y: auto; }
 .find-list:empty { display: none; }
 .find-none { padding: 14px 12px; color: var(--muted); font-size: 14px; }

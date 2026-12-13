@@ -60,13 +60,15 @@ The board opens with tiles for what waits for a yes, works, is claimed or open, 
 
 **Agents** lists the agent sessions that work now and those seen in the last day, in the projects you read: the name each writes as in mail (linked to its mail), its harness, the person who started it, the machine, the branch and worktree its hooks named, what its hooks last said, the tasks it holds and the rooms its name was taken for. `/agents?project=<name>` shows one project.
 
+The command palette (`/` or `⌘K`) jumps to a page, a project or a command from the first letter you type. From two letters on, once you stop typing for 200 ms, it also searches: the docs, and on a server the mail of the projects you read (people only, not deleted rooms), their tasks, and the skills of the hub and of those projects, each in its own group, with old stores' docs apart. A newer search cancels the one before. The chips under the box (All, Docs, Mail, Tasks, Skills; a store without a server has docs alone and shows none) narrow it to one kind; Tab reaches them and the arrow keys move between them. `Enter` opens the picked hit, a message in its conversation on the mail page, or, with nothing picked, the full search page. When a search fails, the palette says why: the server cannot be reached, you are signed out (with a way to sign in again), or the server could not search (`Enter` then opens the full search page). `GET /search/results?q=<text>&kind=all|docs|mail|tasks|skills` answers with `hits`, `legacy`, `mail`, `tasks` and `skills`.
+
 The theme follows the system. **Shift+T** cycles system, light and dark, and the choice stays in the browser.
 
 Press `?` for the list of keys. Keys do nothing while a text field has focus, except `Esc`, which leaves it.
 
 | Keys | Does |
 | --- | --- |
-| `/` or `⌘K` | Opens the command palette: go to a page or a project, run a command, or search the docs |
+| `/` or `⌘K` | Opens the command palette: go to a page or a project, run a command, or search docs, mail, tasks and skills |
 | `G` then `I`, `B`, `T`, `R`, `A`, `M`, `K`, `Y`, `S` | Goes to the inbox, the board, tasks, runs, approvals, mail, skills, memory or search |
 | `G` then `1` to `9` | Goes to a project in the sidebar |
 | `J` / `K` | Moves to the next or previous row of a list |

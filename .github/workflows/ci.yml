@@ -79,6 +79,8 @@ jobs:
           grep -q '1 passed;' "$log"
           cargo test -p ag-cli --test web -- --ignored --exact diagrams_and_patches_load_their_viewers_only_near_the_screen | tee "$log"
           grep -q '1 passed;' "$log"
+          cargo test -p ag-cli --test server -- --ignored --exact the_palette_searches_after_a_pause_and_narrows_by_kind_in_a_browser | tee "$log"
+          grep -q '1 passed;' "$log"
 
   release-workspace:
     runs-on: ubuntu-latest

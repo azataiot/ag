@@ -1,6 +1,8 @@
-use super::{Shared, Viewer, home_crumb, render, shown};
+use super::{App, Shared, Viewer, home_crumb, render, shown};
 use crate::view::{self, Crumb, Layout};
-use ag_core::search;
+use ag_core::docs::Scope;
+use ag_core::server::db::{Message, Task, channel_label};
+use ag_core::{hub, kit, search};
 use askama::Template;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -17,6 +19,9 @@ pub(super) struct SearchQuery {
     // `legacy` searches the old stores alone.
     #[serde(default, rename = "in")]
     within: String,
+    // The palette's filter: all, docs, mail, tasks or skills.
+    #[serde(default)]
+    kind: String,
 }
 
 // The server's hits, and below them the old stores' hits, which never mix
@@ -29,7 +34,7 @@ struct Hits {
 // The index is SQLite and may wait on another writer, so it runs off the
 // async workers.
 async fn find(
-    app: &Arc<super::App>,
+    app: &Arc<App>,
     viewer: Viewer,
     text: &str,
     legacy_only: bool,
@@ -129,11 +134,16 @@ struct Part {
     matched: bool,
 }
 
-#[derive(Serialize)]
+// What `/search/results` answers: the server's docs, and beside them the
+// mail, tasks and skills the viewer may open, each its own group. Old
+// stores' hits are read only and never mix with the server's docs.
+#[derive(Serialize, Default)]
 struct Results {
     hits: Vec<Found>,
-    // Old stores' hits, read only, kept apart from the server's.
     legacy: Vec<Found>,
+    mail: Vec<Found>,
+    tasks: Vec<Found>,
+    skills: Vec<Found>,
 }
 
 fn found(h: search::Hit) -> Found {
@@ -157,22 +167,396 @@ fn found(h: search::Hit) -> Found {
     }
 }
 
+// Which group of results a search wants: `kind` in the query.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Want {
+    All,
+    Docs,
+    Mail,
+    Tasks,
+    Skills,
+}
+
+impl Want {
+    fn parse(text: &str) -> Option<Want> {
+        Some(match text.trim() {
+            "" | "all" => Want::All,
+            "docs" => Want::Docs,
+            "mail" => Want::Mail,
+            "tasks" => Want::Tasks,
+            "skills" => Want::Skills,
+            _ => return None,
+        })
+    }
+
+    // How many of a group to find: a few beside the others, more alone.
+    fn limit(self, group: Want) -> usize {
+        if self == group {
+            SEARCH_LIMIT
+        } else if self == Want::All {
+            if group == Want::Docs {
+                DOCS_BESIDE
+            } else {
+                GROUP_LIMIT
+            }
+        } else {
+            0
+        }
+    }
+}
+
+// Each group beside the others holds this many hits at most, and docs
+// this many.
+const GROUP_LIMIT: usize = 5;
+const DOCS_BESIDE: usize = 10;
+// How much of a text a snippet shows around the first match, in letters.
+const SNIPPET_BEFORE: usize = 40;
+const SNIPPET_LENGTH: usize = 160;
+const TITLE_LENGTH: usize = 90;
+// A SKILL.md larger than this is not read for its description.
+const MAX_SKILL_FILE: u64 = 256 * 1024;
+
+// The words of a search, lowercased letter by letter for matching.
+fn words_of(text: &str) -> Vec<Vec<char>> {
+    text.split_whitespace()
+        .take(8)
+        .map(|w| w.chars().map(lower).collect())
+        .collect()
+}
+
+fn lower(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
+// Where a word starts in `hay` at or after `from`.
+fn position(hay: &[char], word: &[char], from: usize) -> Option<usize> {
+    if word.is_empty() || word.len() > hay.len() {
+        return None;
+    }
+    (from..=hay.len() - word.len()).find(|&i| hay[i..i + word.len()] == *word)
+}
+
+fn holds_all(text: &str, words: &[Vec<char>]) -> bool {
+    let hay: Vec<char> = text.chars().map(lower).collect();
+    words.iter().all(|w| position(&hay, w, 0).is_some())
+}
+
+// A short piece of `text` on one line around the first word it holds,
+// with the words marked; the start of the text when it holds none.
+fn snippet(text: &str, words: &[Vec<char>]) -> Vec<Part> {
+    let flat: Vec<char> = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .collect();
+    let hay: Vec<char> = flat.iter().copied().map(lower).collect();
+    let first = words.iter().filter_map(|w| position(&hay, w, 0)).min();
+    let start = first.map_or(0, |at| at.saturating_sub(SNIPPET_BEFORE));
+    let end = (start + SNIPPET_LENGTH).min(flat.len());
+    let mut parts: Vec<Part> = Vec::new();
+    let mut push = |text: String, matched: bool| {
+        if text.is_empty() {
+            return;
+        }
+        match parts.last_mut() {
+            Some(last) if last.matched == matched => last.text.push_str(&text),
+            _ => parts.push(Part { text, matched }),
+        }
+    };
+    if start > 0 {
+        push("…".to_string(), false);
+    }
+    let mut at = start;
+    while at < end {
+        let hit = words
+            .iter()
+            .filter(|w| !w.is_empty() && at + w.len() <= end && hay[at..at + w.len()] == **w)
+            .map(Vec::len)
+            .max();
+        match hit {
+            Some(len) => {
+                push(flat[at..at + len].iter().collect(), true);
+                at += len;
+            }
+            None => {
+                push(flat[at].to_string(), false);
+                at += 1;
+            }
+        }
+    }
+    if end < flat.len() {
+        push("…".to_string(), false);
+    }
+    parts
+}
+
+// The first line of a text with something on it, cut to fit a title.
+fn first_line(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty());
+    let line = line.unwrap_or_default();
+    if line.chars().count() <= TITLE_LENGTH {
+        return line.to_string();
+    }
+    let mut cut: String = line.chars().take(TITLE_LENGTH - 1).collect();
+    cut.push('…');
+    cut
+}
+
+fn encode(part: &str) -> String {
+    percent_encoding::utf8_percent_encode(part, percent_encoding::NON_ALPHANUMERIC).to_string()
+}
+
+// A message, opened in its room's channel on the mail page.
+fn mail_found(m: &Message, words: &[Vec<char>]) -> Found {
+    let title = first_line(&m.body);
+    let flat = m.body.split_whitespace().collect::<Vec<_>>().join(" ");
+    Found {
+        url: format!(
+            "/p/{}/mail?room={}&channel={}&m={}",
+            m.project,
+            encode(&m.room),
+            encode(&m.channel),
+            m.id
+        ),
+        title: if title.is_empty() {
+            format!("Message #{}", m.id)
+        } else {
+            title.clone()
+        },
+        place: format!("{}/{} {}", m.project, m.room, channel_label(m)),
+        kind: "mail".to_string(),
+        kind_letter: "M".to_string(),
+        kind_class: "k6",
+        status: m.author.clone(),
+        snippet: if flat == title {
+            Vec::new()
+        } else {
+            snippet(&m.body, words)
+        },
+    }
+}
+
+fn task_found(t: &Task, words: &[Vec<char>]) -> Found {
+    Found {
+        url: format!("/p/{}/tasks/{}", t.project, t.id),
+        title: format!("#{} {}", t.id, t.title),
+        place: t.project.clone(),
+        kind: "task".to_string(),
+        kind_letter: "T".to_string(),
+        kind_class: "k2",
+        status: t.state.as_str().to_string(),
+        snippet: if t.body.trim().is_empty() {
+            Vec::new()
+        } else {
+            snippet(&t.body, words)
+        },
+    }
+}
+
+// The mail and tasks of an ag server that the viewer may open. Mail is
+// for people, as on the mail page; an agent's token finds none.
+fn mail_and_tasks(
+    app: &App,
+    viewer: &Viewer,
+    text: &str,
+    want: Want,
+    out: &mut Results,
+) -> ag_core::Result<()> {
+    let (Some(mode), Some(by)) = (&app.server, &viewer.0) else {
+        return Ok(());
+    };
+    let words = words_of(text);
+    let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
+    let mail_limit = want.limit(Want::Mail);
+    if mail_limit > 0 && by.agent.is_none() {
+        out.mail = db
+            .search_mail(by, text, mail_limit)?
+            .iter()
+            .map(|m| mail_found(m, &words))
+            .collect();
+    }
+    let task_limit = want.limit(Want::Tasks);
+    if task_limit > 0 {
+        out.tasks = db
+            .search_tasks(by, text, task_limit)?
+            .iter()
+            .map(|t| task_found(t, &words))
+            .collect();
+    }
+    Ok(())
+}
+
+// A skill's description, read from its SKILL.md alone.
+fn description(dir: &std::path::Path, name: &str) -> String {
+    let path = dir.join(name).join("SKILL.md");
+    let small = std::fs::symlink_metadata(&path)
+        .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_SKILL_FILE);
+    if !small {
+        return String::new();
+    }
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| hub::name_and_description(&text).1)
+        .unwrap_or_default()
+}
+
+// The hub's skills and those of the projects the viewer reads whose name
+// or description holds every word, hub first.
+fn skills(app: &App, viewer: &Viewer, text: &str, limit: usize) -> ag_core::Result<Vec<Found>> {
+    if app.server.is_none() || limit == 0 {
+        return Ok(Vec::new());
+    }
+    let words = words_of(text);
+    if words.is_empty() {
+        return Ok(Vec::new());
+    }
+    let reach = app.reach(viewer)?;
+    let projects = reach.readable(ag_core::docs::projects(&app.home)?);
+    let scopes = std::iter::once(None).chain(projects.iter().map(|p| Some(p.as_str())));
+    let mut out = Vec::new();
+    for project in scopes {
+        let scope = match project {
+            Some(p) => Scope::Project(p),
+            None => Scope::User,
+        };
+        let dir = kit::skills_dir(&app.home, scope);
+        for name in ag_core::skills::names(&dir) {
+            let about = description(&dir, &name);
+            if !holds_all(&format!("{name} {about}"), &words) {
+                continue;
+            }
+            out.push(Found {
+                url: super::skills::skill_href(project, &name),
+                place: project.unwrap_or("hub").to_string(),
+                kind: "skill".to_string(),
+                kind_letter: "S".to_string(),
+                kind_class: "k4",
+                status: String::new(),
+                snippet: snippet(&about, &words),
+                title: name,
+            });
+            if out.len() == limit {
+                return Ok(out);
+            }
+        }
+    }
+    Ok(out)
+}
+
+// Everything a palette search finds, off the async workers since the
+// index and the server's database are SQLite.
+async fn results(
+    app: &Arc<App>,
+    viewer: Viewer,
+    text: &str,
+    want: Want,
+    legacy_only: bool,
+) -> ag_core::Result<Results> {
+    let app = app.clone();
+    let text = text.trim().to_string();
+    tokio::task::spawn_blocking(move || {
+        let mut out = Results::default();
+        let docs = want.limit(Want::Docs);
+        if docs > 0 || legacy_only {
+            let filter = search::Filter {
+                hidden: app.reach(&viewer)?.hidden(),
+                ..search::Filter::everything()
+            };
+            if !legacy_only {
+                out.hits = app
+                    .search(&text, docs, &filter)?
+                    .into_iter()
+                    .map(found)
+                    .collect();
+            }
+            if !text.is_empty() {
+                let limit = if legacy_only { SEARCH_LIMIT } else { docs };
+                out.legacy = super::legacy::search(&app, &text, limit, &filter)
+                    .into_iter()
+                    .map(found)
+                    .collect();
+            }
+        }
+        if legacy_only || text.is_empty() {
+            return Ok(out);
+        }
+        mail_and_tasks(&app, &viewer, &text, want, &mut out)?;
+        out.skills = skills(&app, &viewer, &text, want.limit(Want::Skills))?;
+        Ok(out)
+    })
+    .await
+    .map_err(|e| ag_core::Error::new(e.to_string()))?
+}
+
 pub(super) async fn search_results(
     State(app): Shared,
     viewer: Viewer,
     Query(query): Query<SearchQuery>,
 ) -> Response {
     let legacy_only = query.within == "legacy";
-    let hits = match find(&app, viewer, &query.q, legacy_only).await {
-        Ok(hits) => hits,
+    let Some(want) = Want::parse(&query.kind) else {
+        let message = format!(
+            "{:?} is not a kind to search: use all, docs, mail, tasks or skills",
+            query.kind
+        );
+        return (StatusCode::BAD_REQUEST, message).into_response();
+    };
+    match results(&app, viewer, &query.q, want, legacy_only).await {
+        Ok(results) => axum::Json(results).into_response(),
         Err(e) => {
             let message = shown(&app.home, &e.to_string());
-            return (StatusCode::INTERNAL_SERVER_ERROR, message).into_response();
+            (StatusCode::INTERNAL_SERVER_ERROR, message).into_response()
         }
-    };
-    let results = Results {
-        hits: hits.hits.into_iter().map(found).collect(),
-        legacy: hits.legacy.into_iter().map(found).collect(),
-    };
-    axum::Json(results).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{first_line, holds_all, snippet, words_of};
+
+    fn shown(parts: &[super::Part]) -> String {
+        parts
+            .iter()
+            .map(|p| {
+                if p.matched {
+                    format!("[{}]", p.text)
+                } else {
+                    p.text.clone()
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_snippet_marks_the_words_around_the_first_match() {
+        let words = words_of("Zebra cross");
+        assert_eq!(
+            shown(&snippet("The zebra\ncrossing is ZEBRA-striped.", &words)),
+            "The [zebra] [cross]ing is [ZEBRA]-striped."
+        );
+        let long = format!("{} zebra {}", "a".repeat(100), "b".repeat(300));
+        let cut = shown(&snippet(&long, &words));
+        assert!(cut.starts_with('…') && cut.ends_with('…'), "{cut}");
+        assert!(cut.contains("[zebra]"), "{cut}");
+        assert_eq!(
+            shown(&snippet("Ünïcode çase", &words_of("ÇASE"))),
+            "Ünïcode [çase]"
+        );
+        assert_eq!(shown(&snippet("nothing here", &words)), "nothing here");
+    }
+
+    #[test]
+    fn every_word_must_be_there() {
+        let words = words_of("review DIFF");
+        assert!(holds_all("review: reads the diff", &words));
+        assert!(!holds_all("review: reads the patch", &words));
+    }
+
+    #[test]
+    fn a_title_is_the_first_line_with_text() {
+        assert_eq!(first_line("\n\n  Hello there \nmore"), "Hello there");
+        let long = "x".repeat(200);
+        assert_eq!(first_line(&long).chars().count(), 90);
+    }
 }
