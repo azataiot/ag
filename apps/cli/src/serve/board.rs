@@ -1,6 +1,6 @@
 // The board: who works on what. It shows the agent sessions that work now
 // and where, with the tasks each one holds, then the runs that runners do or
-// wait to do, the tasks that are claimed, open and done lately, and the
+// wait to do, the questions agents wait on, the tasks that are claimed, open and done lately, and the
 // runners, in the projects the viewer reads. Only an ag server
 // has sessions and tasks, so a store's own web view has no board.
 
@@ -79,6 +79,10 @@ struct BoardPage {
     runs: Vec<RunRow>,
     ended: Vec<RunRow>,
     runners: Vec<RunnerRow>,
+    // The questions agents wait on, and how many of them this viewer may
+    // answer.
+    approvals: Vec<super::approvals::ApprovalRow>,
+    to_answer: usize,
 }
 
 pub(super) async fn board(
@@ -138,6 +142,11 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
         ),
         Err(e) => return app.fail_error(&e),
     };
+    let approvals = match super::approvals::rows(app, viewer, project.as_deref()) {
+        Ok((open, _)) => open,
+        Err(e) => return app.fail_error(&e),
+    };
+    let to_answer = approvals.iter().filter(|a| a.may_decide).count();
     let now = view::now();
     let working = sessions
         .into_iter()
@@ -219,6 +228,8 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
         runs,
         ended,
         runners,
+        approvals,
+        to_answer,
     })
 }
 

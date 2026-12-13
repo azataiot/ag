@@ -135,6 +135,8 @@ struct IndexPage {
     layout: Layout,
     // An ag server has a board of who works on what.
     board: bool,
+    // Agents' questions that this viewer may answer.
+    to_answer: usize,
     needs: Vec<Row>,
     needs_filters: bool,
     recent: Vec<Row>,
@@ -215,6 +217,9 @@ fn render_index(app: &App, viewer: &Viewer) -> Response {
     render(IndexPage {
         layout: Layout::new("Inbox", vec![Crumb::here("ag")]).with_badge(needs.len()),
         board: app.server.is_some(),
+        to_answer: crate::serve::approvals::rows(app, viewer, None)
+            .map(|(open, _)| open.iter().filter(|a| a.may_decide).count())
+            .unwrap_or_default(),
         needs,
         needs_filters,
         recent,

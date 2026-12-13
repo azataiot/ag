@@ -15,6 +15,7 @@
 // sends no messages of its own, so a GET is refused, as the transport
 // allows.
 
+use super::approvals;
 use super::memory::{self, NoteWrite};
 use super::review::{self, NewComment, NewReply, Target};
 use super::runs;
@@ -23,7 +24,7 @@ use super::{DocWrite, SearchQuery, doc_list, doc_text, found, mode, put_doc, sco
 use crate::serve::{App, Shared, Viewer};
 use ag_core::notes;
 use ag_core::server::Actor;
-use ag_core::server::db::{Level, NewRun, NewSession};
+use ag_core::server::db::{ApprovalKind, Level, NewApproval, NewRun, NewSession};
 use axum::Json;
 use axum::Router;
 use axum::extract::{Query, State};
@@ -518,6 +519,12 @@ struct Args {
     run: Option<i64>,
     #[serde(default)]
     from: Option<i64>,
+    #[serde(default)]
+    subject: Option<String>,
+    #[serde(default)]
+    details: Option<String>,
+    #[serde(default)]
+    approval: Option<i64>,
 }
 
 fn need<T>(value: Option<T>, name: &str) -> ag_core::Result<T> {
@@ -563,6 +570,11 @@ async fn call(
             return Ok(Err(e));
         }
     }
+    // Asking for a yes, and reading one, wait for the person's answer
+    // without holding the database.
+    if name == "request_approval" || name == "read_approval" {
+        return Ok(approval_call(app, actor, name, args).await);
+    }
     if name == "wait_for_review" {
         let target = match need(args.doc, "doc") {
             Ok(doc) => Arc::new(Target {
@@ -578,6 +590,35 @@ async fn call(
     let name = name.to_string();
     let ran = tokio::task::spawn_blocking(move || run(&app, actor, &name, args)).await;
     Ok(ran.unwrap_or_else(|e| Err(ag_core::Error::new(e.to_string()))))
+}
+
+async fn approval_call(
+    app: Arc<App>,
+    actor: Actor,
+    name: &str,
+    args: Args,
+) -> ag_core::Result<Value> {
+    let project = need(args.project.clone(), "project")?;
+    let wait = Duration::from_secs(args.wait.unwrap_or(30).min(approvals::MAX_WAIT));
+    let id = if name == "request_approval" {
+        let ask = NewApproval {
+            kind: Some(ApprovalKind::parse(&need(args.kind, "kind")?)?),
+            subject: need(args.subject, "subject")?,
+            details: args.details.unwrap_or_default(),
+            ttl: None,
+            consume: false,
+        };
+        let (work, project) = (app.clone(), project.clone());
+        let asked = tokio::task::spawn_blocking(move || {
+            approvals::with_db(&work, |db| db.ask_approval(&actor, &project, &ask))
+        })
+        .await
+        .map_err(|e| ag_core::Error::new(e.to_string()))??;
+        asked.id
+    } else {
+        need(args.approval, "approval")?
+    };
+    to_value(approvals::wait_for(&app, &project, id, wait).await?)
 }
 
 fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value> {
@@ -721,6 +762,12 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
             let id = need(args.run, "run")?;
             to_value(runs::with_db(app, |db| db.stop_run(&actor, id))?)
         }
+        "list_approvals" => to_value(approvals::list(
+            app,
+            &Viewer(Some(actor)),
+            project,
+            args.state.as_deref(),
+        )?),
         other => Err(ag_core::Error::invalid(format!("no tool {other}"))),
     }
 }
@@ -737,7 +784,7 @@ type Tool = (
 const PROJECT: &str = r#""project": {"type": "string", "description": "The project's name. Leave it out for the person's own docs or memory."}"#;
 const DOC: &str = r#""doc": {"type": "string", "description": "The doc's name, as list_docs or search gives it."}"#;
 
-const TOOLS: [Tool; 23] = [
+const TOOLS: [Tool; 26] = [
     (
         "whoami",
         "Who this connection acts as: the person, and the agent and machine when it is an agent session.",
@@ -898,6 +945,27 @@ const TOOLS: [Tool; 23] = [
         false,
         "RUN",
         &["run"],
+    ),
+    (
+        "request_approval",
+        "Ask a person for a yes before a risky step, a push or merge into a protected branch, or using guarded secrets, and wait up to `wait` seconds (at most 50) for the answer. State approved means go ahead, once, within 30 minutes; denied means do not, and tell the user why if the note says; pending means keep waiting with read_approval. Asking the same thing again returns the same question. Never approve it yourself: only a person can.",
+        false,
+        r#"TASK_PROJECT, "kind": {"type": "string", "enum": ["merge", "step", "secret"], "description": "merge for a push or merge into a protected branch, step for another risky command, secret for a guarded secrets layer."}, "subject": {"type": "string", "description": "Exactly what you will do: the whole command, or the secrets layer."}, "details": {"type": "string", "description": "Why, in a sentence or two, for the person who decides."}, "wait": {"type": "integer", "minimum": 0, "maximum": 50}"#,
+        &["project", "kind", "subject"],
+    ),
+    (
+        "read_approval",
+        "One question you asked, waiting up to `wait` seconds (at most 50) while it is pending.",
+        true,
+        r#"TASK_PROJECT, "approval": {"type": "integer", "description": "The question's number, as request_approval gives it."}, "wait": {"type": "integer", "minimum": 0, "maximum": 50}"#,
+        &["project", "approval"],
+    ),
+    (
+        "list_approvals",
+        "The questions agents asked people in a project, or in every project you read. Without `state`, the pending and approved ones.",
+        true,
+        r#""project": {"type": "string", "description": "The project's name. Leave it out for every project."}, "state": {"type": "string", "enum": ["open", "pending", "approved", "denied", "used", "expired", "all"]}"#,
+        &[],
     ),
 ];
 
