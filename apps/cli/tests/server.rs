@@ -1813,8 +1813,16 @@ fn an_agent_hands_a_task_to_a_person() {
     assert!(page.contains("#2 Rotate the keys"), "{page}");
     assert!(page.contains("#1 Fix the login"), "{page}");
     assert!(page.contains("Working now"), "{page}");
+    assert!(page.contains("class=\"stats\""), "{page}");
+    assert!(page.contains("href=\"/board?project=secret\""), "{page}");
+    let (_, page) = board(&ana, "?project=demo");
+    assert!(
+        page.contains("href=\"/board?project=demo\" aria-current=\"page\""),
+        "{page}"
+    );
     let (_, page) = board(&sam, "");
     assert!(!page.contains("Rotate"), "{page}");
+    assert!(!page.contains("/board?project=secret"), "{page}");
     assert!(page.contains("merged"), "{page}");
     assert_eq!(board(&sam, "?project=secret").0, 403);
     let mut home = http

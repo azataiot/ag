@@ -83,6 +83,8 @@ struct BoardPage {
     // answer.
     approvals: Vec<super::approvals::ApprovalRow>,
     to_answer: usize,
+    // The projects the viewer reads, to narrow the board to one.
+    projects: Vec<String>,
 }
 
 pub(super) async fn board(
@@ -112,6 +114,10 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
             &format!("you may not read the project {p}"),
         );
     }
+    let projects = match ag_core::docs::projects(&app.home) {
+        Ok(all) => reach.readable(all),
+        Err(e) => return app.fail_error(&e),
+    };
     let wanted = |p: &str| project.as_deref().is_none_or(|want| want == p);
     let sessions = match crate::serve::api::working(app, viewer) {
         Ok(found) => found,
@@ -230,6 +236,7 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
         runners,
         approvals,
         to_answer,
+        projects,
     })
 }
 

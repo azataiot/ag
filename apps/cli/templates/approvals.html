@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% block main_class %} class="console approvals-page" data-live{% endblock %}
 {% block content %}
 <div class="head">
 <h1>Approvals</h1>
@@ -14,6 +15,7 @@
 <p class="calm">Nothing to answer. An agent's question shows here as soon as it asks.</p>
 {% else %}
 <ul class="list">{% for a in open %}{% call approval_row(a) %}{% endcall %}{% endfor %}</ul>
+<p class="key-hint"><kbd>J</kbd> <kbd>K</kbd> pick a question, <kbd>A</kbd> approve or <kbd>D</kbd> deny with a note, then <kbd>↵</kbd>. <kbd>Esc</kbd> backs out.</p>
 {% endif %}
 </section>
 
@@ -43,8 +45,8 @@
 <form method="post" action="/approvals/{{ a.id }}/approve" class="decide">
 <label class="sr-only" for="ag_note-{{ a.id }}">Note</label>
 <input id="ag_note-{{ a.id }}" name="note" maxlength="1000" placeholder="Note (optional)" autocomplete="off">
-<button type="submit">Approve</button>
-<button type="submit" class="quiet" formaction="/approvals/{{ a.id }}/deny">Deny</button>
+<button type="submit" title="Approve (A, then Enter)">Approve</button>
+<button type="submit" class="quiet" formaction="/approvals/{{ a.id }}/deny" data-deny title="Deny (D, then Enter)">Deny</button>
 </form>
 {%- else if a.badge.label == "pending" %}
 <span class="snippet">For {{ a.decider }} to answer.</span>

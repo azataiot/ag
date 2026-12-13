@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import "macros.html" as m %}
+{% block main_class %}{% if layout.server %} data-live{% endif %}{% endblock %}
 {% block content %}
 <div class="head">
 <h1>Inbox</h1>
