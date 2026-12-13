@@ -11,6 +11,44 @@
 * `az secrets set`, `delete`, `use` and `import` send the changed secret to the vault remote at once, and leave other vault changes for the next sync. When the send fails, the secret stays on this machine and the next `az sync` sends it.
 * Reviewers can write their own answer to a document question and edit it after saving.
 
+## [0.16.0](https://github.com/azataiot/ag/compare/v0.15.1...v0.16.0) (2026-12-13)
+
+
+### Features
+
+* **approvals:** let a person allow green merges ([#97](https://github.com/azataiot/ag/issues/97)) ([d90049e](https://github.com/azataiot/ag/commit/d90049e7e32e08f205a67de76b81abe3db43b63d))
+* **docs:** check mermaid diagrams with the web view's parser ([#101](https://github.com/azataiot/ag/issues/101)) ([be957e4](https://github.com/azataiot/ag/commit/be957e476583ff4e916ea913ff574b44ce670d1d))
+* **docs:** keep a read-only copy of the server's docs and import docs by revision ([#104](https://github.com/azataiot/ag/issues/104)) ([731d435](https://github.com/azataiot/ag/commit/731d4350358e99fb73903e49e982c52130a5a15b))
+* **docs:** read old stores' docs with --legacy, apart from the server's ([#106](https://github.com/azataiot/ag/issues/106)) ([dc063e5](https://github.com/azataiot/ag/commit/dc063e5976c087860241c12c7b95e2e2404c9512))
+* **hooks:** call ag, and skip git sync when a server is set ([#115](https://github.com/azataiot/ag/issues/115)) ([2e46e33](https://github.com/azataiot/ag/commit/2e46e336fcfadcd3ee4d3da7ad9a83c531cd986d))
+* **mail:** forward a message you can read to members who cannot ([#112](https://github.com/azataiot/ag/issues/112)) ([5e4381d](https://github.com/azataiot/ag/commit/5e4381dd8880b1fa73028dea86253a5be3ee8049))
+* **mail:** let agents ask questions that a person answers in one submit ([#111](https://github.com/azataiot/ag/issues/111)) ([c0ce201](https://github.com/azataiot/ag/commit/c0ce2015947d59fa89a468ae369c82537bf88f5a))
+* **mail:** stop agent reply chains at 30, with a room setting people change ([#99](https://github.com/azataiot/ag/issues/99)) ([267bdfe](https://github.com/azataiot/ag/commit/267bdfe6d3ae45f7210d7eb3b5baa3ce22438f4c))
+* **server:** index docs on write and list them from SQLite ([#103](https://github.com/azataiot/ag/issues/103)) ([cd872c3](https://github.com/azataiot/ag/commit/cd872c30d03b8f3e2de1aaa5b64ccd755126244d))
+* **sync:** keep doc edits on a machine that uses an ag server ([#105](https://github.com/azataiot/ag/issues/105)) ([9eb7e3b](https://github.com/azataiot/ag/commit/9eb7e3b1a35cf8e96cd7064f9a6104df4a5be93b))
+* **web:** a palette that searches mail, tasks and skills, with filters ([#118](https://github.com/azataiot/ag/issues/118)) ([cab4358](https://github.com/azataiot/ag/commit/cab4358bb5a7339affacbba2633f478037528bae))
+* **web:** fold the skill file list, preview Markdown and type the name to delete ([#93](https://github.com/azataiot/ag/issues/93)) ([be2cab9](https://github.com/azataiot/ag/commit/be2cab9b4fd3bdf831c202f298964577824b15b6))
+* **web:** memory and agents pages ([#116](https://github.com/azataiot/ag/issues/116)) ([3af1c83](https://github.com/azataiot/ag/commit/3af1c83c19e924b2e373aff8d50393c3cd98cdf3))
+* **web:** one live event stream per tab, rows patched in place ([#110](https://github.com/azataiot/ag/issues/110)) ([ad8f73e](https://github.com/azataiot/ag/commit/ad8f73edc8c4969d8eacb432ffd1cf423042af36))
+* **web:** read mail like a mail client ([#109](https://github.com/azataiot/ag/issues/109)) ([dc66030](https://github.com/azataiot/ag/commit/dc660308236fe9bdcd9e36d4f3d52f9834903192))
+* **web:** show old stores in a Legacy section, apart from the server's docs ([#108](https://github.com/azataiot/ag/issues/108)) ([f60222c](https://github.com/azataiot/ag/commit/f60222c9394100a7a0b980b7cb3fd5ef630aa1e7))
+* **web:** task and run pages with a live run log ([#114](https://github.com/azataiot/ag/issues/114)) ([9d4de6e](https://github.com/azataiot/ag/commit/9d4de6e44fca1dc07fbbdb467110a83c3242df4c))
+
+
+### Bug Fixes
+
+* **docs:** hand over the server's doc address and fail loudly on a doc the server lacks ([#94](https://github.com/azataiot/ag/issues/94)) ([8160150](https://github.com/azataiot/ag/commit/816015058e4634f6081c0126329e88b490e5a47e))
+* **mail:** let each room have its own agent names ([#107](https://github.com/azataiot/ag/issues/107)) ([f4e7056](https://github.com/azataiot/ag/commit/f4e705634c209f64584a41677e0061e04ffc7e71))
+* **review:** bind an approval to the text it was sent on ([#96](https://github.com/azataiot/ag/issues/96)) ([fb58e9e](https://github.com/azataiot/ag/commit/fb58e9e8d1703bbfdc36a71ec3c135c1b02f9193))
+* **secrets:** say how to unlock a locked keychain over SSH ([#98](https://github.com/azataiot/ag/issues/98)) ([c47aeb4](https://github.com/azataiot/ag/commit/c47aeb46936429a43a9095bf19ae97c13ea2f4ad))
+* **web:** stop listing an approved request under Waiting for a yes ([#100](https://github.com/azataiot/ag/issues/100)) ([9273991](https://github.com/azataiot/ag/commit/92739913095fc5eb4366ab6ae252d015633a6e45))
+
+
+### Performance Improvements
+
+* **web:** list docs from the server's database, 100 at a time ([#117](https://github.com/azataiot/ag/issues/117)) ([2b41462](https://github.com/azataiot/ag/commit/2b414625cfb62cd9affab91177b5dabc9299bf12))
+* **web:** load mermaid and the patch viewer only near the screen; smaller release build ([#113](https://github.com/azataiot/ag/issues/113)) ([5039918](https://github.com/azataiot/ag/commit/5039918c900ea0d6acdc06df6d0c231f69e42b7a))
+
 ## [0.15.1](https://github.com/azataiot/ag/compare/v0.15.0...v0.15.1) (2026-12-13)
 
 
