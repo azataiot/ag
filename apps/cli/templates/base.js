@@ -314,7 +314,7 @@
   }
   function layerOpen() { return !!document.querySelector("dialog[open], [popover]:popover-open"); }
   var chord = 0, chordTimer = 0;
-  var go = { i: "/", b: "/board", t: "/tasks", r: "/runs", a: "/approvals", m: "/mail", k: "/skills", s: "/search", l: "/legacy" };
+  var go = { i: "/", b: "/board", t: "/tasks", r: "/runs", a: "/approvals", m: "/mail", k: "/skills", y: "/memory", s: "/search", l: "/legacy" };
   document.addEventListener("keydown", function (e) {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
     if (editable(e.target)) {
@@ -449,7 +449,9 @@
         { label: "Runs", hint: "G R", icon: "→", href: "/runs", words: "runs runners output log agents" },
         { label: "Approvals", hint: "G A", icon: "→", href: "/approvals", words: "questions yes deny approve" },
         { label: "Mail", hint: "G M", icon: "→", href: "/mail", words: "mail rooms channels messages inbox agents" },
-        { label: "Skills", hint: "G K", icon: "→", href: "/skills", words: "skills hub global install edit" });
+        { label: "Skills", hint: "G K", icon: "→", href: "/skills", words: "skills hub global install edit" },
+        { label: "Memory", hint: "G Y", icon: "→", href: "/memory", words: "memory notes agents history edit" },
+        { label: "Agents", icon: "→", href: "/agents", words: "agents sessions working machines harness" });
     }
     if (document.querySelector('a.side-link[href="/legacy"]')) {
       out.push({ label: "Legacy", hint: "G L", icon: "→", href: "/legacy", words: "old store a3t read-only import" });

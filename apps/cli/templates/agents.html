@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block main_class %} class="console" data-live{% endblock %}
+{% block content %}
+<div class="head">
+<h1>Agents</h1>
+<p class="sub">{% if working.len() == 1 %}1 agent session works{% else %}{{ working.len() }} agent sessions work{% endif %} now{% if let Some(p) = project %} in {{ p }}{% endif %}, and {{ lately.len() }} {% if lately.len() == 1 %}was{% else %}were{% endif %} seen in the last day.</p>
+</div>
+{%- if projects.len() > 1 || project.is_some() %}
+<nav class="chips filter-chips" aria-label="Project">
+<a class="chip{% if project.is_none() %} on{% endif %}" href="/agents"{% if project.is_none() %} aria-current="page"{% endif %}>All projects</a>
+{%- for p in projects %}
+<a class="chip{% if project.as_deref() == Some(p.as_str()) %} on{% endif %}" href="/agents?project={{ p }}"{% if project.as_deref() == Some(p.as_str()) %} aria-current="page"{% endif %}>{{ p }}</a>
+{%- endfor %}
+</nav>
+{%- endif %}
+
+<section aria-labelledby="working">
+<div class="sec"><h2 id="working">Working now</h2>{% if !working.is_empty() %}<span class="count">{{ working.len() }}</span>{% endif %}</div>
+{% if working.is_empty() %}
+<p class="calm">No agent session works now. Sessions show here once their hooks start them.</p>
+{% else %}
+<ul class="list">{% for a in working %}{% call agent_row(a) %}{% endcall %}{% endfor %}</ul>
+{% endif %}
+</section>
+
+<section aria-labelledby="lately">
+<div class="sec"><h2 id="lately">Lately</h2>{% if !lately.is_empty() %}<span class="count">{{ lately.len() }}</span>{% endif %}</div>
+{% if lately.is_empty() %}
+<p class="calm">No other session was seen in the last day.</p>
+{% else %}
+<ul class="list">{% for a in lately %}{% call agent_row(a) %}{% endcall %}{% endfor %}</ul>
+{% endif %}
+</section>
+{% endblock %}
+
+{% macro agent_row(a) %}
+<li><div class="row" data-ui-key="agent-session" data-ui-item="{{ a.id }}">
+<span class="row-main">
+<span class="row-title" dir="auto">{% if let Some(m) = a.mail %}<a href="{{ m }}">{{ a.name }}</a>{% else %}{{ a.name }}{% endif %} <span class="row-meta-inline">{{ a.harness }}, started by {{ a.person }}, on {{ a.machine }}</span></span>
+<span class="row-meta"><span class="badge {{ a.badge.class }}">{{ a.badge.label }}</span>{% if let Some(p) = a.project %}<a href="/p/{{ p }}">{{ p }}</a>{% else %}<span>no project</span>{% endif %}{% if let Some(b) = a.branch %}<span class="dot-sep"><code>{{ b }}</code></span>{% endif %}{% if let Some(w) = a.worktree %}<span class="dot-sep" dir="auto">{{ w }}</span>{% endif %}{% for r in a.rooms %}<span class="dot-sep">room <a href="{{ r.href }}">{{ r.name }}</a></span>{% endfor %}<span class="dot-sep" title="{{ a.seen.full }}">seen {{ a.seen.short }}</span></span>
+{%- if !a.tasks.is_empty() || a.note.is_some() %}
+<span class="snippet" dir="auto">{% for t in a.tasks %}{% if !loop.first %} · {% endif %}#{{ t.id }} {{ t.title }}{% endfor %}{% if let Some(n) = a.note %}{% if !a.tasks.is_empty() %} · {% endif %}{{ n }}{% endif %}</span>
+{%- endif %}
+</span>
+</div></li>
+{% endmacro %}

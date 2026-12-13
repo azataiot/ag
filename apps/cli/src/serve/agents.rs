@@ -1,0 +1,232 @@
+// The agents: the agent sessions that work now and those seen lately, in
+// the projects the viewer reads. Each shows its name in mail, its harness,
+// the person who started it, the machine, branch and worktree its hooks
+// named, what its hooks last said, the tasks it holds and the rooms its
+// name was taken for. Only an ag server has sessions, so a store's own web
+// view has no agents page. It only reads.
+
+use super::{App, Shared, Viewer, blocking, home_crumb, project_crumb, render};
+use crate::view::{self, Ago, Badge, Crumb, Layout};
+use ag_core::server::db::{AgentName, Level, Session, TaskFilter, TaskState};
+use askama::Template;
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+
+// How far back the page looks for sessions that stopped, and how many.
+const LATELY: i64 = 24 * 3600;
+const LATELY_SHOWN: usize = 50;
+
+#[derive(Deserialize)]
+pub(super) struct AgentsQuery {
+    #[serde(default)]
+    project: Option<String>,
+}
+
+struct TaskRef {
+    id: i64,
+    title: String,
+}
+
+struct RoomRef {
+    name: String,
+    href: String,
+}
+
+struct AgentRow {
+    id: String,
+    // The @name it writes as in mail, or its harness's name before it took one.
+    name: String,
+    harness: String,
+    person: String,
+    machine: String,
+    project: Option<String>,
+    mail: Option<String>,
+    branch: Option<String>,
+    worktree: Option<String>,
+    badge: Badge,
+    note: Option<String>,
+    seen: Ago,
+    tasks: Vec<TaskRef>,
+    rooms: Vec<RoomRef>,
+}
+
+#[derive(Template)]
+#[template(path = "agents.html")]
+struct AgentsPage {
+    layout: Layout,
+    project: Option<String>,
+    working: Vec<AgentRow>,
+    lately: Vec<AgentRow>,
+    projects: Vec<String>,
+}
+
+pub(super) async fn page(
+    State(app): Shared,
+    viewer: Viewer,
+    Query(query): Query<AgentsQuery>,
+) -> Response {
+    blocking(move || render_agents(&app, &viewer, query.project)).await
+}
+
+fn mail_href(project: &str, room: Option<&str>) -> String {
+    let mut href = format!("/p/{project}/mail");
+    if let Some(room) = room {
+        href.push_str("?room=");
+        href.push_str(
+            &percent_encoding::utf8_percent_encode(room, percent_encoding::NON_ALPHANUMERIC)
+                .to_string(),
+        );
+    }
+    href
+}
+
+// What a session's hooks last said, or, without that, whether it works.
+fn badge(working: bool, session: &Session, name: Option<&AgentName>) -> Badge {
+    let said = name.and_then(|n| n.state.as_deref()).filter(|_| working);
+    let (label, class) = match (said, working, session.ended_at) {
+        (Some("working"), _, _) => ("working", "ok"),
+        (Some("idle"), _, _) => ("idle", "draft"),
+        (Some("blocked"), _, _) => ("blocked", "attn"),
+        (Some("gone"), _, _) => ("gone", "no"),
+        (Some(other), _, _) => (other, "draft"),
+        (None, true, _) => ("working", "ok"),
+        (None, false, Some(_)) => ("ended", "draft"),
+        (None, false, None) => ("quiet", "draft"),
+    };
+    Badge {
+        label: label.to_string(),
+        class,
+    }
+}
+
+fn render_agents(app: &App, viewer: &Viewer, project: Option<String>) -> Response {
+    let Some(mode) = &app.server else {
+        return app.fail(
+            StatusCode::NOT_FOUND,
+            "the agents page shows an ag server's sessions, and this is a store's web view",
+        );
+    };
+    let reach = match app.reach(viewer) {
+        Ok(reach) => reach,
+        Err(e) => return app.fail_error(&e),
+    };
+    if let Some(p) = &project
+        && !reach.can(p, Level::Read)
+    {
+        return app.fail(
+            StatusCode::FORBIDDEN,
+            &format!("you may not read the project {p}"),
+        );
+    }
+    let projects = match ag_core::docs::projects(&app.home) {
+        Ok(all) => reach.readable(all),
+        Err(e) => return app.fail_error(&e),
+    };
+    let now = view::now();
+    // The same sessions the board and the API show as working.
+    let found = {
+        let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.working_sessions().and_then(|sessions| {
+            let recent = db.recent_sessions(now - LATELY, LATELY_SHOWN)?;
+            let names = db.held_agent_names()?;
+            let tasks = db.tasks(None, TaskFilter::Active)?;
+            Ok((sessions, recent, names, tasks))
+        })
+    };
+    let (sessions, recent, names, tasks) = match found {
+        Ok(found) => found,
+        Err(e) => return app.fail_error(&e),
+    };
+    let working_ids: HashSet<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+    let hidden = reach.hidden();
+    let visible = |s: &Session| s.project.as_ref().is_none_or(|p| !hidden.contains(p));
+    let wanted = |s: &Session| project.is_none() || s.project.as_deref() == project.as_deref();
+    let mut held: HashMap<&str, Vec<&AgentName>> = HashMap::new();
+    for n in &names {
+        if let Some(session) = n.session.as_deref()
+            && reach.reads(&n.project)
+        {
+            held.entry(session).or_default().push(n);
+        }
+    }
+    let row = |s: &Session, is_working: bool| {
+        let own = held.get(s.id.as_str()).cloned().unwrap_or_default();
+        // The name it holds in the project it works in, else any it holds.
+        let main = own
+            .iter()
+            .find(|n| Some(&n.project) == s.project.as_ref())
+            .or(own.first())
+            .copied();
+        let rooms = own
+            .iter()
+            .filter_map(|n| {
+                n.room.as_ref().map(|r| RoomRef {
+                    name: format!("{}/{r}", n.project),
+                    href: mail_href(&n.project, Some(r)),
+                })
+            })
+            .collect();
+        AgentRow {
+            id: s.id.clone(),
+            name: match main {
+                Some(n) => format!("@{}", n.name),
+                None => s.agent.clone(),
+            },
+            harness: s.agent.clone(),
+            person: s.person.clone(),
+            machine: s.machine.clone(),
+            mail: main
+                .map(|n| mail_href(&n.project, n.room.as_deref()))
+                .or_else(|| s.project.as_deref().map(|p| mail_href(p, None))),
+            project: s.project.clone(),
+            branch: match (&s.branch, &s.head) {
+                (Some(b), Some(h)) => Some(format!("{b}@{}", h.get(..7).unwrap_or(h))),
+                (b, h) => b.clone().or(h.clone()),
+            },
+            worktree: s.worktree.clone(),
+            badge: badge(is_working, s, main),
+            note: main
+                .filter(|_| is_working)
+                .and_then(|n| n.state_note.clone()),
+            seen: view::ago(now, s.last_seen_at),
+            tasks: tasks
+                .iter()
+                .filter(|t| {
+                    t.state == TaskState::Claimed
+                        && t.holder_session.as_deref() == Some(s.id.as_str())
+                        && reach.reads(&t.project)
+                })
+                .map(|t| TaskRef {
+                    id: t.id,
+                    title: t.title.clone(),
+                })
+                .collect(),
+            rooms,
+        }
+    };
+    let working_rows = sessions
+        .iter()
+        .filter(|s| visible(s) && wanted(s))
+        .map(|s| row(s, true))
+        .collect();
+    let lately = recent
+        .iter()
+        .filter(|s| !working_ids.contains(s.id.as_str()) && visible(s) && wanted(s))
+        .map(|s| row(s, false))
+        .collect();
+    let mut crumbs = vec![home_crumb()];
+    if let Some(p) = &project {
+        crumbs.push(project_crumb(p));
+    }
+    crumbs.push(Crumb::here("Agents"));
+    render(AgentsPage {
+        layout: Layout::new("Agents", crumbs).with_section("agents"),
+        project,
+        working: working_rows,
+        lately,
+        projects,
+    })
+}

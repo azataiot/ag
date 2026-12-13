@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block main_class %} class="console memory-note"{% endblock %}
+{% block content %}
+<div class="head">
+<h1 dir="auto">{{ path }}</h1>
+<p class="sub">{% if let Some(p) = project %}A memory note of <a href="/p/{{ p }}">{{ p }}</a>.{% else %}One of your memory notes.{% endif %}{% if let Some(first) = history.first() %} Last {{ first.what }} by <b dir="auto">{{ first.author }}</b>, <span title="{{ first.when.full }}">{{ first.when.short }}</span>.{% endif %}</p>
+</div>
+{%- if let Some(old) = at %}
+<p class="calm" role="status">This is the note as it was at <code>{{ old.short }}</code>{% if !old.author.is_empty() %}, {{ old.what }} by <b dir="auto">{{ old.author }}</b> <span title="{{ old.when.full }}">{{ old.when.short }}</span>{% endif %}. <a href="{{ href }}">Back to the current version</a>.</p>
+{%- endif %}
+
+<article class="prose memory-text" dir="auto">{{ html|safe }}</article>
+
+{%- if may_write %}
+<details class="memory-edit"{% if error.is_some() %} open{% endif %}>
+<summary>{% if at.is_some() %}Restore this version{% else %}Edit{% endif %}</summary>
+<form class="compose" method="post" action="{{ href }}">
+{%- if let Some(why) = error %}
+<p class="sign-in-error" role="alert">{{ why }}</p>
+{%- endif %}
+<input type="hidden" name="base" value="{{ base }}">
+<label for="ag_note-text">{{ path }}</label>
+<textarea id="ag_note-text" name="text" dir="auto" rows="18" spellcheck="true">{{ draft }}</textarea>
+<p class="hint">Saving makes a new version in the history. If someone changed the note since you opened it, nothing is overwritten: you are asked to look again.</p>
+<div class="actions"><button type="submit">{% if at.is_some() %}Save as the current version{% else %}Save{% endif %}</button></div>
+</form>
+</details>
+{%- endif %}
+
+<section aria-labelledby="history">
+<div class="sec"><h2 id="history">History</h2>{% if !history.is_empty() %}<span class="count">{{ history.len() }}</span>{% endif %}</div>
+{% if history.is_empty() %}
+<p class="calm">No recorded versions yet.</p>
+{% else %}
+<ul class="list">
+{%- for c in history %}
+<li><div class="row" data-ui-key="memory-version" data-ui-item="{{ c.short }}">
+<span class="row-main">
+<a class="row-title" href="{{ c.href }}"{% if let Some(old) = at %}{% if old.commit == c.commit %} aria-current="page"{% endif %}{% endif %}>{{ c.what }} by <span dir="auto">{{ c.author }}</span></a>
+<span class="row-meta">{% if loop.first %}<span class="badge ok">latest</span>{% endif %}<code>{{ c.short }}</code><span class="dot-sep" title="{{ c.when.full }}">{{ c.when.short }}</span></span>
+</span>
+</div></li>
+{%- endfor %}
+</ul>
+{% endif %}
+</section>
+{% endblock %}

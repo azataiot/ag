@@ -25,7 +25,7 @@ pub(super) mod hub;
 mod kit;
 mod mail;
 mod mcp;
-mod memory;
+pub(super) mod memory;
 mod review;
 pub(super) mod runs;
 pub(super) mod tasks;

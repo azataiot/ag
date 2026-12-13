@@ -1918,3 +1918,10 @@ button.danger:disabled { opacity: 0.45; cursor: not-allowed; }
 .work-pre { margin: 10px 0 0; padding: 12px 14px; background: var(--sunk); border-radius: 10px; font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .run-log { max-height: 70vh; overflow: auto; }
 .run-log:empty::before { content: "No output yet."; color: var(--muted); }
+
+/* Memory: a note, its edit form and its history */
+.memory-text { margin: 8px 0 20px; }
+.memory-edit { margin: 0 0 28px; }
+.memory-edit > summary { cursor: pointer; width: max-content; font-weight: 600; color: var(--accent-ink); }
+.memory-edit .compose textarea { min-height: 320px; font: 13.5px/1.55 var(--mono); }
+.row-meta-inline { font-size: 13px; font-weight: 400; color: var(--muted); }

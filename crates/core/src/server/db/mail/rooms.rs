@@ -286,6 +286,19 @@ impl Db {
         Ok(found)
     }
 
+    // Every agent name a session holds, in every project: the caller leaves
+    // out the projects its reader may not see.
+    pub fn held_agent_names(&self) -> Result<Vec<AgentName>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "{AGENT_SELECT} WHERE a.session_id IS NOT NULL ORDER BY a.project, a.name, a.room_id"
+            ))
+            .map_err(sql)?;
+        let rows = stmt.query_map([], agent_row).map_err(sql)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(sql)
+    }
+
     // The name a session holds in a project, if any: for the whole project
     // when it holds that too.
     pub fn session_agent_name(&self, session: &str, project: &str) -> Result<Option<AgentName>> {

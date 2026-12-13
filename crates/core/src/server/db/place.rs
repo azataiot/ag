@@ -90,6 +90,21 @@ impl Db {
         self.session(id)
     }
 
+    // The sessions seen at `since` or later, working or not, the one seen
+    // last first: a page that shows who worked lately.
+    pub fn recent_sessions(&self, since: i64, limit: usize) -> Result<Vec<Session>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "{SESSION_SELECT} WHERE s.last_seen_at >= ?1 ORDER BY s.last_seen_at DESC, s.id LIMIT ?2"
+            ))
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map(params![since, limit as i64], session_row)
+            .map_err(sql)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(sql)
+    }
+
     // The sessions that still work: not ended, with a token that lives.
     // The one seen last comes first.
     pub fn working_sessions(&self) -> Result<Vec<Session>> {
