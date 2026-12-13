@@ -1,10 +1,30 @@
 {% extends "base.html" %}
+{% block main_class %} class="console" data-live{% endblock %}
 {% block content %}
 <div class="head">
 <h1>Board</h1>
 <p class="sub">{% if working.len() == 1 %}1 agent session works{% else %}{{ working.len() }} agent sessions work{% endif %} now. {% if claimed.len() == 1 %}1 task is claimed{% else %}{{ claimed.len() }} tasks are claimed{% endif %} and {{ open.len() }} {% if open.len() == 1 %}waits{% else %}wait{% endif %} for someone{% if let Some(p) = project %} in {{ p }}{% endif %}.</p>
 </div>
+{%- if projects.len() > 1 || project.is_some() %}
+<nav class="chips filter-chips" aria-label="Project">
+<a class="chip{% if project.is_none() %} on{% endif %}" href="/board"{% if project.is_none() %} aria-current="page"{% endif %}>All projects</a>
+{%- for p in projects %}
+<a class="chip{% if project.as_deref() == Some(p.as_str()) %} on{% endif %}" href="/board?project={{ p }}"{% if project.as_deref() == Some(p.as_str()) %} aria-current="page"{% endif %}>{{ p }}</a>
+{%- endfor %}
+</nav>
+{%- endif %}
 
+<ul class="stats" aria-label="At a glance">
+<li><a class="stat{% if !approvals.is_empty() %} hot{% endif %}" href="{% if approvals.is_empty() %}/approvals{% else %}#approvals{% endif %}"><span class="stat-n">{{ approvals.len() }}</span><span class="stat-l">Waiting for a yes</span>{% if to_answer > 0 %}<span class="stat-x">{{ to_answer }} for you</span>{% endif %}</a></li>
+<li><a class="stat{% if !working.is_empty() %} live{% endif %}" href="#working"><span class="stat-n">{{ working.len() }}</span><span class="stat-l">Working now</span></a></li>
+<li><a class="stat" href="#claimed"><span class="stat-n">{{ claimed.len() }}</span><span class="stat-l">Claimed</span></a></li>
+<li><a class="stat" href="#open"><span class="stat-n">{{ open.len() }}</span><span class="stat-l">Open</span></a></li>
+<li><a class="stat" href="#runs-side"><span class="stat-n">{{ runs.len() }}</span><span class="stat-l">Runs going</span></a></li>
+<li><a class="stat" href="#runners-side"><span class="stat-n">{{ runners.len() }}</span><span class="stat-l">Runners</span></a></li>
+</ul>
+
+<div class="board-grid">
+<div class="board-main">
 {% if !approvals.is_empty() %}
 <section aria-labelledby="approvals">
 <div class="sec"><h2 id="approvals">Waiting for a yes</h2><span class="count">{{ approvals.len() }}</span></div>
@@ -43,13 +63,6 @@
 {% endif %}
 </section>
 
-{% if !runs.is_empty() %}
-<section aria-labelledby="runs">
-<div class="sec"><h2 id="runs">Runs</h2><span class="count">{{ runs.len() }}</span></div>
-<ul class="list">{% for r in runs %}{% call run_row(r) %}{% endcall %}{% endfor %}</ul>
-</section>
-{% endif %}
-
 <section aria-labelledby="claimed">
 <div class="sec"><h2 id="claimed">Claimed</h2>{% if !claimed.is_empty() %}<span class="count">{{ claimed.len() }}</span>{% endif %}</div>
 {% if claimed.is_empty() %}
@@ -74,15 +87,19 @@
 <ul class="list">{% for t in done %}{% call task_row(t) %}{% endcall %}{% endfor %}</ul>
 </section>
 {% endif %}
-{% if !ended.is_empty() %}
-<section aria-labelledby="ended">
-<div class="sec"><h2 id="ended">Runs ended lately</h2></div>
-<ul class="list">{% for r in ended %}{% call run_row(r) %}{% endcall %}{% endfor %}</ul>
-</section>
+</div>
+<div class="board-side">
+<section aria-labelledby="runs" id="runs-side">
+<div class="sec"><h2 id="runs">Runs</h2>{% if !runs.is_empty() %}<span class="count">{{ runs.len() }}</span>{% endif %}</div>
+{% if runs.is_empty() %}
+<p class="calm">No run is queued or going.</p>
+{% else %}
+<ul class="list">{% for r in runs %}{% call run_row(r) %}{% endcall %}{% endfor %}</ul>
 {% endif %}
+</section>
 
 {% if !runners.is_empty() %}
-<section aria-labelledby="runners">
+<section aria-labelledby="runners" id="runners-side">
 <div class="sec"><h2 id="runners">Runners</h2><span class="count">{{ runners.len() }}</span></div>
 <ul class="list">
 {%- for r in runners %}
@@ -96,6 +113,15 @@
 </ul>
 </section>
 {% endif %}
+
+{% if !ended.is_empty() %}
+<section aria-labelledby="ended">
+<div class="sec"><h2 id="ended">Runs ended lately</h2></div>
+<ul class="list">{% for r in ended %}{% call run_row(r) %}{% endcall %}{% endfor %}</ul>
+</section>
+{% endif %}
+</div>
+</div>
 {% endblock %}
 
 {% macro task_row(t) %}

@@ -235,8 +235,50 @@
       if (key === "Enter" && cursor.tagName === "A") return;
       e.preventDefault(); open(cursor, false);
     }
+    else if ((key === "a" || key === "d") && decideForm()) { e.preventDefault(); decide(decideForm(), key === "d" ? "deny" : "approve"); }
     else if (key === "r" && fresh && !fresh.hidden) { e.preventDefault(); ag.reload(); }
     else if (key === "Escape" && cursor) { select(null); }
+  });
+
+  // Approvals: a and d answer the picked question (or the first open one)
+  // through its note field, and Enter sends the answer.
+  function decideForm() {
+    var picked = ag.selected();
+    return (picked && picked.querySelector("form.decide")) || document.querySelector("main form.decide");
+  }
+  function decide(form, mode) {
+    var note = form.querySelector("input[name=note]");
+    if (!note) return;
+    if (!note.dataset.hint) note.dataset.hint = note.placeholder;
+    form.setAttribute("data-mode", mode);
+    note.placeholder = mode === "deny" ? "Why not? (optional), then Enter to deny" : "Note (optional), then Enter to approve";
+    var row = form.closest(".row");
+    if (row) row.scrollIntoView({ block: "nearest" });
+    note.focus();
+  }
+  function leave(form) {
+    var note = form.querySelector("input[name=note]");
+    form.removeAttribute("data-mode");
+    if (note && note.dataset.hint) note.placeholder = note.dataset.hint;
+  }
+  document.addEventListener("keydown", function (e) {
+    var form = e.target && e.target.closest && e.target.closest("form.decide");
+    if (!form || e.isComposing) return;
+    if (e.key === "Enter" && form.getAttribute("data-mode") === "deny") {
+      e.preventDefault();
+      var deny = form.querySelector("[data-deny]");
+      if (form.requestSubmit && deny) form.requestSubmit(deny); else if (deny) deny.click();
+    } else if (e.key === "Escape" && form.hasAttribute("data-mode")) {
+      e.preventDefault();
+      leave(form);
+      var row = form.closest(".row");
+      e.target.blur();
+      if (row) select(row);
+    }
+  }, true);
+  document.addEventListener("focusout", function (e) {
+    var form = e.target && e.target.closest && e.target.closest("form.decide");
+    if (form && !form.contains(e.relatedTarget)) leave(form);
   });
 }());
 
