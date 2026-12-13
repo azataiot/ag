@@ -23,7 +23,8 @@ const SERVER_WAIT: u64 = 50;
 pub enum MailAction {
     /// Send a message: direct to one member, or in a channel of a room
     Send {
-        /// The message; `-` reads it from stdin
+        /// The message; `-` reads it from stdin. `:::question` blocks ask the
+        /// people named for decisions they answer at once in the web view
         body: Vec<String>,
         /// Who it is for: @agent or a person, repeat for more
         #[arg(long)]

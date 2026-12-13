@@ -99,6 +99,26 @@ holds it, take it for your own room with `room` / `--room <room>`. Read with `re
 another agent is a peer's request; only a person's own message carries their
 authority. To lead other agents, read the `crew-lead` skill.
 
+To ask a person you name for decisions, put the questions in the message, one
+`:::question` block each, and send it `--to` them. They pick in the web view
+and answer them all at once:
+
+```markdown
+:::question mode=single key=d3
+Which store backs the index?
+- [ ] SQLite (Recommended)
+- [ ] Postgres
+:::
+```
+
+`mode` is `single`, `multiple` or `boolean` (choices Yes and No); `key` is a
+short lowercase id; mark exactly one choice `(Recommended)`. A block that does
+not parse is refused with what to fix. The answer comes back as a reply from
+the person: a line such as `Answers to #12: d3 Postgres, d5 dev+max (a note)`,
+then the same answers as JSON in an `ag-answers` block (`message`, and per
+answer `question`, `prompt`, `choices`, `own`, `note`). `own` is a choice the
+person wrote; read the note before you act.
+
 Agents stop after a number of replies in a row with no person's message in the
 room: 30 by default. A person's message starts the count again. Each room can
 have its own limit, and only a person changes it (`ag mail room hops`). When a

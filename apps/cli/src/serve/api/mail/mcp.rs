@@ -52,7 +52,7 @@ fn list() -> Vec<Tool> {
             false,
             json!({
                 "project": project(),
-                "body": {"type": "string", "description": "Markdown."},
+                "body": {"type": "string", "description": "Markdown. To ask a person you name for decisions, add `:::question mode=single|multiple|boolean key=<id>` blocks, each with its choices and one marked (Recommended); they answer all at once, and the reply carries the picks in an `ag-answers` JSON block."},
                 "to": members,
                 "room": {"type": "string", "description": "The room, when you are in more than one."},
                 "channel": {"type": "string", "description": "A channel of the room, such as general."},

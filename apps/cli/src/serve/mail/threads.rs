@@ -222,6 +222,7 @@ pub(super) fn snippet(body: &str, skip_subject: bool) -> String {
 // tables left out.
 fn lines(body: &str) -> impl Iterator<Item = String> + '_ {
     let mut fenced = false;
+    let mut asking = false;
     body.lines().filter_map(move |line| {
         let t = line.trim();
         if t.starts_with("```") || t.starts_with("~~~") {
@@ -230,6 +231,20 @@ fn lines(body: &str) -> impl Iterator<Item = String> + '_ {
         }
         // A table's cells read badly run together.
         if fenced || t.starts_with('|') {
+            return None;
+        }
+        // A question reads as its prompt, without its choices.
+        if t.starts_with(":::") {
+            asking = t.starts_with(":::question");
+            return None;
+        }
+        if asking
+            && (t.starts_with("- [")
+                || t.starts_with("* [")
+                || ["key:", "multi:", "Recommended:", "recommended:"]
+                    .iter()
+                    .any(|p| t.starts_with(p)))
+        {
             return None;
         }
         if t.chars()

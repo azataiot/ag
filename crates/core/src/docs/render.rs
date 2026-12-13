@@ -1,5 +1,6 @@
 use super::frontmatter::body;
-use super::questions::{QuestionBlock, extract_questions};
+use super::mail_questions::{MailAnswer, SHEET_TOKEN, card, sheet_html, take_sheet};
+use super::questions::{QuestionBlock, extract_questions, question_token};
 use super::{Doc, FILES, asset, check_part, slugify};
 use crate::{Error, Result};
 use std::collections::BTreeMap;
@@ -47,10 +48,48 @@ pub fn render_markdown(markdown: &str) -> String {
 // and when. Its headings' ids start with `prefix`, so two messages on one
 // page never share one.
 pub fn render_mail(markdown: &str, prefix: &str) -> String {
-    let mut html = render_body(markdown, Links::Mail, false).html;
+    render_mail_questions(markdown, prefix, None, &[])
+}
+
+// A mail body with its `:::question` blocks as cards. With `form`, the id
+// of the form that sends the answers, the reader can pick; `prior` are the
+// reader's last answers, picked again. An answers block in a reply shows
+// as a list of each question and its answer.
+pub fn render_mail_questions(
+    markdown: &str,
+    prefix: &str,
+    form: Option<&str>,
+    prior: &[MailAnswer],
+) -> String {
+    let (markdown, sheet) = take_sheet(markdown);
+    let rendered = render_body(&markdown, Links::Mail, true);
+    let mut html = rendered.html;
     for level in 1..=6 {
         let open = format!("<h{level} id=\"");
         html = html.replace(&open, &format!("{open}{prefix}-"));
+    }
+    let swap = |html: &mut String, token: &str, with: &str| {
+        for wrap in [
+            format!("<p dir=\"auto\">{token}</p>"),
+            format!("<p>{token}</p>"),
+        ] {
+            if html.contains(&wrap) {
+                *html = html.replacen(&wrap, with, 1);
+                return;
+            }
+        }
+    };
+    let total = rendered.questions.len();
+    for (i, q) in rendered.questions.iter().enumerate() {
+        let mine = prior.iter().find(|a| a.question == q.key);
+        swap(
+            &mut html,
+            &question_token(i),
+            &card(q, i, total, form, mine),
+        );
+    }
+    if let Some(sheet) = sheet {
+        swap(&mut html, SHEET_TOKEN, &sheet_html(&sheet));
     }
     html
 }
