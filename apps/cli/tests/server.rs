@@ -910,6 +910,69 @@ fn an_agent_uses_the_server_through_mcp() {
         serde_json::json!({"project": "demo", "path": "../x.md", "text": "x"}),
     );
     assert_eq!(escaped["result"]["isError"], true);
+
+    // Skills: a project's own skill is the agent's to write; a hub skill
+    // waits for a person, and this session names no project to ask in.
+    let skill_md = "---\nname: deploy\ndescription: Deploy the app.\n---\n# Deploy\n";
+    let made = &call(
+        Some(&session),
+        &person,
+        "write_skill",
+        serde_json::json!({"project": "demo", "name": "deploy", "text": skill_md, "base": "new"}),
+    )["result"];
+    assert_eq!(made["isError"], false, "{made}");
+    assert_eq!(made["structuredContent"]["state"], "done", "{made}");
+    let read = &call(
+        Some(&session),
+        &person,
+        "read_skill",
+        serde_json::json!({"project": "demo", "name": "deploy"}),
+    )["result"]["structuredContent"];
+    assert_eq!(read["files"][0]["path"], "SKILL.md");
+    let revision = read["revision"].as_str().unwrap().to_string();
+    let listed_skills = &call(
+        Some(&session),
+        &person,
+        "list_skills",
+        serde_json::json!({"project": "demo"}),
+    )["result"]["structuredContent"];
+    assert_eq!(listed_skills["skills"][0]["revision"], revision.as_str());
+    let bad = &call(
+        Some(&session),
+        &person,
+        "write_skill",
+        serde_json::json!({"project": "demo", "name": "deploy", "text": "# no frontmatter\n", "base": revision}),
+    )["result"];
+    assert_eq!(bad["isError"], true, "{bad}");
+    let hub_write = &call(
+        Some(&session),
+        &person,
+        "write_skill",
+        serde_json::json!({"name": "deploy", "text": skill_md, "base": "new"}),
+    )["result"];
+    assert_eq!(hub_write["isError"], true, "{hub_write}");
+    assert!(
+        hub_write.to_string().contains("names no project"),
+        "{hub_write}"
+    );
+    let history = &call(
+        Some(&session),
+        &person,
+        "skill_history",
+        serde_json::json!({"project": "demo", "name": "deploy"}),
+    )["result"]["structuredContent"];
+    assert_eq!(
+        history["items"][0]["author"], "claude, started by Ana, on dev",
+        "{history}"
+    );
+    let gone = &call(
+        Some(&session),
+        &person,
+        "delete_skill",
+        serde_json::json!({"project": "demo", "name": "deploy", "base": revision}),
+    )["result"];
+    assert_eq!(gone["isError"], false, "{gone}");
+
     let notes = call(
         Some(&session),
         &person,
