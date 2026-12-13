@@ -96,6 +96,8 @@ pub(super) struct MessageRow {
     // The page marks it read once it is shown; a task handed to the
     // viewer waits for their own Mark read, which claims it.
     auto_read: bool,
+    // The messages it quotes or forwards, copied for its readers.
+    quoted: Vec<Quoted>,
     // It asks the viewer questions they may answer here.
     asks: bool,
     // The viewer answered them before.
@@ -118,6 +120,17 @@ pub(super) struct MessageRow {
     for_you: bool,
     // A room that takes no new mail: archived or deleted.
     closed: bool,
+}
+
+// A message that another quotes or forwards, shown inside it.
+pub(super) struct Quoted {
+    id: i64,
+    forwarded: bool,
+    author: String,
+    room: String,
+    label: String,
+    when: Ago,
+    html: String,
 }
 
 // One conversation in the list: a message and the replies to it.
@@ -407,6 +420,7 @@ fn message_row(
         initial: initial(&m.author),
         tone: tone(&m.author),
         auto_read: false,
+        quoted: Vec::new(),
         asks: false,
         answered: false,
         room: m.room.clone(),
@@ -639,12 +653,14 @@ fn render_page(
                 .iter()
                 .position(|t| t.members.iter().any(|&i| rows[i].id == id))
             {
-                Some(at) => (
-                    Some(read_conversation(
-                        project, shown, at, &convs, rows, &found, &me,
-                    )),
-                    None,
-                ),
+                Some(at) => {
+                    let mut reading =
+                        read_conversation(project, shown, at, &convs, rows, &found, &me);
+                    for m in reading.messages.iter_mut().filter(|m| m.open) {
+                        m.quoted = quoted(&db, &by, project, now, m)?;
+                    }
+                    (Some(reading), None)
+                }
                 None => (
                     None,
                     Some(format!(
@@ -803,6 +819,29 @@ fn thread_row(project: &str, shown: &View, rows: &[MessageRow], t: &threads::Thr
         for_you: members().any(|m| m.for_you),
         task: members().any(|m| m.task.is_some()),
     }
+}
+
+// The messages one message quotes or forwards, rendered as it is.
+fn quoted(
+    db: &Db,
+    by: &Actor,
+    project: &str,
+    now: i64,
+    m: &MessageRow,
+) -> ag_core::Result<Vec<Quoted>> {
+    Ok(db
+        .cited_mail(by, project, m.id)?
+        .into_iter()
+        .map(|c| Quoted {
+            forwarded: m.body.contains(&format!("Forwarded #{} from", c.id)),
+            html: docs::render_mail(&c.body, &format!("m{}q{}", m.id, c.id)),
+            id: c.id,
+            label: channel_label(&c),
+            author: c.author,
+            room: c.room,
+            when: view::ago(now, c.created_at),
+        })
+        .collect())
 }
 
 // The conversation at `at` in the list, open to read, with the message
@@ -970,9 +1009,14 @@ where
         Ok((at, latest)) => {
             mode.mail.send_replace(latest);
             let mut href = shown.href(project);
-            if let Some(at) = at {
-                href.push('#');
-                href.push_str(&at);
+            match at {
+                // A whole address to go to instead.
+                Some(at) if at.starts_with('@') => href = at[1..].to_string(),
+                Some(at) => {
+                    href.push('#');
+                    href.push_str(&at);
+                }
+                None => {}
             }
             Redirect::to(&href).into_response()
         }
@@ -1083,6 +1127,27 @@ pub(super) async fn on_message(
                 db.read_mail(by, &project, id)?;
                 Ok(Some(format!("m{id}")))
             }),
+            "forward" => write(&app, &viewer, &project, shown.clone(), |db, by| {
+                let sent = db.send_mail(
+                    by,
+                    &project,
+                    &NewMessage {
+                        room: Some(form.room.trim().to_string()).filter(|r| !r.is_empty()),
+                        channel: Some(form.channel.trim().trim_start_matches('#').to_string())
+                            .filter(|c| !c.is_empty()),
+                        to: names(&form.to),
+                        body: form.body.trim_end().to_string(),
+                        forward: Some(id),
+                        ..NewMessage::default()
+                    },
+                )?;
+                // Open what was sent: it starts a conversation of its own.
+                let at = View {
+                    m: Some(sent.id),
+                    ..shown
+                };
+                Ok(Some(format!("@{}#m{}", at.href(&project), sent.id)))
+            }),
             "answer" => write(&app, &viewer, &project, shown, |db, by| {
                 let answers = docs::answers_from_form(&pairs);
                 let sent = db.answer_mail(by, &project, id, &answers)?;
@@ -1090,7 +1155,7 @@ pub(super) async fn on_message(
             }),
             _ => app.fail(
                 StatusCode::NOT_FOUND,
-                "no such action: reply, read or answer",
+                "no such action: reply, read, answer or forward",
             ),
         }
     })

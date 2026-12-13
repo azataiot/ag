@@ -1861,6 +1861,9 @@ h2.mail-subject { margin: 4px 0 0; font: 650 21px/1.3 var(--sans); max-width: no
 .mail-answers dt { color: var(--muted); }
 .mail-answers dd { margin: 0; font-weight: 600; }
 .mail-answer-note { display: block; font-weight: 400; color: var(--muted); }
+.mail-quoted { margin: 12px 0; padding: 8px 12px; border: 1px solid var(--line); border-left: 3px solid var(--muted); border-radius: 8px; }
+.mail-quoted-head { margin: 0 0 6px; font-size: 0.9em; }
+.mail-quoted .mail-prose > :last-child { margin-bottom: 0; }
 .mail-dlg { width: min(640px, calc(100vw - 24px)); }
 .mail-dlg .mail-form { margin-top: 0; }
 .mail-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-top: 8px; }

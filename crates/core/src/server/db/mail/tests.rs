@@ -761,3 +761,96 @@ fn a_named_person_answers_an_agents_questions_in_one_reply() {
     assert_eq!(sheet.message, sent.id);
     assert_eq!(sheet.answers[1].prompt, "Ship today?");
 }
+
+#[test]
+fn a_reader_forwards_one_message_and_the_recipient_sees_only_that_copy() {
+    let db = Db::in_memory();
+    let (ana, lead, codex) = crew(&db);
+    let qa = agent(&db, &ana, "qa");
+    db.name_agent(&qa, "demo", "qa").unwrap();
+    db.add_room_member(&ana, "demo", "fix", "@qa", Role::Member)
+        .unwrap();
+    // The worker's done note, direct between @codex and @lead.
+    let done = db
+        .send_mail(
+            &codex,
+            "demo",
+            &note("fix", &["@lead"], "Done: the login test passes on dev."),
+        )
+        .unwrap();
+    assert_eq!(done.channel_kind, ChannelKind::Direct);
+    assert_eq!(
+        db.read_mail(&qa, "demo", done.id).unwrap_err().kind(),
+        crate::ErrorKind::NotFound
+    );
+
+    // Only a reader forwards it, and a cite is held to the same rule.
+    let pass = |by: &Actor, body: &str| {
+        db.send_mail(
+            by,
+            "demo",
+            &NewMessage {
+                forward: Some(done.id),
+                ..note("fix", &["@lead"], body)
+            },
+        )
+    };
+    assert_eq!(
+        pass(&qa, "").unwrap_err().kind(),
+        crate::ErrorKind::NotFound
+    );
+    let e = db
+        .send_mail(
+            &qa,
+            "demo",
+            &NewMessage {
+                cites: vec![done.id],
+                ..note("fix", &["@lead"], "see this")
+            },
+        )
+        .unwrap_err();
+    assert_eq!(e.kind(), crate::ErrorKind::NotFound);
+
+    // The lead forwards it to the reviewer with a note, then with none.
+    let sent = db
+        .send_mail(
+            &lead,
+            "demo",
+            &NewMessage {
+                forward: Some(done.id),
+                ..note("fix", &["@qa"], "Check this against the test log.")
+            },
+        )
+        .unwrap();
+    assert_eq!(sent.cites, [done.id]);
+    assert!(sent.body.starts_with("Check this against the test log."));
+    assert!(
+        sent.body
+            .contains(&format!("Forwarded #{} from @codex", done.id))
+    );
+    let text = db.read_mail(&qa, "demo", sent.id).unwrap().render();
+    assert!(text.contains("<ag-cited id=\""), "{text}");
+    assert!(text.contains("Done: the login test passes on dev."));
+    assert_eq!(db.cited_mail(&qa, "demo", sent.id).unwrap()[0].id, done.id);
+    // The copy is theirs; the thread it came from is not.
+    assert_eq!(
+        db.read_mail(&qa, "demo", done.id).unwrap_err().kind(),
+        crate::ErrorKind::NotFound
+    );
+    let bare = db
+        .send_mail(
+            &lead,
+            "demo",
+            &NewMessage {
+                forward: Some(done.id),
+                ..note("fix", &["@qa"], "")
+            },
+        )
+        .unwrap();
+    assert!(bare.body.starts_with(&format!("Forwarded #{}", done.id)));
+    // An empty message is still refused when nothing is forwarded.
+    assert!(
+        db.send_mail(&lead, "demo", &note("fix", &["@qa"], ""))
+            .is_err()
+    );
+}
