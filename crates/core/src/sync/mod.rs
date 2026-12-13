@@ -119,6 +119,17 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
             ));
         }
     }
+    // On a machine that uses an ag server, docs live there: an edit to a doc
+    // in the store stays on this machine instead of reaching other stores.
+    let kept_docs = if uses_server() {
+        doc_changes(&home.root, scope)?
+    } else {
+        Vec::new()
+    };
+    report.extend(kept_doc_lines(&kept_docs));
+    deferred.extend(kept_docs.iter().cloned());
+    deferred.sort();
+    deferred.dedup();
     // A merge in this run can leave a file with markers, so each pass reads
     // the list of such files again.
     let store_pass = |deferred: &[String]| {
@@ -162,7 +173,7 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
         if !take_back_own_commit(&home.root, &settings.machine) {
             return Err(e);
         }
-        let mut left = Vec::new();
+        let mut left = kept_docs.clone();
         for project in &projects {
             left.extend(project_changes(&home.root, project)?);
         }
@@ -438,6 +449,72 @@ fn project_changes(root: &Path, project: &str) -> Result<Vec<String>> {
     // No project is named with a slash, so this own-project prefix is never
     // a project's and every project but `project` is cut by `only`.
     other_projects_changes(root, "/", Some(project))
+}
+
+// Whether this machine points at an ag server.
+fn uses_server() -> bool {
+    crate::remote::dir()
+        .ok()
+        .and_then(|dir| crate::remote::read_config(&dir).ok().flatten())
+        .is_some()
+}
+
+// The changed files inside doc folders, of one project or of all and the
+// person's own.
+fn doc_changes(root: &Path, scope: Option<&str>) -> Result<Vec<String>> {
+    if !root.join(".git").exists() {
+        return Ok(Vec::new());
+    }
+    let status = git::run_raw(
+        root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+            "--",
+            "projects",
+            "user",
+        ],
+    )?;
+    let own = scope.map(|p| format!("projects/{p}/"));
+    Ok(status
+        .split('\0')
+        .filter_map(|entry| entry.get(3..))
+        .filter(|path| crate::docs::doc_folder_key(path).is_some())
+        .filter(|path| {
+            own.as_ref()
+                .is_none_or(|own| path.starts_with(own) || path.starts_with("user/"))
+        })
+        .map(str::to_string)
+        .collect())
+}
+
+// One line for each doc whose edits stay on this machine, with the command
+// that puts the doc on the server.
+fn kept_doc_lines(paths: &[String]) -> Vec<String> {
+    let mut folders: Vec<&str> = paths
+        .iter()
+        .filter_map(|p| crate::docs::doc_folder_key(p))
+        .collect();
+    folders.sort();
+    folders.dedup();
+    folders
+        .into_iter()
+        .map(|folder| {
+            let parts: Vec<&str> = folder.split('/').collect();
+            let (flag, name) = match parts.as_slice() {
+                ["projects", project, "docs", name] => (format!(" --project {project}"), *name),
+                [_, _, name] => (" --user".to_string(), *name),
+                _ => (String::new(), folder),
+            };
+            let name = name.strip_suffix(".md").unwrap_or(name);
+            format!(
+                "store: kept the edit to {folder} on this machine: this machine uses an ag server, where docs live, so write it there with `ag docs put{flag} {name} <file>`"
+            )
+        })
+        .collect()
 }
 
 // The files that the commits not yet on the remote change. A commit that a

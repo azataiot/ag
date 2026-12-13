@@ -4387,16 +4387,20 @@ fn a_doc_that_is_only_a_file_fails_loudly_and_its_url_is_the_servers() {
     };
     std::fs::create_dir_all(sb.root.join("server-data/projects/demo/docs")).unwrap();
 
-    // A chain doc written as a file in the store and pushed with ag sync.
-    let file = sb.a3t_home("dev").join("projects/demo/docs/chain/index.md");
+    // A chain doc written as a file in the store: the sync keeps it on this
+    // machine, since docs live on the server.
+    let store = sb.a3t_home("dev");
+    let file = store.join("projects/demo/docs/chain/index.md");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "# Chain\n").unwrap();
     let synced = text(&sb.az("dev", &repo, &["sync"]));
     assert!(
-        synced.contains("warning: chain went to the store, but the ag server")
-            && synced.contains("ag docs put --project demo chain <file> --base new"),
+        synced.contains("kept the edit to projects/demo/docs/chain on this machine")
+            && synced.contains("ag docs put --project demo chain <file>"),
         "{synced}"
     );
+    let shared = sb.git(&store, &["ls-files", "projects/demo/docs/chain"]);
+    assert!(shared.trim().is_empty(), "the doc was committed: {shared}");
 
     for args in [
         &["review", "chain", "--timeout", "1"][..],

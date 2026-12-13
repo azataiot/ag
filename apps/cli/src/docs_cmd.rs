@@ -446,32 +446,6 @@ fn doc_of(path: &str) -> Option<(Option<String>, String)> {
     Some((project, name.to_string()))
 }
 
-// After a sync on a machine that uses a server: a doc that the sync pushed
-// to the store but that the server does not have. The server never reads
-// the store, so such a doc has no page, comments or review there.
-pub fn not_on_server(
-    remote: &ag_core::remote::Remote,
-    pushed: &[(Option<String>, String)],
-) -> Vec<String> {
-    pushed
-        .iter()
-        .filter(|(project, doc)| {
-            remote
-                .doc(project.as_deref(), doc)
-                .is_err_and(|e| e.kind() == ag_core::ErrorKind::NotFound)
-        })
-        .map(|(project, doc)| {
-            let flag = project
-                .as_deref()
-                .map_or(" --user".to_string(), |p| format!(" --project {p}"));
-            format!(
-                "warning: {doc} went to the store, but the ag server at {} has no such doc, so it has no page, comments or review there: create it with `ag docs put{flag} {doc} <file> --base new`, or the write_doc tool",
-                remote.url
-            )
-        })
-        .collect()
-}
-
 pub fn search(
     home: &Home,
     words: Vec<String>,
