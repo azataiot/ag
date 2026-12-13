@@ -8,7 +8,7 @@
 // of the store, and a request carries no viewer.
 
 use super::access::{bearer_token, cookies_named, login_link_named, secure_request, see_other};
-use super::fail;
+use super::{fail, sign_in};
 use ag_core::server::db::{Level, Reach};
 use ag_core::server::{Actor, Db, Server, db::WEB_TTL, history};
 use axum::extract::FromRequestParts;
@@ -112,11 +112,89 @@ fn refused() -> Response {
     response
 }
 
+// The cookie of a browser that signed in, Secure when the proxy says the
+// request came over https.
+fn session_cookie(value: &str, headers: &HeaderMap) -> String {
+    let extra = if secure_request(headers) {
+        "; Secure"
+    } else {
+        ""
+    };
+    format!("{COOKIE}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={WEB_TTL}{extra}")
+}
+
+// A browser that asks for a page gets the sign-in form. Any other client
+// gets the plain refusal.
+fn refused_for(method: &Method, uri: &axum::http::Uri, headers: &HeaderMap) -> Response {
+    if matches!(*method, Method::GET | Method::HEAD) && sign_in::wants_html(headers) {
+        sign_in::wall(uri, sign_in::Kind::Server)
+    } else {
+        refused()
+    }
+}
+
+async fn sign_in_page(
+    mode: Arc<ServerMode>,
+    listen: &str,
+    req: axum::extract::Request,
+) -> Response {
+    let headers = req.headers().clone();
+    match sign_in::read(req, listen).await {
+        sign_in::Request::Show(next) => {
+            let (work, seen) = (mode.clone(), headers.clone());
+            let signed_in = tokio::task::spawn_blocking(move || work.actor_of(&seen).is_some())
+                .await
+                .unwrap_or(false);
+            if signed_in {
+                see_other(&next, None)
+            } else {
+                sign_in::show(next, sign_in::Kind::Server)
+            }
+        }
+        sign_in::Request::Check(form) => {
+            let next = form.next();
+            let given = form.token.trim().to_string();
+            // Ok(None) is a token that signs no browser in. An error is the
+            // server's own fault, so the form does not blame the token.
+            let made = tokio::task::spawn_blocking(move || {
+                let Some(person) = mode.authenticate(&given).filter(|a| a.agent.is_none()) else {
+                    return Ok(None);
+                };
+                let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
+                db.add_web_token(&person)
+                    .map(Some)
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            match made {
+                Ok(Some(value)) => see_other(&next, Some(&session_cookie(&value, &headers))),
+                Ok(None) => sign_in::not_accepted(next, sign_in::Kind::Server),
+                Err(e) => {
+                    eprintln!("ag: cannot sign a browser in: {e}");
+                    fail(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "The server cannot sign you in now. Try again later.",
+                    )
+                }
+            }
+        }
+        sign_in::Request::Refused(response) => response,
+    }
+}
+
 pub(super) async fn require(
     mode: Arc<ServerMode>,
+    listen: Arc<str>,
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
+    if sign_in::is_public(req.method(), req.uri().path()) {
+        return next.run(req).await;
+    }
+    if req.uri().path() == sign_in::PATH {
+        return sign_in_page(mode, &listen, req).await;
+    }
     let login = matches!(*req.method(), Method::GET | Method::HEAD)
         .then(|| login_link_named(req.uri(), &QUERIES))
         .flatten();
@@ -139,19 +217,9 @@ pub(super) async fn require(
         .ok()
         .flatten();
         return match signed_in {
-            Some(Some(cookie)) => {
-                let extra = if secure_request(req.headers()) {
-                    "; Secure"
-                } else {
-                    ""
-                };
-                let cookie = format!(
-                    "{COOKIE}={cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age={WEB_TTL}{extra}"
-                );
-                see_other(&target, Some(&cookie))
-            }
+            Some(Some(value)) => see_other(&target, Some(&session_cookie(&value, req.headers()))),
             Some(None) => see_other(&target, None),
-            None => refused(),
+            None => refused_for(req.method(), req.uri(), req.headers()),
         };
     }
     let work = mode.clone();
@@ -161,7 +229,7 @@ pub(super) async fn require(
         .ok()
         .flatten();
     let Some(actor) = actor else {
-        return refused();
+        return refused_for(req.method(), req.uri(), req.headers());
     };
     // A page or an API route of one project needs access to it: reading
     // for a look, writing for anything else.

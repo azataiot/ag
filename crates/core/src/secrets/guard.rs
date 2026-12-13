@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-pub const MESSAGE: &str = "a3t guard: this call names an a3t key or a decrypted secret, so it is refused. Use `ag secrets run -- <command>` to pass secrets to a command.";
+pub const MESSAGE: &str = "ag guard: this call names an ag key or a decrypted secret, so it is refused. Use `ag secrets run -- <command>` to pass secrets to a command.";
 
 fn home_tilde_needle(config: &Path, home: &Path) -> Option<String> {
     let rest = config.strip_prefix(home).ok()?;

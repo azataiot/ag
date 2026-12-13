@@ -188,7 +188,7 @@ fn due(home: &Home, project: &str) -> bool {
 fn file_pane_line(home: &Home) -> String {
     let store = home.projects();
     format!(
-        "a3t: ./a3t links into {store}, outside this repo. In the Claude desktop app the File Pane cannot open files behind that link until the store is granted. The tool mcp__ccd_directory__request_directory exists only in the desktop app. If it exists and {store} is not yet an additional working directory, call it once with path {store} before other work. It shows one approval dialog.",
+        "ag: ./a3t links into {store}, outside this repo. In the Claude desktop app the File Pane cannot open files behind that link until the store is granted. The tool mcp__ccd_directory__request_directory exists only in the desktop app. If it exists and {store} is not yet an additional working directory, call it once with path {store} before other work. It shows one approval dialog.",
         store = store.display()
     )
 }

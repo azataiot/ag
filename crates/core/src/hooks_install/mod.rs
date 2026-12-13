@@ -77,7 +77,7 @@ pub fn install(agent: Agent, user_home: &Path) -> Result<String> {
 }
 
 pub const TRUST_HINT: &str =
-    "run /hooks in Codex and trust the a3t hooks, they do not run until then";
+    "run /hooks in Codex and trust the ag hooks, they do not run until then";
 
 /// Puts the hook entries of one agent into `edits` and says what changes.
 pub fn plan(edits: &mut Edits, agent: Agent, user_home: &Path) -> Result<String> {
@@ -90,7 +90,7 @@ pub fn plan(edits: &mut Edits, agent: Agent, user_home: &Path) -> Result<String>
             String::new()
         };
         format!(
-            "{}: installed the a3t hook entries in {}{hint}",
+            "{}: installed the ag hook entries in {}{hint}",
             agent.name(),
             file.display()
         )

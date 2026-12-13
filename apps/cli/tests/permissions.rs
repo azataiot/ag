@@ -953,7 +953,7 @@ fn doctor_guides_the_owner_to_trust_the_codex_hooks() {
     let out = s.az("alpha", &s.root, &["hooks", "install", "codex"]);
     assert_ok(&out);
     assert!(
-        stdout(&out).contains("run /hooks in Codex and trust the a3t hooks"),
+        stdout(&out).contains("run /hooks in Codex and trust the ag hooks"),
         "{}",
         stdout(&out)
     );

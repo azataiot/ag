@@ -64,8 +64,7 @@ fn read_identity_file(path: &Path) -> Result<Identity> {
 }
 
 fn parse_identity(text: &str, place: &str) -> Result<Identity> {
-    Identity::from_str(text.trim())
-        .map_err(|e| Error::new(format!("{place} holds no a3t key: {e}")))
+    Identity::from_str(text.trim()).map_err(|e| Error::new(format!("{place} holds no ag key: {e}")))
 }
 
 #[cfg(target_os = "macos")]

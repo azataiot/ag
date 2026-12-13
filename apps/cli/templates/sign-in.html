@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block ui_actions %}{% endblock %}
+{% block find %}{% endblock %}
+{% block ui_form %}{% endblock %}
+{% block content %}
+<div class="sign-in">
+<div class="sign-in-card">
+<div class="sign-in-mark" aria-hidden="true">ag</div>
+<h1>Sign in</h1>
+<p class="sign-in-lede">{% if server %}This ag server needs a token.{% else %}This web view needs its access token.{% endif %}</p>
+<form method="post" action="/sign-in" class="sign-in-form">
+<input type="hidden" name="next" value="{{ next }}">
+<label for="ag_sign-in-token">Token</label>
+<input id="ag_sign-in-token" name="token" type="password" required autofocus autocomplete="current-password" spellcheck="false" autocapitalize="off" placeholder="{% if server %}agp_…{% else %}Access token{% endif %}"{% if error.is_some() %} aria-invalid="true" aria-describedby="ag_sign-in-error"{% endif %}>
+{%- if let Some(error) = error %}
+<p id="ag_sign-in-error" class="sign-in-error" role="alert">{{ error }}</p>
+{%- endif %}
+<button type="submit">Sign in</button>
+</form>
+<details class="sign-in-help"{% if error.is_some() %} open{% endif %}>
+<summary>How do I get a token?</summary>
+{%- if server %}
+<p>The person who runs this server makes one for you. On the server host, they run:</p>
+<pre><code>ag server token add &lt;your name&gt; --label browser</code></pre>
+<p>It prints the token once. Use one token for each browser, so you can revoke it alone with <code>ag server token revoke</code>. This browser stays signed in for 30 days.</p>
+{%- else %}
+<p>Use the token that <code>ag serve</code> started with: the <code>--token</code> option, or the <code>A3T_SERVE_TOKEN</code> variable on the host that runs it.</p>
+{%- endif %}
+</details>
+</div>
+</div>
+{% endblock %}

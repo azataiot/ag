@@ -35,5 +35,6 @@ url = "2.5.9"
 
 [dev-dependencies]
 age = "0.13.0"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 tempfile = "3"
 ureq = "3.5.2"

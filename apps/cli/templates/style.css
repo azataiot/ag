@@ -528,6 +528,24 @@ button:hover { background: #2b2f3a; }
 .oops .code { font: 700 56px/1 var(--sans); letter-spacing: -0.04em; color: var(--line); }
 .oops p { margin: 14px 0 22px; color: var(--ink-2); font-size: 15px; overflow-wrap: anywhere; }
 
+.sign-in { display: flex; justify-content: center; padding: 8vh 0 48px; }
+.sign-in-card { width: min(400px, 100%); padding: 28px 28px 22px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+.sign-in-mark { display: grid; place-items: center; width: 40px; height: 40px; margin-bottom: 18px; border-radius: 10px; background: var(--ink); color: #fff; font: 700 16px/1 var(--sans); letter-spacing: -0.02em; }
+.sign-in h1 { margin: 0; font: 700 22px/1.2 var(--sans); letter-spacing: -0.02em; color: var(--ink); }
+.sign-in-lede { margin: 6px 0 20px; color: var(--muted); font-size: 14px; }
+.sign-in-form { display: grid; gap: 8px; }
+.sign-in-form label { font: 600 13px/1.2 var(--sans); color: var(--ink); }
+.sign-in-form input { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); color: var(--ink); font: 14px/1.2 var(--mono); }
+.sign-in-form input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); background: #fff; }
+.sign-in-form input[aria-invalid="true"] { border-color: var(--no); }
+.sign-in-form button { margin-top: 8px; width: 100%; }
+.sign-in-error { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--no-bg); color: var(--no); font-size: 13px; }
+.sign-in-help { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+.sign-in-help summary { cursor: pointer; color: var(--accent-ink); font-weight: 600; }
+.sign-in-help p { margin: 10px 0 0; }
+.sign-in-help pre { margin: 8px 0 0; padding: 10px 12px; overflow-x: auto; border-radius: 8px; background: var(--sunk); color: var(--ink); font: 12.5px/1.5 var(--mono); }
+.sign-in-help code { font-family: var(--mono); }
+
 @media (min-width: 720px) {
   main { padding-top: 40px; }
   .head h1 { font-size: 32px; }

@@ -48,10 +48,7 @@ enum Command {
         vault_remote: Option<String>,
         #[arg(long, help = "Set up without the vault, for a web host")]
         no_vault: bool,
-        #[arg(
-            long,
-            help = "The address of the web view, such as https://a3t.example"
-        )]
+        #[arg(long, help = "The address of the web view, such as https://ag.example")]
         web_url: Option<String>,
         #[arg(
             long,
@@ -225,7 +222,7 @@ enum Command {
         /// Address to listen on
         #[arg(long, default_value = "127.0.0.1:3410")]
         listen: String,
-        /// A host name the server answers, such as a3t.example. Repeat for more
+        /// A host name the server answers, such as ag.example. Repeat for more
         #[arg(long = "allow-host")]
         allow_hosts: Vec<String>,
         /// Optional separate host name dedicated to /pages/ so full JS pages run on their own origin

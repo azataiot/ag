@@ -7,6 +7,7 @@ mod identity;
 mod inspector;
 mod pages;
 mod search;
+mod sign_in;
 mod sync;
 
 use crate::view::{Crumb, Layout};
@@ -121,10 +122,11 @@ pub(crate) fn serve(
             );
         }
         let routes = routes.with_state(app.clone());
+        let listen: Arc<str> = Arc::from(app.listen.as_str());
         let routes = match server {
             Some(mode) => routes.layer(axum::middleware::from_fn(move |req, next| {
-                let mode = mode.clone();
-                async move { identity::require(mode, req, next).await }
+                let (mode, listen) = (mode.clone(), listen.clone());
+                async move { identity::require(mode, listen, req, next).await }
             })),
             None => {
                 let retry = routes.clone();
@@ -134,8 +136,8 @@ pub(crate) fn serve(
                         async move { sync::again_after_a_miss(app, retry, req, next).await }
                     }))
                     .layer(axum::middleware::from_fn(move |req, next| {
-                        let access = access.clone();
-                        async move { access::require(access, req, next).await }
+                        let (access, listen) = (access.clone(), listen.clone());
+                        async move { access::require(access, listen, req, next).await }
                     }))
             }
         };
@@ -414,7 +416,7 @@ fn fail(status: StatusCode, message: &str) -> Response {
 }
 
 fn home_crumb() -> Crumb {
-    Crumb::link("a3t", "/".to_string())
+    Crumb::link("ag", "/".to_string())
 }
 
 fn project_crumb(project: &str) -> Crumb {
