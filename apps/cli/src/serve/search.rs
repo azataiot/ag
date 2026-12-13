@@ -75,7 +75,8 @@ pub(super) async fn search_page(
         })
         .collect();
     render(SearchPage {
-        layout: Layout::new("Search", vec![home_crumb(), Crumb::here("Search")]),
+        layout: Layout::new("Search", vec![home_crumb(), Crumb::here("Search")])
+            .with_section("search"),
         q,
         hits,
     })

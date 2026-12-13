@@ -3,13 +3,44 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#f7f7f4">
+<meta name="theme-color" content="#f6f6f3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111317" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light dark">
 <title>{{ layout.title_prefix }}{{ layout.title }} · ag</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2316181d'/%3E%3Ctext x='16' y='21.5' font-family='-apple-system,Helvetica,sans-serif' font-size='14' font-weight='700' fill='white' text-anchor='middle'%3Eag%3C/text%3E%3C/svg%3E">
+<script src="{{ layout.shell_script_href }}"></script>
 <link rel="stylesheet" href="{{ layout.style_href }}">
 </head>
 <body{% block body_class %}{% endblock %}>
+{% block side %}
+<aside id="ag_side" class="side" aria-label="Console">
+<div class="side-head">
+<a class="side-brand" href="/" aria-label="ag home"><span class="side-mark" aria-hidden="true">ag</span><span class="side-name">ag<small>{% if layout.server %}server{% else %}store{% endif %}</small></span></a>
+<button type="button" id="ag_side-toggle" class="side-icon" aria-controls="ag_side" aria-label="Collapse sidebar" aria-keyshortcuts="\" title="Collapse sidebar (\)"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2.5" y="3.5" width="15" height="13" rx="3"/><path d="M7.5 3.5v13"/></svg></button>
+</div>
+<button type="button" class="side-find" data-find aria-keyshortcuts="Meta+K Control+K /"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m13 13 4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="side-text">Search or jump to</span><kbd>⌘K</kbd></button>
+<div class="side-nav" role="navigation" aria-label="Sections">
+<a class="side-link" href="/" title="Inbox (G I)"{% if layout.section == "inbox" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 11.5 5 4.5h10l2 7v4H3z"/><path d="M3 11.5h4l1 2h4l1-2h4"/></svg><span class="side-text">Inbox</span><kbd class="side-key">G I</kbd></a>
+{%- if layout.server %}
+<a class="side-link" href="/board" title="Board (G B)"{% if layout.section == "board" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3.5" width="4" height="13" rx="1.5"/><rect x="8" y="3.5" width="4" height="9" rx="1.5"/><rect x="13" y="3.5" width="4" height="11" rx="1.5"/></svg><span class="side-text">Board</span><span class="side-count" data-count="working" title="Agent sessions working now" hidden></span><kbd class="side-key">G B</kbd></a>
+<a class="side-link" href="/approvals" title="Approvals (G A)"{% if layout.section == "approvals" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5 16.5 5v4.5c0 4-2.8 6.6-6.5 8-3.7-1.4-6.5-4-6.5-8V5z"/><path d="m7 10 2 2 4-4"/></svg><span class="side-text">Approvals</span><span class="side-count attn" data-count="approvals" title="Questions you may answer" hidden></span><kbd class="side-key">G A</kbd></a>
+{%- endif %}
+<a class="side-link" href="/search" title="Search (G S)"{% if layout.section == "search" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 5h12M4 10h12M4 15h7"/></svg><span class="side-text">All docs</span><kbd class="side-key">G S</kbd></a>
+</div>
+<div class="side-group">
+<p class="side-label">Projects</p>
+<ul id="ag_side-projects" class="side-projects" aria-label="Projects"></ul>
+</div>
+<div class="side-foot">
+<button type="button" id="ag_theme" class="side-icon" aria-label="Theme: follows the system" title="Theme: follows the system"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="6.5"/><path d="M10 3.5v13a6.5 6.5 0 0 0 0-13z" fill="currentColor"/></svg></button>
+<button type="button" id="ag_keys" class="side-icon" aria-label="Keyboard shortcuts" aria-keyshortcuts="?" title="Keyboard shortcuts (?)"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="2.5" y="5" width="15" height="10" rx="2.5"/><path d="M6 8.5h.01M9 8.5h.01M12 8.5h.01M15 8.5h-.01M6.5 11.5h7"/></svg></button>
+<span id="ag_live" class="side-live" title="Counts refresh on their own" hidden><i aria-hidden="true"></i><span class="side-text">Live</span></span>
+</div>
+</aside>
+<div id="ag_side-scrim" class="side-scrim" hidden></div>
+{% endblock %}
 <header class="top"><div class="top-in">
+<button type="button" id="ag_side-open" class="hdr-btn hdr-icon side-open" aria-controls="ag_side" aria-expanded="false" aria-label="Open sidebar" title="Open sidebar (\)"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3.5 6h13M3.5 10h13M3.5 14h13"/></svg></button>
 <a class="mark" href="/" aria-label="ag home">ag</a>
 <nav class="crumbs" aria-label="Breadcrumb">
 {%- for c in layout.crumbs %}
@@ -58,6 +89,40 @@
 <div class="card-actions"><button type="button" id="a3t_agent-prompt-close" class="quiet">Close</button></div>
 </dialog>
 {%- endif %}
+<dialog id="ag_keys-dlg" class="shortcuts-dlg keys-dlg" aria-labelledby="ag_keys-title">
+<div class="sc-head"><h2 id="ag_keys-title">Keyboard shortcuts</h2><button type="button" class="quiet" data-keys-close>Close</button></div>
+<div class="keys-cols">
+<section><h3>Anywhere</h3><dl class="sc-grid">
+<dt><kbd>⌘</kbd><kbd>K</kbd></dt><dd>Search, jump or run a command</dd>
+<dt><kbd>/</kbd></dt><dd>Search</dd>
+<dt><kbd>\</kbd></dt><dd>Show or hide the sidebar</dd>
+<dt><kbd>?</kbd></dt><dd>These shortcuts</dd>
+<dt><kbd>⇧</kbd><kbd>T</kbd></dt><dd>Switch light, dark or system theme</dd>
+<dt><kbd>esc</kbd></dt><dd>Close, or leave a field</dd>
+</dl></section>
+<section><h3>Go to</h3><dl class="sc-grid">
+<dt><kbd>G</kbd><kbd>I</kbd></dt><dd>Inbox</dd>
+{%- if layout.server %}
+<dt><kbd>G</kbd><kbd>B</kbd></dt><dd>Board</dd>
+<dt><kbd>G</kbd><kbd>A</kbd></dt><dd>Approvals</dd>
+{%- endif %}
+<dt><kbd>G</kbd><kbd>S</kbd></dt><dd>All docs</dd>
+<dt><kbd>G</kbd><kbd>1</kbd>–<kbd>9</kbd></dt><dd>A project, in sidebar order</dd>
+</dl></section>
+<section><h3>Lists</h3><dl class="sc-grid">
+<dt><kbd>J</kbd><kbd>K</kbd></dt><dd>Next or previous row</dd>
+<dt><kbd>↵</kbd> <kbd>O</kbd></dt><dd>Open the row</dd>
+<dt><kbd>R</kbd></dt><dd>Reload when there is new activity</dd>
+</dl></section>
+{%- if layout.server %}
+<section><h3>Approvals</h3><dl class="sc-grid">
+<dt><kbd>A</kbd></dt><dd>Approve the selected question: type a note, then <kbd>↵</kbd></dd>
+<dt><kbd>D</kbd></dt><dd>Deny it: type a note, then <kbd>↵</kbd></dd>
+</dl></section>
+{%- endif %}
+</div>
+</dialog>
+<div id="ag_fresh" class="fresh" role="status" hidden><span>New activity</span><button type="button" id="ag_fresh-go">Reload <kbd>R</kbd></button></div>
 <script src="{{ layout.base_script_href }}"></script>
 {% block ui_form %}
 <template id="a3t_comment-card">
