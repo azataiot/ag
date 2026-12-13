@@ -34,6 +34,9 @@ pub fn doctor(home: &Home, cwd: &Path) -> Vec<String> {
     if let Some(note) = Project::find(cwd).ok().and_then(|p| p.file_notice()) {
         lines.push(format!("project file: {note}"));
     }
+    if let Some(note) = Project::find(cwd).ok().and_then(|p| p.allow_list_notice()) {
+        lines.push(format!("secrets: {note}"));
+    }
     if let Some(problem) = crate::docs::user_scope_problem(home) {
         lines.push(format!("user docs: {problem}"));
     }

@@ -75,6 +75,44 @@ pub struct RemoteSettings {
 const STORE_SETTINGS: &str = "user/settings.toml";
 const WEB_URL: &str = "web_url";
 
+const SECRETS: &str = "secrets";
+const ALLOW: &str = "allow";
+
+fn not_a_table(key: &str) -> Error {
+    Error::new(format!(
+        "{key} in {STORE_SETTINGS} of the store is not a table: fix or remove it"
+    ))
+}
+
+// `[secrets.allow]` of the store settings, if there is one.
+fn allow_table(table: &toml::Table) -> Result<Option<&toml::Table>> {
+    let Some(secrets) = table.get(SECRETS) else {
+        return Ok(None);
+    };
+    let secrets = secrets.as_table().ok_or_else(|| not_a_table(SECRETS))?;
+    match secrets.get(ALLOW) {
+        None => Ok(None),
+        Some(allow) => allow
+            .as_table()
+            .map(Some)
+            .ok_or_else(|| not_a_table(&format!("{SECRETS}.{ALLOW}"))),
+    }
+}
+
+fn table_in<'a>(
+    parent: &'a mut toml::Table,
+    key: &str,
+    label: &str,
+) -> Result<&'a mut toml::Table> {
+    match parent
+        .entry(key)
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+    {
+        toml::Value::Table(table) => Ok(table),
+        _ => Err(not_a_table(label)),
+    }
+}
+
 // The web address in the settings of this machine.
 pub enum OwnWebUrl<'a> {
     Keep,
@@ -139,12 +177,79 @@ impl Home {
             return Ok(false);
         }
         table.insert(WEB_URL.into(), toml::Value::String(url.to_string()));
+        self.write_store_settings(&table)?;
+        Ok(true)
+    }
+
+    fn write_store_settings(&self, table: &toml::Table) -> Result<()> {
         let path = self.store_settings_file()?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let text = toml::to_string(&table).map_err(|e| Error::new(e.to_string()))?;
-        crate::docs::write_atomic(&path, &text)?;
+        let text = toml::to_string(table).map_err(|e| Error::new(e.to_string()))?;
+        crate::docs::write_atomic(&path, &text)
+    }
+
+    // The global secrets that a project may use. The list lives in the store
+    // and not in the project file, which a repo commits: a name there would
+    // tell every reader of the repo which keys the project holds.
+    pub fn allowed_globals(&self, project: &str) -> Result<Vec<String>> {
+        let table = self.store_settings()?;
+        let Some(list) = allow_table(&table)?.and_then(|t| t.get(project)) else {
+            return Ok(Vec::new());
+        };
+        // Another machine wrote this list, so it is checked like a flag.
+        let wrong = || {
+            Error::new(format!(
+                "{SECRETS}.{ALLOW}.{project} in {STORE_SETTINGS} of the store is not a list of secret names"
+            ))
+        };
+        let names = list.as_array().ok_or_else(wrong)?;
+        let mut out = Vec::new();
+        for name in names {
+            let name = name.as_str().ok_or_else(wrong)?;
+            crate::secrets::store::check_name(name)?;
+            if !out.iter().any(|n| n == name) {
+                out.push(name.to_string());
+            }
+        }
+        Ok(out)
+    }
+
+    // Adds or removes names in the list of a project. False when nothing
+    // changed.
+    pub fn change_allowed_globals(
+        &self,
+        project: &str,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<bool> {
+        let current = self.allowed_globals(project)?;
+        let mut names: Vec<String> = current
+            .iter()
+            .chain(add)
+            .filter(|n| !remove.contains(n))
+            .cloned()
+            .collect();
+        names.sort();
+        names.dedup();
+        let mut before = current;
+        before.sort();
+        if names == before {
+            return Ok(false);
+        }
+        let mut table = self.store_settings()?;
+        let secrets = table_in(&mut table, SECRETS, SECRETS)?;
+        let allow = table_in(secrets, ALLOW, &format!("{SECRETS}.{ALLOW}"))?;
+        if names.is_empty() {
+            allow.remove(project);
+        } else {
+            allow.insert(
+                project.to_string(),
+                toml::Value::Array(names.into_iter().map(toml::Value::String).collect()),
+            );
+        }
+        self.write_store_settings(&table)?;
         Ok(true)
     }
 
@@ -288,4 +393,66 @@ pub fn machine_name() -> String {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_lowercase())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "unknown".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs_util::unique_tag;
+
+    fn store(settings: &str) -> Home {
+        let root = std::env::temp_dir().join(format!("ag-home-{}", unique_tag()));
+        std::fs::create_dir_all(root.join("user")).unwrap();
+        std::fs::write(root.join(STORE_SETTINGS), settings).unwrap();
+        Home { root }
+    }
+
+    #[test]
+    fn the_allow_list_of_another_machine_is_checked() {
+        for bad in [
+            "[secrets]\nallow = 1\n",
+            "secrets = \"x\"\n",
+            "[secrets.allow]\nmyapp = \"SHARED_TOKEN\"\n",
+            "[secrets.allow]\nmyapp = [1]\n",
+            "[secrets.allow]\nmyapp = [\"lower\"]\n",
+        ] {
+            let home = store(bad);
+            assert!(home.allowed_globals("myapp").is_err(), "{bad}");
+            assert!(
+                home.change_allowed_globals("myapp", &["SHARED_TOKEN".into()], &[])
+                    .is_err(),
+                "{bad}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(home.root.join(STORE_SETTINGS)).unwrap(),
+                bad,
+                "a bad list is never overwritten"
+            );
+            std::fs::remove_dir_all(&home.root).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_allow_list_is_sorted_without_duplicates_and_keeps_other_settings() {
+        let home = store("web_url = \"https://ag.example\"\n");
+        let add = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            home.change_allowed_globals("myapp", &names, &[]).unwrap()
+        };
+        assert!(add(&["ZED_TOKEN", "ALPHA_TOKEN", "ZED_TOKEN"]));
+        assert!(!add(&["ALPHA_TOKEN"]));
+        assert_eq!(
+            home.allowed_globals("myapp").unwrap(),
+            ["ALPHA_TOKEN", "ZED_TOKEN"]
+        );
+        assert!(home.allowed_globals("other").unwrap().is_empty());
+        assert!(
+            home.change_allowed_globals("myapp", &[], &["ALPHA_TOKEN".into(), "ZED_TOKEN".into()])
+                .unwrap()
+        );
+        let text = std::fs::read_to_string(home.root.join(STORE_SETTINGS)).unwrap();
+        assert!(text.contains("web_url"), "{text}");
+        assert!(!text.contains("myapp"), "{text}");
+        std::fs::remove_dir_all(&home.root).unwrap();
+    }
 }

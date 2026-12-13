@@ -18,9 +18,6 @@ use_worktree = true
 include_source = "store"
 path = "~/.worktrees/{repo}/{name}"
 base = "origin/main"
-
-[secrets]
-global = ["EXAMPLE_TOKEN"]
 ```
 
 ag reads the Git settings. `ag worktree add` reads `git.worktree.base` to choose the starting commit for a new worktree, and `git.worktree.path` to choose where it goes.
@@ -55,7 +52,7 @@ The schema defines the accepted fields and types. The table gives their effectiv
 | `git.worktree.slim.warm` | Array of shell commands | The install that the worktree's lockfiles call for |
 | `workflow.test`, `workflow.lint`, `workflow.check` | String | Empty string |
 | `workflow.excalidraw` | String | Project name |
-| `secrets.global` | Array of names matching `^[A-Z_][A-Z0-9_]*$` | Empty array |
+| `secrets.global` | Array of names matching `^[A-Z_][A-Z0-9_]*$`. Former place of the list of allowed global secrets: the list now lives in the store, and `ag migrate` moves it there | Empty array |
 
 | ID | EARS acceptance criterion | Test inputs and expected result |
 |---|---|---|

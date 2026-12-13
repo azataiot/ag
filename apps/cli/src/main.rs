@@ -784,7 +784,10 @@ fn shell_cmd(name: &str, shell: shell::Shell, w3: bool) -> ExitCode {
 fn migrate_cmd(yes: bool, keep: bool) -> ag_core::Result<Outcome> {
     let cwd = std::env::current_dir()?;
     let exe = invoked_path();
-    let plan = migrate::plan(&cwd, exe.as_deref(), keep)?;
+    let store = ag_core::Home::locate()
+        .ok()
+        .filter(|home| home.settings().is_ok());
+    let plan = migrate::plan(&cwd, exe.as_deref(), keep, store.as_ref())?;
     let mut lines = Vec::new();
     if plan.steps.is_empty() {
         lines.push("nothing to move: this project and this command already use ag".to_string());

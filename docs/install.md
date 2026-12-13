@@ -134,5 +134,6 @@ az migrate --yes    # rename az.toml to ag.toml, and add ag beside az
 - It renames `az.toml` to `ag.toml` in the project of the current folder, with `git mv` when git tracks the file. With `--keep`, it copies the file and leaves `az.toml` as it is.
 - Run as `az`, it adds a link named `ag` beside that `az`, unless something named `ag` is already there.
 - It never writes over a file. If `ag.toml` appears while it runs, it stops and leaves `az.toml` as it was.
+- It moves the names of `[secrets] global` into the list of the store, and then removes that list from `ag.toml`. It keeps the other keys and the comments of the file. See [Layers](secrets.md#layers).
 
-The store, the vault, the agent hooks, `A3T_*` variables and the `./a3t` link keep their names, so a migrated project needs nothing else. Commit the renamed `ag.toml`.
+The store, the vault, the agent hooks, `A3T_*` variables and the `./a3t` link keep their names, so a migrated project needs nothing else. Commit the changed `ag.toml`, and run `ag sync` to send the list to the other machines.

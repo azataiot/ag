@@ -1,9 +1,10 @@
-// `ag migrate` moves a setup from the former names to ag. It only ever
-// adds or renames: the content of `az.toml` stays whole under its new
-// name, or stays in place beside a copy, and the `az` command stays.
+// `ag migrate` moves a setup from the former names to ag. It adds or
+// renames: the content of `az.toml` stays under its new name, or stays in
+// place beside a copy, and the `az` command stays. The one removal is the
+// list of global secrets, which moves from the project file into the store.
 use crate::project::{CONFIG_FILE, LEGACY_CONFIG_FILE};
 use crate::update::{LEGACY_NAME, NAME};
-use crate::{Error, Project, Result};
+use crate::{Error, Home, Project, Result};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,6 +25,13 @@ pub enum Step {
     LinkCommand {
         link: PathBuf,
         target: String,
+    },
+    // `[secrets] global` of the project file moves into the store list.
+    MoveAllowList {
+        file: PathBuf,
+        store: PathBuf,
+        project: String,
+        names: Vec<String>,
     },
 }
 
@@ -53,30 +61,65 @@ impl Step {
             Step::LinkCommand { link, target } => {
                 format!("link {} to {target}", link.display())
             }
+            Step::MoveAllowList {
+                file,
+                project,
+                names,
+                ..
+            } => format!(
+                "move [secrets] global of {} ({}) into the store list of {project}, and remove it from the file",
+                file.display(),
+                names.join(", ")
+            ),
         }
     }
 }
 
-// `exe` is the path that the command runs from, as it was called.
-pub fn plan(cwd: &Path, exe: Option<&Path>, keep: bool) -> Result<Plan> {
+// `exe` is the path that the command runs from, as it was called. `store`
+// is the store home, when this machine has one set up.
+pub fn plan(cwd: &Path, exe: Option<&Path>, keep: bool, store: Option<&Home>) -> Result<Plan> {
     let mut plan = Plan::default();
     match Project::find_optional(cwd)? {
         None => plan.notes.push(format!(
             "no {CONFIG_FILE} or {LEGACY_CONFIG_FILE} in {} or any parent folder: no project file to move",
             cwd.display()
         )),
-        Some(project) if project.is_legacy() => {
-            let from = project.file.clone();
-            let to = project.root.join(CONFIG_FILE);
-            plan.steps.push(if keep {
-                Step::CopyConfig { from, to }
-            } else {
-                let tracked = is_tracked(&project.root, LEGACY_CONFIG_FILE);
-                Step::RenameConfig { from, to, tracked }
-            });
-        }
         Some(project) => {
-            plan.notes.extend(project.file_notice());
+            let file = if project.is_legacy() {
+                let from = project.file.clone();
+                let to = project.root.join(CONFIG_FILE);
+                plan.steps.push(if keep {
+                    Step::CopyConfig {
+                        from,
+                        to: to.clone(),
+                    }
+                } else {
+                    let tracked = is_tracked(&project.root, LEGACY_CONFIG_FILE);
+                    Step::RenameConfig {
+                        from,
+                        to: to.clone(),
+                        tracked,
+                    }
+                });
+                to
+            } else {
+                plan.notes.extend(project.file_notice());
+                project.file.clone()
+            };
+            let names = project.listed_globals();
+            match store {
+                _ if names.is_empty() => {}
+                Some(home) => plan.steps.push(Step::MoveAllowList {
+                    file,
+                    store: home.root.clone(),
+                    project: project.name.clone(),
+                    names,
+                }),
+                None => plan.notes.push(format!(
+                    "{} lists global secrets, but this machine has no store set up: run `ag setup`, then `ag migrate` again",
+                    project.file.display()
+                )),
+            }
         }
     }
     if let Some(step) = exe.and_then(link_step) {
@@ -117,10 +160,40 @@ pub fn apply(plan: &Plan) -> Result<Vec<String>> {
             Step::LinkCommand { link, target } => {
                 std::os::unix::fs::symlink(target, link).map_err(|e| Error::io(link, e))?
             }
+            Step::MoveAllowList {
+                file,
+                store,
+                project,
+                names,
+            } => move_allow_list(file, store, project, names)?,
         }
         done.push(step.describe());
     }
     Ok(done)
+}
+
+// The store takes the names first: a failure after that leaves them in both
+// places, never in neither.
+fn move_allow_list(file: &Path, store: &Path, project: &str, names: &[String]) -> Result<()> {
+    let home = Home {
+        root: store.to_path_buf(),
+    };
+    home.change_allowed_globals(project, names, &[])?;
+    let text = std::fs::read_to_string(file).map_err(|e| Error::io(file, e))?;
+    let mut doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| Error::new(format!("{} is not valid TOML: {e}", file.display())))?;
+    let empty = match doc.get_mut("secrets").and_then(|s| s.as_table_like_mut()) {
+        Some(secrets) => {
+            secrets.remove("global");
+            secrets.is_empty()
+        }
+        None => false,
+    };
+    if empty {
+        doc.remove("secrets");
+    }
+    crate::docs::write_atomic(file, &doc.to_string())
 }
 
 fn refuse_existing(to: &Path) -> Result<()> {
@@ -208,7 +281,7 @@ mod tests {
     fn a_legacy_file_is_renamed_and_keeps_its_bytes() {
         let dir = folder("rename");
         std::fs::write(dir.join(LEGACY_CONFIG_FILE), TEXT).unwrap();
-        let plan = plan(&dir, None, false).unwrap();
+        let plan = plan(&dir, None, false, None).unwrap();
         assert_eq!(plan.steps.len(), 1);
         assert!(
             dir.join(LEGACY_CONFIG_FILE).is_file(),
@@ -227,7 +300,7 @@ mod tests {
     fn keep_copies_and_leaves_the_legacy_file() {
         let dir = folder("keep");
         std::fs::write(dir.join(LEGACY_CONFIG_FILE), TEXT).unwrap();
-        apply(&plan(&dir, None, true).unwrap()).unwrap();
+        apply(&plan(&dir, None, true, None).unwrap()).unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.join(CONFIG_FILE)).unwrap(),
             TEXT
@@ -243,10 +316,52 @@ mod tests {
     }
 
     #[test]
+    fn keep_moves_the_list_out_of_the_copy_and_leaves_the_legacy_file() {
+        let dir = folder("keep-list");
+        let store = Home {
+            root: dir.join("store"),
+        };
+        let listed = "[project]\nname = \"myapp\"\n\n[secrets]\nglobal = [\"SHARED_TOKEN\"]\n";
+        std::fs::write(dir.join(LEGACY_CONFIG_FILE), listed).unwrap();
+        let plan = plan(&dir, None, true, Some(&store)).unwrap();
+        assert_eq!(plan.steps.len(), 2);
+        assert!(store.allowed_globals("myapp").unwrap().is_empty());
+        apply(&plan).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(CONFIG_FILE)).unwrap(),
+            TEXT
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(LEGACY_CONFIG_FILE)).unwrap(),
+            listed
+        );
+        assert_eq!(store.allowed_globals("myapp").unwrap(), ["SHARED_TOKEN"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_list_without_a_store_is_a_note() {
+        let dir = folder("no-store");
+        std::fs::write(
+            dir.join(CONFIG_FILE),
+            "[project]\nname = \"myapp\"\n\n[secrets]\nglobal = [\"SHARED_TOKEN\"]\n",
+        )
+        .unwrap();
+        let plan = plan(&dir, None, false, None).unwrap();
+        assert!(plan.steps.is_empty());
+        assert!(
+            plan.notes.iter().any(|n| n.contains("ag setup")),
+            "{:?}",
+            plan.notes
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_file_that_appears_before_the_rename_is_never_replaced() {
         let dir = folder("race");
         std::fs::write(dir.join(LEGACY_CONFIG_FILE), TEXT).unwrap();
-        let plan = plan(&dir, None, false).unwrap();
+        let plan = plan(&dir, None, false, None).unwrap();
         std::fs::write(dir.join(CONFIG_FILE), "[project]\nname = \"other\"\n").unwrap();
         assert!(apply(&plan).is_err());
         assert_eq!(
@@ -265,7 +380,7 @@ mod tests {
     fn a_project_on_ag_toml_needs_no_step() {
         let dir = folder("done");
         std::fs::write(dir.join(CONFIG_FILE), TEXT).unwrap();
-        let plan = plan(&dir, None, false).unwrap();
+        let plan = plan(&dir, None, false, None).unwrap();
         assert!(plan.steps.is_empty() && plan.notes.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -275,7 +390,7 @@ mod tests {
         let dir = folder("link");
         let az = dir.join(LEGACY_NAME);
         std::fs::write(&az, "").unwrap();
-        let first = plan(&dir, Some(&az), false).unwrap();
+        let first = plan(&dir, Some(&az), false, None).unwrap();
         assert_eq!(
             first.steps,
             vec![Step::LinkCommand {
@@ -288,9 +403,9 @@ mod tests {
             std::fs::read_link(dir.join(NAME)).unwrap(),
             PathBuf::from(LEGACY_NAME)
         );
-        assert!(plan(&dir, Some(&az), false).unwrap().steps.is_empty());
+        assert!(plan(&dir, Some(&az), false, None).unwrap().steps.is_empty());
         assert!(
-            plan(&dir, Some(&dir.join(NAME)), false)
+            plan(&dir, Some(&dir.join(NAME)), false, None)
                 .unwrap()
                 .steps
                 .is_empty()
