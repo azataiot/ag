@@ -25,6 +25,8 @@ struct Counts {
     claimed: usize,
     open: usize,
     runs: usize,
+    // Mail that waits unread for the viewer.
+    mail: i64,
 }
 
 pub(super) async fn nav(State(app): Shared, viewer: Viewer) -> Response {
@@ -47,6 +49,7 @@ fn find(app: &App, viewer: &Viewer) -> ag_core::Result<Nav> {
                     .filter(|a| a.may_decide)
                     .count(),
                 working: super::api::working(app, viewer)?.len(),
+                mail: super::mail::unread_total(app, viewer)?,
                 ..Counts::default()
             };
             let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
