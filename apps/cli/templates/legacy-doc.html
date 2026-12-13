@@ -13,7 +13,7 @@
 {% endif %}
 </div>
 <div class="head"><h1 dir="auto">{{ title }}</h1></div>
-<article id="a3t_doc" class="prose">{{ html|safe }}</article>
+<article id="a3t_doc" class="prose"{% if has_mermaid %} data-mermaid="{{ mermaid }}"{% endif %}>{{ html|safe }}</article>
 <dialog id="a3t_zoom" class="zoom" aria-label="Diagram, enlarged">
 <div class="zoom-bar">
 <button type="button" data-zoom="fit">Fit</button>
@@ -25,6 +25,5 @@
 </dialog>
 {% endblock %}
 {% block scripts %}
-{% if has_mermaid %}<script src="{{ mermaid }}"></script>{% endif %}
 <script type="module" src="{{ script_href }}"></script>
 {% endblock %}

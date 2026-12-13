@@ -2,7 +2,7 @@ import { createAnchors } from "./doc/anchors.js";
 import { initComments } from "./doc/comments.js";
 import { initDiff } from "./doc/diff.js";
 import { initQuestions, syncQuestionCards } from "./doc/questions.js";
-import { isEditable, layerOpen } from "./doc/shared.js";
+import { isEditable, layerOpen, loadScript, whenNear } from "./doc/shared.js";
 import { initToc } from "./doc/toc.js";
 import { initMermaidAndZoom } from "./doc/zoom.js";
 
@@ -19,6 +19,13 @@ if (doc) {
 
   var anchors = createAnchors(doc);
   initMermaidAndZoom(anchors.layoutComments);
+  // The patch viewer is a large module: it loads only when a patch block
+  // comes near the screen, and turns every patch on the page into a view.
+  if (doc.dataset.pierre) {
+    whenNear(doc.querySelectorAll("[data-pierre-patch]"), function () {
+      loadScript(doc.dataset.pierre, true).then(anchors.layoutComments, function () {});
+    });
+  }
 
   doc.querySelectorAll("h1[id], h2[id], h3[id], h4[id]").forEach(function (h) {
     if (h.querySelector(".h-anchor")) return;

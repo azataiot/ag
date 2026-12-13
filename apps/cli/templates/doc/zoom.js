@@ -1,3 +1,5 @@
+import { loadScript, whenNear } from "./shared.js";
+
 export function initMermaidAndZoom(onLayout) {
   document.querySelectorAll("pre code.language-mermaid").forEach(function (c) {
     var d = document.createElement("div");
@@ -86,7 +88,7 @@ export function initMermaidAndZoom(onLayout) {
     div.replaceWith(fig);
   }
 
-  if (window.mermaid) {
+  function draw() {
     window.mermaid.initialize({ startOnLoad: false, theme: "neutral" });
     var divs = Array.prototype.slice.call(document.querySelectorAll("#a3t_doc .mermaid"));
     Promise.all(divs.map(function (div) {
@@ -94,7 +96,16 @@ export function initMermaidAndZoom(onLayout) {
     })).then(function () {
       return window.mermaid.run({ querySelector: "#a3t_doc .mermaid" });
     }).then(function () { arm(); onLayout(); }, function () { arm(); onLayout(); });
-  } else {
-    arm();
   }
+
+  arm();
+  var doc = document.getElementById("a3t_doc");
+  var src = doc && doc.dataset.mermaid;
+  var diagrams = document.querySelectorAll("#a3t_doc .mermaid");
+  if (!src || !diagrams.length) return;
+  // Mermaid is the largest script a doc can need, so it loads only
+  // when a diagram comes near the screen.
+  whenNear(diagrams, function () {
+    loadScript(src).then(draw, function () {});
+  });
 }

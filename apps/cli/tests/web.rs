@@ -203,7 +203,13 @@ fn a_doc_renders_headings_tables_and_mermaid() {
     );
     assert!(html.contains("<table>"));
     assert!(html.contains("language-mermaid"));
-    assert!(html.contains("/assets/mermaid-11.17.2.min.js"), "{html}");
+    // Mermaid is not in the page: the doc names it, and the page loads it
+    // only when a diagram comes near the screen.
+    assert!(
+        html.contains("data-mermaid=\"/assets/mermaid-11.17.2.min.js\""),
+        "{html}"
+    );
+    assert!(!html.contains("<script src=\"/assets/mermaid"), "{html}");
     assert!(!html.contains("cdn.jsdelivr.net"), "{html}");
     let (js_code, js_headers, js_body) = fetch(&server, "/assets/mermaid-11.17.2.min.js");
     assert_eq!(js_code, 200);
@@ -228,7 +234,7 @@ fn a_doc_renders_headings_tables_and_mermaid() {
     assert!(
         doc_modules
             .iter()
-            .any(|(_, body)| body.contains("mermaid.run(")),
+            .any(|(_, body)| body.contains("mermaid.run(") && body.contains("whenNear(")),
         "{doc_modules:?}"
     );
     // A diagram that does not parse keeps its source, with the error under it.
@@ -4608,6 +4614,12 @@ fn document_fences_show_paths_and_opt_in_to_patches() {
     let (_, page) = get(&server, "/p/myapp/docs/steps");
     assert!(page.contains("scripts/test &amp; check.sh</span>"));
     assert!(page.contains("data-pierre-patch"));
+    // The patch viewer loads only when a patch comes near the screen.
+    assert!(
+        page.contains("data-pierre=\"/assets/pierre-diffs-"),
+        "{page}"
+    );
+    assert!(!page.contains("<script type=\"module\" src=\"/assets/pierre"));
     assert!(!page.contains("a3t_gutter-add"));
     assert!(page.contains("data-sel="));
 }
@@ -5065,6 +5077,26 @@ fn saving_after_a_document_edit_focuses_the_inserted_question() {
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/question-revision.cjs"))
         .arg(format!("{}/p/myapp/docs/method", server.base))
         .arg(home.join("projects/myapp/docs/method/index.md"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+#[ignore = "requires Node, Playwright, and Chrome"]
+fn diagrams_and_patches_load_their_viewers_only_near_the_screen() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let home = s.a3t_home("alpha");
+    let filler = "Filler paragraph.\n\n".repeat(150);
+    let body = format!(
+        "# Long\n\n{filler}```mermaid\nflowchart LR\n  A --> B\n```\n\n{filler}```diff viewer=pierre\n--- a/file\n+++ b/file\n@@ -1 +1 @@\n-one\n+two\n```\n"
+    );
+    doc(&home, "myapp", "long", "plan", "draft", &body);
+    let server = serve(&s, "alpha");
+    let status = std::process::Command::new("node")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/lazy-viewers.cjs"))
+        .arg(format!("{}/p/myapp/docs/long", server.base))
         .status()
         .unwrap();
     assert!(status.success());
