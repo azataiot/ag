@@ -86,7 +86,24 @@ async function check() {
     const preview = page.locator("[data-skill-preview]");
     const editorPane = page.locator("[data-skill-editor]");
     await editor.click();
+    await page.evaluate(() => {
+      window.__keys = [];
+      document.addEventListener("keydown", (e) => window.__keys.push([e.key, e.ctrlKey, e.metaKey, e.defaultPrevented, e.target.className]), true);
+    });
     await page.keyboard.press("ControlOrMeta+e");
+    await page.waitForFunction(() => document.querySelector("[data-skill-grid]").dataset.mode === "preview"
+      && !document.querySelector("[data-skill-preview]").hidden, null, { timeout: 5000 }).catch(async () => {
+      const seen = await page.evaluate(() => ({
+        mode: document.querySelector("[data-skill-grid]").dataset.mode,
+        previewHidden: document.querySelector("[data-skill-preview]").hidden,
+        editorHidden: document.querySelector("[data-skill-editor]").hidden,
+        stored: localStorage.getItem("ag.skill.mode"),
+        active: document.activeElement && (document.activeElement.className || document.activeElement.tagName),
+        platform: navigator.platform,
+        keys: window.__keys,
+      }));
+      throw new Error("The preview did not open: " + JSON.stringify(seen));
+    });
     await preview.locator(".skill-front-name").filter({ hasText: "greet" }).waitFor();
     await preview.locator(".skill-front-desc").filter({ hasText: "Greets people by name." }).waitFor();
     await preview.locator(".skill-prose h1").filter({ hasText: "Greet" }).waitFor();
