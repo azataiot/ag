@@ -3014,8 +3014,10 @@ fn the_hub_is_where_skills_are_written_and_a_global_change_waits_for_a_yes() {
     assert_eq!(status, 201, "{made}");
     let first = made["revision"].as_str().unwrap().to_string();
     let (_, index) = send("GET", "/u/skills?index=true", &ana, None);
-    assert_eq!(index["skills"][0]["name"], "review");
-    assert_eq!(index["skills"][0]["revision"], first.as_str());
+    // The server added the skill about ag to its hub when it started.
+    assert_eq!(index["skills"][0]["name"], "ag");
+    assert_eq!(index["skills"][1]["name"], "review");
+    assert_eq!(index["skills"][1]["revision"], first.as_str());
     let (_, read) = send("GET", "/u/skills/review", &ana, None);
     assert_eq!(read["revision"], first.as_str());
     assert_eq!(read["files"][1]["executable"], true);
@@ -3216,6 +3218,8 @@ fn a_person_writes_skills_from_the_cli_and_machines_follow() {
             .contains("# Hello"),
         "the hub skill reaches every agent"
     );
+    // So does the skill about ag itself, which the server adds to its hub.
+    assert!(claude.join("skills/ag/SKILL.md").exists());
     // The copy here is read-only: skills change on the server.
     assert!(
         std::fs::OpenOptions::new()

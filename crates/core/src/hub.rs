@@ -612,6 +612,67 @@ fn cut(mut out: String, max: usize) -> String {
     out
 }
 
+// The skill about ag itself, built into ag. A server writes it into its hub
+// when the hub never had it, and keeps it up to date with ag while no one
+// has changed it. A person's edit, which replaces the whole folder, drops
+// the mark, and from then on the skill is theirs. A deleted one stays
+// deleted.
+pub const BUILTIN: &str = "ag";
+const BUILTIN_TEXT: &str = include_str!("../skills/ag/SKILL.md");
+// Hidden, so it is never part of the skill: the revision ag wrote.
+const BUILTIN_MARK: &str = ".builtin";
+
+pub fn builtin_files() -> Vec<SkillFile> {
+    vec![SkillFile {
+        path: "SKILL.md".to_string(),
+        text: BUILTIN_TEXT.to_string(),
+        executable: false,
+    }]
+}
+
+// What seeding did, for the history's subject.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Seeded {
+    Added,
+    Updated,
+}
+
+pub fn seed_builtin(home: &Home) -> Result<Option<Seeded>> {
+    let scope = Scope::User;
+    let files = builtin_files();
+    let wanted = skill_revision(&files);
+    let dir = kit::skills_dir(home, scope).join(BUILTIN);
+    let mark = dir.join(BUILTIN_MARK);
+    let seeded = match current_revision(home, scope, BUILTIN)? {
+        None => {
+            // A hub that had the skill once had it deleted on purpose.
+            let had = !history(home, scope, BUILTIN, 1)
+                .unwrap_or_default()
+                .is_empty();
+            if dir.exists() || had {
+                return Ok(None);
+            }
+            write_skill(home, scope, BUILTIN, &files, Base::New)?;
+            // Where a list names the global skills, the new one joins it.
+            if read_manifest(home, scope)?.is_some() {
+                install(home, scope, BUILTIN, true)?;
+            }
+            Seeded::Added
+        }
+        Some(now) if now == wanted => return Ok(None),
+        Some(now) => {
+            let ours = std::fs::read_to_string(&mark).is_ok_and(|m| m.trim() == now);
+            if !ours {
+                return Ok(None);
+            }
+            write_skill(home, scope, BUILTIN, &files, Base::Revision(&now))?;
+            Seeded::Updated
+        }
+    };
+    std::fs::write(&mark, format!("{wanted}\n")).map_err(|e| Error::io(&mark, e))?;
+    Ok(Some(seeded))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -808,5 +869,67 @@ mod tests {
         );
         assert!(shown.contains("+description: Reviews a diff for bugs and style when asked."));
         assert!(skill_at(&store, Scope::User, "review", "nothex").is_err());
+    }
+
+    #[test]
+    fn the_ag_skill_is_seeded_once_and_kept_while_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        crate::git::run(root, &["init", "--quiet"]).unwrap();
+        let store = home(root);
+        std::fs::create_dir_all(root.join("user")).unwrap();
+        std::fs::write(root.join("user/skills.toml"), "global = []\n").unwrap();
+        let commit = || {
+            crate::git::run(root, &["add", "--all"]).unwrap();
+            crate::git::run_with(
+                root,
+                &["-c", "commit.gpgSign=false", "commit", "--quiet", "-m", "x"],
+                &[
+                    ("GIT_AUTHOR_NAME", "Ana"),
+                    ("GIT_AUTHOR_EMAIL", "a@x"),
+                    ("GIT_COMMITTER_NAME", "Ana"),
+                    ("GIT_COMMITTER_EMAIL", "a@x"),
+                ],
+            )
+            .unwrap();
+        };
+
+        assert_eq!(seed_builtin(&store).unwrap(), Some(Seeded::Added));
+        assert!(check_files(BUILTIN, &builtin_files()).is_ok());
+        assert_eq!(global_names(&store).unwrap(), [BUILTIN]);
+        assert_eq!(seed_builtin(&store).unwrap(), None);
+        commit();
+
+        // An older ag wrote it, and no one changed it since: ag updates it.
+        let mark = kit::skills_dir(&store, Scope::User)
+            .join(BUILTIN)
+            .join(BUILTIN_MARK);
+        let older = vec![SkillFile {
+            path: "SKILL.md".into(),
+            text: "---\nname: ag\ndescription: Old words about ag.\n---\n".into(),
+            executable: false,
+        }];
+        let now = skill_revision(&builtin_files());
+        let written =
+            write_skill(&store, Scope::User, BUILTIN, &older, Base::Revision(&now)).unwrap();
+        std::fs::write(&mark, format!("{}\n", written.revision)).unwrap();
+        assert_eq!(seed_builtin(&store).unwrap(), Some(Seeded::Updated));
+
+        // A person's edit drops the mark: the skill is theirs from then on.
+        let theirs = files("Ours now.");
+        let theirs = vec![SkillFile {
+            text: theirs[0].text.replace("name: review", "name: ag"),
+            ..theirs[0].clone()
+        }];
+        write_skill(&store, Scope::User, BUILTIN, &theirs, Base::Revision(&now)).unwrap();
+        assert!(!mark.exists());
+        assert_eq!(seed_builtin(&store).unwrap(), None);
+
+        // Deleted, it stays deleted.
+        let rev = skill_revision(&theirs);
+        delete_skill(&store, Scope::User, BUILTIN, Base::Revision(&rev)).unwrap();
+        commit();
+        assert_eq!(seed_builtin(&store).unwrap(), None);
+        assert!(read_skill(&store, Scope::User, BUILTIN).is_err());
     }
 }

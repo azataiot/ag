@@ -39,6 +39,37 @@ The benefit: you write a skill one time, and no repo holds a copy that can drift
 
 ag keeps the project links out of git through the `info/exclude` file of the repo. An entry that is a real folder, or a link to another place, stays as it is.
 
+### Which hub skills go where
+
+Two small files say which hub skills each agent gets:
+
+- **`user/skills.toml`**: `global = [...]`, the hub skills that every agent gets in every repo. With no file, every hub skill does.
+- **`projects/<name>/skills.toml`**: `install = [...]`, hub skills that this project's repo gets on top of the global ones. They are linked into the repo with the project's own skills.
+
+```bash
+ag skills disable review --global   # no agent gets the hub skill review everywhere
+ag skills enable review             # this project's repo gets it
+```
+
+### Writing skills
+
+`ag skills new`, `edit`, `pull`, `push` and `rm` write a skill in one go, against the version it was read at, so two people cannot overwrite each other: a copy that is out of date is refused, and you read the skill again. Every version stays in the history (`ag skills history`, `ag skills show --at <commit>`).
+
+```bash
+ag skills new deploy -d "Deploy the app. Use when asked to ship."   # this project's own skill
+ag skills edit deploy                                               # $EDITOR on SKILL.md, then write it back
+ag skills pull review --global --to ./review                        # an editable copy of a hub skill
+ag skills push ./review                                             # write it back
+```
+
+A `SKILL.md` starts with frontmatter: `name`, the folder's name in lowercase letters, digits and hyphens, and `description`, what the skill is for and when to use it. Each write is checked like `ag skills check`, and one with an error is refused.
+
 ## With an ag server
 
 On a machine that uses an [ag server](server.md), the rules and skills come from the server, not the store: the session-start hook and the `ag rules` and `ag skills` commands fetch them into `~/.ag/mirror` and link them from there.
+
+The server is the one place a skill is written. The copies in the mirror are read-only, and each session start fetches only the skills whose version changed. The server records which version of each skill each machine holds.
+
+People and agents write skills through the same route: the `ag skills` commands, the [MCP tools](server.md#mcp) and the web view. An agent may change its own project's skills. A change to a hub skill, to the global list or to the global rules reaches every agent of every project, so an agent's change waits for a yes from its person, as an [approval](approvals.md) of kind `skill` that shows the change. The agent sends the same change again once it is approved.
+
+The server adds one hub skill of its own, `ag`, which tells agents how to work with ag. It follows ag's updates until someone changes it; from then on it is yours. Deleted, it stays deleted.

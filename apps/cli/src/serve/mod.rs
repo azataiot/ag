@@ -42,6 +42,9 @@ pub(crate) fn serve(
         .transpose()?
         .map(Arc::new);
     crate::view::set_server_mode(server.is_some());
+    if server.is_some() {
+        seed_ag_skill(&home);
+    }
     let owner = match server {
         Some(_) => String::new(),
         None => ag_core::user_settings::UserSettings::load()?
@@ -157,6 +160,29 @@ pub(crate) fn serve(
         axum::serve(listener, app).await?;
         Ok(())
     })
+}
+
+// The skill about ag itself goes into a server's hub the first time, and
+// follows ag's updates while no one has changed it. A failure here only
+// leaves the hub without it.
+fn seed_ag_skill(home: &Home) {
+    use ag_core::server::history;
+    let seeded = match ag_core::hub::seed_builtin(home) {
+        Ok(Some(seeded)) => seeded,
+        Ok(None) => return,
+        Err(e) => {
+            eprintln!("ag: cannot add the ag skill to the hub: {e}");
+            return;
+        }
+    };
+    let action = match seeded {
+        ag_core::hub::Seeded::Added => "skill.builtin",
+        ag_core::hub::Seeded::Updated => "skill.builtin.update",
+    };
+    let subject = format!("{action} skills/{}", ag_core::hub::BUILTIN);
+    if let Err(e) = history::commit(&home.root, &history::Author::Server, &subject) {
+        eprintln!("ag: cannot record {subject} in the history: {e}");
+    }
 }
 
 type TimesCache = Option<(Option<String>, Arc<HashMap<String, i64>>)>;
