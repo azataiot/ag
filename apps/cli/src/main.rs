@@ -451,29 +451,71 @@ fn main() -> ExitCode {
 }
 
 // Links the project's skills into the repo, from the server's copy when this
-// machine uses one, and says how to write them. A failed fetch or link does
-// not undo the init: the session-start hook tries again.
-fn init_skills(home: &Home, project: &Project) -> Vec<String> {
-    let linked = match ag_core::remote::Remote::configured() {
-        Ok(Some(remote)) => remote
-            .fetch_kit(Some(&project.name))
-            .and_then(|_| ag_core::skills::link(&remote.mirror(), &project.name, &project.root)),
+// machine uses one, and says how to write them. With a server, the project's
+// rules come from its copy too, linked as the session-start hook links them,
+// so that init and the hook agree. A failed fetch or link does not undo the
+// init: the session-start hook tries again.
+fn init_kit(
+    home: &Home,
+    project: &Project,
+    remote: ag_core::Result<Option<ag_core::remote::Remote>>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let linked = match remote {
+        Ok(Some(remote)) => {
+            let mirror = remote.mirror();
+            match remote.fetch_kit(Some(&project.name)) {
+                Ok(_) => {
+                    lines.extend(init_server_rules(&mirror, project));
+                    ag_core::skills::link(&mirror, &project.name, &project.root)
+                }
+                Err(e) => {
+                    lines.push(format!(
+                        "rules: not linked yet ({e}); the session-start hook links them"
+                    ));
+                    Err(e)
+                }
+            }
+        }
         Ok(None) => ag_core::skills::link(home, &project.name, &project.root),
         Err(e) => Err(e),
     };
-    let mut lines = match linked {
-        Ok(lines) => lines
-            .into_iter()
-            .filter(|l| l != "skills: nothing to change")
-            .collect(),
-        Err(e) => vec![format!(
+    match linked {
+        Ok(linked) => lines.extend(
+            linked
+                .into_iter()
+                .filter(|l| l != "skills: nothing to change"),
+        ),
+        Err(e) => lines.push(format!(
             "skills: not linked yet ({e}); the session-start hook links them"
-        )],
-    };
+        )),
+    }
     lines.push(
         "skills: `ag skills new <name>` writes this project's own skill, `ag skills enable <hub skill>` adds a hub skill, and each session start syncs them"
             .to_string(),
     );
+    lines
+}
+
+// Links the project's rules from the server's copy, in place of a link that
+// the store made.
+fn init_server_rules(mirror: &Home, project: &Project) -> Vec<String> {
+    let said = match ag_core::kit::link_project_rules(mirror, project) {
+        Ok(said) => said,
+        Err(e) => {
+            return vec![format!(
+                "rules: not linked yet ({e}); the session-start hook links them"
+            )];
+        }
+    };
+    let source = ag_core::kit::rules_file(mirror, ag_core::docs::Scope::Project(&project.name));
+    let mut lines: Vec<String> = said
+        .into_iter()
+        .filter(|l| !l.ends_with(": linked from the server"))
+        .collect();
+    if std::fs::read_link(project.root.join(rules::FILE)).is_ok_and(|t| t == source) {
+        lines.insert(0, format!("./{} -> {}", rules::FILE, source.display()));
+    }
     lines
 }
 
@@ -677,8 +719,13 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
             let project = Project::find(&cwd)?;
             let dir = init::init(&home, &project)?;
             let mut lines = vec![format!("./{} -> {}", init::LINK_NAME, dir.display())];
-            // A refused rules link does not hold back the other link.
-            let rules_linked = rules::link(&home, &project);
+            let remote = ag_core::remote::Remote::configured();
+            // A refused rules link does not hold back the other link. With
+            // a server, the rules come from its copy, linked below.
+            let rules_linked = match &remote {
+                Ok(Some(_)) => Ok(false),
+                _ => rules::link(&home, &project),
+            };
             let include_linked = worktree_include::link(&home, &project);
             if rules_linked? {
                 lines.push(format!(
@@ -694,7 +741,7 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
                     worktree_include::LINK.target().display()
                 ));
             }
-            lines.extend(init_skills(&home, &project));
+            lines.extend(init_kit(&home, &project, remote));
             lines
         }
         Command::Path { user: true } => vec![home.user().display().to_string()],

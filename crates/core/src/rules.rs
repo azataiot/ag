@@ -53,6 +53,18 @@ enum GlobalStep {
     Linked,
     Skipped(PathBuf),
     Link(Option<PathBuf>),
+    // A link that ag made to another store's or mirror's rules, replaced in
+    // place with no backup.
+    Replace(PathBuf),
+}
+
+// A link to the user/AGENTS.md of a store or of a server's mirror is one
+// that ag made: it moves to the current source with no backup, as a
+// project's link to a store gives way to the mirror.
+fn made_by_ag(link: &Path) -> Option<PathBuf> {
+    std::fs::read_link(link)
+        .ok()
+        .filter(|t| t.ends_with(Path::new("user").join(FILE)))
 }
 
 // What linking the global rules for one agent does, with every refusal known
@@ -86,6 +98,9 @@ fn global_step(home: &Home, agent: Agent, user_home: &Path) -> Result<GlobalStep
     if std::fs::symlink_metadata(&link).is_err() {
         return Ok(GlobalStep::Link(None));
     }
+    if let Some(old) = made_by_ag(&link) {
+        return Ok(GlobalStep::Replace(old));
+    }
     let mut backup = link.clone().into_os_string();
     backup.push(BACKUP_SUFFIX);
     let backup = PathBuf::from(backup);
@@ -104,9 +119,11 @@ pub fn check_global(home: &Home, agent: Agent, user_home: &Path) -> Result<()> {
     global_step(home, agent, user_home).map(|_| ())
 }
 
-// Links the global rules to the place one agent reads. A file or a link that
-// is in the way moves to a backup beside it, and an older backup is never
-// replaced. An agent with no config folder is not installed, so it is skipped.
+// Links the global rules to the place one agent reads. A link that ag made to
+// a store's or a mirror's rules is replaced in place. Any other file or link
+// that is in the way moves to a backup beside it, and an older backup is
+// never replaced. An agent with no config folder is not installed, so it is
+// skipped.
 pub fn install_global(home: &Home, agent: Agent, user_home: &Path) -> Result<String> {
     let name = agent.name();
     let source = global_source(home);
@@ -117,6 +134,16 @@ pub fn install_global(home: &Home, agent: Agent, user_home: &Path) -> Result<Str
             return Ok(format!(
                 "{name} rules: skipped, {} does not exist",
                 folder.display()
+            ));
+        }
+        GlobalStep::Replace(old) => {
+            std::fs::remove_file(&link).map_err(|e| Error::io(&link, e))?;
+            std::os::unix::fs::symlink(&source, &link).map_err(|e| Error::io(&link, e))?;
+            return Ok(format!(
+                "{name} rules: {} -> {}, in place of the link to {}",
+                link.display(),
+                source.display(),
+                old.display()
             ));
         }
         GlobalStep::Link(backup) => backup,

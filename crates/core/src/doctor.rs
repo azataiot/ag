@@ -46,9 +46,18 @@ pub fn doctor(home: &Home, cwd: &Path) -> Vec<String> {
     }
     lines.extend(store_line(cwd));
     lines.extend(root_link_lines(home, cwd));
-    lines.extend(rules_line(home, cwd));
+    // A machine that uses an ag server links its rules from the server's
+    // copy, so that copy is what the rules lines check.
+    let mirror = crate::remote::Remote::configured()
+        .ok()
+        .flatten()
+        .map(|r| r.mirror());
+    lines.extend(rules_line(home, mirror.as_ref(), cwd));
     lines.extend(crate::worktree_include::doctor_line(home, cwd));
-    lines.extend(global_rules_lines(home));
+    lines.extend(global_rules_lines(
+        mirror.as_ref().unwrap_or(home),
+        mirror.is_some(),
+    ));
     if let Ok(user_home) = crate::home::user_home() {
         lines.extend(crate::skills::global_status(home, &user_home));
     }
@@ -175,9 +184,21 @@ fn lexical(path: &Path) -> PathBuf {
     out
 }
 
-fn rules_line(home: &Home, cwd: &Path) -> Option<String> {
+fn rules_line(home: &Home, mirror: Option<&Home>, cwd: &Path) -> Option<String> {
     use crate::rules::{FILE, store_file, target};
     let project = Project::find(cwd).ok()?;
+    if let Some(mirror) = mirror {
+        let source = store_file(mirror, &project.name);
+        if !source.is_file() {
+            return None;
+        }
+        let linked = std::fs::read_link(project.root.join(FILE)).is_ok_and(|t| t == source);
+        return Some(if linked {
+            format!("rules: ./{FILE} links to the server's rules")
+        } else {
+            format!("rules: the server holds {FILE}, but ./{FILE} is no link to it. Run `ag init`")
+        });
+    }
     if !store_file(home, &project.name).is_file() {
         return None;
     }
@@ -190,7 +211,8 @@ fn rules_line(home: &Home, cwd: &Path) -> Option<String> {
 }
 
 // A store with no global rules file does not use the feature, so it gets no line.
-fn global_rules_lines(home: &Home) -> Vec<String> {
+// With a server, `home` is the mirror that holds the server's rules.
+fn global_rules_lines(home: &Home, from_server: bool) -> Vec<String> {
     use crate::hooks_install::AGENTS;
     use crate::rules::{SMALLEST_AGENT_LIMIT, global_linked, global_source};
     let Ok(meta) = std::fs::metadata(global_source(home)) else {
@@ -204,7 +226,11 @@ fn global_rules_lines(home: &Home) -> Vec<String> {
         .map(|agent| {
             let name = agent.name();
             if global_linked(home, agent, &user_home) {
-                format!("{name} rules: linked to the store")
+                if from_server {
+                    format!("{name} rules: linked from the server")
+                } else {
+                    format!("{name} rules: linked to the store")
+                }
             } else {
                 format!("{name} rules: not linked, run `ag rules install {name}`")
             }

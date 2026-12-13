@@ -3874,6 +3874,115 @@ fn a_person_writes_skills_in_the_web_view() {
     assert_eq!(status, 404);
 }
 
+// A machine with a store that also uses an ag server: the store's project
+// rules, a server with the same project, and this machine logged in to it.
+// Returns the running server, the repo and the mirror folder.
+fn store_and_server_client(sb: &Sandbox) -> (Running, std::path::PathBuf, std::path::PathBuf) {
+    sb.setup("dev");
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    let put = |at: std::path::PathBuf, body: &str| {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, body).unwrap();
+    };
+    put(data_dir.join("projects/demo/AGENTS.md"), "Server rules.\n");
+    put(data_dir.join("user/AGENTS.md"), "Server global rules.\n");
+    put(
+        sb.a3t_home("dev").join("projects/demo/AGENTS.md"),
+        "Store rules.\n",
+    );
+    put(
+        sb.a3t_home("dev").join("user/AGENTS.md"),
+        "Store global rules.\n",
+    );
+    let server = start(sb, data);
+    text(&sb.az(
+        "dev",
+        &sb.root,
+        &["remote", "set", &server.base, "--machine", "dev"],
+    ));
+    text(&sb.az_input("dev", &sb.root, &["remote", "login"], &format!("{token}\n")));
+    let repo = sb.repo("app", "[project]\nname = \"demo\"\nstore = \"a3t\"\n");
+    let mirror = sb.root.join("home/ag-dev/mirror");
+    (server, repo, mirror)
+}
+
+#[test]
+fn init_on_a_server_client_keeps_the_rules_linked_from_the_mirror() {
+    let sb = Sandbox::new();
+    let (_server, repo, mirror) = store_and_server_client(&sb);
+    // The session-start hook linked the rules from the server's copy.
+    let mirrored = mirror.join("projects/demo/AGENTS.md");
+    std::fs::create_dir_all(mirrored.parent().unwrap()).unwrap();
+    std::fs::write(&mirrored, "Server rules.\n").unwrap();
+    std::os::unix::fs::symlink(&mirrored, repo.join("AGENTS.md")).unwrap();
+
+    let out = sb.az("dev", &repo, &["init"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_link(repo.join("AGENTS.md")).unwrap(),
+        mirrored
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join("AGENTS.md")).unwrap(),
+        "Server rules.\n"
+    );
+    let doctor = text(&sb.az("dev", &repo, &["doctor"]));
+    assert!(
+        doctor.contains("rules: ./AGENTS.md links to the server's rules"),
+        "{doctor}"
+    );
+}
+
+#[test]
+fn rules_install_on_a_server_client_moves_a_store_link_to_the_mirror() {
+    let sb = Sandbox::new();
+    let (_server, _repo, mirror) = store_and_server_client(&sb);
+    let home = sb.root.join("home");
+    let store_rules = sb.a3t_home("dev").join("user/AGENTS.md");
+    // Linked from the store before this machine used a server, with a
+    // backup from an older tool beside it.
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::os::unix::fs::symlink(&store_rules, home.join(".claude/CLAUDE.md")).unwrap();
+    std::fs::write(home.join(".claude/CLAUDE.md.before-a3t"), "older rules\n").unwrap();
+
+    let out = sb.az("dev", &sb.root, &["rules", "install", "--all"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_link(home.join(".claude/CLAUDE.md")).unwrap(),
+        mirror.join("user/AGENTS.md")
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap(),
+        "Server global rules.\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join(".claude/CLAUDE.md.before-a3t")).unwrap(),
+        "older rules\n"
+    );
+    let doctor = text(&sb.az("dev", &sb.root, &["doctor"]));
+    assert!(
+        doctor.contains("claude rules: linked from the server"),
+        "{doctor}"
+    );
+}
+
 fn is_root() -> bool {
     std::process::Command::new("id")
         .arg("-u")

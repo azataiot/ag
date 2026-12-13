@@ -364,10 +364,20 @@ fn remove_dir(path: &Path) -> Result<()> {
 }
 
 // Links a project's rules and skills from the mirror into its repo, as a
-// store's session hook does. The lines say what changed for the rules. The rules link names the mirror file itself,
-// since a machine with no store has no ./a3t link. A repo with its own
-// AGENTS.md keeps it.
+// store's session hook does. The lines say what changed for the rules.
 pub fn link_project(mirror: &Home, project: &Project) -> Result<Vec<String>> {
+    let lines = link_project_rules(mirror, project)?;
+    // As in a store's session, the skill links report nothing unless they
+    // fail.
+    skills::link(mirror, &project.name, &project.root)?;
+    Ok(lines)
+}
+
+// Links a project's rules from the mirror into its repo. The link names the
+// mirror file itself, since a machine with no store has no ./a3t link. A
+// link that a store made gives way; a repo with its own AGENTS.md keeps it.
+// The lines say what changed.
+pub fn link_project_rules(mirror: &Home, project: &Project) -> Result<Vec<String>> {
     let mut lines = Vec::new();
     let source = rules_file(mirror, Scope::Project(&project.name));
     let link = project.root.join(rules::FILE);
@@ -403,9 +413,6 @@ pub fn link_project(mirror: &Home, project: &Project) -> Result<Vec<String>> {
     {
         std::fs::remove_file(&link).map_err(|e| Error::io(&link, e))?;
     }
-    // As in a store's session, the skill links report nothing unless they
-    // fail.
-    skills::link(mirror, &project.name, &project.root)?;
     Ok(lines)
 }
 
