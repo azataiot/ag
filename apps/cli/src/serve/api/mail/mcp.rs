@@ -34,9 +34,9 @@ fn list() -> Vec<Tool> {
     vec![
         (
             "set_agent_name",
-            "Take a name in the project, such as `opus`, that others write to as @opus. One name per session and project.",
+            "Take a name in the project, such as `opus`, that others write to as @opus. One name per session and project. With `room`, take it in that room alone: another crew of the project may have its own @opus in its own room, and you see and hear only the rooms of your name.",
             false,
-            json!({"project": project(), "name": {"type": "string"}}),
+            json!({"project": project(), "name": {"type": "string"}, "room": {"type": "string", "description": "Take the name in this room alone."}}),
             &["project", "name"],
         ),
         (
@@ -284,9 +284,12 @@ pub(in crate::serve::api) async fn call(
 fn run(db: &Db, by: &Actor, name: &str, a: Args) -> ag_core::Result<Value> {
     let project = a.project.as_str();
     match name {
-        "set_agent_name" => {
-            to_value(db.name_agent(by, project, need(a.name, "name")?.trim_start_matches('@'))?)
-        }
+        "set_agent_name" => to_value(db.name_agent_in(
+            by,
+            project,
+            need(a.name, "name")?.trim_start_matches('@'),
+            a.room.as_deref(),
+        )?),
         "list_agents" => to_value(db.agent_names(by, project)?),
         "send_message" => to_value(db.send_mail(
             by,

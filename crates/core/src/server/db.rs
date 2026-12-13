@@ -38,7 +38,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 10;
+const VERSION: i64 = 11;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -367,9 +367,42 @@ const HOPS: &str = "
 ALTER TABLE rooms ADD COLUMN max_hops INTEGER;
 ";
 
+// Version 11: an agent name can be taken for one room alone, so two crews
+// of a project each have their own @codex. Room 0 is the name for the whole
+// project, as every name was before. A wake run says which of the names it
+// woke, by the room the name was taken for.
+const ROOM_NAMES: &str = "
+CREATE TABLE agent_names_next (
+    project TEXT NOT NULL,
+    room_id INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL,
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    session_id TEXT REFERENCES sessions(id),
+    wake TEXT NOT NULL DEFAULT 'pull',
+    may_open_rooms INTEGER NOT NULL DEFAULT 0,
+    state TEXT,
+    state_note TEXT,
+    state_at INTEGER,
+    created_at INTEGER NOT NULL,
+    bound_at INTEGER NOT NULL,
+    folder TEXT,
+    rex_block TEXT,
+    PRIMARY KEY (project, room_id, name)
+);
+INSERT INTO agent_names_next (project, room_id, name, person_id, session_id, wake,
+    may_open_rooms, state, state_note, state_at, created_at, bound_at, folder, rex_block)
+    SELECT project, 0, name, person_id, session_id, wake, may_open_rooms, state, state_note,
+    state_at, created_at, bound_at, folder, rex_block FROM agent_names;
+DROP TABLE agent_names;
+ALTER TABLE agent_names_next RENAME TO agent_names;
+CREATE INDEX agent_names_session ON agent_names(session_id);
+CREATE INDEX agent_names_name ON agent_names(project, name);
+ALTER TABLE runs ADD COLUMN wake_room INTEGER NOT NULL DEFAULT 0;
+";
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 10] = [
-    SCHEMA, ACCESS, PLACE, TASKS, RUNS, APPROVALS, SKILLS, MAIL, WAKE, HOPS,
+const STEPS: [&str; 11] = [
+    SCHEMA, ACCESS, PLACE, TASKS, RUNS, APPROVALS, SKILLS, MAIL, WAKE, HOPS, ROOM_NAMES,
 ];
 
 pub struct Db {
@@ -1114,6 +1147,43 @@ mod tests {
             .unwrap();
         assert_eq!(version, VERSION);
         assert_eq!(STEPS.len() as i64, VERSION);
+    }
+
+    #[test]
+    fn the_room_names_step_keeps_each_name_for_the_whole_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("ag.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for (step, at) in STEPS.iter().zip(1..).take(10) {
+                conn.execute_batch(step).unwrap();
+                conn.pragma_update(None, "user_version", at).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO people (id, name, created_at) VALUES (1, 'Ana', 0);
+                 INSERT INTO sessions (id, person_id, agent, machine, started_at, last_seen_at)
+                 VALUES ('s1', 1, 'codex', 'dev', 0, 0);
+                 INSERT INTO agent_names (project, name, person_id, session_id, wake,
+                 may_open_rooms, created_at, bound_at, folder)
+                 VALUES ('demo', 'codex', 1, 's1', 'resume', 1, 0, 0, '/src/demo');",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let kept: (i64, String, String, i64, String) = db
+            .conn
+            .query_row(
+                "SELECT room_id, session_id, wake, may_open_rooms, folder FROM agent_names
+                 WHERE project = 'demo' AND name = 'codex'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            kept,
+            (0, "s1".into(), "resume".into(), 1, "/src/demo".into())
+        );
+        assert!(db.agent_name("demo", "codex").unwrap().is_some());
     }
 
     #[test]

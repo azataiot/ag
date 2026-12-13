@@ -126,9 +126,9 @@ impl Db {
         let room = match (&parent, &new.room) {
             (Some((_, room_id, _)), _) => self.room_by_id(*room_id)?,
             (None, Some(name)) => self.room(by, project, name)?,
-            (None, None) => self.only_room(project, &me)?,
+            (None, None) => self.only_room(by, project, &me)?,
         };
-        if by.agent.is_some() && !room.has(&me) {
+        if by.agent.is_some() && (!room.has(&me) || !self.seat(by, project)?.holds(room.id)) {
             return Err(Error::permission(format!(
                 "{me} is not in the room {}",
                 room.name
@@ -341,8 +341,10 @@ impl Db {
 
     // The room a sender means when they name none: the only open room
     // they are in.
-    fn only_room(&self, project: &str, me: &str) -> Result<Room> {
-        let rooms = self.rooms_of(project, me)?;
+    fn only_room(&self, by: &Actor, project: &str, me: &str) -> Result<Room> {
+        let seat = self.seat(by, project)?;
+        let mut rooms = self.rooms_of(project, me)?;
+        rooms.retain(|room| seat.holds(room.id));
         match rooms.as_slice() {
             [room] => Ok(room.clone()),
             [] => Err(Error::invalid(format!(
@@ -378,6 +380,10 @@ impl Db {
             return Err(missing());
         }
         if by.agent.is_some() {
+            // Another room's @name is another session.
+            if !self.seat(by, project)?.holds(room_id) {
+                return Err(missing());
+            }
             let reached: bool = self
                 .conn
                 .query_row(
@@ -475,12 +481,13 @@ impl Db {
         crate::docs::check_part(project)?;
         self.check_access(by, project, Level::Read)?;
         let me = self.mail_self(by, project)?;
+        let seat = self.seat(by, project)?.sql("m.room_id");
         let mut stmt = self
             .conn
             .prepare(&format!(
                 "SELECT {MESSAGE_COLS}, rc.addressed, rc.delivered_at, rc.read_at FROM {MESSAGE_FROM}
                  JOIN receipts rc ON rc.message_id = m.id
-                 WHERE rc.member = ?1 AND rc.project = ?2 AND r.state != 'deleted'
+                 WHERE rc.member = ?1 AND rc.project = ?2 AND r.state != 'deleted' AND {seat}
                  AND (r.state != 'archived' OR m.kind = 'system')
                  AND (?3 = 0 OR rc.read_at IS NULL) AND m.id > ?4
                  AND (?5 IS NULL OR r.name = ?5) AND (?6 IS NULL OR c.name = ?6)
@@ -516,12 +523,15 @@ impl Db {
         crate::docs::check_part(project)?;
         self.check_access(by, project, Level::Read)?;
         let me = self.mail_self(by, project)?;
+        let seat = self.seat(by, project)?.sql("m.room_id");
         self.conn
             .query_row(
-                "SELECT COUNT(*) FROM receipts rc JOIN messages m ON m.id = rc.message_id
-                 JOIN rooms r ON r.id = m.room_id
-                 WHERE rc.member = ?1 AND rc.project = ?2 AND rc.read_at IS NULL
-                 AND r.state != 'deleted' AND (r.state != 'archived' OR m.kind = 'system')",
+                &format!(
+                    "SELECT COUNT(*) FROM receipts rc JOIN messages m ON m.id = rc.message_id
+                     JOIN rooms r ON r.id = m.room_id
+                     WHERE rc.member = ?1 AND rc.project = ?2 AND rc.read_at IS NULL AND {seat}
+                     AND r.state != 'deleted' AND (r.state != 'archived' OR m.kind = 'system')"
+                ),
                 params![me, project],
                 |row| row.get(0),
             )
@@ -532,12 +542,16 @@ impl Db {
     // channel, runner or rex.
     pub fn mark_delivered(&self, by: &Actor, project: &str, ids: &[i64], via: &str) -> Result<()> {
         let me = self.mail_self(by, project)?;
+        let seat = self.seat(by, project)?.sql("room_id");
         let at = now();
         for id in ids {
             self.conn
                 .execute(
-                    "UPDATE receipts SET delivered_at = ?3, via = ?4
-                     WHERE message_id = ?1 AND member = ?2 AND delivered_at IS NULL",
+                    &format!(
+                        "UPDATE receipts SET delivered_at = ?3, via = ?4
+                         WHERE message_id = ?1 AND member = ?2 AND delivered_at IS NULL
+                         AND message_id IN (SELECT id FROM messages WHERE {seat})"
+                    ),
                     params![id, me, at, via],
                 )
                 .map_err(sql)?;

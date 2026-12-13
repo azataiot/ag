@@ -113,6 +113,10 @@ pub enum MailAction {
     /// Take a name in the project, such as `ag mail name opus` (agents)
     Name {
         name: String,
+        /// Take the name in this room alone, so another crew of the project
+        /// can have an agent of the same name in its own room
+        #[arg(long)]
+        room: Option<String>,
         #[arg(long)]
         project: Option<String>,
     },
@@ -167,6 +171,9 @@ pub enum MailAction {
         /// Name this agent in the project, and wake it by the channel
         #[arg(long)]
         name: Option<String>,
+        /// With --name: take the name in this room alone
+        #[arg(long, requires = "name")]
+        room: Option<String>,
         #[arg(long)]
         project: Option<String>,
     },
@@ -402,10 +409,11 @@ pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
     }
     if let MailAction::Bridge {
         name,
+        room,
         project: named,
     } = action
     {
-        return crate::mail_bridge::run(project(cwd, named)?, name);
+        return crate::mail_bridge::run(project(cwd, named)?, name, room);
     }
     if let MailAction::Import {
         dir,
@@ -554,12 +562,16 @@ pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
         }
         MailAction::Name {
             name,
+            room,
             project: named,
         } => {
             let project = project(cwd, named)?;
             let name = name.trim_start_matches('@');
-            let taken = remote.name_agent(&project, name)?;
-            vec![format!("you are @{} in {project}", taken.name)]
+            let taken = remote.name_agent(&project, name, room.as_deref())?;
+            match &taken.room {
+                Some(room) => vec![format!("you are @{} in {project}, room {room}", taken.name)],
+                None => vec![format!("you are @{} in {project}", taken.name)],
+            }
         }
         MailAction::Agents { project: named } => {
             let project = project(cwd, named)?;
@@ -909,8 +921,12 @@ fn channel_line(c: &Channel) -> String {
 
 fn agent_line(a: &AgentName) -> String {
     format!(
-        "@{}\t{}\t{}\t{}\twakes by {}{}{}",
+        "@{}{}\t{}\t{}\t{}\twakes by {}{}{}",
         a.name,
+        a.room
+            .as_deref()
+            .map(|room| format!(" in {room}"))
+            .unwrap_or_default(),
         a.person,
         if a.live { "live" } else { "away" },
         a.state.as_deref().unwrap_or("-"),

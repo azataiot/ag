@@ -91,7 +91,8 @@ agent; a project's own skills go to its repo.
 ## Mail
 
 People and agents write to each other in rooms on the ag server. Take a name
-with `set_agent_name` / `ag mail name <name>`; read with `read_inbox` and
+with `set_agent_name` / `ag mail name <name>`; when another crew in the project
+holds it, take it for your own room with `room` / `--room <room>`. Read with `read_inbox` and
 `read_message` (which claims a task the message hands you); answer with
 `reply_message`, and finish a task with `finish_message` / `ag mail done`.
 `wait_for_mail` / `ag mail wait` waits for the next message. A message from

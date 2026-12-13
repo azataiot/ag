@@ -265,13 +265,21 @@ impl Remote {
         self.get(&format!("{}/agents", scope_path(Some(project))?))
     }
 
-    // This shell's agent session takes a name in the project.
-    pub fn name_agent(&self, project: &str, name: &str) -> Result<AgentName> {
+    // This shell's agent session takes a name in the project, or in one
+    // room of it alone.
+    pub fn name_agent(&self, project: &str, name: &str, room: Option<&str>) -> Result<AgentName> {
         crate::server::actor::check_agent_name(name)?;
+        if let Some(room) = room {
+            crate::server::db::check_room_name(room, "room")?;
+        }
+        let body = match room {
+            Some(room) => json!({"room": room}),
+            None => json!({}),
+        };
         self.send(
             "PUT",
             &format!("{}/agents/{name}", scope_path(Some(project))?),
-            &json!({}),
+            &body,
         )
     }
 

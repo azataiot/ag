@@ -228,7 +228,10 @@ fn agent_row(now: i64, a: &AgentName) -> AgentRow {
         (route, _) => format!("wakes by {route}"),
     };
     AgentRow {
-        name: format!("@{}", a.name),
+        name: match &a.room {
+            Some(room) => format!("@{} in {room}", a.name),
+            None => format!("@{}", a.name),
+        },
         person: a.person.clone(),
         live: a.live,
         state: a.state.clone().unwrap_or_else(|| {
