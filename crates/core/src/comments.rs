@@ -110,6 +110,10 @@ pub enum Event {
         author: String,
         comments: Vec<String>,
         blob: String,
+        // The review subject of the text the owner sent the round on: see
+        // `docs::review_subject`. Rounds from before it was kept have none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subject: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         verdict: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -190,6 +194,7 @@ pub struct Round {
     pub author: String,
     pub comments: Vec<String>,
     pub blob: String,
+    pub subject: Option<String>,
     pub verdict: String,
     pub note: String,
     pub answered: bool,
@@ -225,8 +230,23 @@ pub struct Loaded {
     pub unreadable: Vec<String>,
 }
 
+// The round an agent has to answer: the latest one, while no agent has
+// answered it. A later round supersedes an earlier one, answered or not.
 pub fn open_round(loaded: &Loaded) -> Option<&Round> {
-    loaded.rounds.iter().rev().find(|r| !r.answered)
+    loaded.rounds.last().filter(|r| !r.answered)
+}
+
+impl Round {
+    // Whether the round was sent on this text. A round from before the
+    // subject was kept is compared by the doc's git blob, which an
+    // approval's own status change already moves, so such an approval
+    // never counts for a text: the owner sends it again.
+    pub fn covers(&self, subject: &str, blob: &str) -> bool {
+        match &self.subject {
+            Some(sent) => sent == subject,
+            None => !blob.is_empty() && self.blob == blob,
+        }
+    }
 }
 
 pub fn check_id(id: &str) -> Result<()> {
@@ -431,6 +451,7 @@ pub fn load(dir: &Path) -> Result<Loaded> {
                 author,
                 comments,
                 blob,
+                subject,
                 verdict,
                 note,
             } => Some(Round {
@@ -439,6 +460,7 @@ pub fn load(dir: &Path) -> Result<Loaded> {
                 author: author.clone(),
                 comments: comments.clone(),
                 blob: blob.clone(),
+                subject: subject.clone(),
                 verdict: verdict
                     .clone()
                     .unwrap_or_else(|| "request_changes".to_string()),
@@ -733,13 +755,17 @@ pub fn reply(
 // A Send while a round is open returns that round, so a form sent twice
 // gives the agent one round, not two.
 pub fn send(dir: &Path, author: &str, blob: &str) -> Result<String> {
-    send_verdict(dir, author, blob, "request_changes", "")
+    send_verdict(dir, author, blob, "", "request_changes", "")
 }
 
+// `subject` is the review subject of the text the round is sent on. An open
+// round sent on another text was for an earlier version: a new round
+// supersedes it.
 pub fn send_verdict(
     dir: &Path,
     author: &str,
     blob: &str,
+    subject: &str,
     verdict: &str,
     note: &str,
 ) -> Result<String> {
@@ -755,7 +781,9 @@ pub fn send_verdict(
     }
     let _lock = lock_dir(dir)?;
     let loaded = load(dir)?;
-    if let Some(round) = open_round(&loaded) {
+    if let Some(round) = open_round(&loaded)
+        && round.covers(subject, blob)
+    {
         if round.verdict == verdict {
             return Ok(round.id.clone());
         }
@@ -783,6 +811,7 @@ pub fn send_verdict(
             author: author.to_string(),
             comments,
             blob: blob.to_string(),
+            subject: (!subject.is_empty()).then(|| subject.to_string()),
             verdict: Some(verdict.to_string()),
             note: (!note.is_empty()).then(|| note.to_string()),
         },
@@ -1062,7 +1091,7 @@ mod tests {
     #[test]
     fn approve_verdict_works_with_zero_comments_and_question_answers_latest_wins() {
         let dir = scratch("verdict");
-        let r = send_verdict(&dir, "sam", "abcdef1234", "approve", "Looks solid").unwrap();
+        let r = send_verdict(&dir, "sam", "abcdef1234", "", "approve", "Looks solid").unwrap();
         let loaded = load(&dir).unwrap();
         assert_eq!(loaded.rounds[0].id, r);
         assert_eq!(loaded.rounds[0].verdict, "approve");
@@ -1124,7 +1153,7 @@ mod tests {
             let b = barrier.clone();
             handles.push(std::thread::spawn(move || {
                 b.wait();
-                send_verdict(&d, "sam", "abcdef1234", "request_changes", "").unwrap()
+                send_verdict(&d, "sam", "abcdef1234", "", "request_changes", "").unwrap()
             }));
         }
         let rounds: std::collections::BTreeSet<String> =

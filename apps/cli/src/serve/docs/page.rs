@@ -95,6 +95,8 @@ struct DocPage {
     diff_url: String,
     rev_url: String,
     blob: String,
+    // The text the page shows, which a round sent from it approves.
+    subject: String,
     projects: Vec<ProjectLink>,
     meta_fields: Vec<MetaField>,
     handoff: Option<view::Handoff>,
@@ -152,7 +154,8 @@ pub(in crate::serve) fn doc_page(
     let mut unread = Vec::new();
     let times = app.commit_times(&mut unread);
     let loaded = loaded_of(&found, &mut unread);
-    let sent = comments::open_round(&loaded).is_some();
+    let sent = ag_core::review::open_for(&app.home, &found, &loaded).is_some();
+    let subject = docs::review_subject(&text);
     let mut threads = loaded.threads;
     threads.sort_by_key(|t| !t.is_open());
     let open = threads.iter().filter(|t| t.is_open()).count();
@@ -320,6 +323,7 @@ pub(in crate::serve) fn doc_page(
         diff_url,
         rev_url,
         blob,
+        subject,
         imported_from: found
             .meta
             .get("imported_from")
