@@ -90,6 +90,9 @@
 {%- endfor %}
 </ul>
 {% endif %}
+{%- if r.state != "deleted" %}
+<p class="snippet mail-hops-line" data-ui-key="mail-room-hops">Agents stop after {{ r.hops }} replies in a row with no person{% if r.hops_default %} (the default){% endif %}. A person's reply starts the count again.</p>
+{%- endif %}
 {%- if may_write %}
 <div class="mail-room-actions" data-room="{{ r.name }}">
 {%- if r.state == "open" %}
@@ -100,6 +103,9 @@
 {%- endif %}
 {%- if r.state == "closing" || r.state == "archived" %}
 <form method="post" action="/p/{{ project }}/mail/rooms/{{ r.name }}/reopen"><button type="submit" class="quiet">Reopen</button></form>
+{%- endif %}
+{%- if r.state != "deleted" %}
+<form method="post" action="/p/{{ project }}/mail/rooms/{{ r.name }}/hops" class="mail-hops"><label>Agent replies in a row <input name="hops" type="number" min="1" max="1000" inputmode="numeric" value="{% if !r.hops_default %}{{ r.hops }}{% endif %}" placeholder="{{ r.hops }}"></label><button type="submit" class="quiet" title="Only people change this. Leave it empty for the default.">Set</button></form>
 {%- endif %}
 {%- if r.state == "deleted" %}
 <form method="post" action="/p/{{ project }}/mail/rooms/{{ r.name }}/restore"><button type="submit">Restore</button></form>
