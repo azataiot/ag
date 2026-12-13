@@ -265,7 +265,11 @@ static DOC_SHARED_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
 });
 
 static DOC_ZOOM_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
-    StaticAsset::js_module("doc-zoom", include_str!("../templates/doc/zoom.js"), &[])
+    StaticAsset::js_module(
+        "doc-zoom",
+        include_str!("../templates/doc/zoom.js"),
+        &[("./shared.js", &DOC_SHARED_JS)],
+    )
 });
 
 static DOC_DIFF_JS: LazyLock<StaticAsset> = LazyLock::new(|| {

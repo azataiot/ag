@@ -104,7 +104,9 @@
   data-question-url="{{ question_url }}"
   data-open="{{ open }}"
   data-sent="{{ sent }}"
-  data-rounds="{{ rounds.len() }}">{{ html|safe }}</article>
+  data-rounds="{{ rounds.len() }}"{% if has_mermaid %}
+  data-mermaid="{{ mermaid }}"{% endif %}{% if let Some(url) = pierre %}
+  data-pierre="{{ url }}"{% endif %}>{{ html|safe }}</article>
 </div>
 {% if let Some(f) = preview %}
 <section class="file-preview" aria-labelledby="a3t_preview-title" data-file="{{ f.path }}">
@@ -360,8 +362,6 @@
 {% endblock %}
 
 {% block scripts %}
-{% if let Some(url) = pierre %}<script type="module" src="{{ url }}"></script>{% endif %}
-{% if has_mermaid %}<script src="{{ mermaid }}"></script>{% endif %}
 <script src="{{ inspector_script_href }}"></script>
 <script type="module" src="{{ doc_script_href }}"></script>
 {% endblock %}

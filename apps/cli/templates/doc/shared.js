@@ -43,3 +43,35 @@ export function makeCommentId() {
   }
   return "";
 }
+
+// Big viewers (mermaid, the patch viewer) load only when a page needs
+// them: once the first of `els` comes within a screen or so of view.
+// Without IntersectionObserver they load at once.
+export function whenNear(els, fn) {
+  els = Array.prototype.slice.call(els);
+  if (!els.length) return;
+  if (!("IntersectionObserver" in window)) { fn(); return; }
+  var done = false;
+  var io = new IntersectionObserver(function (entries) {
+    if (done || !entries.some(function (e) { return e.isIntersecting; })) return;
+    done = true;
+    io.disconnect();
+    fn();
+  }, { rootMargin: "800px 0px" });
+  els.forEach(function (el) { io.observe(el); });
+}
+
+var loading = new Map();
+export function loadScript(src, module) {
+  if (!loading.has(src)) {
+    loading.set(src, new Promise(function (resolve, reject) {
+      var s = document.createElement("script");
+      if (module) s.type = "module";
+      s.src = src;
+      s.onload = function () { resolve(); };
+      s.onerror = function () { loading.delete(src); reject(new Error("could not load " + src)); };
+      document.head.appendChild(s);
+    }));
+  }
+  return loading.get(src);
+}

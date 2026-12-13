@@ -15,3 +15,10 @@ clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 toml_edit = "0.22"
+
+# The shipped binary: one codegen unit and thin LTO make it smaller and
+# faster, and symbols are stripped.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
