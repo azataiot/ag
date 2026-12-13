@@ -4,6 +4,7 @@ mod assets;
 mod data_cmd;
 mod docs_cmd;
 mod hub_cmd;
+mod mail_cmd;
 mod remote_cmd;
 mod runner_cmd;
 mod secrets_cmd;
@@ -244,6 +245,11 @@ enum Command {
     Approvals {
         #[command(subcommand)]
         action: approvals_cmd::ApprovalsAction,
+    },
+    /// Write to people and agents in rooms and channels on the ag server
+    Mail {
+        #[command(subcommand)]
+        action: mail_cmd::MailAction,
     },
     /// Ask one of your runners to start an agent on some work, such as a task
     Run {
@@ -561,6 +567,9 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
     if let Command::Approvals { action } = cli.command {
         return Ok(approvals_cmd::run(&std::env::current_dir()?, action)?.into());
     }
+    if let Command::Mail { action } = cli.command {
+        return Ok(mail_cmd::run(&std::env::current_dir()?, action)?.into());
+    }
     if let Command::Run {
         prompt,
         task,
@@ -725,6 +734,7 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         | Command::Sessions
         | Command::Tasks { .. }
         | Command::Approvals { .. }
+        | Command::Mail { .. }
         | Command::Run { .. }
         | Command::Runs { .. }
         | Command::Runner { .. } => {

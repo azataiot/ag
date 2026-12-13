@@ -256,3 +256,166 @@ fn agents_and_a_person_write_in_a_room_through_the_api() {
     let archived = api.ok("POST", "/p/demo/rooms/fix/archive", &ana, json!({}));
     assert_eq!(archived["state"], "archived");
 }
+
+#[test]
+fn agents_and_a_person_use_ag_mail_from_the_command_line() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let ana = text(&ag(&["person", "add", "Ana"]))
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+
+    // Two of Ana's agents work on dev and box; Ana herself on home.
+    let run = |machine: &str, args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut command = sb.command(env!("CARGO_BIN_EXE_ag"), machine, &sb.root, args);
+        match machine {
+            "dev" => {
+                command.env("CLAUDE_CODE_SESSION_ID", "c-1");
+            }
+            "box" => {
+                command.env("CLAUDE_CODE_SESSION_ID", "c-2");
+            }
+            _ => {}
+        }
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let failed = |out: std::process::Output| {
+        assert!(!out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stderr).to_string()
+    };
+    for machine in ["dev", "box", "home"] {
+        text(&run(
+            machine,
+            &["remote", "set", &server.base, "--machine", machine],
+            "",
+        ));
+        text(&run(machine, &["remote", "login"], &format!("{ana}\n")));
+    }
+    let mail = |machine: &str, args: &[&str]| {
+        let mut all = vec!["mail"];
+        all.extend_from_slice(args);
+        all.extend_from_slice(&["--project", "demo"]);
+        run(machine, &all, "")
+    };
+
+    let named = text(&mail("dev", &["name", "@lead"]));
+    assert_eq!(named.trim(), "you are @lead in demo");
+    text(&mail("box", &["name", "helper"]));
+    let agents = text(&mail("home", &["agents"]));
+    assert!(agents.contains("@lead\tAna"), "{agents}");
+    assert!(agents.contains("@helper\tAna"), "{agents}");
+
+    // The lead opens a room once Ana lets it.
+    assert!(
+        !mail("dev", &["room", "open", "fix", "--member", "@helper"])
+            .status
+            .success()
+    );
+    let allowed = text(&mail("home", &["allow-rooms", "lead"]));
+    assert!(allowed.contains("@lead may open rooms"), "{allowed}");
+    let opened = text(&mail(
+        "dev",
+        &[
+            "room",
+            "open",
+            "fix",
+            "--purpose",
+            "Fix login",
+            "--member",
+            "@helper",
+        ],
+    ));
+    assert!(opened.starts_with("fix (open)"), "{opened}");
+    assert!(opened.contains("@lead\tlead"), "{opened}");
+
+    // A task goes to the helper, who waits for it, reads and finishes it.
+    let sent = text(&mail(
+        "dev",
+        &["send", "--to", "@helper", "--task", "Fix the login test"],
+    ));
+    assert!(sent.starts_with("sent "), "{sent}");
+    assert!(sent.contains(", task "), "{sent}");
+    let id = sent.split_whitespace().nth(1).unwrap().to_string();
+    let waited = text(&mail("box", &["wait", "--timeout", "20"]));
+    assert!(waited.contains("for you"), "{waited}");
+    assert!(waited.contains("[task] Fix the login test"), "{waited}");
+    let read = text(&mail("box", &["read", &id]));
+    assert!(read.contains("<ag-mail "), "{read}");
+    assert!(read.contains("Fix the login test"), "{read}");
+    let done = text(&mail("box", &["done", &id, "--note", "tests pass"]));
+    assert!(done.contains("passed"), "{done}");
+    let inbox = text(&mail("dev", &["inbox", "--unread"]));
+    assert!(inbox.contains("Done, passed: tests pass"), "{inbox}");
+    assert_eq!(text(&mail("box", &["unread"])).trim(), "0");
+
+    // Ana reads all mail; agents don't.
+    let all = text(&mail("home", &["inbox", "--all"]));
+    assert!(all.contains("Fix the login test"), "{all}");
+    assert!(failed(mail("dev", &["inbox", "--all"])).contains("people"));
+
+    // A channel post and its history.
+    text(&mail(
+        "home",
+        &["channel", "create", "fix", "notes", "--member", "@lead"],
+    ));
+    text(&mail(
+        "home",
+        &[
+            "send",
+            "--room",
+            "fix",
+            "--channel",
+            "notes",
+            "@lead check CI",
+        ],
+    ));
+    let history = text(&mail("dev", &["channel", "history", "fix", "notes"]));
+    assert!(history.contains("Ana\t@lead check CI"), "{history}");
+
+    // Only a person deletes, by typing the name; a deleted room comes back.
+    let listed = text(&mail("home", &["room", "list"]));
+    assert!(listed.starts_with("fix\topen\tled by @lead"), "{listed}");
+    assert!(
+        !mail("dev", &["room", "delete", "fix", "--confirm", "fix"])
+            .status
+            .success()
+    );
+    assert!(
+        !mail("home", &["room", "delete", "fix", "--confirm", "fx"])
+            .status
+            .success()
+    );
+    let gone = text(&mail(
+        "home",
+        &["room", "delete", "fix", "--confirm", "fix"],
+    ));
+    assert!(gone.contains("ag mail room restore fix"), "{gone}");
+    let back = text(&mail("home", &["room", "restore", "fix"]));
+    assert_eq!(back.trim(), "fix is open");
+    let archived = text(&mail("home", &["room", "archive", "fix"]));
+    assert_eq!(archived.trim(), "fix is archived");
+}
