@@ -39,14 +39,18 @@ impl<S: Send + Sync> FromRequestParts<S> for Viewer {
 pub(super) struct ServerMode {
     pub(super) server: Server,
     pub(super) db: Mutex<Db>,
+    // The newest message id: waiters on mail wake when it moves.
+    pub(super) mail: tokio::sync::watch::Sender<i64>,
 }
 
 impl ServerMode {
     pub(super) fn open(server: Server) -> ag_core::Result<ServerMode> {
         let db = server.open()?;
+        let (mail, _) = tokio::sync::watch::channel(db.latest_mail()?);
         Ok(ServerMode {
             server,
             db: Mutex::new(db),
+            mail,
         })
     }
 

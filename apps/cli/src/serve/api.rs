@@ -23,6 +23,7 @@ use std::sync::Arc;
 mod approvals;
 mod hub;
 mod kit;
+mod mail;
 mod mcp;
 mod memory;
 mod review;
@@ -56,6 +57,7 @@ pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
     let router = tasks::mount(router, &at);
     let router = runs::mount(router, &at);
     let router = approvals::mount(router, &at);
+    let router = mail::mount(router, &at);
     let router = mcp::mount(router);
     let router = review::mount(router, &at("/p/{project}/docs/{doc}"));
     review::mount(router, &at("/u/docs/{doc}"))
