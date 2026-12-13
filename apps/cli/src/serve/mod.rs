@@ -10,6 +10,7 @@ mod nav;
 mod pages;
 mod search;
 mod sign_in;
+mod skills;
 mod sync;
 
 use crate::view::{Crumb, Layout};
@@ -109,6 +110,15 @@ pub(crate) fn serve(
             .route("/board", get(board::board))
             .route("/approvals", get(approvals::page))
             .route("/approvals/{id}/{action}", post(approvals::decide))
+            .route("/skills", get(skills::page))
+            .route("/skills/new", get(skills::start))
+            .route("/u/skills/{name}", get(skills::editor).post(skills::save))
+            .route("/p/{project}/skills/{name}", get(skills::editor).post(skills::save))
+            .route("/u/skills/{name}/delete", post(skills::delete))
+            .route("/p/{project}/skills/{name}/delete", post(skills::delete))
+            .route("/u/installs/{name}", post(skills::install))
+            .route("/p/{project}/installs", post(skills::install))
+            .route("/p/{project}/installs/{name}", post(skills::install))
             .route("/nav", get(nav::nav))
             .route("/search", get(search::search_page))
             .route("/search/results", get(search::search_results))

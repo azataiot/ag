@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block main_class %} class="console skill-page"{% endblock %}
+{% block content %}
+<div class="head skill-head">
+<h1>{{ name }}</h1>
+<p class="sub">{% if let Some(p) = project %}A skill of {{ p }}, for its agents.{% else %}A hub skill.{% endif %}
+{%- if let Some(r) = revision %} Version <code data-skill-version>{{ r }}</code>.{% else %} <span data-skill-version>New: nothing is written until you save it.</span>{% endif %}</p>
+<div class="skill-tools" role="toolbar" aria-label="Skill">
+<span class="skill-state" data-skill-state role="status" aria-live="polite"></span>
+<button type="button" class="quiet" data-skill-action="changes" aria-pressed="false" title="Show what changed since you opened it">Changes</button>
+<button type="button" class="quiet" data-skill-action="history" aria-pressed="false" title="Earlier versions">History</button>
+{%- if revision.is_some() %}
+<button type="button" class="quiet" data-skill-action="delete" title="Delete this skill">Delete</button>
+{%- endif %}
+<button type="button" data-skill-action="save" title="Save (⌘S or Ctrl+S)">Save</button>
+</div>
+</div>
+<p class="sign-in-error" data-skill-error role="alert" hidden></p>
+<p class="calm" data-skill-note hidden></p>
+<div class="skill-grid">
+<aside class="skill-files" aria-label="Files">
+<ul data-skill-files></ul>
+<button type="button" class="quiet" data-skill-action="add" title="Add a file to the skill">Add a file</button>
+</aside>
+<div class="skill-main">
+<div class="skill-file-head"><span data-skill-path>SKILL.md</span><button type="button" class="quiet" data-skill-action="remove" hidden>Remove this file</button></div>
+<div class="skill-editor" data-skill-editor><noscript>The editor needs JavaScript.</noscript></div>
+<section class="skill-check" aria-labelledby="ag_check"><h2 id="ag_check">Check</h2><ul data-skill-check><li class="calm">Checking…</li></ul></section>
+</div>
+<aside class="skill-history" data-skill-history hidden aria-labelledby="ag_history">
+<h2 id="ag_history">History</h2>
+<p class="calm" data-skill-viewing hidden></p>
+<ol data-skill-versions></ol>
+</aside>
+</div>
+<script type="application/json" id="ag_skill-data">{{ data|safe }}</script>
+{% endblock %}
+
+{% block scripts %}
+<script type="module" src="{{ script }}"></script>
+{% endblock %}

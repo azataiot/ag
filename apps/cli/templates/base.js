@@ -196,7 +196,7 @@
   }
   function layerOpen() { return !!document.querySelector("dialog[open], [popover]:popover-open"); }
   var chord = 0, chordTimer = 0;
-  var go = { i: "/", b: "/board", a: "/approvals", s: "/search" };
+  var go = { i: "/", b: "/board", a: "/approvals", k: "/skills", s: "/search" };
   document.addEventListener("keydown", function (e) {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
     if (editable(e.target)) {
@@ -306,7 +306,8 @@
     if (server) {
       out.splice(1, 0,
         { label: "Board", hint: "G B", icon: "→", href: "/board", words: "sessions tasks runs runners agents work" },
-        { label: "Approvals", hint: "G A", icon: "→", href: "/approvals", words: "questions yes deny approve" });
+        { label: "Approvals", hint: "G A", icon: "→", href: "/approvals", words: "questions yes deny approve" },
+        { label: "Skills", hint: "G K", icon: "→", href: "/skills", words: "skills hub global install edit" });
     }
     (nav.projects || []).forEach(function (p, i) {
       out.push({ label: p, sub: "Project", hint: i < 9 ? "G " + (i + 1) : "", icon: "#", href: "/p/" + encodeURIComponent(p), words: "project open" });

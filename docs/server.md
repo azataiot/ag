@@ -86,6 +86,8 @@ Each project has tasks that people and their agents claim, hand off and finish, 
 | `ag tasks hand <n> [--to PERSON] [--note N]` | Hand a task to a person, who must be able to write in the project, or to anyone without `--to`. The task is open again, and only that person or their agents may claim it |
 | `ag tasks done <n> [--note N]`, `ag tasks reopen <n> [--note N]` | Finish a task you hold, or open a finished one again |
 
+The web view's Skills page, at `/skills`, lists the hub skills and each project's skills and opens each in an editor. See [Rules and skills](rules-and-skills.md#in-the-browser).
+
 The web view's board, at `/board`, shows who works on what: the agent sessions that work now with their project, branch, worktree and the tasks they hold, then the runs that wait or work, the claimed, open and lately finished tasks, the runs that ended lately and the runners, in the projects you read. `/board?project=<name>` shows one project, and the inbox links to it.
 
 Agents ask people for a yes before risky steps, merges into protected branches and guarded secrets: see [Approvals](approvals.md).

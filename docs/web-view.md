@@ -46,7 +46,7 @@ In **Viewer options** (⋯), enable **UI review mode** for the current tab. Choo
 
 ## Console and keyboard
 
-Every page has a sidebar with the inbox, the board and approvals (on a server), all docs, and the projects that you can read. Press `\` to fold it to a rail of icons; the choice stays in the browser. On a narrow screen it opens from the menu button. On a server, the sidebar shows how many agent sessions work now and how many questions wait for your yes, and refreshes every 20 seconds while the tab is open. When a count changes on the board, the inbox or the approvals page, a **New activity** button offers a reload.
+Every page has a sidebar with the inbox, the board, approvals and skills (on a server), all docs, and the projects that you can read. Press `\` to fold it to a rail of icons; the choice stays in the browser. On a narrow screen it opens from the menu button. On a server, the sidebar shows how many agent sessions work now and how many questions wait for your yes, and refreshes every 20 seconds while the tab is open. When a count changes on the board, the inbox or the approvals page, a **New activity** button offers a reload.
 
 The board opens with tiles for what waits for a yes, works, is claimed or open, and runs, and a filter by project. On a wide screen, runs and runners sit in a column on the right.
 
@@ -57,7 +57,7 @@ Press `?` for the list of keys. Keys do nothing while a text field has focus, ex
 | Keys | Does |
 | --- | --- |
 | `/` or `⌘K` | Opens the command palette: go to a page or a project, run a command, or search the docs |
-| `G` then `I`, `B`, `A`, `S` | Goes to the inbox, the board, approvals or search |
+| `G` then `I`, `B`, `A`, `K`, `S` | Goes to the inbox, the board, approvals, skills or search |
 | `G` then `1` to `9` | Goes to a project in the sidebar |
 | `J` / `K` | Moves to the next or previous row of a list |
 | `Enter` or `O` | Opens the picked row |

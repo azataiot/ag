@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 mod approvals;
-mod hub;
+pub(super) mod hub;
 mod kit;
 mod mcp;
 mod memory;
@@ -76,7 +76,7 @@ pub(super) fn problem(status: StatusCode, message: impl Into<String>) -> Respons
         .into_response()
 }
 
-fn failed(app: &App, e: &ag_core::Error) -> Response {
+pub(super) fn failed(app: &App, e: &ag_core::Error) -> Response {
     let status = match e.kind() {
         ErrorKind::NotFound => StatusCode::NOT_FOUND,
         ErrorKind::Conflict => StatusCode::CONFLICT,
