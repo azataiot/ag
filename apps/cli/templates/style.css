@@ -1750,3 +1750,28 @@ main.console .calm { background: var(--sunk); color: var(--muted); }
 .skill-version-what { color: var(--ink-2); font-size: 12.5px; overflow-wrap: anywhere; }
 .skill-editor .cm-changedLine { background: color-mix(in srgb, var(--ok-bg) 70%, transparent) !important; }
 .skill-editor .cm-deletedChunk { background: var(--no-bg); }
+
+/* Mail: a project's rooms, channels and messages. */
+.mail-muted { color: var(--muted); font-weight: 400; }
+.mail-from { font-weight: 600; }
+.mail-list .row.is-unread .row-title::before { content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 7px 1px 0; border-radius: 50%; background: var(--accent); vertical-align: middle; }
+.mail-body { display: block; margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.5; color: var(--ink); }
+.mail-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-top: 8px; }
+.mail-actions form { margin: 0; }
+.mail-reply { flex: 1 1 100%; }
+.mail-reply > summary, .mail-delete > summary { display: inline-flex; align-items: center; min-height: 32px; padding: 0 10px; border-radius: 8px; cursor: pointer; font-size: 13px; color: var(--ink-2); list-style: none; }
+.mail-reply > summary::-webkit-details-marker, .mail-delete > summary::-webkit-details-marker { display: none; }
+.mail-reply > summary:hover, .mail-delete > summary:hover { background: var(--sunk); }
+.mail-reply[open] > summary { display: none; }
+.mail-form { display: grid; gap: 8px; margin-top: 8px; }
+.mail-form label { display: grid; gap: 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.mail-form .card-actions input { flex: 1; min-width: 0; }
+.mail-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+@media (max-width: 720px) { .mail-fields { grid-template-columns: 1fr; } }
+.mail-form .check { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; margin-right: auto; font-weight: 500; }
+.mail-room-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.mail-room-actions form { margin: 0; }
+.mail-delete { flex: 1 1 100%; }
+.mail-delete form { display: grid; gap: 8px; margin-top: 6px; }
+.row.is-on { background: var(--sunk); }
+button.danger { background: var(--no); color: #fff; }

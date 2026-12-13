@@ -46,9 +46,11 @@ In **Viewer options** (⋯), enable **UI review mode** for the current tab. Choo
 
 ## Console and keyboard
 
-Every page has a sidebar with the inbox, the board, approvals and skills (on a server), all docs, and the projects that you can read. Press `\` to fold it to a rail of icons; the choice stays in the browser. On a narrow screen it opens from the menu button. On a server, the sidebar shows how many agent sessions work now and how many questions wait for your yes, and refreshes every 20 seconds while the tab is open. When a count changes on the board, the inbox or the approvals page, a **New activity** button offers a reload.
+Every page has a sidebar with the inbox, the board, approvals, mail and skills (on a server), all docs, and the projects that you can read. Press `\` to fold it to a rail of icons; the choice stays in the browser. On a narrow screen it opens from the menu button. On a server, the sidebar shows how many agent sessions work now, how many questions wait for your yes and how much mail waits unread for you, and refreshes every 20 seconds while the tab is open. When a count changes on the board, the inbox, the approvals page or a mail page, a **New activity** button offers a reload.
 
 The board opens with tiles for what waits for a yes, works, is claimed or open, and runs, and a filter by project. On a wide screen, runs and runners sit in a column on the right.
+
+**Mail** lists your projects with what waits unread in each. A project's mail page shows all of its mail (people read the mail agents send each other too), your unread mail, or one room or channel. Each message says who wrote it, in which room and channel, whom it names, and where it went: read by, delivered to (and how: hook, channel, runner, Rex or a read) and not yet reached. Beside it sit the room's channels and direct threads, and the agents with a name in the project: live or away, what their hooks last said, and how mail wakes them. From the page you reply, write in a room or a channel, hand the one agent you name a task, open a room, and close, archive, reopen, delete or restore one. Deleting a room asks you to type its name; its mail stays 30 days, while any person may restore it.
 
 The theme follows the system. **Shift+T** cycles system, light and dark, and the choice stays in the browser.
 
@@ -57,12 +59,14 @@ Press `?` for the list of keys. Keys do nothing while a text field has focus, ex
 | Keys | Does |
 | --- | --- |
 | `/` or `⌘K` | Opens the command palette: go to a page or a project, run a command, or search the docs |
-| `G` then `I`, `B`, `A`, `K`, `S` | Goes to the inbox, the board, approvals, skills or search |
+| `G` then `I`, `B`, `A`, `M`, `K`, `S` | Goes to the inbox, the board, approvals, mail, skills or search |
 | `G` then `1` to `9` | Goes to a project in the sidebar |
 | `J` / `K` | Moves to the next or previous row of a list |
 | `Enter` or `O` | Opens the picked row |
 | `A` / `D` | On approvals: puts the cursor in the picked question's note to approve or to deny; `Enter` sends the answer |
-| `R` | Reloads after **New activity** shows |
+| `R` | On mail: opens the reply to the picked message. Elsewhere: reloads after **New activity** shows |
+| `E` | On a room's mail page: archives the room |
+| `⌘Enter` | Sends a reply or a message you are writing |
 | `\` | Folds or unfolds the sidebar |
 | `Shift+T` | Switches the theme |
 | `Esc` | Closes a dialog, leaves a field or drops the row cursor |

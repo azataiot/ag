@@ -124,7 +124,7 @@
   }
   function changed(a, b) {
     if (!a || !b) return false;
-    return ["approvals", "working", "claimed", "open", "runs"].some(function (k) { return a[k] !== b[k]; });
+    return ["approvals", "working", "claimed", "open", "runs", "mail"].some(function (k) { return a[k] !== b[k]; });
   }
   function took(nav) {
     ag.nav = nav;
@@ -196,7 +196,7 @@
   }
   function layerOpen() { return !!document.querySelector("dialog[open], [popover]:popover-open"); }
   var chord = 0, chordTimer = 0;
-  var go = { i: "/", b: "/board", a: "/approvals", k: "/skills", s: "/search" };
+  var go = { i: "/", b: "/board", a: "/approvals", m: "/mail", k: "/skills", s: "/search" };
   document.addEventListener("keydown", function (e) {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
     if (editable(e.target)) {
@@ -236,8 +236,27 @@
       e.preventDefault(); open(cursor, false);
     }
     else if ((key === "a" || key === "d") && decideForm()) { e.preventDefault(); decide(decideForm(), key === "d" ? "deny" : "approve"); }
+    else if (key === "r" && replyForm()) { e.preventDefault(); reply(replyForm()); }
+    else if (key === "e" && document.querySelector("main form[data-archive]")) { e.preventDefault(); document.querySelector("main form[data-archive]").requestSubmit(); }
     else if (key === "r" && fresh && !fresh.hidden) { e.preventDefault(); ag.reload(); }
     else if (key === "Escape" && cursor) { select(null); }
+  });
+
+  // Mail: r opens the reply of the picked message, and ⌘ Enter sends
+  // any mail form.
+  function replyForm() {
+    var picked = ag.selected();
+    return picked && picked.querySelector("details.mail-reply");
+  }
+  function reply(box) {
+    box.open = true;
+    var text = box.querySelector("textarea");
+    if (text) text.focus();
+  }
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || !e.target.closest) return;
+    var form = e.target.closest("form.mail-form");
+    if (form) { e.preventDefault(); form.requestSubmit(); }
   });
 
   // Approvals: a and d answer the picked question (or the first open one)
@@ -307,6 +326,7 @@
       out.splice(1, 0,
         { label: "Board", hint: "G B", icon: "→", href: "/board", words: "sessions tasks runs runners agents work" },
         { label: "Approvals", hint: "G A", icon: "→", href: "/approvals", words: "questions yes deny approve" },
+        { label: "Mail", hint: "G M", icon: "→", href: "/mail", words: "mail rooms channels messages inbox agents" },
         { label: "Skills", hint: "G K", icon: "→", href: "/skills", words: "skills hub global install edit" });
     }
     (nav.projects || []).forEach(function (p, i) {

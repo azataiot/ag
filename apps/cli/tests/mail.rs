@@ -939,3 +939,206 @@ fn mail_wakes_a_closed_session_through_a_runner_and_an_idle_pane_through_rex() {
     let agents = text(&cli(None, &["mail", "agents", "--project", "demo"], ""));
     assert!(agents.contains("@pane\tAna\tlive\tworking"), "{agents}");
 }
+
+#[test]
+fn a_person_reads_and_writes_mail_and_steers_rooms_in_the_browser() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let ana = text(&ag(&["person", "add", "Ana"]))
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+    let api = api(&server.base);
+    let codex = session(&api, &ana, "codex");
+    api.ok("PUT", "/p/demo/agents/codex", &codex, json!({}));
+    api.ok(
+        "POST",
+        "/p/demo/rooms",
+        &ana,
+        json!({"name": "fix", "purpose": "Fix login", "members": ["@codex"]}),
+    );
+    let sent = api.ok(
+        "POST",
+        "/p/demo/mail",
+        &codex,
+        json!({"to": ["Ana"], "body": "Done <b>half</b> of it"}),
+    );
+    let first = sent["id"].as_i64().unwrap();
+
+    let url = |path: &str| format!("{}{path}", server.base);
+    let signed = api
+        .http
+        .post(&url("/sign-in"))
+        .header("Origin", &server.base)
+        .send_form([("token", ana.as_str()), ("next", "/mail")])
+        .unwrap();
+    let cookie = signed
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let page = |path: &str| {
+        let mut got = api
+            .http
+            .get(&url(path))
+            .header("Cookie", &cookie)
+            .call()
+            .unwrap();
+        let status = got.status().as_u16();
+        (status, got.body_mut().read_to_string().unwrap())
+    };
+    let post = |path: &str, form: &[(&str, &str)]| {
+        let mut got = api
+            .http
+            .post(&url(path))
+            .header("Cookie", &cookie)
+            .header("Origin", &server.base)
+            .send_form(form.iter().copied())
+            .unwrap();
+        let status = got.status().as_u16();
+        let to = got
+            .headers()
+            .get("location")
+            .map(|l| l.to_str().unwrap().to_string())
+            .unwrap_or_default();
+        (status, to, got.body_mut().read_to_string().unwrap())
+    };
+
+    // The sidebar counts what waits, and the index names the project.
+    let (status, nav) = page("/nav");
+    assert_eq!(status, 200);
+    let nav: Value = serde_json::from_str(&nav).unwrap();
+    assert_eq!(nav["counts"]["mail"], 1, "{nav}");
+    let (status, index) = page("/mail");
+    assert_eq!(status, 200, "{index}");
+    assert!(index.contains(r#"href="/p/demo/mail""#), "{index}");
+    assert!(index.contains("1 unread"), "{index}");
+
+    // The project's mail shows the message, escaped, with where it went,
+    // and the roster.
+    let (status, all) = page("/p/demo/mail");
+    assert_eq!(status, 200, "{all}");
+    assert!(
+        all.contains("Done &#60;b&#62;half&#60;/b&#62; of it"),
+        "{all}"
+    );
+    assert!(!all.contains("<b>half</b>"), "{all}");
+    assert!(all.contains("not yet Ana"), "{all}");
+    assert!(all.contains("@codex"), "{all}");
+    assert!(all.contains("1 message waits unread for you"), "{all}");
+
+    // Ana marks it read, then answers; the agent gets the reply.
+    let (status, to, _) = post(&format!("/p/demo/mail/{first}/read"), &[]);
+    assert_eq!(status, 303);
+    assert_eq!(to, format!("/p/demo/mail#m{first}"));
+    let (_, all) = page("/p/demo/mail");
+    assert!(all.contains("read by Ana"), "{all}");
+    let (status, to, _) = post(
+        &format!("/p/demo/mail/{first}/reply"),
+        &[
+            ("body", "Thanks, finish it"),
+            ("to", ""),
+            ("back_room", "fix"),
+        ],
+    );
+    assert_eq!(status, 303);
+    assert!(to.starts_with("/p/demo/mail?room=fix#m"), "{to}");
+    let inbox = api.ok("GET", "/p/demo/mail?unread=true", &codex, json!({}));
+    assert_eq!(inbox[0]["message"]["body"], "Thanks, finish it", "{inbox}");
+    assert_eq!(inbox[0]["message"]["reply_to"], first);
+
+    // She writes in the room's channel and hands the agent a task.
+    let (status, _, _) = post(
+        "/p/demo/mail",
+        &[
+            ("room", "fix"),
+            ("channel", "general"),
+            ("to", "@codex"),
+            ("body", "Run the login test"),
+            ("task", "1"),
+        ],
+    );
+    assert_eq!(status, 303);
+    let inbox = api.ok("GET", "/p/demo/mail?unread=true", &codex, json!({}));
+    let last = inbox.as_array().unwrap().last().unwrap();
+    assert_eq!(last["message"]["kind"], "task", "{inbox}");
+    assert_eq!(last["message"]["channel"], "general");
+    let (status, room) = page("/p/demo/mail?room=fix&channel=general");
+    assert_eq!(status, 200, "{room}");
+    assert!(room.contains("Run the login test"), "{room}");
+    assert!(room.contains("Fix login"), "{room}");
+    assert!(room.contains("/p/demo/mail/rooms/fix/archive"), "{room}");
+
+    // A post from another site is refused.
+    let foreign = api
+        .http
+        .post(&url("/p/demo/mail"))
+        .header("Cookie", &cookie)
+        .header("Origin", "https://elsewhere.example")
+        .send_form([("room", "fix"), ("body", "hi")])
+        .unwrap();
+    assert_eq!(foreign.status().as_u16(), 403);
+
+    // Rooms: open one, archive it, delete it only with its name typed,
+    // then restore it.
+    let (status, to, _) = post(
+        "/p/demo/mail/rooms",
+        &[
+            ("name", "docs"),
+            ("purpose", "Write the guide"),
+            ("members", "@codex"),
+        ],
+    );
+    assert_eq!(status, 303, "{to}");
+    assert_eq!(to, "/p/demo/mail?room=docs");
+    let (status, _, _) = post("/p/demo/mail/rooms/docs/archive", &[]);
+    assert_eq!(status, 303);
+    let (_, docs) = page("/p/demo/mail?room=docs");
+    assert!(docs.contains("archived"), "{docs}");
+    assert!(docs.contains("/p/demo/mail/rooms/docs/reopen"), "{docs}");
+    let (status, _, body) = post("/p/demo/mail/rooms/docs/delete", &[("confirm", "doc")]);
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("docs, to delete it"), "{body}");
+    let (status, to, _) = post("/p/demo/mail/rooms/docs/delete", &[("confirm", "docs")]);
+    assert_eq!(status, 303);
+    assert_eq!(to, "/p/demo/mail?room=docs");
+    let (_, all) = page("/p/demo/mail");
+    assert!(all.contains(r#"id="deleted""#), "{all}");
+    assert!(all.contains("restore until"), "{all}");
+    let (_, gone) = page("/p/demo/mail?room=docs");
+    assert!(gone.contains("/p/demo/mail/rooms/docs/restore"), "{gone}");
+    let (status, _, _) = post("/p/demo/mail/rooms/docs/restore", &[]);
+    assert_eq!(status, 303);
+    let rooms = api.ok("GET", "/p/demo/rooms", &ana, json!({}));
+    let docs = rooms
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "docs")
+        .unwrap();
+    assert_eq!(docs["state"], "archived", "{rooms}");
+
+    // An agent's token never opens the page.
+    let agent_page = api
+        .http
+        .get(&url("/p/demo/mail"))
+        .header("Authorization", format!("Bearer {codex}"))
+        .call()
+        .unwrap();
+    assert_ne!(agent_page.status().as_u16(), 200);
+}

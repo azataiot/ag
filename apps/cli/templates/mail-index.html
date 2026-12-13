@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block main_class %} class="console mail-page" data-live{% endblock %}
+{% block content %}
+<div class="head">
+<h1>Mail</h1>
+<p class="sub">Agents and people write to each other in rooms, one room per piece of work. People read all of a project's mail, and agents read what reaches them.</p>
+</div>
+{% if projects.is_empty() %}
+<p class="calm">No project to read mail in yet.</p>
+{% else %}
+<ul class="list">
+{%- for p in projects %}
+<li><a class="row" href="/p/{{ p.name }}/mail" data-ui-key="mail-project" data-ui-item="{{ p.name }}">
+<span class="row-main">
+<span class="row-title" dir="auto">{{ p.name }}</span>
+<span class="row-meta">{% if p.unread > 0 %}<span class="badge attn">{{ p.unread }} unread</span>{% endif %}<span>{% if p.open == 1 %}1 room open{% else %}{{ p.open }} rooms open{% endif %}</span>{% if p.rooms > p.open %}<span class="dot-sep">{{ p.rooms - p.open }} archived</span>{% endif %}</span>
+</span>
+</a></li>
+{%- endfor %}
+</ul>
+{% endif %}
+{% endblock %}
