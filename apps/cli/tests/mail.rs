@@ -1142,3 +1142,131 @@ fn a_person_reads_and_writes_mail_and_steers_rooms_in_the_browser() {
         .unwrap();
     assert_ne!(agent_page.status().as_u16(), 200);
 }
+
+#[test]
+fn a_file_mailroom_is_imported_into_an_archived_room() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let ana = text(&ag(&["person", "add", "Ana"]))
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+
+    let run = |args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut child = sb
+            .command(env!("CARGO_BIN_EXE_ag"), "home", &sb.root, args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    text(&run(
+        &["remote", "set", &server.base, "--machine", "home"],
+        "",
+    ));
+    text(&run(&["remote", "login"], &format!("{ana}\n")));
+
+    let room = sb.root.join("sanduq/.agent-mail");
+    let write = |path: &str, body: &str| {
+        let file = room.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, body).unwrap();
+    };
+    write("README.md", "# Crew\n");
+    write("to-codex/003-review.md", "Review PR 71, read-only.\n");
+    std::thread::sleep(Duration::from_millis(30));
+    write(
+        "to-claude/codex-003-review.md",
+        "FAIL: two findings.\nEND\n",
+    );
+    let dir = room.to_str().unwrap();
+
+    let dry = text(&run(
+        &[
+            "mail",
+            "import",
+            dir,
+            "--room",
+            "old-crew",
+            "--dry-run",
+            "--project",
+            "demo",
+        ],
+        "",
+    ));
+    assert!(dry.contains("would import 1 tasks and 1 replies"), "{dry}");
+    let rooms = text(&run(&["mail", "room", "list", "--project", "demo"], ""));
+    assert!(!rooms.contains("old-crew"), "{rooms}");
+
+    let done = text(&run(
+        &[
+            "mail",
+            "import",
+            dir,
+            "--room",
+            "old-crew",
+            "--project",
+            "demo",
+        ],
+        "",
+    ));
+    assert_eq!(
+        done.trim(),
+        "imported 1 tasks and 1 replies into the room old-crew of demo (archived)"
+    );
+    let rooms = text(&run(&["mail", "room", "list", "--project", "demo"], ""));
+    assert!(rooms.contains("old-crew\tarchived"), "{rooms}");
+    let all = text(&run(
+        &[
+            "mail",
+            "inbox",
+            "--all",
+            "--room",
+            "old-crew",
+            "--project",
+            "demo",
+        ],
+        "",
+    ));
+    // Three files, then the server's note that the room is archived.
+    assert_eq!(all.lines().count(), 4, "{all}");
+    assert!(all.contains("Room old-crew is archived"), "{all}");
+    assert!(
+        all.contains("Imported from the file mailroom: `to-codex/003-review.md`"),
+        "{all}"
+    );
+
+    // The same room twice is refused, so nothing is copied twice.
+    let again = run(
+        &[
+            "mail",
+            "import",
+            dir,
+            "--room",
+            "old-crew",
+            "--project",
+            "demo",
+        ],
+        "",
+    );
+    assert!(!again.status.success());
+}

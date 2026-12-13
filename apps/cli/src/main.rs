@@ -6,6 +6,7 @@ mod docs_cmd;
 mod hub_cmd;
 mod mail_bridge;
 mod mail_cmd;
+mod mail_import;
 mod remote_cmd;
 mod runner_cmd;
 mod secrets_cmd;

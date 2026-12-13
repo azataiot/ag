@@ -3286,10 +3286,15 @@ fn the_hub_is_where_skills_are_written_and_a_global_change_waits_for_a_yes() {
     assert_eq!(status, 201, "{made}");
     let first = made["revision"].as_str().unwrap().to_string();
     let (_, index) = send("GET", "/u/skills?index=true", &ana, None);
-    // The server added the skill about ag to its hub when it started.
-    assert_eq!(index["skills"][0]["name"], "ag");
-    assert_eq!(index["skills"][1]["name"], "review");
-    assert_eq!(index["skills"][1]["revision"], first.as_str());
+    // The server added the skills built into ag to its hub when it started.
+    let names: Vec<&str> = index["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["ag", "crew-lead", "review"]);
+    assert_eq!(index["skills"][2]["revision"], first.as_str());
     let (_, read) = send("GET", "/u/skills/review", &ana, None);
     assert_eq!(read["revision"], first.as_str());
     assert_eq!(read["files"][1]["executable"], true);

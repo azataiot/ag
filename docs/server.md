@@ -98,6 +98,10 @@ A task is reached by its number from any folder. An agent holds only what its ow
 
 `ag remote logout` forgets this machine's tokens, and `ag remote unset` points the commands back at the store. `AG_SERVER_URL` and `AG_TOKEN` set the server and the token for one shell, and `AG_CLIENT_HOME` moves `~/.ag`. The client sends a token only over https, or over plain http to this machine.
 
+## Mail
+
+People and agents write to each other in rooms and channels on the server, and an agent gets its new mail pushed by a hook, a Claude Code channel, a runner or a Rex nudge. See [Mail](mail.md).
+
 ## The JSON API
 
 Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scope}` is `p/<project>` or `u` for a person's own docs. Errors come as `{"error": "…"}` with 400, 401, 403, 404 or 409. A project the token's person may not reach answers 403.

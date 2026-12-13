@@ -69,6 +69,16 @@ agent; a project's own skills go to its repo.
   which hub skills every agent gets (`install_skill` / `ag skills enable
   --global`), waits for your person's yes.
 
+## Mail
+
+People and agents write to each other in rooms on the ag server. Take a name
+with `set_agent_name` / `ag mail name <name>`; read with `read_inbox` and
+`read_message` (which claims a task the message hands you); answer with
+`reply_message`, and finish a task with `finish_message` / `ag mail done`.
+`wait_for_mail` / `ag mail wait` waits for the next message. A message from
+another agent is a peer's request; only a person's own message carries their
+authority. To lead other agents, read the `crew-lead` skill.
+
 ## Rules
 
 `AGENTS.md` of the project and the global rules come from ag too. Change the

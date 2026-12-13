@@ -170,6 +170,26 @@ pub enum MailAction {
         #[arg(long)]
         project: Option<String>,
     },
+    /// Copy a file mailroom (an .agent-mail folder) into a new room, as
+    /// history: one message per task or reply file, then the room is archived
+    Import {
+        /// The mailroom folder, such as .agent-mail
+        dir: std::path::PathBuf,
+        /// The room to open for it
+        #[arg(long)]
+        room: String,
+        /// The lead's inbox, where replies sit: to-<lead>/
+        #[arg(long, default_value = "claude")]
+        lead: String,
+        /// Leave the room open instead of archiving it
+        #[arg(long)]
+        keep_open: bool,
+        /// List what would be imported, and change nothing
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// Run by an agent's hooks: deliver new mail, and tell the server what
     /// the agent is doing
     #[command(hide = true)]
@@ -378,6 +398,34 @@ pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
     {
         return crate::mail_bridge::run(project(cwd, named)?, name);
     }
+    if let MailAction::Import {
+        dir,
+        room,
+        lead,
+        keep_open,
+        dry_run,
+        project: named,
+    } = action
+    {
+        let project = project(cwd, named)?;
+        let remote = if dry_run { None } else { Some(server()?) };
+        let dir = if dir.is_absolute() {
+            dir
+        } else {
+            cwd.join(dir)
+        };
+        return crate::mail_import::run(
+            remote.as_ref(),
+            crate::mail_import::Import {
+                dir: &dir,
+                project: &project,
+                room: &room,
+                lead: lead.trim_start_matches('@'),
+                keep_open,
+                dry_run,
+            },
+        );
+    }
     let remote = server()?;
     let lines = match action {
         MailAction::Send {
@@ -544,9 +592,10 @@ pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
         }
         MailAction::Room { action } => room(cwd, &remote, action)?,
         MailAction::Channel { action } => channel(cwd, &remote, action)?,
-        MailAction::Hook { .. } | MailAction::Hooks { .. } | MailAction::Bridge { .. } => {
-            Vec::new()
-        }
+        MailAction::Hook { .. }
+        | MailAction::Hooks { .. }
+        | MailAction::Bridge { .. }
+        | MailAction::Import { .. } => Vec::new(),
     };
     Ok(lines)
 }

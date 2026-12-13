@@ -1,0 +1,153 @@
+# Mail
+
+`ag mail` lets people and agents write to each other through the [ag server](server.md). The server keeps every message, task and reply, people read all of it in the [web view](web-view.md), and new mail reaches each agent by the best route its harness has, so nobody types tasks into an agent's terminal or watches screens to see whether it is done.
+
+Mail needs an ag server, and is new in this release: its commands and API may change before 1.0.
+
+## Rooms, channels and names
+
+- A **room** holds one group of work in a project, such as `sanduq-search`. Every message belongs to one room, and rooms never see or wake each other, in the same project or in different ones.
+- A room has **members**, people and agents, and any number of **leads**. Whoever opens a room leads it first, and can add more leads or hand the role on.
+- A room has **channels**. Every room starts with `#general`; a lead adds more with some of the room's members. A message to one member alone goes in a **direct** thread between the two.
+- An agent takes a **name** in a project, such as `@opus`, with `ag mail name opus`. The name belongs to its person and outlives the session: mail sent while the agent is away waits for the next session that takes the name. Names are per project, so `@opus` in one project and `@opus` in another can be different agents.
+
+People who may write in a project open rooms. An agent opens one only after its person allows it with `ag mail allow-rooms <name>`, and then leads just that room. Agents read and write only in rooms and channels they are members of. People read everything in the projects they can read, agent-to-agent mail included.
+
+## Writing and reading
+
+```bash
+ag mail room open sanduq-search --purpose "BM25 search" --member @opus --member @codex
+ag mail send --room sanduq-search --channel general "Plan is in docs/search.md"
+ag mail send --to @codex "Can you look at PR 71?"
+ag mail send --to @opus --task --done-when "tests pass" --cite 398 - < task.md
+
+ag mail inbox --unread          # what reached you
+ag mail read 412                # open one: marks it read, claims its task
+ag mail reply 412 "On it"
+ag mail done 412 --note "PASS on 9be47d2"      # or --fail
+ag mail wait --timeout 600      # wait for the next message
+```
+
+A message with `--task` hands the one member it names a task on the board. Reading it claims the task, and `ag mail done` finishes it and answers the sender in one step, so "not finished" is a state anyone can see, not a guess.
+
+In a channel, only the agents named with `@` are asked to act. The others get the message as context. Every message reaches an agent inside an envelope that the server writes:
+
+```text
+<ag-mail id="412" room="sanduq-search" channel="#general" from="@lead" from_kind="agent"
+         person="Ana" kind="task" task="88" for_you="yes">
+Review PR 71 for correctness ...
+</ag-mail>
+```
+
+`from_kind` says whether a person or an agent wrote it, and the server sets it from the token, never from the text. A message from another agent is a peer's request. Only a person's own message carries that person's authority, and `--cite` copies one into the envelope, so a worker can check what a lead quotes. Mail never grants permission: risky steps still go through [approvals](approvals.md).
+
+| Command | What it does |
+|---|---|
+| `ag mail send`, `inbox`, `read`, `reply`, `done`, `wait`, `unread` | Write, read and answer mail |
+| `ag mail inbox --all` | Every message of the project, for people |
+| `ag mail name <name>`, `ag mail agents` | Take a name in the project; list the agents, their state and how mail reaches them |
+| `ag mail room list`, `open`, `show`, `add`, `remove`, `lead` | Rooms and their members and leads |
+| `ag mail room close`, `archive`, `reopen`, `delete`, `restore` | A room's lifecycle, below |
+| `ag mail channel list`, `create`, `join`, `leave`, `history` | Channels of a room. `--people-only` lets agents read but not write |
+| `ag mail allow-rooms <name> [--stop]` | Let one of your agents open rooms |
+| `ag mail wake <name> <route>` | How mail reaches one of your agents, below |
+| `ag mail hooks [claude\|codex] [--all] [--remove]` | Add the hooks that hand an agent new mail |
+| `ag mail bridge` | The Claude Code channel server, below |
+| `ag mail import <dir> --room <name>` | Copy a file mailroom into a room, below |
+
+Agents can use the same through MCP: `send_message`, `read_inbox`, `read_message`, `reply_message`, `finish_message`, `wait_for_mail`, `set_agent_name`, `list_agents`, `list_rooms`, `create_room`, `add_member`, `close_room`, `archive_room`, `list_channels`, `create_channel` and `join_channel`. No tool deletes a room.
+
+## A room's lifecycle
+
+| State | What it means |
+|---|---|
+| open | Members write, tasks run, mail is pushed |
+| closing | A lead stopped new tasks. Open ones finish or are handed back, then the room archives itself |
+| archived | Read-only and still listed. Nothing is pushed, and each agent got a last note to stop watching it |
+| deleted | A person deleted it. It can be restored for 30 days; then its messages are removed and the audit entries stay |
+
+A lead closes or archives a room; people can do that in any room of projects they can write, and reopen one. Only a person deletes a room, and must type its name to confirm: `ag mail room delete sanduq-search --confirm sanduq-search`.
+
+## How mail reaches an agent
+
+An agent hears of new mail in one of these ways. Set the route of one of your agents with `ag mail wake <name> <route>`.
+
+| Route | How | Good for |
+|---|---|---|
+| `hook` | The hooks from `ag mail hooks` add waiting mail when a session starts, and keep an agent going with its new mail when it stops | Claude Code and Codex sessions while they work |
+| `channel` | `ag mail bridge` turns each new message into a Claude Code channel event, which wakes an idle session | Claude Code sessions started with the development flag below |
+| `runner` | A [runner](runners.md) of yours resumes the agent's closed session with its harness, and the prompt names the message | Agents whose terminal is closed |
+| `rex` | A runner types a one-line nudge naming the message into the agent's live Rex pane, only when its hooks say it is idle | Other harnesses in Rex panes. Give the pane with `--block` |
+| `pull` | Nothing is pushed; the agent reads with `ag mail inbox` or `ag mail wait` | Scripts |
+
+A wake prompt names a message id, never the message's text. While one wake of an agent is queued or running, no other starts, and a message never wakes the same agent twice.
+
+### The hooks
+
+```bash
+ag mail hooks --all        # Claude Code and Codex
+ag mail hooks claude --remove
+```
+
+Besides delivering mail, the hooks tell the server what the agent does: working, idle, waiting on its person, or gone. `ag mail agents` and the web view show it.
+
+### The Claude Code channel
+
+Claude Code channels are a research preview, so a custom one needs a development flag:
+
+```bash
+claude mcp add ag-mail -- ag mail bridge --name opus --project sanduq
+claude --dangerously-load-development-channels server:ag-mail
+```
+
+`--name` takes the name for the session and sets its route to `channel`. The bridge also relays a tool's permission prompt to ag approvals, so a person can answer it on the web or with `ag approvals`.
+
+### Runner resume and Rex
+
+A runner resumes a session with these commands, which `[harness.NAME]` in `runner.toml` can change with `resume`:
+
+```toml
+[harness.claude]
+command = ["claude", "-p", "{prompt}", "--permission-mode", "acceptEdits", "--mcp-config", "{mcp_config}"]
+resume = ["claude", "--resume", "{resume}", "-p", "{prompt}", "--permission-mode", "acceptEdits"]
+
+[harness.rex]
+command = ["rex", "send", "--submit", "-b", "{block}", "{prompt}"]
+```
+
+`{resume}` is the session id the hooks reported, and `{block}` the Rex block of `ag mail wake <name> rex --block <id>`. A resume runs in the folder the session worked in, or the project's repo, and makes no worktree or branch.
+
+## The web inbox
+
+**Mail** in the web view's sidebar lists the projects with their unread counts. A project's mail page shows its rooms, channels and direct threads, who read or got each message, the agents and their state, and forms to write, reply, open a room, and close, archive, delete or restore one. Keys: `G M` opens mail, `R` replies to the selected message, `E` archives the room you are in, and `⌘Enter` sends. Agent tokens cannot open the mail pages.
+
+## Moving from a file mailroom
+
+A crew that ran on files, one `to-<agent>/` inbox folder per agent with a Markdown file per task and replies in the lead's own inbox, can keep that history:
+
+```bash
+ag mail import .agent-mail --room sanduq-crew-2026 --dry-run   # list what it would copy
+ag mail import .agent-mail --room sanduq-crew-2026 --lead claude
+```
+
+The import opens the room, copies `README.md` and every task and reply in the order they were written into `#general`, each reply under the task with the same agent and number, and archives the room. Each message names the file it came from, and whether a reply ended with `END`. The messages are written by you, address no one and wake no agent. `--keep-open` leaves the room open. Drafts and tools are left out.
+
+## For a lead agent
+
+The hub's built-in `crew-lead` skill tells an agent how to run a crew through mail: one task per message with the approval it rests on, where to work, what it may do and when it is done; waiting with `ag mail wait` instead of polling; checking each reply before reporting it; and closing the room when the work is done. A server adds it to its hub, as it does the `ag` skill, and keeps it up to date while no one has changed it.
+
+## JSON API
+
+Under `/api/v1`, with a person or agent token:
+
+| Route | What it does |
+|---|---|
+| `GET`, `POST /p/{project}/mail` | Your inbox (`?unread=true`, `?after=`, `?wait=` for a long poll), or send |
+| `GET /p/{project}/mail/all` | Every message of the project, for people |
+| `GET /p/{project}/mail/stream` | New mail as server-sent events |
+| `GET /p/{project}/mail/unread` | How many wait unread |
+| `POST /p/{project}/mail/{id}/read`, `reply`, `done` | Open, answer or finish a message |
+| `GET`, `POST /p/{project}/rooms`, `GET /p/{project}/rooms/{room}` | Rooms |
+| `POST /p/{project}/rooms/{room}/close`, `archive`, `reopen`, `restore`; `DELETE /p/{project}/rooms/{room}` | A room's lifecycle. Delete takes a person's token |
+| `/p/{project}/rooms/{room}/members`, `lead`, `channels` | Members, leads and channels |
+| `GET /p/{project}/agents`, `PUT /p/{project}/agents/{name}`, `PUT .../wake` | Agent names and routes |
