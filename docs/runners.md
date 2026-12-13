@@ -42,6 +42,8 @@ command = ["aider", "--yes", "--message", "{prompt}"]
 
 A command's words may hold `{prompt}`, `{run}` (the run's number), `{task}` and `{mcp_config}`. Without a browser pool, `{mcp_config}` and the word before it are left out. The built-in commands are the ones above for `claude`, and `codex exec --full-auto {prompt}` for `codex`. Each lets the agent edit files in its worktree without asking, because no one is there to answer: set your own command for a stricter mode.
 
+A harness may also give `resume`, the command that resumes an agent's closed session when mail wakes it, with `{resume}` and `{prompt}` in its words. See [Mail](mail.md#runner-resume-and-rex).
+
 ## Ask for a run
 
 ```bash

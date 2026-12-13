@@ -43,6 +43,7 @@
 | `ag serve` | Serve the store as web pages |
 | `ag tasks list`, `add`, `show`, `claim`, `release`, `hand`, `done`, `reopen` | The tasks on the ag server: who works on what, and hand-offs between agents and people. See [The ag server](server.md) |
 | `ag approvals list`, `show`, `wait`, `approve`, `deny`, `ask`, `rules` | The questions agents ask people on the ag server before risky steps, merges and guarded secrets, and the rules that decide what asks. See [Approvals](approvals.md) |
+| `ag mail send`, `inbox`, `read`, `reply`, `done`, `wait`, `room`, `channel`, `hooks`, `bridge`, `import` | Rooms, channels and task messages between people and agents on the ag server. See [Mail](mail.md) |
 | `ag runner start`, `list` | This machine's runner, which starts agents in worktrees for the runs asked of it. See [Runners](runners.md) |
 | `ag run [prompt] [--task N]`, `ag runs`, `show`, `log`, `stop` | Ask a runner for a run, and follow, read or stop runs. See [Runners](runners.md) |
 | `ag sessions` | The agent sessions that work now on the ag server, with each one's project, branch and worktree. See [The ag server](server.md) |

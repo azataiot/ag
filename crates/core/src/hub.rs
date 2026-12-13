@@ -624,20 +624,34 @@ fn cut(mut out: String, max: usize) -> String {
     out
 }
 
-// The skill about ag itself, built into ag. A server writes it into its hub
-// when the hub never had it, and keeps it up to date with ag while no one
-// has changed it. A person's edit, which replaces the whole folder, drops
-// the mark, and from then on the skill is theirs. A deleted one stays
+// The skills built into ag: the one about ag itself, and the one for an
+// agent that leads a crew through ag mail. A server writes each into its
+// hub when the hub never had it, and keeps it up to date with ag while no
+// one has changed it. A person's edit, which replaces the whole folder,
+// drops the mark, and from then on the skill is theirs. A deleted one stays
 // deleted.
 pub const BUILTIN: &str = "ag";
+pub const CREW_LEAD: &str = "crew-lead";
+pub const BUILTINS: &[&str] = &[BUILTIN, CREW_LEAD];
 const BUILTIN_TEXT: &str = include_str!("../skills/ag/SKILL.md");
+const CREW_LEAD_TEXT: &str = include_str!("../skills/crew-lead/SKILL.md");
 // Hidden, so it is never part of the skill: the revision ag wrote.
 const BUILTIN_MARK: &str = ".builtin";
 
 pub fn builtin_files() -> Vec<SkillFile> {
+    builtin_files_of(BUILTIN)
+}
+
+// The files of one built-in skill; none for a name that is not built in.
+pub fn builtin_files_of(name: &str) -> Vec<SkillFile> {
+    let text = match name {
+        BUILTIN => BUILTIN_TEXT,
+        CREW_LEAD => CREW_LEAD_TEXT,
+        _ => return Vec::new(),
+    };
     vec![SkillFile {
         path: "SKILL.md".to_string(),
-        text: BUILTIN_TEXT.to_string(),
+        text: text.to_string(),
         executable: false,
     }]
 }
@@ -650,24 +664,31 @@ pub enum Seeded {
 }
 
 pub fn seed_builtin(home: &Home) -> Result<Option<Seeded>> {
+    seed_builtin_named(home, BUILTIN)
+}
+
+pub fn seed_builtin_named(home: &Home, name: &str) -> Result<Option<Seeded>> {
     let scope = Scope::User;
-    let files = builtin_files();
+    let files = builtin_files_of(name);
+    if files.is_empty() {
+        return Err(Error::invalid(format!(
+            "{name} is not a skill built into ag"
+        )));
+    }
     let wanted = skill_revision(&files);
-    let dir = kit::skills_dir(home, scope).join(BUILTIN);
+    let dir = kit::skills_dir(home, scope).join(name);
     let mark = dir.join(BUILTIN_MARK);
-    let seeded = match current_revision(home, scope, BUILTIN)? {
+    let seeded = match current_revision(home, scope, name)? {
         None => {
             // A hub that had the skill once had it deleted on purpose.
-            let had = !history(home, scope, BUILTIN, 1)
-                .unwrap_or_default()
-                .is_empty();
+            let had = !history(home, scope, name, 1).unwrap_or_default().is_empty();
             if dir.exists() || had {
                 return Ok(None);
             }
-            write_skill(home, scope, BUILTIN, &files, Base::New)?;
+            write_skill(home, scope, name, &files, Base::New)?;
             // Where a list names the global skills, the new one joins it.
             if read_manifest(home, scope)?.is_some() {
-                install(home, scope, BUILTIN, true)?;
+                install(home, scope, name, true)?;
             }
             Seeded::Added
         }
@@ -677,7 +698,7 @@ pub fn seed_builtin(home: &Home) -> Result<Option<Seeded>> {
             if !ours {
                 return Ok(None);
             }
-            write_skill(home, scope, BUILTIN, &files, Base::Revision(&now))?;
+            write_skill(home, scope, name, &files, Base::Revision(&now))?;
             Seeded::Updated
         }
     };

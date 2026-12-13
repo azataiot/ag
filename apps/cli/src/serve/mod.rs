@@ -179,26 +179,28 @@ pub(crate) fn serve(
     })
 }
 
-// The skill about ag itself goes into a server's hub the first time, and
-// follows ag's updates while no one has changed it. A failure here only
-// leaves the hub without it.
+// The skills built into ag go into a server's hub the first time, and
+// follow ag's updates while no one has changed them. A failure here only
+// leaves the hub without one.
 fn seed_ag_skill(home: &Home) {
     use ag_core::server::history;
-    let seeded = match ag_core::hub::seed_builtin(home) {
-        Ok(Some(seeded)) => seeded,
-        Ok(None) => return,
-        Err(e) => {
-            eprintln!("ag: cannot add the ag skill to the hub: {e}");
-            return;
+    for name in ag_core::hub::BUILTINS {
+        let seeded = match ag_core::hub::seed_builtin_named(home, name) {
+            Ok(Some(seeded)) => seeded,
+            Ok(None) => continue,
+            Err(e) => {
+                eprintln!("ag: cannot add the {name} skill to the hub: {e}");
+                continue;
+            }
+        };
+        let action = match seeded {
+            ag_core::hub::Seeded::Added => "skill.builtin",
+            ag_core::hub::Seeded::Updated => "skill.builtin.update",
+        };
+        let subject = format!("{action} skills/{name}");
+        if let Err(e) = history::commit(&home.root, &history::Author::Server, &subject) {
+            eprintln!("ag: cannot record {subject} in the history: {e}");
         }
-    };
-    let action = match seeded {
-        ag_core::hub::Seeded::Added => "skill.builtin",
-        ag_core::hub::Seeded::Updated => "skill.builtin.update",
-    };
-    let subject = format!("{action} skills/{}", ag_core::hub::BUILTIN);
-    if let Err(e) = history::commit(&home.root, &history::Author::Server, &subject) {
-        eprintln!("ag: cannot record {subject} in the history: {e}");
     }
 }
 
