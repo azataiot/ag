@@ -16,18 +16,24 @@
 
 ### Features
 
-* **cli:** add ag mail for rooms, channels and direct mail ([#81](https://github.com/azataiot/ag/issues/81)) ([9792a23](https://github.com/azataiot/ag/commit/9792a23e6990bd9dffb6512079ff4516be312f03))
 * **init:** start a project's skill list and link its skills at init ([#80](https://github.com/azataiot/ag/issues/80)) ([98a8de1](https://github.com/azataiot/ag/commit/98a8de1e6d57091dc1520016100f5abdf90e1b91))
-* **mail:** MCP mail tools, and hooks that hand an agent new mail ([#82](https://github.com/azataiot/ag/issues/82)) ([65d916a](https://github.com/azataiot/ag/commit/65d916af24c377594bbe3f2efb53db865d1f42da))
 * **mcp:** skill tools over MCP, and a built-in ag skill in every server's hub ([#74](https://github.com/azataiot/ag/issues/74)) ([7887811](https://github.com/azataiot/ag/commit/78878117afda051e39faffa1e9205bbfa3e1bd28))
-* **server:** keep rooms, channels and mail on the server ([#75](https://github.com/azataiot/ag/issues/75)) ([ddba3cc](https://github.com/azataiot/ag/commit/ddba3ccbe8e10bd0da8debcc6b1bd90f3c697baf))
-* **server:** serve ag mail over the API, with waits and a stream ([#78](https://github.com/azataiot/ag/issues/78)) ([611d997](https://github.com/azataiot/ag/commit/611d99719deb29e331a22d95cef6164b89c6028e))
 * **web:** a Skills page and a browser editor for hub and project skills ([#77](https://github.com/azataiot/ag/issues/77)) ([4e4e66d](https://github.com/azataiot/ag/commit/4e4e66d4d5282ccad8cd2bae4b50c08bfcb152d7))
 
 
 ### Bug Fixes
 
 * **approvals:** keep approval rules on the server, out of an agent's reach ([#79](https://github.com/azataiot/ag/issues/79)) ([aaabfef](https://github.com/azataiot/ag/commit/aaabfef9e1678fc1c7781f7e8898710cd64d01f4))
+
+### Preview: the mailroom
+
+The mailroom (milestone 6) is not finished yet, and the next release completes it. These parts ship here as a preview:
+
+* **cli:** add ag mail for rooms, channels and direct mail ([#81](https://github.com/azataiot/ag/issues/81)) ([9792a23](https://github.com/azataiot/ag/commit/9792a23e6990bd9dffb6512079ff4516be312f03))
+* **mail:** MCP mail tools, and hooks that hand an agent new mail ([#82](https://github.com/azataiot/ag/issues/82)) ([65d916a](https://github.com/azataiot/ag/commit/65d916af24c377594bbe3f2efb53db865d1f42da))
+* **server:** keep rooms, channels and mail on the server ([#75](https://github.com/azataiot/ag/issues/75)) ([ddba3cc](https://github.com/azataiot/ag/commit/ddba3ccbe8e10bd0da8debcc6b1bd90f3c697baf))
+* **server:** serve ag mail over the API, with waits and a stream ([#78](https://github.com/azataiot/ag/issues/78)) ([611d997](https://github.com/azataiot/ag/commit/611d99719deb29e331a22d95cef6164b89c6028e))
+
 
 ## [0.13.0](https://github.com/azataiot/ag/compare/v0.12.0...v0.13.0) (2026-12-13)
 
