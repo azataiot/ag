@@ -3857,17 +3857,70 @@ fn a_person_writes_skills_in_the_web_view() {
     assert_eq!(status, 200);
     assert!(editor.contains("A skill of demo"), "{editor}");
 
-    // Deleting names the version it removes.
+    // The editor's preview renders a Markdown file, runs none of its HTML,
+    // and shows the frontmatter apart, for a skill saved or not.
+    let (status, shown) = post(
+        "/u/skills/review/preview",
+        &server.base,
+        serde_json::json!({"path": "SKILL.md", "text": "---\nname: review\ndescription: Reviews.\nlicense: MIT\n---\n\n# Review\n\n<script>x</script>\n"}),
+    );
+    assert_eq!(status, 200, "{shown}");
+    assert_eq!(shown["name"], "review");
+    assert_eq!(shown["description"], "Reviews.");
+    assert_eq!(shown["fields"], serde_json::json!([["license", "MIT"]]));
+    let html = shown["html"].as_str().unwrap();
+    assert!(html.contains("<h1 id=\"review\""), "{html}");
+    assert!(!html.contains("<script"), "{html}");
+    let (status, _) = post(
+        "/u/skills/unsaved/preview",
+        &server.base,
+        serde_json::json!({"path": "notes.md", "text": "# Notes\n"}),
+    );
+    assert_eq!(status, 200);
+    let (status, _) = post(
+        "/u/skills/review/preview",
+        "https://elsewhere.example",
+        serde_json::json!({"path": "SKILL.md", "text": "# x\n"}),
+    );
+    assert_eq!(status, 403);
+    let (status, _) = post(
+        "/p/nowhere/skills/review/preview",
+        &server.base,
+        serde_json::json!({"path": "SKILL.md", "text": "# x\n"}),
+    );
+    assert_eq!(status, 404);
+
+    // The editor says who would lose the skill: the project that installs it.
+    let (_, editor, _) = get("/u/skills/review");
+    assert!(
+        editor.contains(r#""reach":{"global":false,"installed_in":["demo"],"machines":0}"#),
+        "{editor}"
+    );
+
+    // Deleting asks for the skill's name typed in full, and names the
+    // version it removes.
+    for confirm in [None, Some("revie"), Some("Review")] {
+        let mut body = serde_json::json!({"base": second});
+        if let Some(c) = confirm {
+            body["confirm"] = c.into();
+        }
+        let (status, refused) = post("/u/skills/review/delete", &server.base, body);
+        assert_eq!(status, 422, "{refused}");
+        assert!(
+            refused.to_string().contains("type the skill's name"),
+            "{refused}"
+        );
+    }
     let (status, _) = post(
         "/u/skills/review/delete",
         &server.base,
-        serde_json::json!({"base": first}),
+        serde_json::json!({"base": first, "confirm": "review"}),
     );
     assert_eq!(status, 409);
     let (status, _) = post(
         "/u/skills/review/delete",
         &server.base,
-        serde_json::json!({"base": second}),
+        serde_json::json!({"base": second, "confirm": "review"}),
     );
     assert_eq!(status, 204);
     let (status, _, _) = get("/u/skills/review");
@@ -3988,4 +4041,63 @@ fn is_root() -> bool {
         .arg("-u")
         .output()
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
+}
+
+#[test]
+fn a_doc_that_is_only_a_file_fails_loudly_and_its_url_is_the_servers() {
+    let sb = Sandbox::new();
+    let (server, repo, _mirror) = store_and_server_client(&sb);
+    let failed = |out: std::process::Output| {
+        assert!(
+            !out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        String::from_utf8_lossy(&out.stderr).to_string()
+    };
+    std::fs::create_dir_all(sb.root.join("server-data/projects/demo/docs")).unwrap();
+
+    // A chain doc written as a file in the store and pushed with ag sync.
+    let file = sb.a3t_home("dev").join("projects/demo/docs/chain/index.md");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "# Chain\n").unwrap();
+    let synced = text(&sb.az("dev", &repo, &["sync"]));
+    assert!(
+        synced.contains("warning: chain went to the store, but the ag server")
+            && synced.contains("ag docs put --project demo chain <file> --base new"),
+        "{synced}"
+    );
+
+    for args in [
+        &["review", "chain", "--timeout", "1"][..],
+        &["comments", "chain"][..],
+        &["url", "chain"][..],
+        &["docs", "get", "chain"][..],
+    ] {
+        let err = failed(sb.az("dev", &repo, args));
+        assert!(
+            err.contains("has no doc \"chain\" on the ag server at")
+                && err.contains("ag docs put chain <file> --base new"),
+            "{args:?}: {err}"
+        );
+    }
+
+    std::fs::write(sb.tmp().join("chain.md"), "# Chain\n").unwrap();
+    let created = text(&sb.az(
+        "dev",
+        &repo,
+        &[
+            "docs",
+            "put",
+            "chain",
+            sb.tmp().join("chain.md").to_str().unwrap(),
+            "--base",
+            "new",
+        ],
+    ));
+    assert!(created.starts_with("created chain"), "{created}");
+    let url = text(&sb.az("dev", &repo, &["url", "chain"]));
+    assert_eq!(url.trim(), format!("{}/p/demo/docs/chain", server.base));
+    let err = failed(sb.az("dev", &repo, &["url", "--user", "notes"]));
+    assert!(err.contains("ag docs put --user notes <file>"), "{err}");
 }

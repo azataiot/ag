@@ -695,3 +695,25 @@ fn render_marks_blocks_dir_auto_and_flags_arabic_headings() {
         "{html}"
     );
 }
+
+#[test]
+fn markdown_outside_a_doc_keeps_its_links_and_runs_nothing() {
+    let md = "---\nname: greet\ndescription: Greets.\n---\n\n# Greet\n\n\
+See [the reference](reference.md), [a site](https://example.com) and [a trick](javascript:alert(1)).\n\n\
+<script>alert(1)</script>\n\n![chart](chart.png) ![remote](https://example.com/a.png)\n\n\
+> [!TIP]\n> Use their first name.\n";
+    let html = render_markdown(md);
+    assert!(!html.contains("name: greet"), "frontmatter shown: {html}");
+    assert!(html.contains("<h1 id=\"greet\""), "{html}");
+    assert!(html.contains("href=\"reference.md\""), "{html}");
+    assert!(
+        html.contains("href=\"https://example.com\" target=\"_blank\" rel=\"noopener noreferrer\""),
+        "{html}"
+    );
+    assert!(!html.contains("javascript:"), "{html}");
+    assert!(!html.contains("<script"), "{html}");
+    assert!(html.contains("&lt;script&gt;"), "{html}");
+    assert!(html.contains("src=\"\" alt=\"chart\""), "{html}");
+    assert!(html.contains("src=\"https://example.com/a.png\""), "{html}");
+    assert!(html.contains("callout-tip"), "{html}");
+}

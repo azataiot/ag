@@ -237,6 +237,73 @@ pub fn docs(home: &Home, cwd: &Path, action: DocsAction) -> Result<Vec<String>> 
     }
 }
 
+// The docs this machine's store has changed and not pushed yet: new or
+// edited files in a doc folder, and docs in commits ahead of the remote.
+// Read before a sync, so that a doc the sync pushes can be looked up on the
+// server after it. Each entry is (project, doc); a user doc has no project.
+pub fn outgoing_docs(home: &Home) -> Vec<(Option<String>, String)> {
+    let run = |args: &[&str]| ag_core::git::run_offline(&home.root, args).unwrap_or_default();
+    let mut paths: Vec<String> = run(&["status", "--porcelain=v1", "-uall", "--no-renames"])
+        .lines()
+        .filter_map(|line| line.get(3..).map(|p| p.trim_matches('"').to_string()))
+        .collect();
+    paths.extend(
+        run(&["log", "@{upstream}..HEAD", "--name-only", "--format="])
+            .lines()
+            .map(str::to_string),
+    );
+    let mut docs: Vec<(Option<String>, String)> = paths.iter().filter_map(|p| doc_of(p)).collect();
+    docs.sort();
+    docs.dedup();
+    docs
+}
+
+// The doc of a store path: `projects/<p>/docs/<name>/…` or
+// `projects/<p>/docs/<name>.md`, and `user/docs/…` for the person's own.
+fn doc_of(path: &str) -> Option<(Option<String>, String)> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let (project, rest) = match parts.as_slice() {
+        ["projects", project, "docs", rest @ ..] => (Some(project.to_string()), rest),
+        ["user", "docs", rest @ ..] => (None, rest),
+        _ => return None,
+    };
+    let name = match rest {
+        [file] => file.strip_suffix(".md")?,
+        [dir, _, ..] => dir,
+        [] => return None,
+    };
+    if name.starts_with('.') || name.is_empty() {
+        return None;
+    }
+    Some((project, name.to_string()))
+}
+
+// After a sync on a machine that uses a server: a doc that the sync pushed
+// to the store but that the server does not have. The server never reads
+// the store, so such a doc has no page, comments or review there.
+pub fn not_on_server(
+    remote: &ag_core::remote::Remote,
+    pushed: &[(Option<String>, String)],
+) -> Vec<String> {
+    pushed
+        .iter()
+        .filter(|(project, doc)| {
+            remote
+                .doc(project.as_deref(), doc)
+                .is_err_and(|e| e.kind() == ag_core::ErrorKind::NotFound)
+        })
+        .map(|(project, doc)| {
+            let flag = project
+                .as_deref()
+                .map_or(" --user".to_string(), |p| format!(" --project {p}"));
+            format!(
+                "warning: {doc} went to the store, but the ag server at {} has no such doc, so it has no page, comments or review there: create it with `ag docs put{flag} {doc} <file> --base new`, or the write_doc tool",
+                remote.url
+            )
+        })
+        .collect()
+}
+
 pub fn search(
     home: &Home,
     words: Vec<String>,

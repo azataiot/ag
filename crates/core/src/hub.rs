@@ -166,6 +166,13 @@ pub fn describe(files: &[SkillFile]) -> Option<String> {
     ag_skillcheck::check(&main.text, None).description
 }
 
+// The name and the description that a SKILL.md gives, read as the checker
+// reads them, also from a `>` or `|` block.
+pub fn name_and_description(text: &str) -> (Option<String>, Option<String>) {
+    let report = ag_skillcheck::check(text, None);
+    (report.name, report.description)
+}
+
 // Why a skill cannot have this name, if it cannot.
 pub fn name_problem(name: &str) -> Option<String> {
     ag_skillcheck::name_problem(name)

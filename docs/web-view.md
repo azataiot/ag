@@ -71,4 +71,4 @@ Press `?` for the list of keys. Keys do nothing while a text field has focus, ex
 | `Shift+T` | Switches the theme |
 | `Esc` | Closes a dialog, leaves a field or drops the row cursor |
 
-A doc page keeps its own keys, listed under `?` on that page.
+A doc page keeps its own keys, listed under `?` on that page. So does the skill editor: `⌘S` saves, `⌘B` shows or hides the files, `⌘E` switches a Markdown file between edit and preview, and `⌘\` puts the Markdown and its preview side by side (`Ctrl` in place of `⌘` off a Mac).

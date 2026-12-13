@@ -26,7 +26,9 @@ ag comments plan --project myapp              # from any folder, not only from a
 ag docs check plan                            # validate the typed questions in the doc
 ```
 
-`ag url` needs the address of the web view. Set it one time with `ag setup --web-url`.
+`ag url` needs the address of the web view. Set it one time with `ag setup --web-url`. On a machine that uses an ag server, `ag url` prints the doc's page on the server, such as `https://ag.example/p/myapp/docs/plan`, and fails when the server has no such doc. Hand a person that address: a review there reaches `ag review` at once.
+
+With an ag server, create a doc with `ag docs put <doc> <file> --base new` or the `write_doc` tool. A doc written as a file and pushed with `ag sync` goes to the store, not to the server: `ag sync` warns for each such doc, and `ag review`, `ag comments`, `ag url` and `ag docs get` fail with a message that says how to create it.
 
 ### Finished docs
 

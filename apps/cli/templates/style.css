@@ -295,6 +295,7 @@ section { margin-top: 32px; }
 }
 .empty p { margin: 0; }
 .empty code { display: inline-block; margin-top: 8px; }
+.calm[hidden] { display: none; }
 .calm {
   display: flex;
   align-items: center;
@@ -1714,9 +1715,12 @@ main.console .calm { background: var(--sunk); color: var(--muted); }
 .skill-state { color: var(--muted); font-size: 13px; margin-right: 6px; }
 .skill-page [data-skill-error], .skill-page [data-skill-note] { margin-top: 14px; }
 .skill-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-top: 18px; }
+.skill-grid[data-files="hidden"] .skill-files { display: none; }
 @media (min-width: 900px) {
   .skill-grid { grid-template-columns: 200px minmax(0, 1fr); }
   .skill-grid:has(.skill-history:not([hidden])) { grid-template-columns: 200px minmax(0, 1fr) 300px; }
+  .skill-grid[data-files="hidden"] { grid-template-columns: minmax(0, 1fr); }
+  .skill-grid[data-files="hidden"]:has(.skill-history:not([hidden])) { grid-template-columns: minmax(0, 1fr) 300px; }
 }
 .skill-files ul, .skill-history ol { margin: 0 0 8px; padding: 0; list-style: none; }
 .skill-file { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 34px; padding: 6px 10px; border-radius: 8px; background: transparent; color: var(--ink-2); font: 500 13px/1.3 var(--mono); text-align: left; overflow-wrap: anywhere; }
@@ -1729,9 +1733,36 @@ main.console .calm { background: var(--sunk); color: var(--muted); }
 .skill-mark.removed { background: var(--no-bg); color: var(--no); }
 .skill-files > button { min-height: 34px; padding: 6px 10px; font-size: 13px; }
 .skill-main { min-width: 0; }
-.skill-file-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px; padding: 0 4px 6px; color: var(--muted); font: 560 13px/1.3 var(--mono); }
+.skill-file-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 36px; padding: 0 0 8px; color: var(--muted); font: 560 13px/1.3 var(--mono); }
 .skill-file-head button { min-height: 30px; padding: 5px 10px; font-size: 12.5px; }
+.skill-files-toggle { display: inline-flex; align-items: center; gap: 6px; font-family: var(--sans); }
+.skill-files-toggle[aria-expanded="true"] { background: var(--sunk); color: var(--ink); }
+.skill-files-toggle .count { margin: 0; }
+.skill-path { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+.skill-modes { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--sunk); font-family: var(--sans); }
+.skill-modes[hidden] { display: none; }
+.skill-modes button { min-height: 28px; padding: 4px 11px; border-radius: 7px; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 560; box-shadow: none; }
+.skill-modes button:hover { color: var(--ink); }
+.skill-modes button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
+.skill-panes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+@media (min-width: 900px) {
+  .skill-grid[data-mode="split"] .skill-panes { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
 .skill-editor { height: min(68vh, 760px); min-height: 320px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); overflow: hidden; box-shadow: var(--shadow); }
+.skill-editor[hidden], .skill-preview[hidden] { display: none; }
+.skill-preview { height: min(68vh, 760px); min-height: 320px; box-sizing: border-box; padding: 22px 28px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); overflow: auto; overscroll-behavior: contain; }
+.skill-preview:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.skill-preview[data-state="loading"] { color: var(--muted); }
+.skill-prose { margin-top: 0; max-width: 72ch; font-size: 16px; }
+.skill-prose > :first-child { margin-top: 0; }
+.skill-front { margin: 0 0 18px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--sunk); font: 13.5px/1.45 var(--sans); }
+.skill-front p { margin: 0; }
+.skill-front-name { font: 650 13px/1.3 var(--mono); color: var(--ink); }
+.skill-front-desc { margin-top: 4px !important; color: var(--ink-2); }
+.skill-front dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 8px 0 0; font-size: 12.5px; }
+.skill-front dt { color: var(--muted); font-family: var(--mono); }
+.skill-front dd { margin: 0; color: var(--ink-2); overflow-wrap: anywhere; }
+.skill-preview-empty { color: var(--faint); font: 14px/1.4 var(--sans); }
 .skill-editor .cm-editor { height: 100%; }
 .skill-check { margin-top: 14px; }
 .skill-check h2, .skill-history h2 { margin: 0 0 8px; font: 650 13px/1.3 var(--sans); color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
@@ -1775,3 +1806,18 @@ main.console .calm { background: var(--sunk); color: var(--muted); }
 .mail-delete form { display: grid; gap: 8px; margin-top: 6px; }
 .row.is-on { background: var(--sunk); }
 button.danger { background: var(--no); color: #fff; }
+
+.skill-delete-dlg { width: min(480px, calc(100vw - 24px)); }
+.skill-delete-dlg form { display: grid; gap: 10px; }
+.skill-delete-dlg .sc-head { margin-bottom: 2px; }
+.skill-delete-dlg h2 { overflow-wrap: anywhere; }
+.skill-delete-reach { margin: 0; padding: 10px 12px 10px 28px; border-radius: 9px; background: var(--no-bg); color: var(--no); font-size: 13.5px; line-height: 1.45; }
+.skill-delete-reach li + li { margin-top: 3px; }
+.skill-delete-dlg label { color: var(--ink-2); font-size: 13.5px; }
+.skill-delete-dlg input { min-height: 42px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink); font: 14px/1.2 var(--mono); }
+.skill-delete-dlg input:focus { outline: none; border-color: var(--no); box-shadow: 0 0 0 3px var(--no-bg); }
+.skill-delete-dlg .sign-in-error { margin: 0; }
+.skill-delete-actions { display: flex; justify-content: flex-end; }
+.skill-delete-actions button { width: 100%; min-height: 40px; }
+button.danger:disabled { opacity: 0.45; cursor: not-allowed; }
+.sc-note { margin: 10px 0 0; color: var(--muted); font-size: 12.5px; }
