@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block main_class %} class="console work-page"{% endblock %}
+{% block content %}
+<div class="head">
+<h1 dir="auto">Run {{ id }}: {{ title }}</h1>
+<p class="sub"><span class="badge {{ badge.class }}">{{ badge.label }}</span> {{ harness }} for {{ person }}{% if let Some(m) = on %}, on {{ m }}{% endif %}, asked by {{ asked_by }} in <a href="/p/{{ project }}">{{ project }}</a>.{% if stop_requested %} Asked to stop: the runner stops it when it next sends output.{% endif %}</p>
+</div>
+{%- if let Some(error) = error %}
+<p class="sign-in-error" role="alert">{{ error }}</p>
+{%- endif %}
+
+<dl class="work-facts">
+{%- if let Some((t, task_title)) = task %}
+<dt>Task</dt><dd><a href="/p/{{ project }}/tasks/{{ t }}" dir="auto">#{{ t }} {{ task_title }}</a></dd>
+{%- endif %}
+{%- if let Some(b) = branch %}
+<dt>Branch</dt><dd><code>{{ b }}</code></dd>
+{%- endif %}
+{%- if let Some(wt) = worktree %}
+<dt>Worktree</dt><dd><code>{{ wt }}</code></dd>
+{%- endif %}
+<dt>Asked</dt><dd title="{{ created.full }}">{{ created.short }}</dd>
+{%- if let Some(s) = started %}
+<dt>Started</dt><dd title="{{ s.full }}">{{ s.short }}</dd>
+{%- endif %}
+{%- if let Some(f) = finished %}
+<dt>Ended</dt><dd title="{{ f.full }}">{{ f.short }}{% if let Some(code) = exit_code %}, exit code {{ code }}{% endif %}</dd>
+{%- endif %}
+{%- if let Some(n) = note %}
+<dt>Note</dt><dd dir="auto">{{ n }}</dd>
+{%- endif %}
+</dl>
+{%- if may_stop %}
+<form method="post" action="/p/{{ project }}/runs/{{ id }}/stop" class="work-actions">
+<button type="submit" class="danger">Stop the run</button>
+</form>
+{%- endif %}
+
+<section aria-labelledby="prompt">
+<div class="sec"><h2 id="prompt">Prompt</h2></div>
+<pre class="work-pre" dir="auto">{{ prompt }}</pre>
+</section>
+
+<section aria-labelledby="output">
+<div class="sec"><h2 id="output">Output</h2>{% if !ended %}<span class="count" id="ag_run-live">{% if state == "queued" %}waits for a runner{% else %}live{% endif %}</span>{% endif %}</div>
+{%- if let Some(log) = log %}
+{%- if log.cut %}
+<p class="calm">The server keeps only the last part of a long output: the start is gone.</p>
+{%- endif %}
+<pre id="ag_run-log" class="work-pre run-log" tabindex="0" aria-label="Output of run {{ id }}" aria-live="off" data-log="/p/{{ project }}/runs/{{ id }}/log" data-next="{{ log.next }}" data-state="{{ state }}"{% if ended %} data-ended{% endif %}>{{ log.text }}</pre>
+{%- if log.text.is_empty() && ended %}
+<p class="calm">The run sent no output.</p>
+{%- endif %}
+{%- else %}
+<p class="calm">Only {{ person }} and their agents see this run's output.</p>
+{%- endif %}
+</section>
+{% endblock %}
+{% block scripts %}
+<script src="{{ run_script_href }}"></script>
+{% endblock %}

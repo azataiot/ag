@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% import "work-rows.html" as w %}
+{% block main_class %} class="console work-page" data-live{% endblock %}
+{% block content %}
+<div class="head">
+<h1 dir="auto">#{{ id }} {{ title }}</h1>
+<p class="sub"><span class="badge {{ badge.class }}">{{ badge.label }}</span>
+{%- if let Some(h) = holder %}{% if badge.label == "done" %} Finished by {{ h }}{% if let Some(d) = done %}, <span title="{{ d.full }}">{{ d.short }}</span>{% endif %}.{% else %} Claimed by {{ h }}{% if let Some(c) = claimed %}, <span title="{{ c.full }}">{{ c.short }}</span>{% endif %}.{% endif %}
+{%- else if let Some(to) = handed_to %} Handed to {{ to }}: only they or their agents claim it.
+{%- else if badge.label == "open" %} Anyone who writes in {{ project }} may claim it.
+{%- endif %} Added by {{ created_by }}, <span title="{{ created.full }}">{{ created.short }}</span>, in <a href="/p/{{ project }}">{{ project }}</a>.</p>
+</div>
+{%- if let Some(error) = error %}
+<p class="sign-in-error" role="alert">{{ error }}</p>
+{%- endif %}
+
+{% if body.is_empty() %}
+<p class="calm">The task says no more than its title.</p>
+{% else %}
+<div class="prose work-prose" dir="auto">{{ body|safe }}</div>
+{% endif %}
+{%- if let Some(n) = note %}
+<p class="work-note" dir="auto"><b>Note:</b> {{ n }}</p>
+{%- endif %}
+
+{% if may.claim || may.release || may.hand || may.finish || may.reopen %}
+<section aria-labelledby="act">
+<div class="sec"><h2 id="act">Work on it</h2></div>
+<div class="work-actions">
+{%- if may.claim %}
+<form method="post" action="/p/{{ project }}/tasks/{{ id }}/claim" class="inline-form"><button type="submit">Claim</button></form>
+{%- endif %}
+{%- if may.release %}
+<form method="post" action="/p/{{ project }}/tasks/{{ id }}/release" class="inline-form"><button type="submit" class="quiet">Let it go</button></form>
+{%- endif %}
+</div>
+{%- if may.finish %}
+<form method="post" action="/p/{{ project }}/tasks/{{ id }}/done" class="decide">
+<label class="sr-only" for="ag_done-note">Note on how it ended</label>
+<input id="ag_done-note" name="note" maxlength="4000" placeholder="How it ended (optional)" autocomplete="off">
+<button type="submit">Finish</button>
+</form>
+{%- endif %}
+{%- if may.hand %}
+<form method="post" action="/p/{{ project }}/tasks/{{ id }}/hand" class="decide">
+<label class="sr-only" for="ag_hand-to">Hand to</label>
+<input id="ag_hand-to" name="to" list="ag_people" maxlength="200" placeholder="Hand to (a person, or leave empty for anyone)" autocomplete="off">
+<datalist id="ag_people">{% for p in people %}<option value="{{ p }}">{% endfor %}</datalist>
+<label class="sr-only" for="ag_hand-note">Where it stands</label>
+<input id="ag_hand-note" name="note" maxlength="4000" placeholder="Where it stands (optional)" autocomplete="off">
+<button type="submit" class="quiet">Hand off</button>
+</form>
+{%- endif %}
+{%- if may.reopen %}
+<form method="post" action="/p/{{ project }}/tasks/{{ id }}/reopen" class="decide">
+<label class="sr-only" for="ag_reopen-note">Why it opens again</label>
+<input id="ag_reopen-note" name="note" maxlength="4000" placeholder="Why it opens again (optional)" autocomplete="off">
+<button type="submit">Reopen</button>
+</form>
+{%- endif %}
+</section>
+{% endif %}
+
+<section aria-labelledby="runs">
+<div class="sec"><h2 id="runs">Runs</h2>{% if !runs.is_empty() %}<span class="count">{{ runs.len() }}</span>{% endif %}</div>
+{% if runs.is_empty() %}
+<p class="calm">No run worked on this task. <code>ag run --task {{ id }}</code> asks for one.</p>
+{% else %}
+<ul class="list">{% for r in runs %}{% call w::run_row(r) %}{% endcall %}{% endfor %}</ul>
+{% endif %}
+</section>
+
+<section aria-labelledby="steps">
+<div class="sec"><h2 id="steps">Steps</h2><span class="count">{{ steps.len() }}</span></div>
+<ol class="list work-steps">
+{%- for s in steps %}
+<li><div class="row" data-row="step-{{ loop.index }}">
+<span class="row-main">
+<span class="row-title" dir="auto">{{ s.actor }} {{ s.action }}</span>
+<span class="row-meta"><span title="{{ s.when.full }}">{{ s.when.short }}</span></span>
+{%- if let Some(n) = s.note %}
+<span class="snippet" dir="auto">{{ n }}</span>
+{%- endif %}
+</span>
+</div></li>
+{%- endfor %}
+</ol>
+</section>
+{% endblock %}

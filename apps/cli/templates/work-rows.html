@@ -1,0 +1,23 @@
+{% macro task_row(t) %}
+<li><div class="row" data-ui-key="board-task" data-ui-item="{{ t.id }}">
+<span class="row-main">
+<a class="row-title" dir="auto" href="/p/{{ t.project }}/tasks/{{ t.id }}">#{{ t.id }} {{ t.title }}</a>
+<span class="row-meta"><span class="badge {{ t.badge.class }}">{{ t.badge.label }}</span><a href="/p/{{ t.project }}">{{ t.project }}</a><span class="dot-sep" dir="auto">{{ t.who }}</span><span class="dot-sep" title="{{ t.when.full }}">{{ t.when.short }}</span></span>
+{%- if let Some(note) = t.note %}
+<span class="snippet" dir="auto">{{ note }}</span>
+{%- endif %}
+</span>
+</div></li>
+{% endmacro %}
+
+{% macro run_row(r) %}
+<li><div class="row" data-ui-key="board-run" data-ui-item="{{ r.id }}">
+<span class="row-main">
+<a class="row-title" dir="auto" href="/p/{{ r.project }}/runs/{{ r.id }}">Run {{ r.id }}: {{ r.title }}</a>
+<span class="row-meta"><span class="badge {{ r.badge.class }}">{{ r.badge.label }}</span><a href="/p/{{ r.project }}">{{ r.project }}</a><span class="dot-sep" dir="auto">{{ r.who }}</span>{% if let Some(t) = r.task %}<a class="dot-sep" href="/p/{{ r.project }}/tasks/{{ t }}">task #{{ t }}</a>{% endif %}{% if let Some(b) = r.branch %}<span class="dot-sep"><code>{{ b }}</code></span>{% endif %}<span class="dot-sep" title="{{ r.when.full }}">{{ r.when.short }}</span></span>
+{%- if let Some(note) = r.note %}
+<span class="snippet" dir="auto">{{ note }}</span>
+{%- endif %}
+</span>
+</div></li>
+{% endmacro %}

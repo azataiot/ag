@@ -35,28 +35,32 @@ struct SessionRow {
 struct TaskRef {
     id: i64,
     title: String,
+    project: String,
 }
 
-struct TaskRow {
-    id: i64,
-    title: String,
-    project: String,
-    badge: Badge,
-    who: String,
-    when: Ago,
-    note: Option<String>,
+// A task's row, here and on the tasks page: it links to the task's page.
+pub(super) struct TaskRow {
+    pub(super) id: i64,
+    pub(super) title: String,
+    pub(super) project: String,
+    pub(super) badge: Badge,
+    pub(super) who: String,
+    pub(super) when: Ago,
+    pub(super) note: Option<String>,
 }
 
-struct RunRow {
-    id: i64,
-    title: String,
-    project: String,
-    badge: Badge,
-    who: String,
-    branch: Option<String>,
-    task: Option<i64>,
-    when: Ago,
-    note: Option<String>,
+// A run's row, here, on the runs page and on its task's page: it links to
+// the run's page.
+pub(super) struct RunRow {
+    pub(super) id: i64,
+    pub(super) title: String,
+    pub(super) project: String,
+    pub(super) badge: Badge,
+    pub(super) who: String,
+    pub(super) branch: Option<String>,
+    pub(super) task: Option<i64>,
+    pub(super) when: Ago,
+    pub(super) note: Option<String>,
 }
 
 struct RunnerRow {
@@ -166,6 +170,7 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
                 .map(|t| TaskRef {
                     id: t.id,
                     title: t.title.clone(),
+                    project: t.project.clone(),
                 })
                 .collect(),
             seen: view::ago(now, s.last_seen_at),
@@ -240,7 +245,7 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
     })
 }
 
-fn run_row(now: i64, r: &Run) -> RunRow {
+pub(super) fn run_badge(r: &Run) -> Badge {
     let class = match r.state {
         RunState::Queued => "attn",
         RunState::Running => "draft",
@@ -251,17 +256,24 @@ fn run_row(now: i64, r: &Run) -> RunRow {
         (RunState::Failed, Some(code)) => format!("failed ({code})"),
         (state, _) => state.as_str().to_string(),
     };
+    Badge { label, class }
+}
+
+pub(super) fn run_who(r: &Run) -> String {
     let on = r.runner.as_deref().or(r.machine.as_deref());
-    let who = match on {
+    match on {
         Some(machine) => format!("{}, started by {}, on {machine}", r.harness, r.person),
         None => format!("{}, started by {}", r.harness, r.person),
-    };
+    }
+}
+
+pub(super) fn run_row(now: i64, r: &Run) -> RunRow {
     RunRow {
         id: r.id,
         title: r.prompt.lines().next().unwrap_or_default().to_string(),
         project: r.project.clone(),
-        badge: Badge { label, class },
-        who,
+        badge: run_badge(r),
+        who: run_who(r),
         branch: r.branch.clone(),
         task: r.task,
         when: view::ago(now, r.ended_at.or(r.started_at).unwrap_or(r.created_at)),
@@ -269,12 +281,19 @@ fn run_row(now: i64, r: &Run) -> RunRow {
     }
 }
 
-fn task_row(now: i64, t: &Task) -> TaskRow {
-    let (label, class) = match t.state {
+pub(super) fn task_badge(state: TaskState) -> Badge {
+    let (label, class) = match state {
         TaskState::Open => ("open", "attn"),
         TaskState::Claimed => ("claimed", "draft"),
         TaskState::Done => ("done", "ok"),
     };
+    Badge {
+        label: label.to_string(),
+        class,
+    }
+}
+
+pub(super) fn task_row(now: i64, t: &Task) -> TaskRow {
     let who = match (t.state, &t.holder, &t.handed_to) {
         (TaskState::Open, _, Some(to)) => format!("handed to {to}"),
         (TaskState::Open, _, None) => "anyone".to_string(),
@@ -285,10 +304,7 @@ fn task_row(now: i64, t: &Task) -> TaskRow {
         id: t.id,
         title: t.title.clone(),
         project: t.project.clone(),
-        badge: Badge {
-            label: label.to_string(),
-            class,
-        },
+        badge: task_badge(t.state),
         who,
         when: view::ago(now, t.updated_at),
         note: t.note.clone(),

@@ -4953,3 +4953,262 @@ fn a_live_page_patches_its_rows_from_the_event_stream_in_a_browser() {
         .unwrap();
     assert!(status.success());
 }
+
+#[test]
+fn a_person_follows_tasks_and_runs_in_the_web_view() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let token_of = |name: &str| {
+        let added = text(&ag(&["person", "add", name]));
+        added.lines().nth(1).unwrap().to_string()
+    };
+    let (ana, sam, lee) = (token_of("Ana"), token_of("Sam"), token_of("Lee"));
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    std::fs::create_dir_all(data_dir.join("projects/secret/docs")).unwrap();
+    text(&ag(&["access", "grant", "Ana", "secret"]));
+    let server = start(&sb, data);
+    let http = client();
+    let url = |path: &str| format!("{}{path}", server.base);
+    let api = |method: &str, path: &str, token: &str, body: &str| {
+        let request = ureq::http::Request::builder()
+            .method(method)
+            .uri(url(&format!("/api/v1{path}")))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .unwrap();
+        let mut response = http.run(request).unwrap();
+        let status = response.status().as_u16();
+        (status, response.body_mut().read_to_string().unwrap())
+    };
+    let get = |path: &str, token: &str| {
+        let mut got = http
+            .get(&url(path))
+            .header("Authorization", format!("Bearer {token}"))
+            .call()
+            .unwrap();
+        let status = got.status().as_u16();
+        (status, got.body_mut().read_to_string().unwrap())
+    };
+    let page = |path: &str, token: &str| {
+        let (status, body) = get(path, token);
+        assert_eq!(status, 200, "{path}: {body}");
+        body
+    };
+    let form = |path: &str, token: &str, origin: &str, fields: &[(&str, &str)]| {
+        let mut sent = http
+            .post(&url(path))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Origin", origin)
+            .send_form(fields.iter().copied())
+            .unwrap();
+        let status = sent.status().as_u16();
+        let location = sent
+            .headers()
+            .get("location")
+            .map(|l| l.to_str().unwrap().to_string());
+        (status, location, sent.body_mut().read_to_string().unwrap())
+    };
+
+    // Two tasks in demo, one in the closed project.
+    for (project, body) in [
+        (
+            "demo",
+            r#"{"title":"Fix the login","body":"It **loops** after the reset."}"#,
+        ),
+        ("demo", r#"{"title":"Write the docs"}"#),
+        ("secret", r#"{"title":"Rotate the keys"}"#),
+    ] {
+        let (status, added) = api("POST", &format!("/p/{project}/tasks"), &ana, body);
+        assert_eq!(status, 201, "{added}");
+    }
+
+    // A run on the first task: Ana's runner takes it, and its agent claims
+    // the task.
+    let (status, _) = api(
+        "POST",
+        "/runners",
+        &ana,
+        r#"{"name":"dev","harnesses":["claude"],"projects":["demo"]}"#,
+    );
+    assert_eq!(status, 200);
+    let (status, asked) = api(
+        "POST",
+        "/runs",
+        &ana,
+        r#"{"project":"demo","prompt":"Fix the login\nStart from the reset page.","task":1}"#,
+    );
+    assert_eq!(status, 201, "{asked}");
+    let (status, claimed) = api("POST", "/runners/dev/claim?wait=1", &ana, "");
+    assert_eq!(status, 200, "{claimed}");
+    let (status, _) = api("POST", "/runs/1/output", &ana, "working\n");
+    assert_eq!(status, 200);
+
+    // The task's page: what it asks, who holds it, its steps and its run.
+    let task = page("/p/demo/tasks/1", &sam);
+    assert!(task.contains("#1 Fix the login"), "{task}");
+    assert!(task.contains("<strong>loops</strong>"), "{task}");
+    assert!(
+        task.contains("Claimed by claude, started by Ana, on dev"),
+        "{task}"
+    );
+    assert!(task.contains("Ana added it"), "{task}");
+    assert!(
+        task.contains("claude, started by Ana, on dev claimed it"),
+        "{task}"
+    );
+    assert!(task.contains(r#"href="/p/demo/runs/1""#), "{task}");
+    assert!(task.contains("Run 1: Fix the login"), "{task}");
+    // Sam does not hold it, so the page offers him nothing to do with it.
+    assert!(!task.contains(r#"action="/p/demo/tasks/1/"#), "{task}");
+    assert_eq!(get("/p/demo/tasks/9", &sam).0, 404);
+    assert_eq!(get("/p/secret/tasks/3", &sam).0, 403);
+    assert_eq!(get("/p/secret/tasks/1", &ana).0, 404);
+
+    // Sam claims the second task from its page, hands it to Lee, and Lee
+    // finishes it.
+    let open = page("/p/demo/tasks/2", &sam);
+    assert!(open.contains(r#"action="/p/demo/tasks/2/claim""#), "{open}");
+    assert!(open.contains(r#"<option value="Lee">"#), "{open}");
+    let foreign = form(
+        "/p/demo/tasks/2/claim",
+        &sam,
+        "https://elsewhere.example",
+        &[],
+    );
+    assert_eq!(foreign.0, 403);
+    let claimed = form("/p/demo/tasks/2/claim", &sam, &server.base, &[]);
+    assert_eq!(
+        (claimed.0, claimed.1.as_deref()),
+        (303, Some("/p/demo/tasks/2"))
+    );
+    let refused = form("/p/demo/tasks/2/done", &ana, &server.base, &[("note", "")]);
+    assert_eq!(refused.0, 409, "{}", refused.2);
+    assert!(
+        refused.2.contains("task 2 is Sam&#39;s to finish"),
+        "{}",
+        refused.2
+    );
+    let handed = form(
+        "/p/demo/tasks/2/hand",
+        &sam,
+        &server.base,
+        &[("to", "Lee"), ("note", "needs a review")],
+    );
+    assert_eq!(handed.0, 303, "{}", handed.2);
+    let again = form("/p/demo/tasks/2/claim", &sam, &server.base, &[]);
+    assert_eq!(again.0, 409);
+    assert!(again.2.contains("task 2 was handed to Lee"), "{}", again.2);
+    let finished = form(
+        "/p/demo/tasks/2/done",
+        &lee,
+        &server.base,
+        &[("note", "shipped")],
+    );
+    assert_eq!(finished.0, 303, "{}", finished.2);
+    let done = page("/p/demo/tasks/2", &lee);
+    for step in [
+        "Ana added it",
+        "Sam claimed it",
+        "Sam handed it off",
+        "to Lee: needs a review",
+        "Lee finished it",
+        "shipped",
+        "Finished by Lee",
+    ] {
+        assert!(done.contains(step), "{step}: {done}");
+    }
+    assert!(
+        done.contains(r#"action="/p/demo/tasks/2/reopen""#),
+        "{done}"
+    );
+    let (_, shown) = api("GET", "/p/demo/tasks/2", &ana, "");
+    assert!(shown.contains(r#""state":"done""#), "{shown}");
+
+    // The lists, and the board's rows, link to the pages.
+    let tasks = page("/tasks", &sam);
+    assert!(
+        tasks.contains(r#"href="/p/demo/tasks/1">#1 Fix the login"#),
+        "{tasks}"
+    );
+    assert!(
+        tasks.contains(r#"href="/p/demo/tasks/2">#2 Write the docs"#),
+        "{tasks}"
+    );
+    assert!(!tasks.contains("Rotate the keys"), "{tasks}");
+    assert!(page("/tasks", &ana).contains("#3 Rotate the keys"));
+    assert!(!page("/tasks?project=demo", &ana).contains("Rotate the keys"));
+    assert_eq!(get("/tasks?project=secret", &sam).0, 403);
+    let runs = page("/runs", &sam);
+    assert!(
+        runs.contains(r#"href="/p/demo/runs/1">Run 1: Fix the login"#),
+        "{runs}"
+    );
+    assert!(runs.contains(r#"href="/p/demo/tasks/1">task #1"#), "{runs}");
+    let board = page("/board", &sam);
+    assert!(board.contains(r#"href="/p/demo/tasks/1""#), "{board}");
+    assert!(board.contains(r#"href="/p/demo/runs/1""#), "{board}");
+
+    // The run's page shows its output to Ana, with where the next part
+    // starts, and only the rest of it to Sam.
+    let run = page("/p/demo/runs/1", &ana);
+    assert!(run.contains("Run 1: Fix the login"), "{run}");
+    assert!(run.contains("Start from the reset page."), "{run}");
+    assert!(run.contains(r#"href="/p/demo/tasks/1""#), "{run}");
+    assert!(
+        run.contains(r#"data-log="/p/demo/runs/1/log" data-next="8""#),
+        "{run}"
+    );
+    assert!(run.contains(">working\n</pre>"), "{run}");
+    assert!(run.contains(r#"action="/p/demo/runs/1/stop""#), "{run}");
+    assert!(run.contains("/assets/run-"), "{run}");
+    let theirs = page("/p/demo/runs/1", &sam);
+    assert!(!theirs.contains("ag_run-log"), "{theirs}");
+    assert!(theirs.contains("Only Ana and their agents see"), "{theirs}");
+    assert!(!theirs.contains("/runs/1/stop"), "{theirs}");
+    assert_eq!(get("/p/secret/runs/1", &ana).0, 404);
+    assert_eq!(get("/p/secret/runs/1", &sam).0, 403);
+
+    // The log grows from where the page left it.
+    let (status, _) = api("POST", "/runs/1/output", &ana, "more\n");
+    assert_eq!(status, 200);
+    let (status, log) = get("/p/demo/runs/1/log?from=8", &ana);
+    assert_eq!(status, 200, "{log}");
+    let log: serde_json::Value = serde_json::from_str(&log).unwrap();
+    assert_eq!(
+        log,
+        serde_json::json!({"from": 8, "next": 13, "text": "more\n", "state": "running"})
+    );
+    assert_eq!(get("/p/demo/runs/1/log?from=0", &sam).0, 403);
+
+    // Only Ana stops it, and only from this site's pages.
+    assert_eq!(form("/p/demo/runs/1/stop", &sam, &server.base, &[]).0, 403);
+    assert_eq!(
+        form(
+            "/p/demo/runs/1/stop",
+            &ana,
+            "https://elsewhere.example",
+            &[]
+        )
+        .0,
+        403
+    );
+    let stopped = form("/p/demo/runs/1/stop", &ana, &server.base, &[]);
+    assert_eq!(
+        (stopped.0, stopped.1.as_deref()),
+        (303, Some("/p/demo/runs/1"))
+    );
+    let asked = page("/p/demo/runs/1", &ana);
+    assert!(asked.contains("Asked to stop"), "{asked}");
+    assert!(
+        !asked.contains(r#"action="/p/demo/runs/1/stop""#),
+        "{asked}"
+    );
+}

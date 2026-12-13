@@ -63,6 +63,8 @@ With `--task`, the run's agent claims the task when it starts, and the task's ti
 
 Every reader of a project sees its runs, but only the run's person and their agents read its output. The server keeps the last 256 KiB of each run's output.
 
+In the web view, `/runs` lists the runs, and a run's page, `/p/<project>/runs/<n>`, shows it with its output, which grows while the run goes, and a button to stop it.
+
 ## What a run gets
 
 The runner makes a worktree of the project's repo at `~/.ag/runner/worktrees/<project>/run-<n>`, on a new branch `ag/run-<n>` from the repo's current commit, and starts the harness there with:

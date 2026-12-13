@@ -1907,3 +1907,14 @@ button.danger:disabled { opacity: 0.45; cursor: not-allowed; }
 .legacy-scope { font-size: .95rem; margin: 1rem 0 .4rem; color: var(--muted, #666); }
 .legacy-banner form { margin-top: .5rem; }
 .legacy-banner .legacy-path code { word-break: break-all; }
+
+/* A task's and a run's page */
+.work-prose { font: 16px/1.6 var(--sans); }
+.work-note { margin: 14px 0 0; font-size: 14px; color: var(--ink-2); }
+.work-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.work-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 20px 0 0; font-size: 14px; }
+.work-facts dt { color: var(--muted); font-weight: 600; }
+.work-facts dd { margin: 0; overflow-wrap: anywhere; }
+.work-pre { margin: 10px 0 0; padding: 12px 14px; background: var(--sunk); border-radius: 10px; font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.run-log { max-height: 70vh; overflow: auto; }
+.run-log:empty::before { content: "No output yet."; color: var(--muted); }

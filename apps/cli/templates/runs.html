@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% import "work-rows.html" as w %}
+{% block main_class %} class="console" data-live{% endblock %}
+{% block content %}
+<div class="head">
+<h1>Runs</h1>
+<p class="sub">{% if going.len() == 1 %}1 run is queued or going{% else %}{{ going.len() }} runs are queued or going{% endif %}{% if let Some(p) = project %} in {{ p }}{% endif %}. A run is an agent that a runner starts on someone's machine. Open one to follow its output.</p>
+</div>
+{%- if projects.len() > 1 || project.is_some() %}
+<nav class="chips filter-chips" aria-label="Project">
+<a class="chip{% if project.is_none() %} on{% endif %}" href="/runs"{% if project.is_none() %} aria-current="page"{% endif %}>All projects</a>
+{%- for p in projects %}
+<a class="chip{% if project.as_deref() == Some(p.as_str()) %} on{% endif %}" href="/runs?project={{ p }}"{% if project.as_deref() == Some(p.as_str()) %} aria-current="page"{% endif %}>{{ p }}</a>
+{%- endfor %}
+</nav>
+{%- endif %}
+
+<section aria-labelledby="going">
+<div class="sec"><h2 id="going">Queued and going</h2>{% if !going.is_empty() %}<span class="count">{{ going.len() }}</span>{% endif %}</div>
+{% if going.is_empty() %}
+<p class="calm">No run is queued or going. Ask for one with <code>ag run</code>.</p>
+{% else %}
+<ul class="list">{% for r in going %}{% call w::run_row(r) %}{% endcall %}{% endfor %}</ul>
+{% endif %}
+</section>
+
+<section aria-labelledby="ended">
+<div class="sec"><h2 id="ended">Ended</h2>{% if ended_total > 0 %}<span class="count">{{ ended_total }}</span>{% endif %}</div>
+{% if ended.is_empty() %}
+<p class="calm">No run has ended yet.</p>
+{% else %}
+<ul class="list">{% for r in ended %}{% call w::run_row(r) %}{% endcall %}{% endfor %}</ul>
+{% if ended_total > ended.len() %}<p class="calm">The {{ ended.len() }} that ended last show here.</p>{% endif %}
+{% endif %}
+</section>
+{% endblock %}

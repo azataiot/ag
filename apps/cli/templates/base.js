@@ -168,7 +168,7 @@
       try { sessionStorage.setItem("ag.nav", JSON.stringify({ at: Date.now(), nav: nav })); } catch (err) { /* full */ }
       took(nav);
     });
-    stream.addEventListener("changed", function () { patch(); });
+    stream.addEventListener("changed", function () { patch(); document.dispatchEvent(new CustomEvent("ag-changed")); });
   }
   function quiet() { if (stream) { stream.close(); stream = null; } }
   function server() { return !!(ag.nav ? ag.nav.server : document.querySelector('a.side-link[href="/board"]')); }
@@ -314,7 +314,7 @@
   }
   function layerOpen() { return !!document.querySelector("dialog[open], [popover]:popover-open"); }
   var chord = 0, chordTimer = 0;
-  var go = { i: "/", b: "/board", a: "/approvals", m: "/mail", k: "/skills", s: "/search", l: "/legacy" };
+  var go = { i: "/", b: "/board", t: "/tasks", r: "/runs", a: "/approvals", m: "/mail", k: "/skills", s: "/search", l: "/legacy" };
   document.addEventListener("keydown", function (e) {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
     if (editable(e.target)) {
@@ -445,6 +445,8 @@
     if (server) {
       out.splice(1, 0,
         { label: "Board", hint: "G B", icon: "→", href: "/board", words: "sessions tasks runs runners agents work" },
+        { label: "Tasks", hint: "G T", icon: "→", href: "/tasks", words: "tasks claim hand off finish work" },
+        { label: "Runs", hint: "G R", icon: "→", href: "/runs", words: "runs runners output log agents" },
         { label: "Approvals", hint: "G A", icon: "→", href: "/approvals", words: "questions yes deny approve" },
         { label: "Mail", hint: "G M", icon: "→", href: "/mail", words: "mail rooms channels messages inbox agents" },
         { label: "Skills", hint: "G K", icon: "→", href: "/skills", words: "skills hub global install edit" });

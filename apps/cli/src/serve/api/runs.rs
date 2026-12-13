@@ -36,7 +36,7 @@ pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Ro
         .route(&at("/browser"), get(browser))
 }
 
-pub(super) fn with_db<T>(
+pub(in crate::serve) fn with_db<T>(
     app: &App,
     work: impl FnOnce(&Db) -> ag_core::Result<T>,
 ) -> ag_core::Result<T> {
@@ -80,7 +80,7 @@ struct Browser {
 }
 
 // The runs of one project, or of every project the viewer reads.
-pub(super) fn list(
+pub(in crate::serve) fn list(
     app: &App,
     viewer: &Viewer,
     project: Option<&str>,
