@@ -29,3 +29,10 @@
 {% macro who(p, when) %}
 <div class="who"><span class="av{% if p.agent %} agent{% endif %}" aria-hidden="true">{{ p.initials }}</span><b>{{ p.name }}</b>{% if let Some(w) = when %}<time class="when" title="{{ w.full }}">{{ w.short }}</time>{% endif %}</div>
 {% endmacro %}
+
+{# "Load older" after a doc list: a plain link to the next page, which
+   base.js turns into rows added in place. data-last names the last row
+   shown, the window that a live patch keeps. #}
+{% macro older(older, last) %}
+<div class="older" id="docs-older" data-last="{{ last }}">{% if let Some(href) = older %}<a href="{{ href }}" rel="next" data-older="docs-list">Load older</a>{% endif %}</div>
+{% endmacro %}

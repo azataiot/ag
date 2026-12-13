@@ -10,6 +10,7 @@ mod route;
 mod tests;
 
 pub use fold::{all_flat_docs, flat_doc_line, flat_docs, fold, fold_with};
+pub(crate) use frontmatter::{FINISHED, FINISHED_DISPOSITIONS};
 pub use frontmatter::{
     body, frontmatter, is_finished, review_subject, same_value, set_status_if_in_review,
 };

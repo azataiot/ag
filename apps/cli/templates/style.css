@@ -182,6 +182,11 @@ section { margin-top: 32px; }
 .count.hot { background: var(--attn-bg); color: var(--attn); }
 
 /* Lists */
+.older { margin: 10px 0 0; }
+.older:empty { display: none; }
+.older a { display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); font: 600 13px/1 var(--sans); text-decoration: none; }
+.older a:hover { background: var(--sunk); }
+.older a[aria-busy=true] { opacity: .6; }
 .list {
   margin: 0;
   padding: 0;

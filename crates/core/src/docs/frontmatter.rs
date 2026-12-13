@@ -82,8 +82,8 @@ pub fn frontmatter(text: &str) -> BTreeMap<String, String> {
 
 // A doc in one of these states, or with one of these dispositions, needs no
 // more work. Every other doc is active, also a partial one.
-const FINISHED: [&str; 4] = ["done", "final", "declined", "superseded"];
-const FINISHED_DISPOSITIONS: [&str; 2] = ["archive", "superseded"];
+pub(crate) const FINISHED: [&str; 4] = ["done", "final", "declined", "superseded"];
+pub(crate) const FINISHED_DISPOSITIONS: [&str; 2] = ["archive", "superseded"];
 
 pub fn is_finished(status: &str, disposition: &str) -> bool {
     FINISHED.iter().any(|f| same_value(f, status))

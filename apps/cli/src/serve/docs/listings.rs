@@ -29,6 +29,7 @@ fn listed<T>(
 
 // One doc in a listing. A store's web view reads it from the doc and its
 // comments; an ag server reads it from its catalog, without opening a file.
+#[derive(Clone)]
 struct Entry {
     project: Option<String>,
     name: String,
@@ -87,6 +88,11 @@ impl Entry {
         }
     }
 
+    // Where the doc sits in a list, as the catalog orders it.
+    fn cursor(&self) -> search::Cursor {
+        search::Cursor::of(self.project.as_deref(), &self.name, self.at)
+    }
+
     fn href(&self) -> String {
         match &self.project {
             Some(p) => format!("/p/{p}/docs/{}", self.name),
@@ -134,7 +140,6 @@ impl Entry {
             disposition: Some(self.disposition.clone()).filter(|d| !d.is_empty()),
             open: self.open,
             when: view::ago(now, self.at),
-            at: self.at,
         }
     }
 
@@ -187,6 +192,63 @@ struct ProjectCard {
     when: Option<Ago>,
 }
 
+// A list shows the newest PAGE docs, and "Load older" the next PAGE. A
+// window named by `through` (as the page's script keeps it in the address
+// after loading older rows) shows every row down to that one, up to WINDOW.
+const PAGE: usize = 100;
+const WINDOW: usize = 1000;
+
+// The rows that a list page shows: after `before`, and down to `through`.
+struct Window {
+    before: Option<search::Cursor>,
+    through: Option<search::Cursor>,
+}
+
+impl Window {
+    fn of(query: &HashMap<String, String>) -> Result<Window, String> {
+        let cursor = |key: &str| match query.get(key).filter(|v| !v.is_empty()) {
+            None => Ok(None),
+            Some(v) => search::Cursor::parse(v)
+                .map(Some)
+                .ok_or_else(|| format!("{key}={v:?} is not a place in a doc list")),
+        };
+        Ok(Window {
+            before: cursor("before")?,
+            through: cursor("through")?,
+        })
+    }
+
+    fn limit(&self) -> usize {
+        if self.through.is_some() { WINDOW } else { PAGE }
+    }
+
+    // A store's web view holds every doc already, so it pages in memory.
+    fn cut(&self, mut list: Vec<Entry>) -> (Vec<Entry>, Option<search::Cursor>) {
+        list.sort_by_cached_key(Entry::cursor);
+        list.retain(|e| self.before.as_ref().is_none_or(|b| e.cursor() > *b));
+        let shown = list
+            .iter()
+            .take_while(|e| self.through.as_ref().is_none_or(|t| e.cursor() <= *t))
+            .count()
+            .min(self.limit());
+        let more = list.len() > shown;
+        list.truncate(shown);
+        let older = more.then(|| list.last().map(Entry::cursor)).flatten();
+        (list, older)
+    }
+}
+
+// What the inbox shows, from the catalog or from the doc folders.
+#[derive(Default)]
+struct Inbox {
+    needs: Vec<Entry>,
+    cards: Vec<ProjectCard>,
+    user: Vec<Entry>,
+    total: usize,
+    page: Vec<Entry>,
+    older: Option<search::Cursor>,
+}
+
 #[derive(Template)]
 #[template(path = "index.html")]
 struct IndexPage {
@@ -198,6 +260,9 @@ struct IndexPage {
     needs: Vec<Row>,
     needs_filters: bool,
     recent: Vec<Row>,
+    // "Load older" after the recent docs, and the place of the last one.
+    older: Option<String>,
+    last: String,
     projects: Vec<ProjectCard>,
     user_docs: Vec<Row>,
     doc_total: usize,
@@ -205,62 +270,55 @@ struct IndexPage {
     unread: Vec<String>,
 }
 
-const RECENT: usize = 10;
-
-pub(in crate::serve) async fn index(State(app): Shared, viewer: Viewer) -> Response {
-    blocking(move || render_index(&app, &viewer)).await
+pub(in crate::serve) async fn index(
+    State(app): Shared,
+    viewer: Viewer,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    blocking(move || render_index(&app, &viewer, &query)).await
 }
 
-fn render_index(app: &App, viewer: &Viewer) -> Response {
+fn render_index(app: &App, viewer: &Viewer, query: &HashMap<String, String>) -> Response {
+    let window = match Window::of(query) {
+        Ok(window) => window,
+        Err(e) => return app.fail(StatusCode::BAD_REQUEST, &e),
+    };
     let projects = docs::projects(&app.home).and_then(|all| Ok(app.reach(viewer)?.readable(all)));
     let projects = match projects {
         Ok(projects) => projects,
         Err(e) => return app.fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
     let now = view::now();
-    let mut all = Vec::new();
-    let mut cards = Vec::new();
     let mut unread = Vec::new();
-    let mut times = None;
     for p in docs::unservable_projects(&app.home).unwrap_or_default() {
         unread.push(format!(
             "project {p:?}: a project name with characters other than letters, digits, `.`, `_` and `-` has no page"
         ));
     }
-    let mut user = scope_entries(app, Scope::User, &mut times, &mut unread);
-    for p in &projects {
-        let list = scope_entries(app, Scope::Project(p), &mut times, &mut unread);
-        let linked: Vec<&Entry> = user.iter().filter(|e| e.linked.contains(p)).collect();
-        let shown = || list.iter().chain(linked.iter().copied());
-        cards.push(ProjectCard {
-            name: p.clone(),
-            docs: shown().count(),
-            open: shown().map(|e| e.open).sum(),
-            when: shown().map(|e| e.at).max().map(|t| view::ago(now, t)),
-        });
-        all.extend(list);
-    }
-    newest_first(&mut user);
-    let user_docs = user
+    let inbox = if app.server.is_some() {
+        inbox_of_catalog(app, &projects, &window, now, &mut unread)
+    } else {
+        inbox_of_folders(app, &projects, &window, now, &mut unread)
+    };
+    let user_docs = inbox
+        .user
         .iter()
         .map(|e| {
             let linked = &e.linked;
             e.row(now, (!linked.is_empty()).then(|| linked.join(", ")), false)
         })
         .collect();
-    all.extend(user);
-    newest_first(&mut all);
-    let needs: Vec<Row> = all
+    let needs: Vec<Row> = inbox
+        .needs
         .iter()
-        .filter(|e| e.needs_owner())
         .map(|e| e.row(now, Some(e.context()), true))
         .collect();
     let has_approval = needs.iter().any(|r| r.reason_kind == "approval");
     let has_agent = needs.iter().any(|r| r.reason_kind == "agent");
     let needs_filters = has_approval && has_agent;
-    let recent = all
+    let recent = inbox
+        .page
         .iter()
-        .take(RECENT)
         .map(|e| e.row(now, Some(e.context()), false))
         .collect();
     render(IndexPage {
@@ -274,12 +332,122 @@ fn render_index(app: &App, viewer: &Viewer) -> Response {
         needs,
         needs_filters,
         recent,
-        empty_store: all.is_empty() && cards.is_empty() && unread.is_empty(),
-        doc_total: all.len(),
-        projects: cards,
+        older: inbox
+            .older
+            .map(|c| format!("?before={}", query_value(&c.to_string()))),
+        last: inbox
+            .page
+            .last()
+            .map(|e| e.cursor().to_string())
+            .unwrap_or_default(),
+        empty_store: inbox.total == 0 && inbox.cards.is_empty() && unread.is_empty(),
+        doc_total: inbox.total,
+        projects: inbox.cards,
         user_docs,
         unread: in_store(&app.home, unread),
     })
+}
+
+// An ag server reads the inbox from its catalog: the docs that wait on
+// someone, a count for each project and one page of the newest docs, and
+// never every row.
+fn inbox_of_catalog(
+    app: &App,
+    projects: &[String],
+    window: &Window,
+    now: i64,
+    unread: &mut Vec<String>,
+) -> Inbox {
+    let read = || -> ag_core::Result<Inbox> {
+        let catalog = search::Catalog::open(&app.home)?;
+        let listing = search::Listing::Inbox(projects);
+        let counts = catalog.by_project(projects)?;
+        let cards = projects
+            .iter()
+            .map(|p| {
+                let count = counts.get(p).copied().unwrap_or_default();
+                ProjectCard {
+                    name: p.clone(),
+                    docs: count.docs,
+                    open: count.open,
+                    when: count.at.map(|t| view::ago(now, t)),
+                }
+            })
+            .collect();
+        let page = catalog.page(
+            listing,
+            &search::ListFilter::default(),
+            window.before.as_ref(),
+            window.through.as_ref(),
+            window.limit(),
+        )?;
+        let mut user: Vec<Entry> = search::rows(&app.home, Scope::User)?
+            .into_iter()
+            .map(Entry::of_row)
+            .collect();
+        newest_first(&mut user);
+        Ok(Inbox {
+            needs: catalog
+                .needs(listing)?
+                .into_iter()
+                .map(Entry::of_row)
+                .collect(),
+            cards,
+            user,
+            total: catalog.count(listing, &search::ListFilter::default())?.docs,
+            page: page.rows.into_iter().map(Entry::of_row).collect(),
+            older: page.older,
+        })
+    };
+    read().unwrap_or_else(|e| {
+        unread.push(format!("the doc list: {e}"));
+        Inbox::default()
+    })
+}
+
+// A store's web view reads each doc and its comments.
+fn inbox_of_folders(
+    app: &App,
+    projects: &[String],
+    window: &Window,
+    now: i64,
+    unread: &mut Vec<String>,
+) -> Inbox {
+    let mut all = Vec::new();
+    let mut cards = Vec::new();
+    let mut times = None;
+    let mut user = scope_entries(app, Scope::User, &mut times, unread);
+    for p in projects {
+        let list = scope_entries(app, Scope::Project(p), &mut times, unread);
+        let linked: Vec<&Entry> = user.iter().filter(|e| e.linked.contains(p)).collect();
+        let shown = || list.iter().chain(linked.iter().copied());
+        cards.push(ProjectCard {
+            name: p.clone(),
+            docs: shown().count(),
+            open: shown().map(|e| e.open).sum(),
+            when: shown().map(|e| e.at).max().map(|t| view::ago(now, t)),
+        });
+        all.extend(list);
+    }
+    newest_first(&mut user);
+    let user_copy: Vec<Entry> = user.iter().map(Entry::clone).collect();
+    all.extend(user);
+    let total = all.len();
+    let mut needs: Vec<Entry> = all
+        .iter()
+        .filter(|e| e.needs_owner())
+        .map(Entry::clone)
+        .collect();
+    needs.sort_by_cached_key(Entry::cursor);
+    let (page, older) = window.cut(all);
+    Inbox {
+        needs,
+        cards,
+        user: user_copy,
+        total,
+        page,
+        older,
+    }
 }
 
 struct DatasetRow {
@@ -293,6 +461,8 @@ struct DatasetRow {
 #[template(path = "project.html")]
 struct ProjectPage {
     layout: Layout,
+    // An ag server patches the page live.
+    live: bool,
     name: String,
     doc_total: usize,
     open: usize,
@@ -301,6 +471,10 @@ struct ProjectPage {
     disposition_chips: Vec<Chip>,
     filtered: bool,
     docs: Vec<Row>,
+    // How many docs the filters choose, of which `docs` is one page.
+    matching: usize,
+    older: Option<String>,
+    last: String,
     sheets: Vec<sheets::Sheet>,
     pages: Vec<pages::Page>,
     pages_base: String,
@@ -315,16 +489,21 @@ struct ProjectPage {
 const ACTIVE: &str = "active";
 const ANY: &str = "any";
 
-fn chips(list: &[Entry], filter: &HashMap<String, String>, key: &str) -> Vec<Chip> {
+// The chips of one filter, from the values that the docs use. `hides` says
+// that some doc is finished, so the active filter leaves one out.
+fn chips<'a>(
+    values: impl Iterator<Item = &'a str>,
+    hides: bool,
+    filter: &HashMap<String, String>,
+    key: &str,
+) -> Vec<Chip> {
     let grouped = key == "status";
-    let mut values: Vec<&str> = list
-        .iter()
-        .map(|e| e.meta(key))
+    let mut values: Vec<&str> = values
         .filter(|v| !v.is_empty() && !(grouped && docs::same_value(v, ACTIVE)))
         .collect();
     values.sort_unstable_by_key(|v| v.to_ascii_lowercase());
     values.dedup_by(|a, b| docs::same_value(a, b));
-    let hides = grouped && list.iter().any(Entry::is_finished);
+    let hides = grouped && hides;
     // A disposition can hide its docs, so one value in use is enough for chips.
     let needed = if key == "disposition" { 1 } else { 2 };
     if values.len() < needed && !filter.contains_key(key) && !hides {
@@ -367,6 +546,22 @@ fn with_value(filter: &HashMap<String, String>, key: &str, value: &str) -> Strin
     href
 }
 
+// The filters of the project page as the catalog reads them; `shows` is
+// the same choice for a store's web view.
+fn list_filter(filter: &HashMap<String, String>) -> search::ListFilter {
+    let status = match filter.get("status").map(String::as_str) {
+        None if filter.contains_key("disposition") => search::Status::Any,
+        None | Some(ACTIVE) => search::Status::Active,
+        Some(ANY) => search::Status::Any,
+        Some(want) => search::Status::Is(want.to_string()),
+    };
+    search::ListFilter {
+        kind: filter.get("type").cloned(),
+        disposition: filter.get("disposition").cloned(),
+        status,
+    }
+}
+
 fn shows(entry: &Entry, filter: &HashMap<String, String>) -> bool {
     let same = |key: &str| {
         filter
@@ -402,36 +597,135 @@ pub(in crate::serve) async fn project(
     blocking(move || render_project(&app, project, filter)).await
 }
 
+// The docs of a project's page: the counts, the chips, and one page of
+// the docs that the filters choose, newest first.
+#[derive(Default)]
+struct ProjectDocs {
+    total: usize,
+    open: usize,
+    type_chips: Vec<Chip>,
+    status_chips: Vec<Chip>,
+    disposition_chips: Vec<Chip>,
+    matching: usize,
+    page: Vec<Entry>,
+    older: Option<search::Cursor>,
+}
+
+fn project_of_catalog(
+    app: &App,
+    project: &str,
+    filter: &HashMap<String, String>,
+    window: &Window,
+) -> ag_core::Result<ProjectDocs> {
+    let catalog = search::Catalog::open(&app.home)?;
+    let listing = search::Listing::Project(project);
+    let all = catalog.count(listing, &search::ListFilter::default())?;
+    let values = catalog.values(listing)?;
+    let chosen = list_filter(filter);
+    let page = catalog.page(
+        listing,
+        &chosen,
+        window.before.as_ref(),
+        window.through.as_ref(),
+        window.limit(),
+    )?;
+    let hides = values.states.iter().any(|(s, d)| docs::is_finished(s, d));
+    Ok(ProjectDocs {
+        total: all.docs,
+        open: all.open,
+        type_chips: chips(
+            values.kinds.iter().map(String::as_str),
+            false,
+            filter,
+            "type",
+        ),
+        status_chips: chips(
+            values.states.iter().map(|(s, _)| s.as_str()),
+            hides,
+            filter,
+            "status",
+        ),
+        disposition_chips: chips(
+            values.states.iter().map(|(_, d)| d.as_str()),
+            false,
+            filter,
+            "disposition",
+        ),
+        matching: catalog.count(listing, &chosen)?.docs,
+        page: page.rows.into_iter().map(Entry::of_row).collect(),
+        older: page.older,
+    })
+}
+
+fn project_of_folders(
+    app: &App,
+    project: &str,
+    filter: &HashMap<String, String>,
+    window: &Window,
+    unread: &mut Vec<String>,
+) -> ProjectDocs {
+    let mut times = None;
+    let own = scope_entries(app, Scope::Project(project), &mut times, unread);
+    // An unreadable user doc cannot say which projects it links, so every
+    // project page names it.
+    let linked: Vec<Entry> = scope_entries(app, Scope::User, &mut times, unread)
+        .into_iter()
+        .filter(|e| e.linked.iter().any(|p| p == project))
+        .collect();
+    let all: Vec<Entry> = own.into_iter().chain(linked).collect();
+    let hides = all.iter().any(Entry::is_finished);
+    let chips_of =
+        |key: &str, hides: bool| chips(all.iter().map(|e| e.meta(key)), hides, filter, key);
+    let (type_chips, status_chips, disposition_chips) = (
+        chips_of("type", false),
+        chips_of("status", hides),
+        chips_of("disposition", false),
+    );
+    let total = all.len();
+    let open = all.iter().map(|e| e.open).sum();
+    let chosen: Vec<Entry> = all.into_iter().filter(|e| shows(e, filter)).collect();
+    let matching = chosen.len();
+    let (page, older) = window.cut(chosen);
+    ProjectDocs {
+        total,
+        open,
+        type_chips,
+        status_chips,
+        disposition_chips,
+        matching,
+        page,
+        older,
+    }
+}
+
 fn render_project(app: &App, project: String, filter: HashMap<String, String>) -> Response {
     // A missing project is an error page, not an empty list.
     if let Err(e) = docs::docs_dir_of(&app.home, &project) {
         return app.fail_error(&e);
     }
+    let window = match Window::of(&filter) {
+        Ok(window) => window,
+        Err(e) => return app.fail(StatusCode::BAD_REQUEST, &e),
+    };
     let now = view::now();
     let mut unread = Vec::new();
-    let mut times = None;
-    let own = scope_entries(app, Scope::Project(&project), &mut times, &mut unread);
-    // An unreadable user doc cannot say which projects it links, so every
-    // project page names it.
-    let linked: Vec<Entry> = scope_entries(app, Scope::User, &mut times, &mut unread)
-        .into_iter()
-        .filter(|e| e.linked.contains(&project))
-        .collect();
-    let doc_total = own.len() + linked.len();
-    let open = own.iter().chain(&linked).map(|e| e.open).sum();
-    let mut rows: Vec<(bool, Row)> = own
+    let listed_docs = if app.server.is_some() {
+        project_of_catalog(app, &project, &filter, &window).unwrap_or_else(|e| {
+            unread.push(format!("the doc list: {e}"));
+            ProjectDocs::default()
+        })
+    } else {
+        project_of_folders(app, &project, &filter, &window, &mut unread)
+    };
+    let rows: Vec<Row> = listed_docs
+        .page
         .iter()
-        .map(|e| (false, e))
-        .chain(linked.iter().map(|e| (true, e)))
-        .filter(|(_, e)| shows(e, &filter))
-        .map(|(is_linked, e)| {
+        .map(|e| {
             let mut row = e.row(now, None, false);
-            row.linked = is_linked;
-            (e.open > 0, row)
+            row.linked = e.project.is_none();
+            row
         })
         .collect();
-    rows.sort_by(|(a_open, a), (b_open, b)| b_open.cmp(a_open).then(b.at.cmp(&a.at)));
-    let all: Vec<Entry> = own.into_iter().chain(linked).collect();
     let docs_unread = !unread.is_empty();
     let sheets = listed(sheets::list(&app.home, &project), "sheets", &mut unread);
     let pages = listed(pages::list(&app.home, &project), "pages", &mut unread);
@@ -463,15 +757,25 @@ fn render_project(app: &App, project: String, filter: HashMap<String, String>) -
     };
     render(ProjectPage {
         layout: Layout::new(&project, vec![home_crumb(), Crumb::here(&project)]),
+        live: app.server.is_some(),
         secret_names,
-        type_chips: chips(&all, &filter, "type"),
-        status_chips: chips(&all, &filter, "status"),
-        disposition_chips: chips(&all, &filter, "disposition"),
-        filtered: !all.is_empty()
+        filtered: listed_docs.total > 0
             && (filter.contains_key("type")
                 || filter.contains_key("disposition")
                 || filter.get("status").is_none_or(|s| s != ANY)),
-        docs: rows.into_iter().map(|(_, r)| r).collect(),
+        older: listed_docs
+            .older
+            .map(|c| with_value(&filter, "before", &c.to_string())),
+        last: listed_docs
+            .page
+            .last()
+            .map(|e| e.cursor().to_string())
+            .unwrap_or_default(),
+        type_chips: listed_docs.type_chips,
+        status_chips: listed_docs.status_chips,
+        disposition_chips: listed_docs.disposition_chips,
+        docs: rows,
+        matching: listed_docs.matching,
         sheets,
         pages,
         pages_base: app
@@ -480,8 +784,8 @@ fn render_project(app: &App, project: String, filter: HashMap<String, String>) -
             .map(pages_origin)
             .unwrap_or_default(),
         datasets,
-        doc_total,
-        open,
+        doc_total: listed_docs.total,
+        open: listed_docs.open,
         name: project,
         docs_unread,
         unread: in_store(&app.home, unread),

@@ -267,6 +267,34 @@
       .then(function () { patching = false; if (again) { again = false; patch(); } });
   }
   ag.patch = patch;
+
+  // "Load older" adds the next page's rows in place. The address then
+  // names the window shown (`through` its last row), so a live patch and a
+  // reload keep the rows that were added. Without a script it is a link.
+  document.addEventListener("click", function (e) {
+    var a = e.target.closest && e.target.closest("a[data-older]");
+    var list = a && document.getElementById(a.getAttribute("data-older"));
+    if (!list || !window.fetch || !window.URL || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    if (a.getAttribute("aria-busy")) return;
+    a.setAttribute("aria-busy", "true");
+    fetch(a.href, { headers: { Accept: "text/html" } })
+      .then(function (r) { if (!r.ok) throw new Error(); return r.text(); })
+      .then(function (html) {
+        var doc = new DOMParser().parseFromString(html, "text/html");
+        var more = doc.getElementById(list.id), box = a.closest(".older"), next = box && doc.getElementById(box.id);
+        if (!more || !next) throw new Error();
+        var have = {}, added = 0;
+        Array.prototype.forEach.call(list.children, function (li) { have[key(li)] = true; });
+        Array.prototype.slice.call(more.children).forEach(function (li) { if (!have[key(li)]) { list.appendChild(li); added++; } });
+        box.replaceWith(next);
+        var url = new URL(location.href);
+        if (next.getAttribute("data-last")) url.searchParams.set("through", next.getAttribute("data-last"));
+        history.replaceState(history.state, "", url);
+        if (said) said.textContent = added === 1 ? "1 older row added" : added + " older rows added";
+      })
+      .catch(function () { location.href = a.href; });
+  });
   ag.reload = function () { location.reload(); };
   // A page that changes the counts itself, as mail marking what you open
   // read, starts the comparison again from the counts after its change.

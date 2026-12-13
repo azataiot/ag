@@ -42,8 +42,9 @@
 {% if !recent.is_empty() %}
 <section aria-labelledby="recent">
 <div class="sec"><h2 id="recent">Recent</h2></div>
-<ul class="list">{% for r in recent %}{% call m::row(r) %}{% endcall %}{% endfor %}</ul>
+<ul class="list" id="docs-list">{% for r in recent %}{% call m::row(r) %}{% endcall %}{% endfor %}</ul>
 </section>
+{% call m::older(older, last) %}{% endcall %}
 {% endif %}
 
 <section aria-labelledby="projects">

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import "macros.html" as m %}
+{% block main_class %}{% if live %} data-live{% endif %}{% endblock %}
 {% block content %}
 <div class="head">
 <h1>{{ name }}</h1>
@@ -16,7 +17,7 @@
 {% endif %}
 
 <section>
-<div class="sec"><h2>Docs</h2>{% if !docs.is_empty() %}<span class="count">{{ docs.len() }}</span>{% endif %}</div>
+<div class="sec"><h2>Docs</h2>{% if matching > 0 %}<span class="count">{{ matching }}</span>{% endif %}</div>
 {% if docs.is_empty() %}
 {% if filtered %}
 {% if !docs_unread %}{% call m::empty("No doc matches this filter.", "") %}{% endcall %}{% else %}{% call m::empty("No doc that could be read matches this filter.", "") %}{% endcall %}{% endif %}
@@ -24,9 +25,10 @@
 {% if !docs_unread %}{% call m::empty("No docs yet. Write one in this project's a3t folder.", "ag path") %}{% endcall %}{% else %}{% call m::empty("No doc could be read.", "") %}{% endcall %}{% endif %}
 {% endif %}
 {% else %}
-<ul class="list">{% for r in docs %}{% call m::row(r) %}{% endcall %}{% endfor %}</ul>
+<ul class="list" id="docs-list">{% for r in docs %}{% call m::row(r) %}{% endcall %}{% endfor %}</ul>
 {% endif %}
 </section>
+{% if !docs.is_empty() %}{% call m::older(older, last) %}{% endcall %}{% endif %}
 
 {% if !sheets.is_empty() %}
 <section>

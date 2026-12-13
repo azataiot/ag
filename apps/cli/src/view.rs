@@ -262,7 +262,6 @@ pub struct Row {
     pub disposition: Option<String>,
     pub open: usize,
     pub when: Ago,
-    pub at: i64,
 }
 
 pub struct Person {
