@@ -99,6 +99,38 @@ fn allow_table(table: &toml::Table) -> Result<Option<&toml::Table>> {
     }
 }
 
+// Another machine wrote these lists, so they are checked like a flag.
+fn check_allow_lists(table: &toml::Table) -> Result<()> {
+    for project in allow_table(table)?.into_iter().flat_map(|t| t.keys()) {
+        allowed_in(table, project)?;
+    }
+    Ok(())
+}
+
+fn allowed_in(table: &toml::Table, project: &str) -> Result<Vec<String>> {
+    let Some(list) = allow_table(table)?.and_then(|t| t.get(project)) else {
+        return Ok(Vec::new());
+    };
+    let wrong = || {
+        Error::new(format!(
+            "{SECRETS}.{ALLOW}.{project} in {STORE_SETTINGS} of the store is not a list of secret names: fix or remove it"
+        ))
+    };
+    let mut out = Vec::new();
+    for name in list.as_array().ok_or_else(wrong)? {
+        let name = name.as_str().ok_or_else(wrong)?;
+        crate::secrets::store::check_name(name).map_err(|e| {
+            Error::new(format!(
+                "{SECRETS}.{ALLOW}.{project} in {STORE_SETTINGS} of the store: {e}"
+            ))
+        })?;
+        if !out.iter().any(|n| n == name) {
+            out.push(name.to_string());
+        }
+    }
+    Ok(out)
+}
+
 fn table_in<'a>(
     parent: &'a mut toml::Table,
     key: &str,
@@ -172,85 +204,81 @@ impl Home {
 
     // False when the store already holds the address.
     pub fn set_store_web_url(&self, url: &str) -> Result<bool> {
-        let mut table = self.store_settings()?;
-        if table.get(WEB_URL).and_then(|v| v.as_str()) == Some(url) {
-            return Ok(false);
-        }
-        table.insert(WEB_URL.into(), toml::Value::String(url.to_string()));
-        self.write_store_settings(&table)?;
-        Ok(true)
+        self.update_store_settings(|table| {
+            if table.get(WEB_URL).and_then(|v| v.as_str()) == Some(url) {
+                return Ok(false);
+            }
+            table.insert(WEB_URL.into(), toml::Value::String(url.to_string()));
+            Ok(true)
+        })
     }
 
-    fn write_store_settings(&self, table: &toml::Table) -> Result<()> {
+    // Reads, changes and writes the store settings under a lock on their
+    // folder, so two commands that run at once never undo each other.
+    // `change` returns false when it changed nothing: then nothing is written.
+    fn update_store_settings(
+        &self,
+        change: impl FnOnce(&mut toml::Table) -> Result<bool>,
+    ) -> Result<bool> {
         let path = self.store_settings_file()?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+        let dir = path
+            .parent()
+            .ok_or_else(|| Error::new(format!("{} has no folder", path.display())))?;
+        std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
+        let lock = std::fs::File::open(dir).map_err(|e| Error::io(dir, e))?;
+        lock.lock().map_err(|e| Error::io(dir, e))?;
+        let mut table = self.store_settings()?;
+        if !change(&mut table)? {
+            return Ok(false);
         }
-        let text = toml::to_string(table).map_err(|e| Error::new(e.to_string()))?;
-        crate::docs::write_atomic(&path, &text)
+        let text = toml::to_string(&table).map_err(|e| Error::new(e.to_string()))?;
+        crate::docs::write_atomic(&path, &text)?;
+        Ok(true)
     }
 
     // The global secrets that a project may use. The list lives in the store
     // and not in the project file, which a repo commits: a name there would
     // tell every reader of the repo which keys the project holds.
     pub fn allowed_globals(&self, project: &str) -> Result<Vec<String>> {
-        let table = self.store_settings()?;
-        let Some(list) = allow_table(&table)?.and_then(|t| t.get(project)) else {
-            return Ok(Vec::new());
-        };
-        // Another machine wrote this list, so it is checked like a flag.
-        let wrong = || {
-            Error::new(format!(
-                "{SECRETS}.{ALLOW}.{project} in {STORE_SETTINGS} of the store is not a list of secret names"
-            ))
-        };
-        let names = list.as_array().ok_or_else(wrong)?;
-        let mut out = Vec::new();
-        for name in names {
-            let name = name.as_str().ok_or_else(wrong)?;
-            crate::secrets::store::check_name(name)?;
-            if !out.iter().any(|n| n == name) {
-                out.push(name.to_string());
-            }
-        }
-        Ok(out)
+        allowed_in(&self.store_settings()?, project)
     }
 
     // Adds or removes names in the list of a project. False when nothing
-    // changed.
+    // changed. A list that does not parse, of any project, is never
+    // overwritten.
     pub fn change_allowed_globals(
         &self,
         project: &str,
         add: &[String],
         remove: &[String],
     ) -> Result<bool> {
-        let current = self.allowed_globals(project)?;
-        let mut names: Vec<String> = current
-            .iter()
-            .chain(add)
-            .filter(|n| !remove.contains(n))
-            .cloned()
-            .collect();
-        names.sort();
-        names.dedup();
-        let mut before = current;
-        before.sort();
-        if names == before {
-            return Ok(false);
-        }
-        let mut table = self.store_settings()?;
-        let secrets = table_in(&mut table, SECRETS, SECRETS)?;
-        let allow = table_in(secrets, ALLOW, &format!("{SECRETS}.{ALLOW}"))?;
-        if names.is_empty() {
-            allow.remove(project);
-        } else {
-            allow.insert(
-                project.to_string(),
-                toml::Value::Array(names.into_iter().map(toml::Value::String).collect()),
-            );
-        }
-        self.write_store_settings(&table)?;
-        Ok(true)
+        self.update_store_settings(|table| {
+            check_allow_lists(table)?;
+            let mut before = allowed_in(table, project)?;
+            let mut names: Vec<String> = before
+                .iter()
+                .chain(add)
+                .filter(|n| !remove.contains(n))
+                .cloned()
+                .collect();
+            names.sort();
+            names.dedup();
+            before.sort();
+            if names == before {
+                return Ok(false);
+            }
+            let secrets = table_in(table, SECRETS, SECRETS)?;
+            let allow = table_in(secrets, ALLOW, &format!("{SECRETS}.{ALLOW}"))?;
+            if names.is_empty() {
+                allow.remove(project);
+            } else {
+                allow.insert(
+                    project.to_string(),
+                    toml::Value::Array(names.into_iter().map(toml::Value::String).collect()),
+                );
+            }
+            Ok(true)
+        })
     }
 
     pub fn locate() -> Result<Home> {
@@ -415,9 +443,12 @@ mod tests {
             "[secrets.allow]\nmyapp = \"SHARED_TOKEN\"\n",
             "[secrets.allow]\nmyapp = [1]\n",
             "[secrets.allow]\nmyapp = [\"lower\"]\n",
+            "[secrets.allow]\nother = [1]\n",
         ] {
             let home = store(bad);
-            assert!(home.allowed_globals("myapp").is_err(), "{bad}");
+            if !bad.contains("other") {
+                assert!(home.allowed_globals("myapp").is_err(), "{bad}");
+            }
             assert!(
                 home.change_allowed_globals("myapp", &["SHARED_TOKEN".into()], &[])
                     .is_err(),
@@ -430,6 +461,30 @@ mod tests {
             );
             std::fs::remove_dir_all(&home.root).unwrap();
         }
+    }
+
+    #[test]
+    fn changes_that_run_at_once_lose_nothing() {
+        let home = store("[secrets.allow]\nmyapp = [\"OLD_TOKEN\"]\n");
+        std::thread::scope(|scope| {
+            for t in 0..8 {
+                let home = &home;
+                scope.spawn(move || {
+                    for i in 0..15 {
+                        let name = format!("T{t}_TOKEN_{i}");
+                        home.change_allowed_globals("myapp", &[name], &[]).unwrap();
+                    }
+                });
+            }
+            scope.spawn(|| {
+                home.change_allowed_globals("myapp", &[], &["OLD_TOKEN".into()])
+                    .unwrap()
+            });
+        });
+        let names = home.allowed_globals("myapp").unwrap();
+        assert_eq!(names.len(), 8 * 15, "{names:?}");
+        assert!(!names.contains(&"OLD_TOKEN".to_string()));
+        std::fs::remove_dir_all(&home.root).unwrap();
     }
 
     #[test]

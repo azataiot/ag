@@ -193,17 +193,25 @@ pub fn secrets(home: &Home, cwd: &std::path::Path, action: SecretsAction) -> Res
             store::check_name(&name)?;
             let changed =
                 home.change_allowed_globals(&project.name, &[], std::slice::from_ref(&name))?;
-            let mut lines = vec![allow_line(
-                changed,
-                &format!("{} no longer uses {name}", project.name),
-            )];
+            // A list in the project file still grants the name: say so, and
+            // do not report that access ended.
             if project.listed_globals().contains(&name) {
+                let mut lines = Vec::new();
+                if changed {
+                    lines.push(format!("{name} is off the store list of {}", project.name));
+                }
                 lines.push(format!(
-                    "note: {} still lists {name} in [secrets] global: remove it there",
+                    "{} still uses {name}: {} lists it in [secrets] global. Remove it there",
+                    project.name,
                     project.file.display()
                 ));
+                return Ok(Outcome { lines, code: 1 });
             }
-            lines.into()
+            vec![allow_line(
+                changed,
+                &format!("{} no longer uses {name}", project.name),
+            )]
+            .into()
         }
         SecretsAction::Run {
             env,

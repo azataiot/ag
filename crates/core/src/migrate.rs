@@ -164,25 +164,44 @@ pub fn apply(plan: &Plan) -> Result<Vec<String>> {
                 file,
                 store,
                 project,
-                names,
-            } => move_allow_list(file, store, project, names)?,
+                ..
+            } => move_allow_list(file, store, project)?,
         }
         done.push(step.describe());
     }
     Ok(done)
 }
 
-// The store takes the names first: a failure after that leaves them in both
-// places, never in neither.
-fn move_allow_list(file: &Path, store: &Path, project: &str, names: &[String]) -> Result<()> {
-    let home = Home {
-        root: store.to_path_buf(),
-    };
-    home.change_allowed_globals(project, names, &[])?;
+// The names come from the file as it is now, not as it was at the plan, so
+// a name added in the meantime moves too. The store takes the names first:
+// a failure after that leaves them in both places, never in neither.
+fn move_allow_list(file: &Path, store: &Path, project: &str) -> Result<()> {
     let text = std::fs::read_to_string(file).map_err(|e| Error::io(file, e))?;
     let mut doc = text
         .parse::<toml_edit::DocumentMut>()
         .map_err(|e| Error::new(format!("{} is not valid TOML: {e}", file.display())))?;
+    let wrong = || {
+        Error::new(format!(
+            "[secrets] global of {} is not a list of secret names",
+            file.display()
+        ))
+    };
+    let mut names = Vec::new();
+    if let Some(list) = doc
+        .get("secrets")
+        .and_then(|s| s.as_table_like())
+        .and_then(|s| s.get("global"))
+    {
+        for name in list.as_array().ok_or_else(wrong)? {
+            let name = name.as_str().ok_or_else(wrong)?;
+            crate::secrets::store::check_name(name)?;
+            names.push(name.to_string());
+        }
+    }
+    let home = Home {
+        root: store.to_path_buf(),
+    };
+    home.change_allowed_globals(project, &names, &[])?;
     let empty = match doc.get_mut("secrets").and_then(|s| s.as_table_like_mut()) {
         Some(secrets) => {
             secrets.remove("global");
@@ -336,6 +355,33 @@ mod tests {
             listed
         );
         assert_eq!(store.allowed_globals("myapp").unwrap(), ["SHARED_TOKEN"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_name_added_after_the_plan_moves_too() {
+        let dir = folder("late-name");
+        let store = Home {
+            root: dir.join("store"),
+        };
+        let with =
+            |names: &str| format!("[project]\nname = \"myapp\"\n\n[secrets]\nglobal = [{names}]\n");
+        std::fs::write(dir.join(CONFIG_FILE), with("\"ALPHA_TOKEN\"")).unwrap();
+        let plan = plan(&dir, None, false, Some(&store)).unwrap();
+        std::fs::write(
+            dir.join(CONFIG_FILE),
+            with("\"ALPHA_TOKEN\", \"BETA_TOKEN\""),
+        )
+        .unwrap();
+        apply(&plan).unwrap();
+        assert_eq!(
+            store.allowed_globals("myapp").unwrap(),
+            ["ALPHA_TOKEN", "BETA_TOKEN"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(CONFIG_FILE)).unwrap(),
+            TEXT
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

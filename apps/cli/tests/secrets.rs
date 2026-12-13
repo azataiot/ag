@@ -3097,6 +3097,21 @@ fn a_list_in_the_project_file_still_works_and_warns() {
     assert_eq!(stdout(&out), "");
     let doctor = stdout(&s.az("east", &east, &["doctor"]));
     assert!(doctor.contains("ag migrate"), "{doctor}");
+
+    // Also on the store list: taking it off there still leaves the file.
+    assert_ok(&s.az("east", &east, &["secrets", "allow", "SHARED_TOKEN"]));
+    for _ in 0..2 {
+        let off = s.az("east", &east, &["secrets", "disallow", "SHARED_TOKEN"]);
+        assert!(!off.status.success());
+        assert!(
+            stdout(&off).contains("app still uses SHARED_TOKEN"),
+            "{}",
+            stdout(&off)
+        );
+        assert!(!stdout(&off).contains("no longer uses"), "{}", stdout(&off));
+    }
+    assert!(!store_settings(&s, "east").contains("SHARED_TOKEN"));
+    assert_eq!(run_print(&s, "east", &east, &[], "SHARED_TOKEN"), "shared");
 }
 
 #[test]
