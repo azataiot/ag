@@ -31,14 +31,14 @@ fn entries(claude: bool) -> [Entry; 3] {
         Entry {
             event: "SessionStart",
             marker: START_MARKER,
-            command: format!("az hook session-start{hint} 2>&1 || true {START_MARKER}"),
+            command: format!("ag hook session-start{hint} 2>&1 || true {START_MARKER}"),
             matcher: None,
             timeout: Some(START_TIMEOUT),
         },
         Entry {
             event: "Stop",
             marker: STOP_MARKER,
-            command: format!("az hook stop >/dev/null 2>&1 || true {STOP_MARKER}"),
+            command: format!("ag hook stop >/dev/null 2>&1 || true {STOP_MARKER}"),
             matcher: None,
             timeout: None,
         },

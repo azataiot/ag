@@ -6,7 +6,7 @@ pub mod mail;
 use crate::{Error, Result};
 use std::path::{Path, PathBuf};
 
-pub const GUARD_COMMAND: &str = "az guard # a3t-guard";
+pub const GUARD_COMMAND: &str = "ag guard # a3t-guard";
 pub const GUARD_MARKER: &str = "# a3t-guard";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -375,7 +375,42 @@ pub fn present(agent: Agent, user_home: &Path) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::Edits;
+    use super::{Agent, Edits};
+
+    // The hooks that an install from before the rename wrote, which call
+    // `az`. The marker at each line's end is the same.
+    const OLD_CLAUDE: &str = r#"{"hooks":{
+        "SessionStart":[{"hooks":[{"type":"command","command":"az hook session-start --file-pane-hint 2>&1 || true # a3t-hook-start","timeout":30}]}],
+        "Stop":[{"hooks":[{"type":"command","command":"az hook stop >/dev/null 2>&1 || true # a3t-hook-stop"}]}],
+        "PreToolUse":[{"matcher":"Bash|Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit","hooks":[{"type":"command","command":"az guard # a3t-guard","timeout":10}]}]
+    }}"#;
+
+    #[test]
+    fn an_install_replaces_the_az_hooks_with_ag_hooks() {
+        // The old lines are found as a3t's, but not as installed.
+        assert_eq!(super::events::places(OLD_CLAUDE, true).len(), 3);
+        assert!(super::events::installed(OLD_CLAUDE, true).is_empty());
+
+        let new = Agent::Claude.updated(OLD_CLAUDE).unwrap();
+        assert!(!new.contains("\"az "), "{new}");
+        assert_eq!(new.matches("ag hook session-start").count(), 1, "{new}");
+        assert_eq!(new.matches("ag hook stop").count(), 1, "{new}");
+        assert_eq!(new.matches("\"ag guard # a3t-guard\"").count(), 1, "{new}");
+        assert_eq!(
+            super::events::installed(&new, true),
+            ["session-start", "stop", "guard"]
+        );
+        assert_eq!(Agent::Claude.updated(&new).unwrap(), new);
+
+        let grok = "[[hooks.PreToolUse]]\n  [[hooks.PreToolUse.hooks]]\n  type = \"command\"\n  command = \"az guard # a3t-guard\"\n  timeout = 10\n";
+        let new = Agent::Grok.updated(grok).unwrap();
+        assert_eq!(new, grok.replace("az guard", "ag guard"));
+
+        let agy = r#"{"a3t-guard":{"PreToolUse":[{"matcher":"run_command|read_file|write_file|edit_file","hooks":[{"type":"command","command":"az guard # a3t-guard","timeout":10}]}]}}"#;
+        let new = Agent::Agy.updated(agy).unwrap();
+        assert!(new.contains("\"ag guard # a3t-guard\""), "{new}");
+        assert!(!new.contains("az guard"), "{new}");
+    }
 
     #[test]
     fn a_file_that_changes_after_the_plan_read_it_is_not_replaced() {

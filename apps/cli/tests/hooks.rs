@@ -330,6 +330,41 @@ fn stop_syncs_the_project_of_the_folder_that_the_hook_input_names() {
     assert!(remote_files(&home).contains("docs/one.md"));
 }
 
+// A machine set to use an ag server, with or without a token yet. The
+// address answers nothing, so each call to the server fails at once.
+fn with_server(s: &Sandbox, cwd: &Path, args: &[&str], token: bool) -> std::process::Output {
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "alpha", cwd, args);
+    cmd.env("AG_SERVER_URL", "http://127.0.0.1:1");
+    if token {
+        cmd.env("AG_TOKEN", format!("agp_{}", "0".repeat(64)));
+    }
+    cmd.output().unwrap()
+}
+
+#[test]
+fn the_session_hooks_do_not_sync_the_store_when_a_server_is_set() {
+    for token in [true, false] {
+        let s = Sandbox::new();
+        s.setup("alpha");
+        let repo = s.repo("myapp", A3T);
+        let home = s.a3t_home("alpha");
+        write(&home.join("projects/myapp/docs/one/index.md"), "one\n");
+        let pushed = s.git(&home, &["ls-remote", "origin"]);
+        for event in ["session-start", "stop"] {
+            let out = with_server(&s, &repo, &["hook", event], token);
+            assert_ok(&out);
+            assert!(!stdout(&out).contains("sync"), "{token} {event}: {out:?}");
+        }
+        assert!(pending(&home).contains("docs/one/"), "{token}");
+        assert_eq!(s.git(&home, &["ls-remote", "origin"]), pushed, "{token}");
+        // The project is still linked, from the store as before.
+        assert_eq!(
+            std::fs::read_link(repo.join("a3t")).unwrap(),
+            home.join("projects/myapp")
+        );
+    }
+}
+
 #[test]
 fn stop_does_nothing_in_a_repo_that_a3t_does_not_own() {
     let s = Sandbox::new();
@@ -462,10 +497,10 @@ fn hooks_install_claude_adds_three_entries_and_keeps_every_other_line() {
     assert!(
         added
             .iter()
-            .any(|c| c.contains("az hook session-start --file-pane-hint"))
+            .any(|c| c.contains("ag hook session-start --file-pane-hint"))
     );
-    assert!(added.iter().any(|c| c.contains("az hook stop")));
-    assert!(added.iter().any(|c| c.contains("az guard")));
+    assert!(added.iter().any(|c| c.contains("ag hook stop")));
+    assert!(added.iter().any(|c| c.contains("ag guard")));
     for line in CLAUDE_BEFORE.lines().filter(|l| l.trim().len() > 2) {
         assert!(after.contains(line.trim_end_matches(',')), "lost: {line}");
     }
@@ -930,6 +965,8 @@ fn hooks_install_replaces_an_entry_of_an_older_shape() {
     assert_ok(&s.az("alpha", &repo, &["hooks", "install", "claude"]));
     let once = std::fs::read_to_string(&file).unwrap();
     assert_eq!(once.matches("# a3t-guard").count(), 1, "{once}");
+    assert!(once.contains("\"ag guard # a3t-guard\""), "{once}");
+    assert!(!once.contains("az guard"), "{once}");
     assert!(!once.contains("99"), "{once}");
     assert!(once.contains("\"other\""), "{once}");
     assert!(once.contains("Edit|Write"), "{once}");
@@ -959,12 +996,12 @@ fn a_marker_in_another_place_is_not_an_installed_guard() {
     let after = std::fs::read_to_string(&grok).unwrap();
     assert!(after.starts_with(other), "{after}");
     assert!(
-        after.contains("command = \"az guard # a3t-guard\""),
+        after.contains("command = \"ag guard # a3t-guard\""),
         "{after}"
     );
     let after = std::fs::read_to_string(&claude).unwrap();
     assert!(after.contains("echo '# a3t-guard' >> log"), "{after}");
-    assert!(after.contains("\"az guard # a3t-guard\""), "{after}");
+    assert!(after.contains("\"ag guard # a3t-guard\""), "{after}");
     let doctor = stdout(&s.az("alpha", &repo, &["doctor"]));
     assert!(
         doctor.contains("claude hooks: session-start, stop, guard"),
