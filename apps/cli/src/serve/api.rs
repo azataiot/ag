@@ -27,8 +27,8 @@ mod mail;
 mod mcp;
 mod memory;
 mod review;
-mod runs;
-mod tasks;
+pub(super) mod runs;
+pub(super) mod tasks;
 
 pub(super) const PREFIX: &str = "/api/v1";
 const SEARCH_LIMIT: usize = 50;

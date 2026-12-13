@@ -247,6 +247,10 @@ pub(crate) static UI_FEEDBACK_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
 pub(crate) static MAIL_JS: LazyLock<StaticAsset> =
     LazyLock::new(|| StaticAsset::new("mail", "js", JS_TYPE, include_str!("../templates/mail.js")));
 
+// A run's page: its output, which grows while the run goes.
+pub(crate) static RUN_JS: LazyLock<StaticAsset> =
+    LazyLock::new(|| StaticAsset::new("run", "js", JS_TYPE, include_str!("../templates/run.js")));
+
 pub(crate) static INSPECTOR_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
     StaticAsset::new(
         "inspector",
@@ -361,7 +365,7 @@ pub(crate) static SKILL_EDITOR_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
     )
 });
 
-pub(crate) fn all() -> [&'static StaticAsset; 20] {
+pub(crate) fn all() -> [&'static StaticAsset; 21] {
     [
         &NOTO_NASKH_ARABIC,
         &NOTO_SANS_ARABIC,
@@ -371,6 +375,7 @@ pub(crate) fn all() -> [&'static StaticAsset; 20] {
         &UI_FEEDBACK_JS,
         &INSPECTOR_JS,
         &MAIL_JS,
+        &RUN_JS,
         &DOC_SHARED_JS,
         &DOC_ZOOM_JS,
         &DOC_DIFF_JS,

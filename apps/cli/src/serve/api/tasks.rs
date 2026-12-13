@@ -40,19 +40,19 @@ pub(super) struct NewTask {
 }
 
 #[derive(Deserialize, Default)]
-pub(super) struct TaskAction {
+pub(in crate::serve) struct TaskAction {
     // The person a hand-off names; none hands it to anyone.
     #[serde(default)]
-    pub(super) to: Option<String>,
+    pub(in crate::serve) to: Option<String>,
     #[serde(default)]
-    pub(super) note: Option<String>,
+    pub(in crate::serve) note: Option<String>,
 }
 
 #[derive(Serialize)]
-pub(super) struct TaskView {
+pub(in crate::serve) struct TaskView {
     #[serde(flatten)]
-    pub(super) task: Task,
-    pub(super) steps: Vec<TaskStep>,
+    pub(in crate::serve) task: Task,
+    pub(in crate::serve) steps: Vec<TaskStep>,
 }
 
 fn with_db<T>(
@@ -69,7 +69,7 @@ fn with_db<T>(
 }
 
 // The tasks of one project, or of every project the viewer reads.
-pub(super) fn list(
+pub(in crate::serve) fn list(
     app: &App,
     viewer: &Viewer,
     project: Option<&str>,
@@ -98,7 +98,7 @@ pub(super) fn add(
     })
 }
 
-pub(super) fn show(app: &App, project: &str, id: i64) -> ag_core::Result<TaskView> {
+pub(in crate::serve) fn show(app: &App, project: &str, id: i64) -> ag_core::Result<TaskView> {
     with_db(app, |db| {
         let task = of_project(db, project, id)?;
         Ok(TaskView {
@@ -118,7 +118,7 @@ fn of_project(db: &ag_core::server::db::Db, project: &str, id: i64) -> ag_core::
     Ok(task)
 }
 
-pub(super) fn act(
+pub(in crate::serve) fn act(
     app: &App,
     actor: &Actor,
     project: &str,

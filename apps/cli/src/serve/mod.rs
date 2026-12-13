@@ -10,10 +10,12 @@ mod legacy;
 mod mail;
 mod nav;
 mod pages;
+mod runs;
 mod search;
 mod sign_in;
 mod skills;
 mod sync;
+mod tasks;
 
 use crate::view::{Crumb, Layout};
 use ag_core::{ErrorKind, Home};
@@ -117,6 +119,13 @@ pub(crate) fn serve(
                 pages::javascript_asset(headers, include_bytes!("../../assets/react-grab-0.2.0.mjs.gz")).await
             }))
             .route("/board", get(board::board))
+            .route("/tasks", get(tasks::list))
+            .route("/p/{project}/tasks/{id}", get(tasks::page))
+            .route("/p/{project}/tasks/{id}/{action}", post(tasks::on_task))
+            .route("/runs", get(runs::list))
+            .route("/p/{project}/runs/{id}", get(runs::page))
+            .route("/p/{project}/runs/{id}/log", get(runs::log))
+            .route("/p/{project}/runs/{id}/stop", post(runs::stop))
             .route("/approvals", get(approvals::page))
             .route("/approvals/rules/{project}", post(approvals::set_rules))
             .route("/approvals/{id}/{action}", post(approvals::decide))

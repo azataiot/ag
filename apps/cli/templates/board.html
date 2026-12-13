@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "work-rows.html" as w %}
 {% block main_class %} class="console" data-live{% endblock %}
 {% block content %}
 <div class="head">
@@ -54,7 +55,7 @@
 <span class="row-title" dir="auto">{{ s.actor }}</span>
 <span class="row-meta">{% if let Some(p) = s.project %}<a href="/p/{{ p }}">{{ p }}</a>{% else %}<span>no project</span>{% endif %}{% if let Some(b) = s.branch %}<span class="dot-sep"><code>{{ b }}</code></span>{% endif %}{% if let Some(w) = s.worktree %}<span class="dot-sep" dir="auto">{{ w }}</span>{% endif %}<span class="dot-sep" title="{{ s.seen.full }}">seen {{ s.seen.short }}</span></span>
 {%- if !s.tasks.is_empty() %}
-<span class="snippet" dir="auto">{% for t in s.tasks %}{% if !loop.first %} · {% endif %}#{{ t.id }} {{ t.title }}{% endfor %}</span>
+<span class="snippet" dir="auto">{% for t in s.tasks %}{% if !loop.first %} · {% endif %}<a href="/p/{{ t.project }}/tasks/{{ t.id }}">#{{ t.id }} {{ t.title }}</a>{% endfor %}</span>
 {%- endif %}
 </span>
 </div></li>
@@ -68,7 +69,7 @@
 {% if claimed.is_empty() %}
 <p class="calm">No one holds a task now.</p>
 {% else %}
-<ul class="list">{% for t in claimed %}{% call task_row(t) %}{% endcall %}{% endfor %}</ul>
+<ul class="list">{% for t in claimed %}{% call w::task_row(t) %}{% endcall %}{% endfor %}</ul>
 {% endif %}
 </section>
 
@@ -77,14 +78,14 @@
 {% if open.is_empty() %}
 <p class="calm">No task waits for someone. Add one with <code>ag tasks add</code>.</p>
 {% else %}
-<ul class="list">{% for t in open %}{% call task_row(t) %}{% endcall %}{% endfor %}</ul>
+<ul class="list">{% for t in open %}{% call w::task_row(t) %}{% endcall %}{% endfor %}</ul>
 {% endif %}
 </section>
 
 {% if !done.is_empty() %}
 <section aria-labelledby="done">
 <div class="sec"><h2 id="done">Done lately</h2></div>
-<ul class="list">{% for t in done %}{% call task_row(t) %}{% endcall %}{% endfor %}</ul>
+<ul class="list">{% for t in done %}{% call w::task_row(t) %}{% endcall %}{% endfor %}</ul>
 </section>
 {% endif %}
 </div>
@@ -94,7 +95,7 @@
 {% if runs.is_empty() %}
 <p class="calm">No run is queued or going.</p>
 {% else %}
-<ul class="list">{% for r in runs %}{% call run_row(r) %}{% endcall %}{% endfor %}</ul>
+<ul class="list">{% for r in runs %}{% call w::run_row(r) %}{% endcall %}{% endfor %}</ul>
 {% endif %}
 </section>
 
@@ -117,33 +118,9 @@
 {% if !ended.is_empty() %}
 <section aria-labelledby="ended">
 <div class="sec"><h2 id="ended">Runs ended lately</h2></div>
-<ul class="list">{% for r in ended %}{% call run_row(r) %}{% endcall %}{% endfor %}</ul>
+<ul class="list">{% for r in ended %}{% call w::run_row(r) %}{% endcall %}{% endfor %}</ul>
 </section>
 {% endif %}
 </div>
 </div>
 {% endblock %}
-
-{% macro task_row(t) %}
-<li><div class="row" data-ui-key="board-task" data-ui-item="{{ t.id }}">
-<span class="row-main">
-<span class="row-title" dir="auto">#{{ t.id }} {{ t.title }}</span>
-<span class="row-meta"><span class="badge {{ t.badge.class }}">{{ t.badge.label }}</span><a href="/p/{{ t.project }}">{{ t.project }}</a><span class="dot-sep" dir="auto">{{ t.who }}</span><span class="dot-sep" title="{{ t.when.full }}">{{ t.when.short }}</span></span>
-{%- if let Some(note) = t.note %}
-<span class="snippet" dir="auto">{{ note }}</span>
-{%- endif %}
-</span>
-</div></li>
-{% endmacro %}
-
-{% macro run_row(r) %}
-<li><div class="row" data-ui-key="board-run" data-ui-item="{{ r.id }}">
-<span class="row-main">
-<span class="row-title" dir="auto">Run {{ r.id }}: {{ r.title }}</span>
-<span class="row-meta"><span class="badge {{ r.badge.class }}">{{ r.badge.label }}</span><a href="/p/{{ r.project }}">{{ r.project }}</a><span class="dot-sep" dir="auto">{{ r.who }}</span>{% if let Some(t) = r.task %}<span class="dot-sep">task #{{ t }}</span>{% endif %}{% if let Some(b) = r.branch %}<span class="dot-sep"><code>{{ b }}</code></span>{% endif %}<span class="dot-sep" title="{{ r.when.full }}">{{ r.when.short }}</span></span>
-{%- if let Some(note) = r.note %}
-<span class="snippet" dir="auto">{{ note }}</span>
-{%- endif %}
-</span>
-</div></li>
-{% endmacro %}

@@ -108,6 +108,8 @@ The web view's Skills page, at `/skills`, lists the hub skills and each project'
 
 The web view's board, at `/board`, shows who works on what: the agent sessions that work now with their project, branch, worktree and the tasks they hold, then the runs that wait or work, the claimed, open and lately finished tasks, the runs that ended lately and the runners, in the projects you read. `/board?project=<name>` shows one project, and the inbox links to it.
 
+Each task and run on the board links to its own page: `/p/<project>/tasks/<n>` shows a task's steps and runs and lets a person who writes in the project claim, hand off, finish or reopen it, and `/p/<project>/runs/<n>` shows a run and, to its person, its output as it grows. `/tasks` and `/runs` list them all. See [Web view](web-view.md#console-and-keyboard).
+
 Agents ask people for a yes before risky steps, merges into protected branches and guarded secrets: see [Approvals](approvals.md).
 
 `ag run --task <n>` asks one of your [runners](runners.md) to start an agent that claims the task and works on it in a worktree of its own.
