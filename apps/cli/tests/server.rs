@@ -4042,3 +4042,62 @@ fn is_root() -> bool {
         .output()
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
 }
+
+#[test]
+fn a_doc_that_is_only_a_file_fails_loudly_and_its_url_is_the_servers() {
+    let sb = Sandbox::new();
+    let (server, repo, _mirror) = store_and_server_client(&sb);
+    let failed = |out: std::process::Output| {
+        assert!(
+            !out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        String::from_utf8_lossy(&out.stderr).to_string()
+    };
+    std::fs::create_dir_all(sb.root.join("server-data/projects/demo/docs")).unwrap();
+
+    // A chain doc written as a file in the store and pushed with ag sync.
+    let file = sb.a3t_home("dev").join("projects/demo/docs/chain/index.md");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "# Chain\n").unwrap();
+    let synced = text(&sb.az("dev", &repo, &["sync"]));
+    assert!(
+        synced.contains("warning: chain went to the store, but the ag server")
+            && synced.contains("ag docs put --project demo chain <file> --base new"),
+        "{synced}"
+    );
+
+    for args in [
+        &["review", "chain", "--timeout", "1"][..],
+        &["comments", "chain"][..],
+        &["url", "chain"][..],
+        &["docs", "get", "chain"][..],
+    ] {
+        let err = failed(sb.az("dev", &repo, args));
+        assert!(
+            err.contains("has no doc \"chain\" on the ag server at")
+                && err.contains("ag docs put chain <file> --base new"),
+            "{args:?}: {err}"
+        );
+    }
+
+    std::fs::write(sb.tmp().join("chain.md"), "# Chain\n").unwrap();
+    let created = text(&sb.az(
+        "dev",
+        &repo,
+        &[
+            "docs",
+            "put",
+            "chain",
+            sb.tmp().join("chain.md").to_str().unwrap(),
+            "--base",
+            "new",
+        ],
+    ));
+    assert!(created.starts_with("created chain"), "{created}");
+    let url = text(&sb.az("dev", &repo, &["url", "chain"]));
+    assert_eq!(url.trim(), format!("{}/p/demo/docs/chain", server.base));
+    let err = failed(sb.az("dev", &repo, &["url", "--user", "notes"]));
+    assert!(err.contains("ag docs put --user notes <file>"), "{err}");
+}

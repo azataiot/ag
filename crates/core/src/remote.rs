@@ -263,6 +263,11 @@ impl Remote {
         self.get(&notes_path(project, Some(path))?)
     }
 
+    // The web address of a doc's page on the server.
+    pub fn doc_url(&self, project: Option<&str>, doc: &str) -> Result<String> {
+        Ok(format!("{}{}", self.url, doc_path(project, doc)?))
+    }
+
     pub fn put_doc(
         &self,
         project: Option<&str>,
