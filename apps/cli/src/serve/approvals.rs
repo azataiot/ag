@@ -1,11 +1,14 @@
 // The approvals page: the questions agents ask people, with a yes and a no
-// for each one the viewer may decide, then the ones answered lately. A
-// decision is a form post from this page, checked as one of this site's own
-// pages, and it is the signed-in person's, never an agent's.
+// for each one the viewer may decide, then the ones answered lately, then
+// each project's approval rules, with a form for a person who writes in it.
+// A decision or a change of rules is a form post from this page, checked as
+// one of this site's own pages, and it is the signed-in person's, never an
+// agent's.
 
 use super::{App, Shared, Viewer, blocking, home_crumb, render, same_origin};
 use crate::view::{self, Ago, Badge, Crumb, Layout};
 use ag_core::ErrorKind;
+use ag_core::gate::Rules;
 use ag_core::server::db::{Approval, ApprovalFilter, ApprovalState, Db, Level};
 use askama::Template;
 use axum::extract::{Form, Path, State};
@@ -33,14 +36,51 @@ pub(super) struct ApprovalRow {
     pub(super) decider: String,
 }
 
+// One project's approval rules as the page shows them.
+pub(super) struct RulesRow {
+    pub(super) project: String,
+    pub(super) branches: String,
+    pub(super) commands: String,
+    pub(super) secrets: String,
+    // Who changed them last, and when.
+    pub(super) changed: Option<(String, Ago)>,
+    pub(super) may_change: bool,
+}
+
+impl RulesRow {
+    pub(super) fn is_empty(&self) -> bool {
+        self.branches.is_empty() && self.commands.is_empty() && self.secrets.is_empty()
+    }
+}
+
 #[derive(Template)]
 #[template(path = "approvals.html")]
 struct ApprovalsPage {
     layout: Layout,
     open: Vec<ApprovalRow>,
     answered: Vec<ApprovalRow>,
+    rules: Vec<RulesRow>,
     // A message after a decision that the server refused.
     error: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct RulesForm {
+    #[serde(default)]
+    branches: String,
+    #[serde(default)]
+    commands: String,
+    #[serde(default)]
+    secrets: String,
+}
+
+// One entry a line; blank lines and the space around an entry go.
+fn entries(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -122,6 +162,36 @@ pub(super) fn rows(
     ))
 }
 
+// The approval rules of every project the viewer reads. Only a person, never
+// an agent's session, gets a form, and only where they write.
+fn rules_rows(app: &App, viewer: &Viewer) -> ag_core::Result<Vec<RulesRow>> {
+    let (Some(mode), Some(actor)) = (&app.server, &viewer.0) else {
+        return Ok(Vec::new());
+    };
+    let reach = app.reach(viewer)?;
+    let projects = reach.readable(ag_core::docs::projects(&app.home)?);
+    let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
+    let now = view::now();
+    projects
+        .into_iter()
+        .map(|project| {
+            let found = db.approval_rules(actor, &project)?;
+            let changed = found
+                .changed_by
+                .zip(found.changed_at)
+                .map(|(who, at)| (who, view::ago(now, at)));
+            Ok(RulesRow {
+                may_change: actor.agent.is_none() && reach.can(&project, Level::Write),
+                branches: found.rules.branches.join("\n"),
+                commands: found.rules.commands.join("\n"),
+                secrets: found.rules.secrets.join("\n"),
+                changed,
+                project,
+            })
+        })
+        .collect()
+}
+
 pub(super) async fn page(State(app): Shared, viewer: Viewer) -> Response {
     blocking(move || render_page(&app, &viewer, None)).await
 }
@@ -137,6 +207,10 @@ fn render_page(app: &App, viewer: &Viewer, error: Option<String>) -> Response {
         Ok(found) => found,
         Err(e) => return app.fail_error(&e),
     };
+    let rules = match rules_rows(app, viewer) {
+        Ok(found) => found,
+        Err(e) => return app.fail_error(&e),
+    };
     let waiting = open.iter().filter(|r| r.may_decide).count();
     let layout = Layout::new("Approvals", vec![home_crumb(), Crumb::here("Approvals")])
         .with_badge(waiting)
@@ -145,6 +219,7 @@ fn render_page(app: &App, viewer: &Viewer, error: Option<String>) -> Response {
         layout,
         open,
         answered,
+        rules,
         error: error.clone(),
     });
     if error.is_some() {
@@ -201,4 +276,65 @@ pub(super) async fn decide(
         }
     })
     .await
+}
+
+// A person sets a project's approval rules from the page's form, all three
+// lists at once. The store refuses an agent's session and anyone who does
+// not write in the project.
+pub(super) async fn set_rules(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(project): Path<String>,
+    Form(input): Form<RulesForm>,
+) -> Response {
+    if !same_origin(&headers, &app.listen) {
+        return (
+            StatusCode::FORBIDDEN,
+            "Approval rules are changed only from this site's own pages.",
+        )
+            .into_response();
+    }
+    blocking(move || {
+        let Some(mode) = &app.server else {
+            return app.fail(
+                StatusCode::NOT_FOUND,
+                "approval rules live on an ag server, and this is a store's web view",
+            );
+        };
+        let Some(actor) = viewer.0.clone() else {
+            return app.fail(StatusCode::UNAUTHORIZED, "sign in to change approval rules");
+        };
+        let rules = Rules {
+            branches: entries(&input.branches),
+            commands: entries(&input.commands),
+            secrets: entries(&input.secrets),
+        };
+        let set = {
+            let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.set_approval_rules(&actor, &project, &rules)
+        };
+        match set {
+            Ok(_) => Redirect::to(&format!("/approvals#rules-{project}")).into_response(),
+            Err(e) if e.kind() == ErrorKind::Invalid => {
+                render_page(&app, &viewer, Some(super::shown(&app.home, &e.to_string())))
+            }
+            Err(e) if e.kind() == ErrorKind::Permission => {
+                app.fail(StatusCode::FORBIDDEN, &e.to_string())
+            }
+            Err(e) => app.fail_error(&e),
+        }
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::entries;
+
+    #[test]
+    fn one_entry_a_line() {
+        assert_eq!(entries(" main \r\n\n release/*\n"), ["main", "release/*"]);
+        assert!(entries("  \n").is_empty());
+    }
 }
