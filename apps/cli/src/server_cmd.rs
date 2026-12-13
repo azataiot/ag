@@ -34,6 +34,8 @@ pub enum ServerAction {
     },
     /// Make each flat doc that an import brought in a folder, as `ag docs fold` does in a store
     Fold,
+    /// Read every doc again into the search index and the doc list, after files changed by hand
+    Reindex,
     /// People who use this server, each with their own tokens
     Person {
         #[command(subcommand)]
@@ -155,6 +157,9 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
             };
             let report =
                 server::import::import(&server, &from, &server::import::Options { replace })?;
+            if !report.copied.is_empty() {
+                ag_core::search::rebuild(&server.home)?;
+            }
             let mut lines = Vec::new();
             if report.copied.is_empty() {
                 lines.push(format!(
@@ -186,7 +191,27 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
             }
             lines
         }
-        ServerAction::Fold => server.fold()?,
+        ServerAction::Fold => {
+            let lines = server.fold()?;
+            ag_core::search::rebuild(&server.home)?;
+            lines
+        }
+        ServerAction::Reindex => {
+            server.open()?;
+            let started = std::time::Instant::now();
+            let rebuilt = ag_core::search::rebuild(&server.home)?;
+            let mut lines: Vec<String> = rebuilt
+                .unreadable
+                .iter()
+                .map(|u| format!("cannot read {u}"))
+                .collect();
+            lines.push(format!(
+                "indexed {} docs in {:.1} s",
+                rebuilt.docs,
+                started.elapsed().as_secs_f64()
+            ));
+            lines
+        }
         ServerAction::Browser { action } => {
             let db = server.open()?;
             match action {

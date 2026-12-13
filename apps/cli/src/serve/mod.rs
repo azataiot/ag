@@ -46,6 +46,7 @@ pub(crate) fn serve(
     crate::view::set_server_mode(server.is_some());
     if server.is_some() {
         seed_ag_skill(&home);
+        index_at_start(&home)?;
     }
     let owner = match server {
         Some(_) => String::new(),
@@ -206,6 +207,23 @@ fn seed_ag_skill(home: &Home) {
     }
 }
 
+// An ag server is the only writer of its docs, so one walk at its start
+// fills the search index and the catalog, and each write keeps them current
+// from then on. Files changed by hand need `ag server reindex`.
+fn index_at_start(home: &Home) -> ag_core::Result<()> {
+    let started = std::time::Instant::now();
+    let rebuilt = ag_core::search::rebuild(home)?;
+    for line in &rebuilt.unreadable {
+        eprintln!("ag: index: cannot read {}", shown(home, line));
+    }
+    eprintln!(
+        "ag: indexed {} docs in {:.1} s",
+        rebuilt.docs,
+        started.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
 type TimesCache = Option<(Option<String>, Arc<HashMap<String, i64>>)>;
 
 struct App {
@@ -239,6 +257,10 @@ impl App {
                     .display()
                     .to_string();
                 mode.wrote(actor, action, &target);
+                match ag_core::search::index_written(&self.home, path) {
+                    Ok(_) => {}
+                    Err(e) => eprintln!("ag: cannot index {target}: {e}"),
+                }
             }
             (Some(_), None) => eprintln!("ag: a write without a viewer was not recorded"),
             (None, _) => self.sync.trigger(),
@@ -253,6 +275,39 @@ impl App {
             (Some(_), None) => Err(ag_core::Error::permission("this request needs a token")),
             (None, _) => Ok(ag_core::server::db::Reach::everything()),
         }
+    }
+
+    // An ag server keeps its index current as it writes, so it searches
+    // without walking the doc folders. A store's web view walks them, since
+    // a sync or a hand edit changes them under it.
+    fn search(
+        &self,
+        text: &str,
+        limit: usize,
+        filter: &ag_core::search::Filter,
+    ) -> ag_core::Result<Vec<ag_core::search::Hit>> {
+        if self.server.is_some() {
+            ag_core::search::search_indexed(&self.home, text, limit, filter)
+        } else {
+            ag_core::search::search(&self.home, text, limit, filter)
+        }
+    }
+
+    // When a doc last changed: the catalog's time on an ag server, else
+    // the newest commit of its folder.
+    fn changed_at(&self, doc: &ag_core::docs::Doc, unread: &mut Vec<String>) -> i64 {
+        if self.server.is_some() {
+            let (project, name) = ag_core::docs::stored_names(&self.home, doc);
+            let scope = match &project {
+                Some(p) => ag_core::docs::Scope::Project(p),
+                None => ag_core::docs::Scope::User,
+            };
+            if let Ok(Some(row)) = ag_core::search::row(&self.home, scope, &name) {
+                return row.changed_at;
+            }
+        }
+        let times = self.commit_times(unread);
+        ag_core::docs::changed_at(&self.home, doc, &times)
     }
 
     fn fail(&self, status: StatusCode, message: &str) -> Response {

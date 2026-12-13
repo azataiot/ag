@@ -13,7 +13,8 @@ pub use frontmatter::{
     body, frontmatter, is_finished, review_subject, same_value, set_status_if_in_review,
 };
 pub use history::{
-    History, blob, changed_at, commit_times, content_id, history, read_blob, revision_text,
+    History, blob, changed_at, commit_times, content_id, doc_folder_key, history, read_blob,
+    revision_text,
 };
 pub use put::{Base, Put, put, revision};
 pub use questions::{
@@ -385,6 +386,11 @@ pub(crate) fn docs_dir(home: &Home, scope: Scope) -> Result<PathBuf> {
             Ok(home.user().join("docs"))
         }
     }
+}
+
+/// The docs folder of a project, or the error that says why it has none.
+pub fn docs_dir_of(home: &Home, project: &str) -> Result<PathBuf> {
+    docs_dir(home, Scope::Project(project))
 }
 
 pub fn docs(home: &Home, scope: Scope) -> Result<Listed<Doc>> {

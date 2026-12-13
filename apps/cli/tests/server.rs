@@ -55,6 +55,81 @@ fn a_server_gets_people_and_tokens() {
     assert!(text(&ag(&["person", "list"])).contains("no people yet"));
 }
 
+#[test]
+fn the_server_lists_and_finds_docs_from_its_index_and_reindex_reads_hand_edits() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let person = format!("Bearer {}", added.lines().nth(1).unwrap());
+    let old = data_dir.join("projects/demo/docs/old/index.md");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, "---\ntitle: Old\n---\n\nThe zebra was here first.\n").unwrap();
+    let server = start(&sb, data);
+    let http = client();
+    let url = |path: &str| format!("{}/api/v1{path}", server.base);
+    let get = |path: &str| {
+        let mut response = http
+            .get(&url(path))
+            .header("Authorization", &person)
+            .call()
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 200, "{path}");
+        json(&mut response)
+    };
+    let names = |hits: &serde_json::Value| -> Vec<String> {
+        hits.as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    assert_eq!(names(&get("/search?q=zebra")), ["old"], "indexed at start");
+
+    let plan = "---\ntitle: Plan\n---\n\nThe giraffe ships.\n";
+    let body = serde_json::json!({"text": plan, "base": "new"}).to_string();
+    let request = ureq::http::Request::builder()
+        .method("PUT")
+        .uri(url("/p/demo/docs/plan"))
+        .header("Authorization", &person)
+        .header("Content-Type", "application/json")
+        .body(body)
+        .unwrap();
+    let mut created = http.run(request).unwrap();
+    assert_eq!(created.status().as_u16(), 201);
+    let created = json(&mut created);
+
+    assert_eq!(
+        names(&get("/search?q=giraffe")),
+        ["plan"],
+        "indexed on write"
+    );
+    let listed = get("/p/demo/docs");
+    let docs = listed["docs"].as_array().unwrap();
+    let entry = docs.iter().find(|d| d["name"] == "plan").unwrap();
+    assert_eq!(entry["title"], "Plan");
+    assert_eq!(entry["revision"], created["revision"]);
+    assert!(entry["changed_at"].as_i64().unwrap() > 0);
+    assert!(docs.iter().any(|d| d["name"] == "old"));
+
+    std::fs::write(&old, "---\ntitle: Old\n---\n\nThe heron moved in.\n").unwrap();
+    assert!(
+        names(&get("/search?q=heron")).is_empty(),
+        "a hand edit waits for a reindex"
+    );
+    let reindexed = text(&ag(&["reindex"]));
+    assert!(reindexed.contains("indexed 2 docs"), "{reindexed}");
+    assert_eq!(names(&get("/search?q=heron")), ["old"]);
+    assert!(names(&get("/search?q=zebra")).is_empty());
+}
+
 struct Running {
     child: std::process::Child,
     base: String,

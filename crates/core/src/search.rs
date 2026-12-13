@@ -7,7 +7,7 @@ use std::time::{Duration, UNIX_EPOCH};
 // The index is derived from the doc files and never enters git, so a schema
 // change only drops it and builds it again.
 const INDEX: &str = "index.sqlite";
-const SCHEMA: i64 = 6;
+const SCHEMA: i64 = 7;
 const MARK_OPEN: char = '\u{1}';
 const MARK_CLOSE: char = '\u{2}';
 
@@ -80,37 +80,71 @@ impl Filter {
 // Ranking reads only the index, but a snippet reads the doc's whole body,
 // so snippets are made for the kept hits alone and never for every match.
 pub fn search(home: &Home, text: &str, limit: usize, filter: &Filter) -> Result<Vec<Hit>> {
+    if fts_query(text).is_none() {
+        return Ok(Vec::new());
+    }
+    let mut db = open(home)?;
+    refresh(home, &mut db)?;
+    query(&db, text, limit, filter)
+}
+
+/// A search that trusts the index: no walk of the doc folders first. An ag
+/// server keeps its index current as it writes, so it searches this way
+/// once [`rebuild`] has run at its start.
+pub fn search_indexed(home: &Home, text: &str, limit: usize, filter: &Filter) -> Result<Vec<Hit>> {
+    if fts_query(text).is_none() {
+        return Ok(Vec::new());
+    }
+    let db = open(home)?;
+    query(&db, text, limit, filter)
+}
+
+fn query(db: &Connection, text: &str, limit: usize, filter: &Filter) -> Result<Vec<Hit>> {
     let Some(query) = fts_query(text) else {
         return Ok(Vec::new());
     };
-    let mut db = open(home)?;
-    refresh(home, &mut db)?;
-    let mut ranked = db
+    // Rank on row ids alone, so a word in every doc sorts small numbers and
+    // reads no stored row; only the rows that are kept are read after.
+    let ranked: Vec<i64> = {
+        let mut ranked = db
+            .prepare(
+                "SELECT rowid FROM docs WHERE docs MATCH ?1 \
+                 ORDER BY bm25(docs, 0.0, 0.0, 4.0, 10.0, 2.0, 2.0, 1.0, 2.0, 0.0)",
+            )
+            .map_err(db_error)?;
+        ranked
+            .query_map(params![query], |row| row.get::<_, i64>(0))
+            .map_err(db_error)?
+            .collect::<std::result::Result<_, _>>()
+            .map_err(db_error)?
+    };
+    let mut fields = db
         .prepare(
-            "SELECT rowid, project, name, title, kind, status, disposition \
-             FROM docs WHERE docs MATCH ?1 \
-             ORDER BY bm25(docs, 0.0, 0.0, 4.0, 10.0, 2.0, 2.0, 1.0, 2.0, 0.0)",
+            "SELECT project, name, title, kind, status, disposition \
+             FROM docs WHERE rowid = ?1",
         )
         .map_err(db_error)?;
-    let rows = ranked
-        .query_map(params![query], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, Option<String>>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, String>(6)?,
-            ))
-        })
-        .map_err(db_error)?;
     let mut kept = Vec::new();
-    for row in rows {
+    for rowid in ranked {
         if kept.len() == limit {
             break;
         }
-        let (rowid, project, name, title, kind, status, disposition) = row.map_err(db_error)?;
+        let Some((project, name, title, kind, status, disposition)) = fields
+            .query_row(params![rowid], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            })
+            .optional()
+            .map_err(db_error)?
+        else {
+            continue;
+        };
         let scope = match &project {
             Some(p) => Scope::Project(p),
             None => Scope::User,
@@ -249,6 +283,8 @@ fn open(home: &Home) -> Result<Connection> {
             tx.execute_batch(&format!(
                 "DROP TABLE IF EXISTS docs;
                  DROP TABLE IF EXISTS files;
+                 DROP TABLE IF EXISTS doc_rows;
+                 DROP TABLE IF EXISTS catalog_state;
                  CREATE VIRTUAL TABLE docs USING fts5(
                      path UNINDEXED, project UNINDEXED, name, title, kind, status, body,
                      projects, disposition UNINDEXED,
@@ -262,6 +298,22 @@ fn open(home: &Home) -> Result<Connection> {
                      size INTEGER,
                      doc_rowid INTEGER
                  );
+                 CREATE TABLE doc_rows (
+                     folder TEXT PRIMARY KEY,
+                     project TEXT,
+                     name TEXT NOT NULL,
+                     title TEXT NOT NULL,
+                     kind TEXT NOT NULL,
+                     status TEXT NOT NULL,
+                     disposition TEXT NOT NULL,
+                     projects TEXT NOT NULL,
+                     open INTEGER NOT NULL,
+                     waiting INTEGER NOT NULL,
+                     changed_at INTEGER NOT NULL,
+                     revision TEXT NOT NULL
+                 );
+                 CREATE INDEX doc_rows_project ON doc_rows(project);
+                 CREATE TABLE catalog_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                  PRAGMA user_version = {SCHEMA};"
             ))
             .map_err(db_error)?;
@@ -386,39 +438,14 @@ fn refresh(home: &Home, db: &mut Connection) -> Result<()> {
             continue;
         }
         let doc_rowid = match std::fs::read_to_string(&doc.path) {
-            Ok(text) => {
-                let meta = docs::frontmatter(&text);
-                let parsed = Doc {
-                    name: doc.name.clone(),
-                    path: doc.path.clone(),
-                    meta: meta.clone(),
-                };
-                let title = parsed.title();
-                let mut projects = docs::linked_projects(&parsed);
-                projects.extend(doc.project.clone());
-                let field = |k: &str| {
-                    meta.get(k)
-                        .map(|v| v.trim().to_string())
-                        .unwrap_or_default()
-                };
-                tx.execute(
-                    "INSERT INTO docs (path, project, name, title, kind, status, body, projects, disposition) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    params![
-                        path,
-                        doc.project,
-                        doc.name,
-                        title,
-                        field("type"),
-                        field("status"),
-                        docs::body(&text),
-                        projects.join(" "),
-                        field("disposition")
-                    ],
-                )
-                .map_err(db_error)?;
-                Some(tx.last_insert_rowid())
-            }
+            Ok(text) => Some(insert_text(
+                &tx,
+                path,
+                doc.project.as_deref(),
+                &doc.name,
+                &doc.path,
+                &text,
+            )?),
             Err(_) => None,
         };
         tx.execute(
@@ -430,6 +457,48 @@ fn refresh(home: &Home, db: &mut Connection) -> Result<()> {
     tx.commit().map_err(db_error)
 }
 
+// One doc's row in the full-text table, from its text.
+fn insert_text(
+    tx: &rusqlite::Transaction,
+    path: &str,
+    project: Option<&str>,
+    name: &str,
+    file: &std::path::Path,
+    text: &str,
+) -> Result<i64> {
+    let meta = docs::frontmatter(text);
+    let parsed = Doc {
+        name: name.to_string(),
+        path: file.to_path_buf(),
+        meta: meta.clone(),
+    };
+    let title = parsed.title();
+    let mut projects = docs::linked_projects(&parsed);
+    projects.extend(project.map(str::to_string));
+    let field = |k: &str| {
+        meta.get(k)
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default()
+    };
+    tx.execute(
+        "INSERT INTO docs (path, project, name, title, kind, status, body, projects, disposition) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            path,
+            project,
+            name,
+            title,
+            field("type"),
+            field("status"),
+            docs::body(text),
+            projects.join(" "),
+            field("disposition")
+        ],
+    )
+    .map_err(db_error)?;
+    Ok(tx.last_insert_rowid())
+}
+
 fn forget(tx: &rusqlite::Transaction, path: &str, doc_rowid: Option<i64>) -> Result<()> {
     if let Some(rowid) = doc_rowid {
         tx.execute("DELETE FROM docs WHERE rowid = ?1", [rowid])
@@ -438,6 +507,360 @@ fn forget(tx: &rusqlite::Transaction, path: &str, doc_rowid: Option<i64>) -> Res
     tx.execute("DELETE FROM files WHERE path = ?1", [path])
         .map_err(db_error)?;
     Ok(())
+}
+
+// The catalog: one row per doc, kept in the same database as the index,
+// so an ag server lists its docs without reading them. It is derived from
+// the doc folders and their history like the rest of the index, and a
+// write updates a doc's row and its search row in one transaction.
+
+/// One doc as the catalog holds it: what the inbox, the project pages and
+/// the doc list show, read without opening the doc.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocRow {
+    pub project: Option<String>,
+    pub name: String,
+    pub title: String,
+    pub kind: String,
+    pub status: String,
+    pub disposition: String,
+    /// The projects a user doc names in its `projects:` field.
+    pub projects: Vec<String>,
+    /// Comment threads still open, and those waiting on the owner.
+    pub open: usize,
+    pub waiting: usize,
+    /// Seconds since the epoch: the last commit that touched the doc's
+    /// folder, or the time of the write that the server indexed.
+    pub changed_at: i64,
+    /// The SHA-256 of the doc's text, as a write names it.
+    pub revision: String,
+}
+
+impl DocRow {
+    pub fn is_finished(&self) -> bool {
+        docs::is_finished(&self.status, &self.disposition)
+    }
+
+    pub fn url(&self) -> String {
+        match &self.project {
+            Some(p) => format!("/p/{p}/docs/{}", self.name),
+            None => format!("/u/docs/{}", self.name),
+        }
+    }
+}
+
+/// What a rebuild found: how many docs it listed, and what it could not read.
+#[derive(Debug, Default)]
+pub struct Rebuilt {
+    pub docs: usize,
+    pub unreadable: Vec<String>,
+}
+
+const READY: &str = "ready";
+
+/// Walks every doc once: brings the search index up to date and writes
+/// every catalog row again. An ag server runs it at its start and on
+/// `ag server reindex`, for files changed by hand.
+pub fn rebuild(home: &Home) -> Result<Rebuilt> {
+    let mut db = open(home)?;
+    refresh(home, &mut db)?;
+    let mut out = Rebuilt::default();
+    let times = match docs::commit_times(home) {
+        Ok(times) => times,
+        Err(e) => {
+            out.unreadable.push(format!(
+                "the history, so change times come from the files: {e}"
+            ));
+            HashMap::new()
+        }
+    };
+    let mut scopes: Vec<Option<String>> = vec![None];
+    scopes.extend(docs::projects(home)?.into_iter().map(Some));
+    let mut rows = Vec::new();
+    for project in &scopes {
+        let scope = match project {
+            Some(p) => Scope::Project(p),
+            None => Scope::User,
+        };
+        let listing = match docs::docs(home, scope) {
+            Ok(listing) => listing,
+            Err(e) => {
+                out.unreadable.push(format!("{}: {e}", scope.web_path()));
+                continue;
+            }
+        };
+        out.unreadable.extend(listing.unreadable);
+        for doc in listing.items {
+            let at = docs::changed_at(home, &doc, &times);
+            rows.push((
+                folder_of(home, &doc),
+                row_of(project.clone(), &doc, at, &mut out.unreadable),
+            ));
+        }
+    }
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error)?;
+    tx.execute("DELETE FROM doc_rows", []).map_err(db_error)?;
+    for (folder, row) in &rows {
+        put_row(&tx, folder, row)?;
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO catalog_state (key, value) VALUES ('catalog', ?1)",
+        [READY],
+    )
+    .map_err(db_error)?;
+    tx.commit().map_err(db_error)?;
+    out.docs = rows.len();
+    Ok(out)
+}
+
+/// After a write under the data folder: when `path` is inside a doc's
+/// folder (its text, comments or files), that doc's search row and catalog
+/// row are made again, with the change time of now. A doc that is gone
+/// loses both. Returns false for a path that is in no doc.
+pub fn index_written(home: &Home, path: &std::path::Path) -> Result<bool> {
+    let rel = path.strip_prefix(&home.root).unwrap_or(path);
+    let rel = rel.to_string_lossy();
+    let Some(folder) = docs::doc_folder_key(&rel).map(str::to_string) else {
+        return Ok(false);
+    };
+    let Some((project, name)) = split_folder(&folder) else {
+        return Ok(false);
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    index_doc(home, project.as_deref(), &name, &folder, now)?;
+    Ok(true)
+}
+
+fn index_doc(home: &Home, project: Option<&str>, name: &str, folder: &str, at: i64) -> Result<()> {
+    let scope = match project {
+        Some(p) => Scope::Project(p),
+        None => Scope::User,
+    };
+    let found = match docs::find(home, scope, name) {
+        Ok(doc) => Some(doc),
+        Err(e) if e.kind() == crate::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let mut db = open(home)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error)?;
+    let mut folders = vec![folder.to_string()];
+    if let Some(doc) = &found {
+        let stored = folder_of(home, doc);
+        if !folders.contains(&stored) {
+            folders.push(stored);
+        }
+    }
+    for folder in &folders {
+        let file = format!("{folder}/{}", docs::INDEX);
+        let rowid: Option<Option<i64>> = tx
+            .query_row(
+                "SELECT doc_rowid FROM files WHERE path = ?1",
+                [&file],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_error)?;
+        if let Some(rowid) = rowid {
+            forget(&tx, &file, rowid)?;
+        }
+        tx.execute("DELETE FROM doc_rows WHERE folder = ?1", [folder])
+            .map_err(db_error)?;
+    }
+    if let Some(doc) = found {
+        let folder = folder_of(home, &doc);
+        let file = format!("{folder}/{}", docs::INDEX);
+        let (project, _) = docs::stored_names(home, &doc);
+        let doc_rowid = match std::fs::read_to_string(&doc.path) {
+            Ok(text) => Some(insert_text(
+                &tx,
+                &file,
+                project.as_deref(),
+                &doc.name,
+                &doc.path,
+                &text,
+            )?),
+            Err(_) => None,
+        };
+        if let Ok(meta) = std::fs::metadata(&doc.path) {
+            let stamp = file_stamp(&meta);
+            tx.execute(
+                "INSERT OR REPLACE INTO files (path, mtime, ctime, size, doc_rowid) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![file, stamp.0, stamp.1, stamp.2, doc_rowid],
+            )
+            .map_err(db_error)?;
+        }
+        let mut unread = Vec::new();
+        let row = row_of(project, &doc, at, &mut unread);
+        put_row(&tx, &folder, &row)?;
+    }
+    tx.commit().map_err(db_error)
+}
+
+/// Whether a rebuild has filled the catalog since the index was made.
+pub fn is_built(home: &Home) -> Result<bool> {
+    let db = open(home)?;
+    let value: Option<String> = db
+        .query_row(
+            "SELECT value FROM catalog_state WHERE key = 'catalog'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_error)?;
+    Ok(value.as_deref() == Some(READY))
+}
+
+/// The catalog rows of one scope: a project's own docs, or the user docs.
+pub fn rows(home: &Home, scope: Scope) -> Result<Vec<DocRow>> {
+    let db = open(home)?;
+    let (sql, project) = match scope {
+        Scope::Project(p) => ("WHERE project = ?1", Some(p)),
+        Scope::User => ("WHERE project IS NULL AND ?1 IS NULL", None),
+    };
+    select_rows(&db, sql, params![project])
+}
+
+/// Every catalog row, of every project and of the user docs.
+pub fn all_rows(home: &Home) -> Result<Vec<DocRow>> {
+    let db = open(home)?;
+    select_rows(&db, "", [])
+}
+
+/// One doc's catalog row, if the catalog has it.
+pub fn row(home: &Home, scope: Scope, name: &str) -> Result<Option<DocRow>> {
+    let db = open(home)?;
+    let (sql, project) = match scope {
+        Scope::Project(p) => ("WHERE project = ?1 AND name = ?2", Some(p)),
+        Scope::User => ("WHERE project IS NULL AND ?1 IS NULL AND name = ?2", None),
+    };
+    Ok(select_rows(&db, sql, params![project, name])?
+        .into_iter()
+        .next())
+}
+
+fn select_rows(db: &Connection, filter: &str, args: impl rusqlite::Params) -> Result<Vec<DocRow>> {
+    let mut statement = db
+        .prepare(&format!(
+            "SELECT project, name, title, kind, status, disposition, projects, open, waiting, \
+             changed_at, revision FROM doc_rows {filter} ORDER BY changed_at DESC, name"
+        ))
+        .map_err(db_error)?;
+    let rows = statement
+        .query_map(args, |row| {
+            let projects: String = row.get(6)?;
+            Ok(DocRow {
+                project: row.get(0)?,
+                name: row.get(1)?,
+                title: row.get(2)?,
+                kind: row.get(3)?,
+                status: row.get(4)?,
+                disposition: row.get(5)?,
+                projects: projects
+                    .split('\n')
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_string)
+                    .collect(),
+                open: row.get::<_, i64>(7)? as usize,
+                waiting: row.get::<_, i64>(8)? as usize,
+                changed_at: row.get(9)?,
+                revision: row.get(10)?,
+            })
+        })
+        .map_err(db_error)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(db_error)
+}
+
+fn put_row(tx: &rusqlite::Transaction, folder: &str, row: &DocRow) -> Result<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO doc_rows (folder, project, name, title, kind, status, \
+         disposition, projects, open, waiting, changed_at, revision) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            folder,
+            row.project,
+            row.name,
+            row.title,
+            row.kind,
+            row.status,
+            row.disposition,
+            row.projects.join("\n"),
+            row.open as i64,
+            row.waiting as i64,
+            row.changed_at,
+            row.revision
+        ],
+    )
+    .map_err(db_error)?;
+    Ok(())
+}
+
+fn row_of(project: Option<String>, doc: &Doc, at: i64, unread: &mut Vec<String>) -> DocRow {
+    let field = |k: &str| {
+        doc.meta
+            .get(k)
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default()
+    };
+    let revision = match docs::read(doc) {
+        Ok(text) => docs::revision(&text),
+        Err(e) => {
+            unread.push(format!("{}: {e}", doc.path.display()));
+            String::new()
+        }
+    };
+    let (open, waiting) = match crate::comments::load(&doc.comments_dir()) {
+        Ok(loaded) => {
+            unread.extend(loaded.unreadable);
+            (
+                loaded.threads.iter().filter(|t| t.is_open()).count(),
+                loaded.threads.iter().filter(|t| t.waits_on_owner()).count(),
+            )
+        }
+        Err(e) => {
+            unread.push(format!("comments of {}: {e}", doc.name));
+            (0, 0)
+        }
+    };
+    DocRow {
+        project,
+        name: doc.name.clone(),
+        title: doc.title(),
+        kind: field("type"),
+        status: field("status"),
+        disposition: field("disposition"),
+        projects: docs::linked_projects(doc),
+        open,
+        waiting,
+        changed_at: at,
+        revision,
+    }
+}
+
+fn folder_of(home: &Home, doc: &Doc) -> String {
+    doc.dir()
+        .strip_prefix(&home.root)
+        .unwrap_or(doc.dir())
+        .to_string_lossy()
+        .to_string()
+}
+
+// "projects/<p>/docs/<name>" or "user/docs/<name>".
+fn split_folder(folder: &str) -> Option<(Option<String>, String)> {
+    if let Some(name) = folder.strip_prefix("user/docs/") {
+        return Some((None, name.to_string()));
+    }
+    let rest = folder.strip_prefix("projects/")?;
+    let (project, rest) = rest.split_once('/')?;
+    let name = rest.strip_prefix("docs/")?;
+    Some((Some(project.to_string()), name.to_string()))
 }
 
 #[cfg(test)]
@@ -527,6 +950,83 @@ mod tests {
                 .len(),
             1
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_catalog_follows_writes_and_a_rebuild_finds_hand_edits() {
+        let root = std::env::temp_dir().join(format!(
+            "a3t-search-catalog-{}",
+            crate::fs_util::unique_tag()
+        ));
+        let plan = root.join("projects/alpha/docs/plan/index.md");
+        std::fs::create_dir_all(plan.parent().unwrap()).unwrap();
+        std::fs::write(
+            &plan,
+            "---\ntitle: Plan\ntype: plan\n---\n\nThe zebra runs.\n",
+        )
+        .unwrap();
+        let home = Home { root: root.clone() };
+        assert!(!is_built(&home).unwrap());
+
+        let rebuilt = rebuild(&home).unwrap();
+        assert_eq!(rebuilt.docs, 1);
+        assert!(is_built(&home).unwrap());
+        let rows = rows(&home, Scope::Project("alpha")).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "plan");
+        assert_eq!(rows[0].title, "Plan");
+        assert_eq!(rows[0].kind, "plan");
+        assert!(!rows[0].revision.is_empty());
+        assert_eq!(
+            search_indexed(&home, "zebra", 10, &Filter::everything())
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let notes = root.join("projects/alpha/docs/notes/index.md");
+        std::fs::create_dir_all(notes.parent().unwrap()).unwrap();
+        std::fs::write(&notes, "# Notes\n\nThe giraffe arrives.\n").unwrap();
+        std::fs::write(&plan, "---\ntitle: Plan two\n---\n\nThe lion stays.\n").unwrap();
+        assert!(
+            search_indexed(&home, "giraffe", 10, &Filter::everything())
+                .unwrap()
+                .is_empty(),
+            "a search on the server reads only the index"
+        );
+        assert!(index_written(&home, &notes).unwrap());
+        assert!(index_written(&home, &plan).unwrap());
+        let found = |word: &str| {
+            search_indexed(&home, word, 10, &Filter::everything())
+                .unwrap()
+                .len()
+        };
+        assert_eq!(found("giraffe"), 1);
+        assert_eq!(found("lion"), 1);
+        assert_eq!(found("zebra"), 0);
+        let titles: Vec<String> = all_rows(&home)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.title)
+            .collect();
+        assert!(titles.contains(&"Plan two".to_string()), "{titles:?}");
+        assert!(titles.contains(&"notes".to_string()), "{titles:?}");
+
+        std::fs::remove_dir_all(notes.parent().unwrap()).unwrap();
+        assert!(index_written(&home, &notes).unwrap());
+        assert_eq!(found("giraffe"), 0);
+        assert!(
+            row(&home, Scope::Project("alpha"), "notes")
+                .unwrap()
+                .is_none()
+        );
+
+        std::fs::write(&plan, "---\ntitle: Plan\n---\n\nThe heron waits.\n").unwrap();
+        assert_eq!(found("heron"), 0);
+        rebuild(&home).unwrap();
+        assert_eq!(found("heron"), 1);
 
         let _ = std::fs::remove_dir_all(&root);
     }
