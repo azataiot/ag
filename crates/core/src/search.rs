@@ -1,13 +1,13 @@
 use crate::docs::{self, Doc, Scope};
 use crate::{Error, Home, Result};
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, UNIX_EPOCH};
 
 // The index is derived from the doc files and never enters git, so a schema
 // change only drops it and builds it again.
 const INDEX: &str = "index.sqlite";
-const SCHEMA: i64 = 5;
+const SCHEMA: i64 = 6;
 const MARK_OPEN: char = '\u{1}';
 const MARK_CLOSE: char = '\u{2}';
 
@@ -77,25 +77,26 @@ impl Filter {
 }
 
 // The filter runs on the ranked rows, so the limit counts only kept hits.
+// Ranking reads only the index, but a snippet reads the doc's whole body,
+// so snippets are made for the kept hits alone and never for every match.
 pub fn search(home: &Home, text: &str, limit: usize, filter: &Filter) -> Result<Vec<Hit>> {
     let Some(query) = fts_query(text) else {
         return Ok(Vec::new());
     };
     let mut db = open(home)?;
     refresh(home, &mut db)?;
-    let mut statement = db
+    let mut ranked = db
         .prepare(
-            "SELECT project, name, title, kind, status, disposition, \
-             snippet(docs, 6, char(1), char(2), '…', 16) \
+            "SELECT rowid, project, name, title, kind, status, disposition \
              FROM docs WHERE docs MATCH ?1 \
              ORDER BY bm25(docs, 0.0, 0.0, 4.0, 10.0, 2.0, 2.0, 1.0, 2.0, 0.0)",
         )
         .map_err(db_error)?;
-    let rows = statement
+    let rows = ranked
         .query_map(params![query], |row| {
             Ok((
-                row.get::<_, Option<String>>(0)?,
-                row.get::<_, String>(1)?,
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<String>>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
@@ -104,12 +105,12 @@ pub fn search(home: &Home, text: &str, limit: usize, filter: &Filter) -> Result<
             ))
         })
         .map_err(db_error)?;
-    let mut hits = Vec::new();
+    let mut kept = Vec::new();
     for row in rows {
-        if hits.len() == limit {
+        if kept.len() == limit {
             break;
         }
-        let (project, name, title, kind, status, disposition, snippet) = row.map_err(db_error)?;
+        let (rowid, project, name, title, kind, status, disposition) = row.map_err(db_error)?;
         let scope = match &project {
             Some(p) => Scope::Project(p),
             None => Scope::User,
@@ -122,11 +123,26 @@ pub fn search(home: &Home, text: &str, limit: usize, filter: &Filter) -> Result<
             kind,
             status,
             disposition,
-            snippet: segments(&snippet),
+            snippet: Vec::new(),
         };
         if filter.keeps(&hit) {
-            hits.push(hit);
+            kept.push((rowid, hit));
         }
+    }
+    let mut snippet = db
+        .prepare(
+            "SELECT snippet(docs, 6, char(1), char(2), '…', 16) \
+             FROM docs WHERE docs MATCH ?1 AND rowid = ?2",
+        )
+        .map_err(db_error)?;
+    let mut hits = Vec::with_capacity(kept.len());
+    for (rowid, mut hit) in kept {
+        let text: Option<String> = snippet
+            .query_row(params![query, rowid], |row| row.get(0))
+            .optional()
+            .map_err(db_error)?;
+        hit.snippet = segments(&text.unwrap_or_default());
+        hits.push(hit);
     }
     Ok(hits)
 }
@@ -210,7 +226,9 @@ fn enable_wal(db: &Connection) -> Result<()> {
 // busy timeout does not cover that case. A symlink in place of the index
 // could point the schema reset at another database, so SQLite refuses one.
 // SQLite refuses a symlink anywhere in the path, so the root is resolved
-// first: on macOS the temporary folders sit under the /var symlink.
+// first: on macOS the temporary folders sit under the /var symlink. The
+// prefix indexes for one to three letters keep a short query typed into the
+// search box from walking every term in the index.
 fn open(home: &Home) -> Result<Connection> {
     let flags = OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let path = std::fs::canonicalize(&home.root)?.join(INDEX);
@@ -234,7 +252,8 @@ fn open(home: &Home) -> Result<Connection> {
                  CREATE VIRTUAL TABLE docs USING fts5(
                      path UNINDEXED, project UNINDEXED, name, title, kind, status, body,
                      projects, disposition UNINDEXED,
-                     tokenize = 'unicode61 remove_diacritics 2'
+                     tokenize = 'unicode61 remove_diacritics 2',
+                     prefix = '1 2 3'
                  );
                  CREATE TABLE files (
                      path TEXT PRIMARY KEY,
@@ -538,6 +557,37 @@ mod tests {
                 handle.join().unwrap();
             }
         });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn every_kept_hit_has_its_snippet_and_the_limit_counts_kept_hits() {
+        let root = std::env::temp_dir().join(format!(
+            "a3t-search-snippets-{}",
+            crate::fs_util::unique_tag()
+        ));
+        for project in ["alpha", "secret"] {
+            for n in 0..6 {
+                let doc = root.join(format!("projects/{project}/docs/d{n}/index.md"));
+                std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
+                std::fs::write(&doc, format!("# Doc {n}\n\nA zebra in {project}.\n")).unwrap();
+            }
+        }
+        let home = Home { root: root.clone() };
+        let filter = Filter {
+            hidden: HashSet::from(["secret".to_string()]),
+            ..Filter::everything()
+        };
+        let hits = search(&home, "zeb", 4, &filter).unwrap();
+        assert_eq!(hits.len(), 4);
+        for hit in &hits {
+            assert_eq!(hit.project.as_deref(), Some("alpha"));
+            assert!(
+                hit.snippet.iter().any(|s| s.matched && s.text == "zebra"),
+                "{hit:?}"
+            );
+        }
+        assert_eq!(search(&home, "zeb", 20, &filter).unwrap().len(), 6);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
