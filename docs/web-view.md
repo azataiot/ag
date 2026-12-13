@@ -43,3 +43,28 @@ After a push, `ag sync` tells the web host, and the host pulls at once. It does 
 A doc page and a sheet page have **Copy agent prompt** (the bot icon) in the top bar. It copies a short prompt for a new agent session. The prompt names the doc or the sheet and tells the agent to run `ag sync` and `ag brief <path>`. It holds the web path, never the host. When the page cannot reach the clipboard, a dialog shows the text, selected.
 
 In **Viewer options** (⋯), enable **UI review mode** for the current tab. Choose **Comment on UI** (speech bubble with a plus) to select a control and save a note. Choose **View UI comments** (stacked speech bubbles) to read notes or send a review round. An agent can wait for that round with `ag review --user ui-feedback`. Selecting words within a document opens its existing text comment tools.
+
+## Console and keyboard
+
+Every page has a sidebar with the inbox, the board and approvals (on a server), all docs, and the projects that you can read. Press `\` to fold it to a rail of icons; the choice stays in the browser. On a narrow screen it opens from the menu button. On a server, the sidebar shows how many agent sessions work now and how many questions wait for your yes, and refreshes every 20 seconds while the tab is open. When a count changes on the board, the inbox or the approvals page, a **New activity** button offers a reload.
+
+The board opens with tiles for what waits for a yes, works, is claimed or open, and runs, and a filter by project. On a wide screen, runs and runners sit in a column on the right.
+
+The theme follows the system. **Shift+T** cycles system, light and dark, and the choice stays in the browser.
+
+Press `?` for the list of keys. Keys do nothing while a text field has focus, except `Esc`, which leaves it.
+
+| Keys | Does |
+| --- | --- |
+| `/` or `⌘K` | Opens the command palette: go to a page or a project, run a command, or search the docs |
+| `G` then `I`, `B`, `A`, `S` | Goes to the inbox, the board, approvals or search |
+| `G` then `1` to `9` | Goes to a project in the sidebar |
+| `J` / `K` | Moves to the next or previous row of a list |
+| `Enter` or `O` | Opens the picked row |
+| `A` / `D` | On approvals: puts the cursor in the picked question's note to approve or to deny; `Enter` sends the answer |
+| `R` | Reloads after **New activity** shows |
+| `\` | Folds or unfolds the sidebar |
+| `Shift+T` | Switches the theme |
+| `Esc` | Closes a dialog, leaves a field or drops the row cursor |
+
+A doc page keeps its own keys, listed under `?` on that page.
