@@ -184,8 +184,11 @@ pub fn review(remote: &Remote, cwd: &Path, req: ReviewRequest) -> Result<Vec<Str
     let project = doc_project(cwd, req.user, req.project.as_deref())?;
     let flag = flag(req.user, req.project.as_deref());
     let doc = req.doc;
+    let missing = |e| not_on_server(e, remote, &doc, &flag);
     if req.done {
-        let round = remote.review_done(project.as_deref(), &doc)?;
+        let round = remote
+            .review_done(project.as_deref(), &doc)
+            .map_err(missing)?;
         return Ok(vec![format!("answered round {round}")]);
     }
     let start = Instant::now();
@@ -218,7 +221,7 @@ pub fn review(remote: &Remote, cwd: &Path, req: ReviewRequest) -> Result<Vec<Str
                 eprintln!("ag: the wait could not reach the server: {e}");
                 std::thread::sleep(poll.min(timeout.saturating_sub(start.elapsed())));
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(missing(e)),
         }
     }
 }
@@ -231,21 +234,27 @@ pub fn comments(
     project: Option<String>,
     action: Option<CommentAction>,
 ) -> Result<Vec<String>> {
+    let flag = flag(user, project.as_deref());
     let project = doc_project(cwd, user, project.as_deref())?;
+    let missing = |e| not_on_server(e, remote, doc, &flag);
     match action {
         None => {
-            let found = remote.comments(project.as_deref(), doc)?;
+            let found = remote.comments(project.as_deref(), doc).map_err(missing)?;
             for bad in &found.unreadable {
                 eprintln!("ag: cannot read {bad}");
             }
             Ok(comment_lines(&found.questions, &found.threads))
         }
         Some(CommentAction::Add { text, quote }) => {
-            let id = remote.add_comment(project.as_deref(), doc, &quote, &text)?;
+            let id = remote
+                .add_comment(project.as_deref(), doc, &quote, &text)
+                .map_err(missing)?;
             Ok(vec![format!("added comment {id}")])
         }
         Some(CommentAction::Reply { id, status, text }) => {
-            remote.reply(project.as_deref(), doc, &id, &status, &text)?;
+            remote
+                .reply(project.as_deref(), doc, &id, &status, &text)
+                .map_err(missing)?;
             Ok(vec![format!("replied to {id} ({status})")])
         }
     }
@@ -285,8 +294,11 @@ pub fn search(
 pub fn docs(remote: &Remote, cwd: &Path, action: DocsAction) -> Result<Vec<String>> {
     match action {
         DocsAction::Get { doc, user, project } => {
+            let flag = flag(user, project.as_deref());
             let project = doc_project(cwd, user, project.as_deref())?;
-            let found = remote.doc(project.as_deref(), &doc)?;
+            let found = remote
+                .doc(project.as_deref(), &doc)
+                .map_err(|e| not_on_server(e, remote, &doc, &flag))?;
             eprintln!("revision: {}", found.revision);
             print!("{}", found.text);
             Ok(Vec::new())
@@ -309,14 +321,47 @@ pub fn docs(remote: &Remote, cwd: &Path, action: DocsAction) -> Result<Vec<Strin
             )])
         }
         DocsAction::Check { doc, user, project } => {
+            let flag = flag(user, project.as_deref());
             let project = doc_project(cwd, user, project.as_deref())?;
-            let found = remote.doc(project.as_deref(), &doc)?;
+            let found = remote
+                .doc(project.as_deref(), &doc)
+                .map_err(|e| not_on_server(e, remote, &doc, &flag))?;
             docs_cmd::checked(&doc, &found.text)
         }
         DocsAction::Fold => Err(Error::invalid(
             "this machine uses an ag server, which folds its own docs: run `ag server fold` where the server runs",
         )),
     }
+}
+
+// The address of a doc's page on the server: the one to hand a person, since
+// a review there reaches `ag review` at once. The doc must be on the server.
+pub fn url(
+    remote: &Remote,
+    cwd: &Path,
+    doc: &str,
+    user: bool,
+    project: Option<String>,
+) -> Result<Vec<String>> {
+    let flag = flag(user, project.as_deref());
+    let project = doc_project(cwd, user, project.as_deref())?;
+    remote
+        .doc(project.as_deref(), doc)
+        .map_err(|e| not_on_server(e, remote, doc, &flag))?;
+    Ok(vec![remote.doc_url(project.as_deref(), doc)?])
+}
+
+// A doc the server does not have may be one written as a file and pushed
+// with `ag sync`, which never reaches the server. The error says how to
+// create it there.
+fn not_on_server(e: Error, remote: &Remote, doc: &str, flag: &str) -> Error {
+    if e.kind() != ag_core::ErrorKind::NotFound || !e.to_string().contains("has no doc") {
+        return e;
+    }
+    Error::not_found(format!(
+        "{e} on the ag server at {}. A doc written as a file and pushed with `ag sync` is not on the server: create it with `ag docs put{flag} {doc} <file> --base new`, or the write_doc tool",
+        remote.url
+    ))
 }
 
 // `ag memory` on a machine that uses a server: the memory notes the server

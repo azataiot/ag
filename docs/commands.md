@@ -16,7 +16,7 @@
 | `ag shell zsh`, `bash`, `fish` | Print the shell code that makes `ag wt cd` change directory and completes every command |
 | `ag config get <key>` | Print a `[workflow]` value from `ag.toml`, with its default |
 | `ag config check [--file PATH]`, `ag config schema` | Validate project settings or print the bundled schema |
-| `ag url <doc>` | Print the web address of a doc |
+| `ag url <doc>` | Print the web address of a doc: its page on the ag server when this machine uses one |
 | `ag search <words>` | Search the docs of all projects and of the user scope |
 | `ag comments <doc>` | Read the comments on a doc, or answer one with `reply`. With an ag server, `add` adds one |
 | `ag docs get`, `ag docs put` | Print a doc's text, or write it whole. `--base` refuses a write over a newer edit |

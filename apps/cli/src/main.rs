@@ -118,7 +118,7 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
-    /// Print the web address of a doc
+    /// Print the web address of a doc: the server's page when this machine uses one
     Url {
         doc: String,
         #[arg(long)]
@@ -528,6 +528,7 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
             | Command::Comments { .. }
             | Command::Search { .. }
             | Command::Docs { .. }
+            | Command::Url { .. }
             | Command::Memory {
                 action: MemoryAction::List | MemoryAction::Read { .. } | MemoryAction::Show { .. }
             }
@@ -574,6 +575,7 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
             all,
         } => remote_cmd::search(&remote, words, limit, kind, disposition, all)?,
         Command::Docs { action } => remote_cmd::docs(&remote, cwd, action)?,
+        Command::Url { doc, user, project } => remote_cmd::url(&remote, cwd, &doc, user, project)?,
         Command::Memory { action } => remote_cmd::memory(&remote, cwd, action)?,
         // Rules and skills come from the server's copy on this machine,
         // fetched fresh first.
@@ -782,7 +784,18 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
             // Only these two read the folder's project: a plain sync works
             // from any folder, also one with a broken az.toml.
             let current = || Project::find_optional(&cwd).map(|p| p.map(|p| p.name));
-            if plan {
+            // With a server, a doc pushed to the store does not reach it:
+            // the sync says so for each doc it pushes that the server lacks.
+            let remote = if plan {
+                None
+            } else {
+                ag_core::remote::Remote::configured().ok().flatten()
+            };
+            let pushed = remote
+                .as_ref()
+                .map(|_| docs_cmd::outgoing_docs(&home))
+                .unwrap_or_default();
+            let mut lines = if plan {
                 sync::plan(&home, current()?.as_deref())?
             } else if here {
                 let Some(project) = current()? else {
@@ -794,7 +807,18 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
                 sync::sync_project(&home, &project)?
             } else {
                 sync::sync(&home)?
+            };
+            if let Some(remote) = &remote {
+                let here = if here { current()? } else { None };
+                let pushed: Vec<_> = pushed
+                    .into_iter()
+                    .filter(|(p, _)| here.is_none() || p == &here)
+                    .collect();
+                for warning in docs_cmd::not_on_server(remote, &pushed) {
+                    lines.push(warning);
+                }
             }
+            lines
         }
         Command::Doctor => doctor::doctor(&home, &cwd),
         Command::Key { action } => return secrets_cmd::key(&home, action),
