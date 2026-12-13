@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "apps/cli"]
+members = ["crates/core", "crates/skillcheck", "apps/cli"]
 
 [workspace.package]
 edition = "2024"
@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 ag-core = { path = "crates/core" }
+ag-skillcheck = { path = "crates/skillcheck" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"

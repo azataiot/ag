@@ -222,3 +222,37 @@ fn doctor_names_a_global_skills_folder_that_is_a_symlink() {
         "{doctor}"
     );
 }
+
+#[test]
+fn skills_check_names_each_problem_and_fails_on_an_error() {
+    let s = Sandbox::new();
+    s.setup("east");
+    write(
+        &hub(&s).join("review/SKILL.md"),
+        "---\nname: review\ndescription: Reviews a diff for bugs when the user asks.\n---\nRead the diff.\n",
+    );
+    let good = s.az("east", &s.root, &["skills", "check"]);
+    assert_ok(&good);
+    assert!(
+        stdout(&good).contains("skills: 1 checked, no problem"),
+        "{}",
+        stdout(&good)
+    );
+
+    // The fixture skill above has no description.
+    write(&hub(&s).join("alpha/SKILL.md"), SKILL);
+    let bad = s.az("east", &s.root, &["skills", "check"]);
+    assert!(!bad.status.success());
+    let shown = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        shown.contains("hub: alpha/SKILL.md:1: error: the frontmatter has no `description:`"),
+        "{shown}"
+    );
+
+    let one = s.az(
+        "east",
+        &s.root,
+        &["skills", "check", hub(&s).join("review").to_str().unwrap()],
+    );
+    assert_ok(&one);
+}

@@ -94,6 +94,12 @@ pub enum SkillsAction {
         #[arg(long)]
         all: bool,
     },
+    /// Check each skill's SKILL.md: its frontmatter, name and description
+    Check {
+        /// A SKILL.md, a skill's folder or a folder of skills; by default
+        /// the hub skills and this project's skills
+        path: Option<std::path::PathBuf>,
+    },
 }
 
 // A hook must never fail a session, so every problem is a line and the exit
@@ -297,12 +303,53 @@ pub fn skills(home: &Home, cwd: &Path, action: SkillsAction) -> Result<Vec<Strin
         let user_home = ag_core::home::user_home()?;
         return skills::install_global(home, &chosen_agents(agent, all)?, &user_home);
     }
+    if let SkillsAction::Check { path } = action {
+        return check_skills(home, cwd, path);
+    }
     let project = Project::find(cwd)?;
     match action {
         SkillsAction::List => Ok(skills::list(home, &project.name)),
         SkillsAction::Link => skills::link(home, &project.name, &project.root),
-        SkillsAction::Install { .. } => unreachable!("handled above"),
+        SkillsAction::Install { .. } | SkillsAction::Check { .. } => {
+            unreachable!("handled above")
+        }
     }
+}
+
+// Fails when any skill has an error, so a script or a hook can stop on it.
+fn check_skills(home: &Home, cwd: &Path, path: Option<std::path::PathBuf>) -> Result<Vec<String>> {
+    let (lines, failed) = match path {
+        Some(path) => {
+            let path = cwd.join(path);
+            let found = skills::found_at(&path);
+            if found.is_empty() {
+                return Err(ag_core::Error::not_found(format!(
+                    "{} holds no skill: a skill is a folder with a SKILL.md",
+                    path.display()
+                )));
+            }
+            let mut lines = Vec::new();
+            let mut failed = false;
+            for skill in &found {
+                let report = skills::check(skill);
+                failed |= !report.ok();
+                let shown = skill.join("SKILL.md").display().to_string();
+                lines.extend(report.lines(&shown));
+            }
+            if lines.is_empty() {
+                lines.push(format!("skills: {} checked, no problem", found.len()));
+            }
+            (lines, failed)
+        }
+        None => {
+            let project = Project::find_optional(cwd)?;
+            skills::check_all(home, project.as_ref().map(|p| p.name.as_str()))
+        }
+    };
+    if failed {
+        return Err(ag_core::Error::invalid(lines.join("\n")));
+    }
+    Ok(lines)
 }
 
 fn chosen_agents(agent: Option<String>, all: bool) -> Result<Vec<hooks_install::Agent>> {
