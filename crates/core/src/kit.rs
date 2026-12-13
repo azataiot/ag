@@ -33,6 +33,10 @@ pub struct Rules {
 pub struct Skill {
     pub name: String,
     pub files: Vec<SkillFile>,
+    // The digest of the skill's files, to pass as `base` when writing it
+    // and to fetch only the skills that changed. Older servers send none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -188,7 +192,12 @@ pub fn read_skills(home: &Home, scope: Scope) -> Result<Skills> {
                 executable: is_executable(&meta),
             });
         }
-        out.skills.push(Skill { name, files });
+        let revision = Some(crate::hub::skill_revision(&files));
+        out.skills.push(Skill {
+            name,
+            files,
+            revision,
+        });
     }
     Ok(out)
 }
@@ -233,7 +242,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<()>
 }
 
 // A path from the server, checked before it names a file on this machine.
-fn safe_relative(path: &str) -> Result<PathBuf> {
+pub(crate) fn safe_relative(path: &str) -> Result<PathBuf> {
     let parsed = Path::new(path);
     let plain = !path.is_empty()
         && !path.contains('\\')
@@ -435,6 +444,7 @@ mod tests {
                         text: "x".into(),
                         executable: false,
                     }],
+                    revision: None,
                 }],
                 skipped: Vec::new(),
             };
@@ -448,6 +458,7 @@ mod tests {
             skills: vec![Skill {
                 name: "..".into(),
                 files: Vec::new(),
+                revision: None,
             }],
             skipped: Vec::new(),
         };

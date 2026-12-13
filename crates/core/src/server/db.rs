@@ -6,6 +6,7 @@ mod access;
 mod approvals;
 mod place;
 mod runs;
+mod skill_syncs;
 mod tasks;
 
 pub use access::{Grant, Level, Reach};
@@ -18,6 +19,7 @@ pub use runs::{
     BROWSER, Claimed, MAX_CHUNK, MAX_OUTPUT, NewRun, NewRunner, Run, RunEnd, RunFilter, RunLog,
     RunState, Runner, check_browser_endpoint,
 };
+pub use skill_syncs::SkillSync;
 pub use tasks::{Task, TaskFilter, TaskState, TaskStep};
 
 use super::actor::{self, Actor, AgentSeat};
@@ -28,7 +30,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 6;
+const VERSION: i64 = 7;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -200,8 +202,47 @@ CREATE INDEX approvals_state ON approvals(state, project);
 CREATE INDEX approvals_session ON approvals(session_id, kind);
 ";
 
+// A change to a global skill or the global rules that an agent asks for
+// waits for a person's yes too. SQLite cannot widen a CHECK, so the table is
+// made again with its rows. And the skills each machine last fetched, so
+// the hub knows who runs which version.
+const SKILLS: &str = "
+CREATE TABLE approvals_next (
+    id INTEGER PRIMARY KEY,
+    project TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('secret', 'merge', 'step', 'skill')),
+    subject TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    asked_by TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'denied', 'used')),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    decided_by TEXT,
+    decider_id INTEGER REFERENCES people(id),
+    decided_at INTEGER,
+    note TEXT,
+    used_at INTEGER
+);
+INSERT INTO approvals_next SELECT * FROM approvals;
+DROP TABLE approvals;
+ALTER TABLE approvals_next RENAME TO approvals;
+CREATE INDEX approvals_state ON approvals(state, project);
+CREATE INDEX approvals_session ON approvals(session_id, kind);
+CREATE TABLE skill_syncs (
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    machine TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    skill TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    synced_at INTEGER NOT NULL,
+    PRIMARY KEY (person_id, machine, scope, skill)
+);
+";
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 6] = [SCHEMA, ACCESS, PLACE, TASKS, RUNS, APPROVALS];
+const STEPS: [&str; 7] = [SCHEMA, ACCESS, PLACE, TASKS, RUNS, APPROVALS, SKILLS];
 
 pub struct Db {
     conn: Connection,
@@ -945,6 +986,64 @@ mod tests {
             .unwrap();
         assert_eq!(version, VERSION);
         assert_eq!(STEPS.len() as i64, VERSION);
+    }
+
+    #[test]
+    fn the_skills_step_keeps_the_questions_asked_before_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("ag.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for (step, at) in STEPS.iter().zip(1..).take(6) {
+                conn.execute_batch(step).unwrap();
+                conn.pragma_update(None, "user_version", at).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO people (id, name, created_at) VALUES (1, 'Ana', 0);
+                 INSERT INTO sessions (id, person_id, agent, machine, started_at, last_seen_at)
+                 VALUES ('s1', 1, 'claude', 'dev', 0, 0);
+                 INSERT INTO approvals (project, kind, subject, person_id, session_id, asked_by,
+                 state, created_at, expires_at) VALUES ('demo', 'merge', 'git merge x', 1, 's1',
+                 'claude', 'pending', 0, 10);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let kept: (String, String) = db
+            .conn
+            .query_row("SELECT kind, subject FROM approvals", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(kept, ("merge".to_string(), "git merge x".to_string()));
+    }
+
+    #[test]
+    fn a_machine_reports_the_skills_it_holds() {
+        let db = Db::in_memory();
+        db.add_person("Ana").unwrap();
+        let ana = db
+            .authenticate(&db.add_person_token("Ana", "").unwrap())
+            .unwrap()
+            .unwrap();
+        let rev = "a".repeat(64);
+        let both = [
+            ("review".to_string(), rev.clone()),
+            ("deploy".to_string(), rev.clone()),
+        ];
+        db.record_skill_syncs(&ana, "mac", "", &both).unwrap();
+        db.record_skill_syncs(&ana, "mac", "myapp", &both[..1])
+            .unwrap();
+        assert_eq!(db.skill_syncs().unwrap().len(), 3);
+        // A new report replaces the old one for that machine and scope.
+        db.record_skill_syncs(&ana, "mac", "", &both[1..]).unwrap();
+        let now = db.skill_syncs().unwrap();
+        assert_eq!(now.len(), 2);
+        assert_eq!(now[0].skill, "deploy");
+        assert_eq!(now[0].person, "Ana");
+        let bad = [("review".to_string(), "nothex".to_string())];
+        assert!(db.record_skill_syncs(&ana, "mac", "", &bad).is_err());
+        assert!(db.record_skill_syncs(&ana, "", "", &both).is_err());
     }
 
     #[test]

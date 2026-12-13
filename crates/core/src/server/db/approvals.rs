@@ -33,6 +33,9 @@ pub enum ApprovalKind {
     Merge,
     // A command that the project marks as risky.
     Step,
+    // An agent's change to a global skill, the hub's lists or the global
+    // rules, which every agent of every project reads.
+    Skill,
 }
 
 impl ApprovalKind {
@@ -41,6 +44,7 @@ impl ApprovalKind {
             ApprovalKind::Secret => "secret",
             ApprovalKind::Merge => "merge",
             ApprovalKind::Step => "step",
+            ApprovalKind::Skill => "skill",
         }
     }
 
@@ -49,8 +53,9 @@ impl ApprovalKind {
             "secret" => Ok(ApprovalKind::Secret),
             "merge" => Ok(ApprovalKind::Merge),
             "step" => Ok(ApprovalKind::Step),
+            "skill" => Ok(ApprovalKind::Skill),
             other => Err(Error::invalid(format!(
-                "{other:?} is not a kind of approval: use secret, merge or step"
+                "{other:?} is not a kind of approval: use secret, merge, step or skill"
             ))),
         }
     }
@@ -122,6 +127,7 @@ impl Approval {
         match self.kind {
             ApprovalKind::Secret => format!("use the {first} secrets"),
             ApprovalKind::Merge | ApprovalKind::Step => format!("run {first}"),
+            ApprovalKind::Skill => first.to_string(),
         }
     }
 }
@@ -254,7 +260,7 @@ impl Db {
         crate::docs::check_part(project)?;
         let Some(kind) = ask.kind else {
             return Err(Error::invalid(
-                "an approval needs a kind: secret, merge or step",
+                "an approval needs a kind: secret, merge, step or skill",
             ));
         };
         text(&ask.subject, "subject", MAX_SUBJECT, false)?;
@@ -438,6 +444,15 @@ impl Db {
                 )))
             }
             ApprovalKind::Secret => Ok(()),
+            // A global change reaches every project, so a project's writers
+            // do not decide it: the person whose agent asked does.
+            ApprovalKind::Skill if by.person_id != self.approval_person_id(approval.id)? => {
+                Err(Error::permission(format!(
+                    "only {}, whose agent asked, approves a change to what every agent reads",
+                    approval.person
+                )))
+            }
+            ApprovalKind::Skill => Ok(()),
             ApprovalKind::Merge | ApprovalKind::Step => {
                 self.check_access(by, &approval.project, Level::Write)
             }
@@ -640,6 +655,36 @@ mod tests {
             .ask_approval(&claude, "demo", &merge("git merge feature"))
             .unwrap();
         assert!(db.may_decide_approval(&sam, &merge));
+    }
+
+    #[test]
+    fn a_global_skill_change_is_for_its_own_person_to_approve() {
+        let db = Db::in_memory();
+        let ana = person(&db, "Ana");
+        let sam = person(&db, "Sam");
+        let claude = agent(&db, &ana);
+        let asked = db
+            .ask_approval(
+                &claude,
+                "demo",
+                &NewApproval {
+                    kind: Some(ApprovalKind::Skill),
+                    subject: "change the global skill review to 0a1b2c3d4e5f".into(),
+                    details: "+ a new line".into(),
+                    consume: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(asked.kind, ApprovalKind::Skill);
+        assert_eq!(
+            asked.what(),
+            "change the global skill review to 0a1b2c3d4e5f"
+        );
+        assert!(!db.may_decide_approval(&sam, &asked));
+        assert!(db.decide_approval(&sam, asked.id, true, None).is_err());
+        db.decide_approval(&ana, asked.id, true, None).unwrap();
+        assert_eq!(ApprovalKind::parse("skill").unwrap(), ApprovalKind::Skill);
     }
 
     #[test]

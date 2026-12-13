@@ -86,7 +86,8 @@ pub(super) fn row(db: &Db, viewer: &Viewer, now: i64, a: &Approval) -> ApprovalR
             .as_ref()
             .is_some_and(|by| db.may_decide_approval(by, a)),
         decider: match a.kind {
-            ag_core::server::db::ApprovalKind::Secret => a.person.clone(),
+            ag_core::server::db::ApprovalKind::Secret
+            | ag_core::server::db::ApprovalKind::Skill => a.person.clone(),
             _ => format!("anyone who writes in {}", a.project),
         },
     }

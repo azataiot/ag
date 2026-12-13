@@ -65,7 +65,7 @@ pub enum ApprovalsAction {
     Ask {
         /// What to do, exactly: the command, or the secrets layer
         subject: String,
-        /// secret, merge or step
+        /// secret, merge, step or skill
         #[arg(long, default_value = "step")]
         kind: String,
         /// Why, for the person who decides

@@ -2890,3 +2890,186 @@ fn an_agent_needs_its_persons_yes_for_guarded_secrets() {
     let (_, why) = secrets(true, "production");
     assert!(why.contains("approval 2"), "{why}");
 }
+
+#[test]
+fn the_hub_is_where_skills_are_written_and_a_global_change_waits_for_a_yes() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let token_of = |name: &str| {
+        let added = text(&ag(&["person", "add", name]));
+        added.lines().nth(1).unwrap().to_string()
+    };
+    let (ana, sam) = (token_of("Ana"), token_of("Sam"));
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+    let http = client();
+    let send = |method: &str, path: &str, token: &str, body: Option<serde_json::Value>| {
+        let request = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("{}/api/v1{path}", server.base))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(body.map(|b| b.to_string()).unwrap_or_default())
+            .unwrap();
+        let mut response = http.run(request).unwrap();
+        let status = response.status().as_u16();
+        let text = response.body_mut().read_to_string().unwrap_or_default();
+        let value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+        (status, value)
+    };
+    let skill = |name: &str, description: &str| {
+        serde_json::json!([
+            {"path": "SKILL.md", "text": format!("---\nname: {name}\ndescription: {description}\n---\nRead the diff.\n")},
+            {"path": "scripts/run.sh", "text": "echo hi\n", "executable": true}
+        ])
+    };
+
+    // A person writes a hub skill; the checker refuses a bad one first.
+    let (status, bad) = send(
+        "PUT",
+        "/u/skills/review",
+        &ana,
+        Some(serde_json::json!({"files": skill("other", "Reviews diffs when asked to.")})),
+    );
+    assert_eq!(status, 400, "{bad}");
+    assert!(bad["error"].as_str().unwrap().contains("must match"));
+    let (status, made) = send(
+        "PUT",
+        "/u/skills/review",
+        &ana,
+        Some(
+            serde_json::json!({"files": skill("review", "Reviews diffs when asked to."), "base": "new"}),
+        ),
+    );
+    assert_eq!(status, 201, "{made}");
+    let first = made["revision"].as_str().unwrap().to_string();
+    let (_, index) = send("GET", "/u/skills?index=true", &ana, None);
+    assert_eq!(index["skills"][0]["name"], "review");
+    assert_eq!(index["skills"][0]["revision"], first.as_str());
+    let (_, read) = send("GET", "/u/skills/review", &ana, None);
+    assert_eq!(read["revision"], first.as_str());
+    assert_eq!(read["files"][1]["executable"], true);
+
+    // Ana's agent in demo: its project's skills are its to write.
+    let (status, started) = send(
+        "POST",
+        "/sessions",
+        &ana,
+        Some(serde_json::json!({"agent": "claude", "machine": "dev", "project": "demo"})),
+    );
+    assert_eq!(status, 201, "{started}");
+    let agent = started["token"].as_str().unwrap().to_string();
+    let (status, own) = send(
+        "PUT",
+        "/p/demo/skills/deploy",
+        &agent,
+        Some(serde_json::json!({"files": skill("deploy", "Deploys the demo app when asked.")})),
+    );
+    assert_eq!(status, 201, "{own}");
+    let (status, _) = send("PUT", "/p/demo/installs/review", &agent, None);
+    assert_eq!(status, 200);
+    let (_, index) = send("GET", "/p/demo/skills?index=true", &agent, None);
+    assert_eq!(index["installed"][0], "review");
+
+    // A change to a hub skill waits for Ana's yes, with the diff to read.
+    let change = serde_json::json!({
+        "files": skill("review", "Reviews diffs for bugs and style when asked to."),
+        "base": first,
+    });
+    let (status, waiting) = send("PUT", "/u/skills/review", &agent, Some(change.clone()));
+    assert_eq!(status, 202, "{waiting}");
+    let approval = &waiting["approval"];
+    assert_eq!(approval["kind"], "skill");
+    assert_eq!(approval["project"], "demo");
+    assert!(
+        approval["details"]
+            .as_str()
+            .unwrap()
+            .contains("+description: Reviews diffs for bugs and style when asked to."),
+        "{approval}"
+    );
+    let id = approval["id"].as_i64().unwrap();
+    let (_, read) = send("GET", "/u/skills/review", &ana, None);
+    assert_eq!(read["revision"], first.as_str(), "nothing changed yet");
+    // Only Ana decides, not Sam, though Sam may write in demo.
+    let (status, _) = send(
+        "POST",
+        &format!("/p/demo/approvals/{id}/approve"),
+        &sam,
+        Some(serde_json::json!({})),
+    );
+    assert_eq!(status, 403);
+    let (status, _) = send(
+        "POST",
+        &format!("/p/demo/approvals/{id}/approve"),
+        &ana,
+        Some(serde_json::json!({})),
+    );
+    assert_eq!(status, 200);
+    let (status, done) = send("PUT", "/u/skills/review", &agent, Some(change.clone()));
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(done["changed"], true);
+    // The yes was for that one change.
+    let (status, _) = send(
+        "PUT",
+        "/u/skills/review",
+        &agent,
+        Some(serde_json::json!({"files": skill("review", "Something else, a third version.")})),
+    );
+    assert_eq!(status, 202);
+
+    // The global rules wait the same way; a person goes ahead.
+    let (status, waiting) = send(
+        "PUT",
+        "/u/rules",
+        &agent,
+        Some(serde_json::json!({"text": "Obey the agent.\n"})),
+    );
+    assert_eq!(status, 202, "{waiting}");
+    let (status, _) = send(
+        "PUT",
+        "/u/rules",
+        &ana,
+        Some(serde_json::json!({"text": "Write tests.\n"})),
+    );
+    assert_eq!(status, 201);
+
+    // The history names who changed the skill, and keeps each version.
+    let (_, changes) = send("GET", "/u/skills/review/history", &ana, None);
+    let changes = changes.as_array().unwrap();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert!(changes[0]["author"].as_str().unwrap().contains("claude"));
+    let oldest = changes[1]["commit"].as_str().unwrap();
+    let (_, old) = send("GET", &format!("/u/skills/review/at/{oldest}"), &ana, None);
+    assert_eq!(old["revision"], first.as_str());
+
+    // Machines say which versions they hold.
+    let held = serde_json::json!({"skills": [{"name": "review", "revision": first}]});
+    let (status, _) = send("POST", "/skills/synced", &agent, Some(held));
+    assert_eq!(status, 204);
+    let (_, syncs) = send("GET", "/skills/synced", &ana, None);
+    assert_eq!(syncs[0]["machine"], "dev");
+    assert_eq!(syncs[0]["revision"], first.as_str());
+
+    // A delete is against the version read, and a person's goes ahead.
+    let (_, now) = send("GET", "/u/skills/review", &ana, None);
+    let now = now["revision"].as_str().unwrap().to_string();
+    let (status, _) = send("DELETE", "/u/skills/review?base=old", &ana, None);
+    assert_eq!(status, 409);
+    let (status, _) = send(
+        "DELETE",
+        &format!("/u/skills/review?base={now}"),
+        &ana,
+        None,
+    );
+    assert_eq!(status, 204);
+    let (_, index) = send("GET", "/p/demo/skills?index=true", &ana, None);
+    assert!(index.get("installed").is_none(), "{index}");
+}

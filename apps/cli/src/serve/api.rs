@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 mod approvals;
+mod hub;
 mod kit;
 mod mcp;
 mod memory;
@@ -51,6 +52,7 @@ pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
         .route(&at("/search"), get(find));
     let router = memory::mount(router, &at);
     let router = kit::mount(router, &at);
+    let router = hub::mount(router, &at);
     let router = tasks::mount(router, &at);
     let router = runs::mount(router, &at);
     let router = approvals::mount(router, &at);
