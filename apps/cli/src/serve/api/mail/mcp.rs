@@ -407,7 +407,7 @@ mod tests {
     #[test]
     fn mail_tools_have_schemas_and_no_delete() {
         let tools = super::tools();
-        assert_eq!(tools.len(), 16);
+        assert_eq!(tools.len(), 17);
         for tool in &tools {
             assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
             assert!(!tool["name"].as_str().unwrap().contains("delete"));
