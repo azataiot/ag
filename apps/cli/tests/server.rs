@@ -3857,17 +3857,70 @@ fn a_person_writes_skills_in_the_web_view() {
     assert_eq!(status, 200);
     assert!(editor.contains("A skill of demo"), "{editor}");
 
-    // Deleting names the version it removes.
+    // The editor's preview renders a Markdown file, runs none of its HTML,
+    // and shows the frontmatter apart, for a skill saved or not.
+    let (status, shown) = post(
+        "/u/skills/review/preview",
+        &server.base,
+        serde_json::json!({"path": "SKILL.md", "text": "---\nname: review\ndescription: Reviews.\nlicense: MIT\n---\n\n# Review\n\n<script>x</script>\n"}),
+    );
+    assert_eq!(status, 200, "{shown}");
+    assert_eq!(shown["name"], "review");
+    assert_eq!(shown["description"], "Reviews.");
+    assert_eq!(shown["fields"], serde_json::json!([["license", "MIT"]]));
+    let html = shown["html"].as_str().unwrap();
+    assert!(html.contains("<h1 id=\"review\""), "{html}");
+    assert!(!html.contains("<script"), "{html}");
+    let (status, _) = post(
+        "/u/skills/unsaved/preview",
+        &server.base,
+        serde_json::json!({"path": "notes.md", "text": "# Notes\n"}),
+    );
+    assert_eq!(status, 200);
+    let (status, _) = post(
+        "/u/skills/review/preview",
+        "https://elsewhere.example",
+        serde_json::json!({"path": "SKILL.md", "text": "# x\n"}),
+    );
+    assert_eq!(status, 403);
+    let (status, _) = post(
+        "/p/nowhere/skills/review/preview",
+        &server.base,
+        serde_json::json!({"path": "SKILL.md", "text": "# x\n"}),
+    );
+    assert_eq!(status, 404);
+
+    // The editor says who would lose the skill: the project that installs it.
+    let (_, editor, _) = get("/u/skills/review");
+    assert!(
+        editor.contains(r#""reach":{"global":false,"installed_in":["demo"],"machines":0}"#),
+        "{editor}"
+    );
+
+    // Deleting asks for the skill's name typed in full, and names the
+    // version it removes.
+    for confirm in [None, Some("revie"), Some("Review")] {
+        let mut body = serde_json::json!({"base": second});
+        if let Some(c) = confirm {
+            body["confirm"] = c.into();
+        }
+        let (status, refused) = post("/u/skills/review/delete", &server.base, body);
+        assert_eq!(status, 422, "{refused}");
+        assert!(
+            refused.to_string().contains("type the skill's name"),
+            "{refused}"
+        );
+    }
     let (status, _) = post(
         "/u/skills/review/delete",
         &server.base,
-        serde_json::json!({"base": first}),
+        serde_json::json!({"base": first, "confirm": "review"}),
     );
     assert_eq!(status, 409);
     let (status, _) = post(
         "/u/skills/review/delete",
         &server.base,
-        serde_json::json!({"base": second}),
+        serde_json::json!({"base": second, "confirm": "review"}),
     );
     assert_eq!(status, 204);
     let (status, _, _) = get("/u/skills/review");

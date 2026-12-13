@@ -372,6 +372,57 @@ struct EditorData {
     page: String,
     api: String,
     wasm: &'static str,
+    // What deleting it would reach, for the delete dialog to say.
+    reach: DeleteReach,
+}
+
+// Who has the skill: for a hub skill, whether every agent gets it and the
+// projects that install it; for any skill, how many machines hold it.
+#[derive(Serialize, Default)]
+struct DeleteReach {
+    global: bool,
+    installed_in: Vec<String>,
+    machines: usize,
+}
+
+fn delete_reach(app: &App, viewer: &Viewer, project: Option<&str>, name: &str) -> DeleteReach {
+    let Some(mode) = &app.server else {
+        return DeleteReach::default();
+    };
+    let reads = app.reach(viewer).ok();
+    let mut reach = DeleteReach::default();
+    if project.is_none() {
+        reach.global = hub::read_manifest(&app.home, Scope::User)
+            .ok()
+            .flatten()
+            .is_none_or(|g| g.iter().any(|n| n == name));
+        reach.installed_in = ag_core::docs::projects(&app.home)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| reads.as_ref().is_some_and(|r| r.reads(p)))
+            .filter(|p| {
+                hub::read_manifest(&app.home, Scope::Project(p))
+                    .ok()
+                    .flatten()
+                    .is_some_and(|i| i.iter().any(|n| n == name))
+            })
+            .collect();
+    }
+    let syncs = {
+        let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.skill_syncs().unwrap_or_default()
+    };
+    let scope = project.unwrap_or("");
+    let machines: BTreeSet<(String, String)> = syncs
+        .into_iter()
+        .filter(|s| s.skill == name)
+        .filter(|s| {
+            s.scope == scope || (project.is_none() && reach.installed_in.contains(&s.scope))
+        })
+        .map(|s| (s.person, s.machine))
+        .collect();
+    reach.machines = machines.len();
+    reach
 }
 
 #[derive(Template)]
@@ -422,7 +473,7 @@ fn script_json(value: &impl Serialize) -> String {
 
 pub(super) async fn editor(
     State(app): Shared,
-    _viewer: Viewer,
+    viewer: Viewer,
     parts: Parts,
     Query(q): Query<EditorQuery>,
 ) -> Response {
@@ -457,6 +508,11 @@ pub(super) async fn editor(
             Err(e) => return app.fail_error(&e),
         };
         let page = skill_href(project.as_deref(), &name);
+        let reach = if revision.is_some() {
+            delete_reach(&app, &viewer, project.as_deref(), &name)
+        } else {
+            DeleteReach::default()
+        };
         let data = EditorData {
             name: name.clone(),
             project: project.clone(),
@@ -465,6 +521,7 @@ pub(super) async fn editor(
             api: format!("{}{page}", super::api::PREFIX),
             page,
             wasm: &crate::assets::SKILLCHECK_WASM.href,
+            reach,
         };
         let mut crumbs = vec![home_crumb(), Crumb::link("Skills", "/skills".to_string())];
         if let Some(p) = &project {
@@ -568,6 +625,9 @@ pub(super) async fn save(
 #[derive(Deserialize)]
 pub(super) struct DeleteBody {
     base: String,
+    // The skill's name, typed in full to confirm the delete.
+    #[serde(default)]
+    confirm: String,
 }
 
 pub(super) async fn delete(
@@ -582,6 +642,12 @@ pub(super) async fn delete(
     }
     let project = part(&parts, "project");
     let name = part(&parts, "name").unwrap_or_default();
+    if body.confirm.trim() != name {
+        return super::api::problem(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("type the skill's name, {name}, to delete it"),
+        );
+    }
     blocking(move || {
         let Some(actor) = viewer.0.clone() else {
             return super::api::problem(StatusCode::UNAUTHORIZED, "sign in to write skills");
@@ -593,6 +659,84 @@ pub(super) async fn delete(
         }
     })
     .await
+}
+
+#[derive(Deserialize)]
+pub(super) struct PreviewBody {
+    // The file's path in the skill, such as SKILL.md or reference.md.
+    #[serde(default)]
+    path: String,
+    text: String,
+}
+
+#[derive(Serialize)]
+struct Preview {
+    // The file as HTML: raw HTML in it is shown as text and never runs.
+    html: String,
+    name: Option<String>,
+    description: Option<String>,
+    // The frontmatter's other fields, in their order.
+    fields: Vec<(String, String)>,
+}
+
+// The most text a preview renders: more than any skill file should hold.
+const PREVIEW_MAX: usize = 1024 * 1024;
+
+// What a Markdown file of the skill looks like: the editor's preview. It
+// writes nothing, so any person or agent who may read the skill may ask.
+pub(super) async fn preview(
+    State(app): Shared,
+    headers: HeaderMap,
+    parts: Parts,
+    Json(body): Json<PreviewBody>,
+) -> Response {
+    if app.server.is_none() {
+        return super::api::problem(StatusCode::NOT_FOUND, NOT_HERE);
+    }
+    if !same_origin(&headers, &app.listen) {
+        return super::api::problem(
+            StatusCode::FORBIDDEN,
+            "previews are made only for this site's own pages",
+        );
+    }
+    if body.text.len() > PREVIEW_MAX {
+        return super::api::problem(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "the file is too long to preview",
+        );
+    }
+    let project = part(&parts, "project");
+    let name = part(&parts, "name").unwrap_or_default();
+    blocking(move || {
+        let scope = scope_of(project.as_deref());
+        if let Err(e) = hub_api::known(&app, scope).and_then(|()| ag_core::docs::check_part(&name))
+        {
+            return super::api::failed(&app, &e);
+        }
+        (StatusCode::OK, Json(preview_of(&body.path, &body.text))).into_response()
+    })
+    .await
+}
+
+fn preview_of(path: &str, text: &str) -> Preview {
+    let meta = ag_core::docs::frontmatter(text);
+    let (name, description) = if path == "SKILL.md" {
+        hub::name_and_description(text)
+    } else {
+        (meta.get("name").cloned(), meta.get("description").cloned())
+    };
+    // A value in a `>` or `|` block reads as its marker here: left out.
+    let fields = meta
+        .into_iter()
+        .filter(|(k, _)| k != "name" && k != "description")
+        .filter(|(_, v)| !v.starts_with(['>', '|']))
+        .collect();
+    Preview {
+        html: ag_core::docs::render_markdown(text),
+        name: name.filter(|n| !n.trim().is_empty()),
+        description: description.filter(|d| !d.trim().is_empty()),
+        fields,
+    }
 }
 
 #[derive(Deserialize)]
@@ -657,6 +801,29 @@ mod tests {
         assert_eq!(files[0].path, "SKILL.md");
         assert!(files[0].text.starts_with("---\nname: code-review\n"));
         assert!(files[0].text.contains("# Code Review\n"));
+    }
+
+    #[test]
+    fn a_preview_reads_the_frontmatter_and_renders_the_rest() {
+        let text = "---\nname: greet\ndescription: >\n  Greets people\n  by name.\nlicense: MIT\nmetadata:\n  owner: ana\n---\n\n# Greet\n\n<b>hi</b>\n";
+        let shown = preview_of("SKILL.md", text);
+        assert_eq!(shown.name.as_deref(), Some("greet"));
+        assert_eq!(shown.description.as_deref(), Some("Greets people by name."));
+        assert_eq!(
+            shown.fields,
+            vec![("license".to_string(), "MIT".to_string())]
+        );
+        assert!(shown.html.contains("<h1 id=\"greet\""), "{}", shown.html);
+        assert!(
+            shown.html.contains("&lt;b&gt;hi&lt;/b&gt;"),
+            "{}",
+            shown.html
+        );
+        assert!(!shown.html.contains("license"), "{}", shown.html);
+
+        let other = preview_of("reference.md", "# Reference\n");
+        assert_eq!(other.name, None);
+        assert!(other.fields.is_empty());
     }
 
     #[test]

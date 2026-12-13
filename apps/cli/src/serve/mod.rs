@@ -121,6 +121,8 @@ pub(crate) fn serve(
             .route("/skills/new", get(skills::start))
             .route("/u/skills/{name}", get(skills::editor).post(skills::save))
             .route("/p/{project}/skills/{name}", get(skills::editor).post(skills::save))
+            .route("/u/skills/{name}/preview", post(skills::preview))
+            .route("/p/{project}/skills/{name}/preview", post(skills::preview))
             .route("/u/skills/{name}/delete", post(skills::delete))
             .route("/p/{project}/skills/{name}/delete", post(skills::delete))
             .route("/u/installs/{name}", post(skills::install))
