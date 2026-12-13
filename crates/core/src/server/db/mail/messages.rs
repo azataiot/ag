@@ -1,0 +1,714 @@
+// Messages: sending one in a channel or a direct thread, the receipts that
+// say whom it reached, the inbox each member reads, and the tasks a message
+// hands out and finishes.
+
+use super::{
+    ChannelKind, Envelope, GENERAL, InboxItem, MAX_BODY, MailFilter, Message, MessageKind,
+    NewMessage, Receipt, Room, RoomState, check_text,
+};
+use crate::server::Actor;
+use crate::server::db::{Db, Level, TaskState, now, sql};
+use crate::{Error, Result};
+use rusqlite::{OptionalExtension, Row, params};
+
+// Agent replies in a row with no person among them, before ag stops the
+// chain and asks for a person.
+pub const MAX_HOPS: i64 = 12;
+
+// Messages one agent session may send in a minute.
+const RATE: i64 = 30;
+
+// How many messages a list returns when the filter names no limit.
+const DEFAULT_LIMIT: usize = 100;
+const MAX_LIMIT: usize = 1_000;
+
+const MESSAGE_COLS: &str = "m.id, r.project, r.name, c.name, c.kind, m.reply_to, m.author,
+    m.author_kind, p.name, m.actor, m.kind, m.to_names, m.cites, m.task_id, m.body, m.hops,
+    m.created_at, m.room_id, m.channel_id";
+const MESSAGE_FROM: &str = "messages m JOIN rooms r ON r.id = m.room_id
+    JOIN channels c ON c.id = m.channel_id LEFT JOIN people p ON p.id = m.person_id";
+// The columns after a message's own.
+const AFTER_MESSAGE: usize = 19;
+
+fn message_row(row: &Row) -> rusqlite::Result<Message> {
+    let channel_kind: String = row.get(4)?;
+    let kind: String = row.get(10)?;
+    let to: String = row.get(11)?;
+    let cites: String = row.get(12)?;
+    Ok(Message {
+        id: row.get(0)?,
+        project: row.get(1)?,
+        room: row.get(2)?,
+        channel: row.get(3)?,
+        channel_kind: ChannelKind::parse(&channel_kind),
+        reply_to: row.get(5)?,
+        author: row.get(6)?,
+        author_kind: row.get(7)?,
+        person: row.get(8)?,
+        actor: row.get(9)?,
+        kind: MessageKind::parse(&kind),
+        to: to.split_whitespace().map(str::to_string).collect(),
+        cites: cites
+            .split_whitespace()
+            .filter_map(|c| c.parse().ok())
+            .collect(),
+        task: row.get(13)?,
+        body: row.get(14)?,
+        hops: row.get(15)?,
+        created_at: row.get(16)?,
+    })
+}
+
+fn limit(filter: &MailFilter) -> i64 {
+    filter.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT) as i64
+}
+
+// A task's title: the first line of the message, cut at 200 bytes.
+fn task_title(body: &str) -> String {
+    let line = body.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let mut title = line.trim().to_string();
+    if title.len() > 200 {
+        let mut cut = 197;
+        while !title.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        title.truncate(cut);
+        title.push_str("...");
+    }
+    title
+}
+
+impl Db {
+    // A message with the ids of its room and channel.
+    fn message_by_id(&self, id: i64) -> Result<Option<(Message, i64, i64)>> {
+        self.conn
+            .query_row(
+                &format!("SELECT {MESSAGE_COLS} FROM {MESSAGE_FROM} WHERE m.id = ?1"),
+                [id],
+                |row| Ok((message_row(row)?, row.get(17)?, row.get(18)?)),
+            )
+            .optional()
+            .map_err(sql)
+    }
+
+    // Sends a message. Without a channel it goes direct to the one member
+    // named, or to the room's general channel. A task message hands its one
+    // addressee a task on the board.
+    pub fn send_mail(&self, by: &Actor, project: &str, new: &NewMessage) -> Result<Message> {
+        crate::docs::check_part(project)?;
+        check_text(&new.body, "message", MAX_BODY, false)?;
+        self.check_access(by, project, Level::Write)?;
+        let me = self.mail_self(by, project)?;
+        if let Some(session) = by.session_id() {
+            let sent: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM messages WHERE session_id = ?1 AND created_at > ?2",
+                    params![session, now() - 60],
+                    |row| row.get(0),
+                )
+                .map_err(sql)?;
+            if sent >= RATE {
+                return Err(Error::conflict(format!(
+                    "{me} sent {sent} messages in the last minute: wait, or write less often"
+                )));
+            }
+        }
+
+        // The message it answers fixes the room, and the channel unless
+        // another is named.
+        let parent = match new.reply_to {
+            Some(id) => Some(self.visible_message(by, project, id, &me)?),
+            None => None,
+        };
+        let room = match (&parent, &new.room) {
+            (Some((_, room_id, _)), _) => self.room_by_id(*room_id)?,
+            (None, Some(name)) => self.room(by, project, name)?,
+            (None, None) => self.only_room(project, &me)?,
+        };
+        if by.agent.is_some() && !room.has(&me) {
+            return Err(Error::permission(format!(
+                "{me} is not in the room {}",
+                room.name
+            )));
+        }
+        match room.state {
+            RoomState::Open => {}
+            RoomState::Closing if !new.task => {}
+            RoomState::Closing => {
+                return Err(Error::conflict(format!(
+                    "{} is closing: it takes no new tasks",
+                    room.name
+                )));
+            }
+            state => {
+                return Err(Error::conflict(format!(
+                    "{} is {}: reopen it to write there",
+                    room.name,
+                    state.as_str()
+                )));
+            }
+        }
+
+        let mut to: Vec<String> = Vec::new();
+        for text in &new.to {
+            let member = self.who(project, text)?.member();
+            if member == me {
+                continue;
+            }
+            if member.starts_with('@') && !room.has(&member) {
+                return Err(Error::invalid(format!(
+                    "{member} is not in the room {}",
+                    room.name
+                )));
+            }
+            if !to.contains(&member) {
+                to.push(member);
+            }
+        }
+
+        let channel = match (&new.channel, &parent) {
+            (Some(name), _) => {
+                let name = name.trim_start_matches('#');
+                self.find_channel(room.id, name)?.ok_or_else(|| {
+                    Error::not_found(format!("no channel #{name} in {}", room.name))
+                })?
+            }
+            (None, Some((_, _, channel_id))) => self.channel_by_id(*channel_id)?,
+            (None, None) if to.len() == 1 => self.direct_channel(by, &room, &me, &to[0])?,
+            (None, None) => self.find_channel(room.id, GENERAL)?.ok_or_else(|| {
+                Error::new(format!("the room {} has no general channel", room.name))
+            })?,
+        };
+        if by.agent.is_some() {
+            if !channel.members.contains(&me) {
+                return Err(Error::permission(format!(
+                    "{me} is not in #{} of {}",
+                    channel.name, room.name
+                )));
+            }
+            if channel.people_only {
+                return Err(Error::permission(format!(
+                    "#{} is for people to write in; agents read it",
+                    channel.name
+                )));
+            }
+        }
+        for member in &to {
+            if member.starts_with('@') && !channel.members.contains(member) {
+                return Err(Error::invalid(format!(
+                    "{member} is not in #{}: add it to the channel, or write to it directly",
+                    channel.name
+                )));
+            }
+        }
+
+        // A chain of agents answering each other stops for a person.
+        let hops = match (by.agent.is_some(), &parent) {
+            (false, _) => 0,
+            (true, Some((p, _, _))) => p.hops + 1,
+            (true, None) => 1,
+        };
+        if hops > MAX_HOPS {
+            return Err(Error::conflict(format!(
+                "{hops} agent replies in a row with no person: ask a person to step in"
+            )));
+        }
+
+        for cite in &new.cites {
+            let (_, cited_room, _) = self
+                .message_by_id(*cite)?
+                .ok_or_else(|| Error::not_found(format!("no message {cite}")))?;
+            if cited_room != room.id {
+                return Err(Error::invalid(format!(
+                    "message {cite} is in another room: cite messages of this room"
+                )));
+            }
+        }
+
+        let task = if new.task {
+            let [addressee] = to.as_slice() else {
+                return Err(Error::invalid(
+                    "a task goes to exactly one member: name them with --to",
+                ));
+            };
+            let mut body = new.body.clone();
+            if let Some(done_when) = &new.done_when {
+                check_text(done_when, "done-when note", 2_000, false)?;
+                body.push_str(&format!("\n\nDone when: {}", done_when.trim()));
+            }
+            let task = self.add_task(by, project, &task_title(&new.body), &body)?;
+            let person = self.person_of(project, &self.who(project, addressee)?)?;
+            self.hand_off_task(
+                by,
+                task.id,
+                Some(&person.person),
+                Some(&format!("for {addressee}")),
+            )?;
+            Some(task.id)
+        } else {
+            None
+        };
+
+        let author_kind = if by.agent.is_some() {
+            "agent"
+        } else {
+            "person"
+        };
+        let kind = if task.is_some() {
+            MessageKind::Task
+        } else {
+            MessageKind::Note
+        };
+        let cites: Vec<String> = new.cites.iter().map(|c| c.to_string()).collect();
+        let at = now();
+        let tx = self.conn.unchecked_transaction().map_err(sql)?;
+        tx.execute(
+            "INSERT INTO messages (room_id, channel_id, reply_to, author, author_kind, person_id,
+             session_id, actor, kind, to_names, cites, task_id, body, hops, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                room.id,
+                channel.id,
+                new.reply_to,
+                me,
+                author_kind,
+                by.person_id,
+                by.session_id(),
+                by.to_string(),
+                kind.as_str(),
+                to.join(" "),
+                cites.join(" "),
+                task,
+                new.body,
+                hops,
+                at
+            ],
+        )
+        .map_err(sql)?;
+        let id = tx.last_insert_rowid();
+        let direct = channel.kind == ChannelKind::Direct;
+        let listening: Vec<String> = {
+            let mut stmt = tx
+                .prepare("SELECT member FROM channel_members WHERE channel_id = ?1 AND listen = 1")
+                .map_err(sql)?;
+            let rows = stmt
+                .query_map([channel.id], |row| row.get(0))
+                .map_err(sql)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(sql)?
+        };
+        let mut reach: Vec<&String> = listening.iter().collect();
+        for member in &to {
+            if !reach.contains(&member) {
+                reach.push(member);
+            }
+        }
+        for member in reach {
+            if *member == me {
+                continue;
+            }
+            // A person's post instructs only the agents it names; the
+            // rest of the channel take it as context.
+            let addressed = direct
+                || to.contains(member)
+                || (to.is_empty() && (by.agent.is_some() || !member.starts_with('@')));
+            tx.execute(
+                "INSERT OR IGNORE INTO receipts (message_id, member, project, addressed)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![id, member, project, addressed as i64],
+            )
+            .map_err(sql)?;
+        }
+        tx.execute(
+            "UPDATE rooms SET updated_at = ?2 WHERE id = ?1",
+            params![room.id, at],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        self.record(
+            by,
+            "mail.send",
+            &format!("{project}/{}#m{id}", room.name),
+            None,
+        )?;
+        Ok(self.message_by_id(id)?.expect("just written").0)
+    }
+
+    // The room a sender means when they name none: the only open room
+    // they are in.
+    fn only_room(&self, project: &str, me: &str) -> Result<Room> {
+        let rooms = self.rooms_of(project, me)?;
+        match rooms.as_slice() {
+            [room] => Ok(room.clone()),
+            [] => Err(Error::invalid(format!(
+                "{me} is in no open room of {project}: name one with --room"
+            ))),
+            _ => {
+                let names: Vec<&str> = rooms.iter().map(|r| r.name.as_str()).collect();
+                Err(Error::invalid(format!(
+                    "{me} is in more than one room ({}): name one with --room",
+                    names.join(", ")
+                )))
+            }
+        }
+    }
+
+    // A message the actor may read, with its room and channel ids. People
+    // read every message of a project they read; an agent reads the
+    // messages that reached it and those of its channels.
+    fn visible_message(
+        &self,
+        by: &Actor,
+        project: &str,
+        id: i64,
+        me: &str,
+    ) -> Result<(Message, i64, i64)> {
+        let missing = || Error::not_found(format!("no message {id} in {project}"));
+        let (message, room_id, channel_id) = self.message_by_id(id)?.ok_or_else(missing)?;
+        if message.project != project {
+            return Err(missing());
+        }
+        let room = self.room_by_id(room_id)?;
+        if room.state == RoomState::Deleted {
+            return Err(missing());
+        }
+        if by.agent.is_some() {
+            let reached: bool = self
+                .conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM receipts WHERE message_id = ?1 AND member = ?2)
+                     OR EXISTS (SELECT 1 FROM channel_members WHERE channel_id = ?3 AND member = ?2)
+                     OR ?4 = ?2",
+                    params![id, me, channel_id, message.author],
+                    |row| row.get(0),
+                )
+                .map_err(sql)?;
+            if !reached {
+                return Err(missing());
+            }
+        }
+        Ok((message, room_id, channel_id))
+    }
+
+    // Opens a message: marks it read for the reader and, when it hands
+    // them a task that is still open, claims the task for them.
+    pub fn read_mail(&self, by: &Actor, project: &str, id: i64) -> Result<Envelope> {
+        crate::docs::check_part(project)?;
+        self.check_access(by, project, Level::Read)?;
+        let me = self.mail_self(by, project)?;
+        let (message, _, _) = self.visible_message(by, project, id, &me)?;
+        let at = now();
+        self.conn
+            .execute(
+                "UPDATE receipts SET read_at = COALESCE(read_at, ?3),
+                 delivered_at = COALESCE(delivered_at, ?3), via = COALESCE(via, 'read')
+                 WHERE message_id = ?1 AND member = ?2",
+                params![id, me, at],
+            )
+            .map_err(sql)?;
+        if let Some(task) = message.task
+            && message.to.contains(&me)
+            && self.task(task)?.state == TaskState::Open
+        {
+            // Someone may have claimed it already; the message still reads.
+            let _ = self.claim_task(by, task);
+        }
+        self.envelope(message, &me)
+    }
+
+    fn envelope(&self, message: Message, me: &str) -> Result<Envelope> {
+        let addressed: Option<bool> = self
+            .conn
+            .query_row(
+                "SELECT addressed FROM receipts WHERE message_id = ?1 AND member = ?2",
+                params![message.id, me],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        let mut cited = Vec::new();
+        for cite in &message.cites {
+            if let Some((m, _, _)) = self.message_by_id(*cite)? {
+                cited.push(m);
+            }
+        }
+        let receipts = self.receipts(message.id)?;
+        Ok(Envelope {
+            addressed: addressed.unwrap_or(false),
+            message,
+            cited,
+            receipts,
+        })
+    }
+
+    pub fn receipts(&self, message: i64) -> Result<Vec<Receipt>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT member, addressed, delivered_at, via, read_at FROM receipts
+                 WHERE message_id = ?1 ORDER BY member",
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([message], |row| {
+                Ok(Receipt {
+                    member: row.get(0)?,
+                    addressed: row.get::<_, i64>(1)? != 0,
+                    delivered_at: row.get(2)?,
+                    via: row.get(3)?,
+                    read_at: row.get(4)?,
+                })
+            })
+            .map_err(sql)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(sql)
+    }
+
+    // The messages that reached the actor in a project, oldest first. An
+    // archived room still shows its last notes from the server; a deleted
+    // room shows nothing.
+    pub fn inbox(&self, by: &Actor, project: &str, filter: &MailFilter) -> Result<Vec<InboxItem>> {
+        crate::docs::check_part(project)?;
+        self.check_access(by, project, Level::Read)?;
+        let me = self.mail_self(by, project)?;
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT {MESSAGE_COLS}, rc.addressed, rc.delivered_at, rc.read_at FROM {MESSAGE_FROM}
+                 JOIN receipts rc ON rc.message_id = m.id
+                 WHERE rc.member = ?1 AND rc.project = ?2 AND r.state != 'deleted'
+                 AND (r.state != 'archived' OR m.kind = 'system')
+                 AND (?3 = 0 OR rc.read_at IS NULL) AND m.id > ?4
+                 AND (?5 IS NULL OR r.name = ?5) AND (?6 IS NULL OR c.name = ?6)
+                 ORDER BY m.id LIMIT ?7"
+            ))
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map(
+                params![
+                    me,
+                    project,
+                    filter.unread as i64,
+                    filter.after.unwrap_or(0),
+                    filter.room,
+                    filter.channel.as_deref().map(|c| c.trim_start_matches('#')),
+                    limit(filter)
+                ],
+                |row| {
+                    Ok(InboxItem {
+                        message: message_row(row)?,
+                        addressed: row.get::<_, i64>(AFTER_MESSAGE)? != 0,
+                        delivered_at: row.get(AFTER_MESSAGE + 1)?,
+                        read_at: row.get(AFTER_MESSAGE + 2)?,
+                    })
+                },
+            )
+            .map_err(sql)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(sql)
+    }
+
+    // How many messages wait unread for the actor in a project.
+    pub fn unread_mail(&self, by: &Actor, project: &str) -> Result<i64> {
+        crate::docs::check_part(project)?;
+        self.check_access(by, project, Level::Read)?;
+        let me = self.mail_self(by, project)?;
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM receipts rc JOIN messages m ON m.id = rc.message_id
+                 JOIN rooms r ON r.id = m.room_id
+                 WHERE rc.member = ?1 AND rc.project = ?2 AND rc.read_at IS NULL
+                 AND r.state != 'deleted' AND (r.state != 'archived' OR m.kind = 'system')",
+                params![me, project],
+                |row| row.get(0),
+            )
+            .map_err(sql)
+    }
+
+    // Says that messages reached the actor, and by which route: pull, hook,
+    // channel, runner or rex.
+    pub fn mark_delivered(&self, by: &Actor, project: &str, ids: &[i64], via: &str) -> Result<()> {
+        let me = self.mail_self(by, project)?;
+        let at = now();
+        for id in ids {
+            self.conn
+                .execute(
+                    "UPDATE receipts SET delivered_at = ?3, via = ?4
+                     WHERE message_id = ?1 AND member = ?2 AND delivered_at IS NULL",
+                    params![id, me, at, via],
+                )
+                .map_err(sql)?;
+        }
+        Ok(())
+    }
+
+    // The messages of one channel, the newest `limit` of them, oldest
+    // first. Agents read the channels they are in; people read them all.
+    pub fn channel_mail(
+        &self,
+        by: &Actor,
+        project: &str,
+        room: &str,
+        channel: &str,
+        filter: &MailFilter,
+    ) -> Result<Vec<Message>> {
+        let room = self.room(by, project, room)?;
+        let name = channel.trim_start_matches('#');
+        let found = self
+            .find_channel(room.id, name)?
+            .ok_or_else(|| Error::not_found(format!("no channel #{name} in {}", room.name)))?;
+        if by.agent.is_some() {
+            let me = self.mail_self(by, project)?;
+            if !found.members.contains(&me) {
+                return Err(Error::not_found(format!(
+                    "no channel #{name} in {}",
+                    room.name
+                )));
+            }
+        }
+        let filter = MailFilter {
+            room: None,
+            channel: None,
+            ..filter.clone()
+        };
+        self.messages_where("m.channel_id = ?1", found.id, &filter)
+    }
+
+    // Every message of a project, for people: they read the mail agents
+    // send each other too. Deleted rooms are left out.
+    pub fn all_mail(&self, by: &Actor, project: &str, filter: &MailFilter) -> Result<Vec<Message>> {
+        if by.agent.is_some() {
+            return Err(Error::permission(
+                "only people read all the mail of a project; an agent reads its inbox",
+            ));
+        }
+        crate::docs::check_part(project)?;
+        self.check_access(by, project, Level::Read)?;
+        self.messages_where("r.project = ?1 AND r.state != 'deleted'", project, filter)
+    }
+
+    fn messages_where(
+        &self,
+        clause: &str,
+        key: impl rusqlite::ToSql,
+        filter: &MailFilter,
+    ) -> Result<Vec<Message>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT {MESSAGE_COLS} FROM {MESSAGE_FROM} WHERE {clause} AND m.id > ?2
+                 AND (?3 IS NULL OR r.name = ?3) AND (?4 IS NULL OR c.name = ?4)
+                 ORDER BY m.id DESC LIMIT ?5"
+            ))
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map(
+                params![
+                    key,
+                    filter.after.unwrap_or(0),
+                    filter.room,
+                    filter.channel.as_deref().map(|c| c.trim_start_matches('#')),
+                    limit(filter)
+                ],
+                message_row,
+            )
+            .map_err(sql)?;
+        let mut found: Vec<Message> = rows.collect::<std::result::Result<_, _>>().map_err(sql)?;
+        found.reverse();
+        Ok(found)
+    }
+
+    // Answers a message in its thread.
+    pub fn reply_mail(
+        &self,
+        by: &Actor,
+        project: &str,
+        id: i64,
+        body: &str,
+        to: &[String],
+    ) -> Result<Message> {
+        let me = self.mail_self(by, project)?;
+        let (parent, _, _) = self.visible_message(by, project, id, &me)?;
+        // Without names, a reply goes back to whoever wrote, unless that
+        // was the server.
+        let to = if to.is_empty() && parent.author_kind != "system" && parent.author != me {
+            vec![parent.author.clone()]
+        } else {
+            to.to_vec()
+        };
+        self.send_mail(
+            by,
+            project,
+            &NewMessage {
+                to,
+                body: body.to_string(),
+                reply_to: Some(id),
+                ..NewMessage::default()
+            },
+        )
+    }
+
+    // The addressee of a task message finishes the task, passed or
+    // failed, and the answer goes back to whoever handed it out. A room
+    // that is closing archives itself once its last task is done.
+    pub fn finish_mail(
+        &self,
+        by: &Actor,
+        project: &str,
+        id: i64,
+        passed: bool,
+        note: &str,
+    ) -> Result<Message> {
+        let me = self.mail_self(by, project)?;
+        let (message, room_id, _) = self.visible_message(by, project, id, &me)?;
+        let Some(task) = message.task else {
+            return Err(Error::invalid(format!(
+                "message {id} hands out no task: reply to it instead"
+            )));
+        };
+        if !message.to.contains(&me) {
+            return Err(Error::permission(format!(
+                "the task of message {id} is {}'s to finish",
+                message.to.join(", ")
+            )));
+        }
+        let verdict = if passed { "PASS" } else { "FAIL" };
+        let note = note.trim();
+        let task_note = if note.is_empty() {
+            verdict.to_string()
+        } else {
+            format!("{verdict}: {note}")
+        };
+        self.finish_task(by, task, Some(&task_note))?;
+        let body = if note.is_empty() {
+            format!("Done, {}.", if passed { "passed" } else { "failed" })
+        } else {
+            format!("Done, {}: {note}", if passed { "passed" } else { "failed" })
+        };
+        // The room may be closing; a finish still answers there.
+        let room = self.room_by_id(room_id)?;
+        let reply = if room.state == RoomState::Closing || room.state == RoomState::Open {
+            Some(self.reply_mail(by, project, id, &body, &[])?)
+        } else {
+            None
+        };
+        self.settle_room(by, room_id)?;
+        self.record(
+            by,
+            "mail.done",
+            &format!("{project}/{}#m{id}", room.name),
+            None,
+        )?;
+        match reply {
+            Some(reply) => Ok(reply),
+            None => Ok(message),
+        }
+    }
+
+    // The newest message id on the server, for waiters to notice mail.
+    pub fn latest_mail(&self) -> Result<i64> {
+        self.conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM messages", [], |row| {
+                row.get(0)
+            })
+            .map_err(sql)
+    }
+}

@@ -1,0 +1,555 @@
+// The mailroom: rooms of a project, their channels and direct threads, and
+// the messages that people and named agents send in them. The server holds
+// every message; each member a message reaches has a receipt that says when
+// it was delivered, by which route, and when it was read.
+//
+// A room stands on its own. Whoever opens it leads it first, and leading is
+// a role that any number of people or agents can hold and hand on. Rooms are
+// kept apart: an agent reads, posts in and hears from only the rooms it is a
+// member of. A room goes from open to closing (no new tasks) to archived
+// (read-only, still searchable, reopenable). Only a person deletes a room,
+// and a deleted room can be restored for 30 days before its messages go;
+// the event log keeps who did what.
+//
+// A member is written as a person's name, such as `Azat`, or an agent's
+// name in the project, such as `@opus`. An agent's name outlives its
+// session: a new session that takes the name gets the mail left for it.
+
+mod messages;
+mod rooms;
+
+use super::{Db, sql};
+use crate::server::Actor;
+use crate::{Error, Result};
+use serde::{Deserialize, Serialize};
+
+pub use messages::MAX_HOPS;
+
+// How long a deleted room can be restored before its messages are gone.
+pub const PURGE_AFTER: i64 = 30 * 24 * 60 * 60;
+
+// The channel every room starts with, holding all its members.
+pub const GENERAL: &str = "general";
+
+const MAX_PURPOSE: usize = 2_000;
+const MAX_BODY: usize = 20_000;
+// What the system writes as the author of its own notes.
+pub const SYSTEM_AUTHOR: &str = "ag";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoomState {
+    Open,
+    // No new tasks; the room archives itself once its tasks are done.
+    Closing,
+    // Read-only and searchable; nothing is pushed.
+    Archived,
+    // Gone for everyone but people, who may restore it for 30 days.
+    Deleted,
+}
+
+impl RoomState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RoomState::Open => "open",
+            RoomState::Closing => "closing",
+            RoomState::Archived => "archived",
+            RoomState::Deleted => "deleted",
+        }
+    }
+
+    fn parse(text: &str) -> RoomState {
+        match text {
+            "closing" => RoomState::Closing,
+            "archived" => RoomState::Archived,
+            "deleted" => RoomState::Deleted,
+            _ => RoomState::Open,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Lead,
+    Member,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Lead => "lead",
+            Role::Member => "member",
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Role> {
+        match text {
+            "lead" => Ok(Role::Lead),
+            "member" => Ok(Role::Member),
+            other => Err(Error::invalid(format!(
+                "{other:?} is not a role in a room: use lead or member"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChannelKind {
+    Channel,
+    // A thread between two members, made on the first message.
+    Direct,
+}
+
+impl ChannelKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChannelKind::Channel => "channel",
+            ChannelKind::Direct => "direct",
+        }
+    }
+
+    fn parse(text: &str) -> ChannelKind {
+        if text == "direct" {
+            ChannelKind::Direct
+        } else {
+            ChannelKind::Channel
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MessageKind {
+    Note,
+    // A message that hands its addressee a task on the board.
+    Task,
+    // A note the server writes, such as a room closing.
+    System,
+}
+
+impl MessageKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MessageKind::Note => "note",
+            MessageKind::Task => "task",
+            MessageKind::System => "system",
+        }
+    }
+
+    fn parse(text: &str) -> MessageKind {
+        match text {
+            "task" => MessageKind::Task,
+            "system" => MessageKind::System,
+            _ => MessageKind::Note,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomMember {
+    pub member: String,
+    pub role: Role,
+    pub added_by: String,
+    pub added_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Room {
+    pub id: i64,
+    pub project: String,
+    pub name: String,
+    #[serde(default)]
+    pub purpose: String,
+    pub state: RoomState,
+    // Who opened it, as the history names actors.
+    pub created_by: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closing_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_by: Option<String>,
+    // When a deleted room's messages are gone for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purge_at: Option<i64>,
+    #[serde(default)]
+    pub members: Vec<RoomMember>,
+    // Tasks handed out in the room that are not done yet.
+    #[serde(default)]
+    pub open_tasks: i64,
+}
+
+impl Room {
+    pub fn leads(&self) -> impl Iterator<Item = &str> {
+        self.members
+            .iter()
+            .filter(|m| m.role == Role::Lead)
+            .map(|m| m.member.as_str())
+    }
+
+    pub fn has(&self, member: &str) -> bool {
+        self.members.iter().any(|m| m.member == member)
+    }
+
+    pub fn is_lead(&self, member: &str) -> bool {
+        self.leads().any(|m| m == member)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct NewRoom {
+    pub name: String,
+    #[serde(default)]
+    pub purpose: String,
+    // Members besides whoever opens it, who leads it.
+    #[serde(default)]
+    pub members: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Channel {
+    pub id: i64,
+    pub project: String,
+    pub room: String,
+    pub name: String,
+    pub kind: ChannelKind,
+    #[serde(default)]
+    pub topic: String,
+    // Agents read it but only people post.
+    #[serde(default)]
+    pub people_only: bool,
+    pub created_by: String,
+    pub created_at: i64,
+    #[serde(default)]
+    pub members: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentName {
+    pub project: String,
+    // Without the @.
+    pub name: String,
+    pub person: String,
+    // The session that holds the name now, and whether it still runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    pub live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_session: Option<String>,
+    // How mail reaches it: pull, hook, channel, runner or rex.
+    pub wake: String,
+    pub may_open_rooms: bool,
+    // What its hooks last said: working, idle, blocked or gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_at: Option<i64>,
+    pub bound_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub id: i64,
+    pub project: String,
+    pub room: String,
+    pub channel: String,
+    pub channel_kind: ChannelKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<i64>,
+    // A person's name, an agent's @name, or ag for the system.
+    pub author: String,
+    // person, agent or system: set by the server from the token, never
+    // from the text.
+    pub author_kind: String,
+    // The person behind the author.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
+    // How the history names the writer.
+    pub actor: String,
+    pub kind: MessageKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cites: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<i64>,
+    pub body: String,
+    // Agent replies in a row with no person among them.
+    #[serde(default)]
+    pub hops: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct NewMessage {
+    // The room, when the sender is in more than one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    // A channel of the room; without one the message is direct to `to`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    #[serde(default)]
+    pub to: Vec<String>,
+    pub body: String,
+    // Hand the addressee a task on the board.
+    #[serde(default)]
+    pub task: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_when: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<i64>,
+    // Messages the server copies into the envelope, so a reader can check
+    // what the sender quotes.
+    #[serde(default)]
+    pub cites: Vec<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Receipt {
+    pub member: String,
+    // The message names this member, or is direct to them.
+    pub addressed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxItem {
+    pub message: Message,
+    pub addressed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<i64>,
+}
+
+// A message as its reader gets it: with the messages it cites, copied by
+// the server, and who it reached.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Envelope {
+    pub message: Message,
+    // Whether it names the reader. A person's channel post that names
+    // other agents is context for this one, not an instruction.
+    pub addressed: bool,
+    #[serde(default)]
+    pub cited: Vec<Message>,
+    #[serde(default)]
+    pub receipts: Vec<Receipt>,
+}
+
+impl Envelope {
+    // The text an agent reads, the same by every route. Attributes come
+    // from the server; the body cannot close the tag or open another.
+    pub fn render(&self) -> String {
+        let m = &self.message;
+        let mut out = format!(
+            "<ag-mail id=\"{}\" project=\"{}\" room=\"{}\" channel=\"{}\" from=\"{}\" from_kind=\"{}\"",
+            m.id,
+            m.project,
+            m.room,
+            attr(&channel_label(m)),
+            attr(&m.author),
+            m.author_kind
+        );
+        if let Some(person) = &m.person {
+            out.push_str(&format!(" person=\"{}\"", attr(person)));
+        }
+        out.push_str(&format!(" kind=\"{}\"", m.kind.as_str()));
+        if let Some(task) = m.task {
+            out.push_str(&format!(" task=\"{task}\""));
+        }
+        if let Some(reply) = m.reply_to {
+            out.push_str(&format!(" reply_to=\"{reply}\""));
+        }
+        if !m.to.is_empty() {
+            out.push_str(&format!(" to=\"{}\"", attr(&m.to.join(" "))));
+        }
+        if !m.cites.is_empty() {
+            let cites: Vec<String> = m.cites.iter().map(|c| c.to_string()).collect();
+            out.push_str(&format!(" cites=\"{}\"", cites.join(" ")));
+        }
+        out.push_str(&format!(
+            " for_you=\"{}\" at=\"{}\">\n",
+            if self.addressed { "yes" } else { "context" },
+            crate::server::utc(m.created_at)
+        ));
+        out.push_str(&body_text(&m.body));
+        if !m.body.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str("</ag-mail>\n");
+        for cited in &self.cited {
+            out.push_str(&format!(
+                "<ag-cited id=\"{}\" from=\"{}\" from_kind=\"{}\" at=\"{}\">\n{}",
+                cited.id,
+                attr(&cited.author),
+                cited.author_kind,
+                crate::server::utc(cited.created_at),
+                body_text(&cited.body)
+            ));
+            if !cited.body.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str("</ag-cited>\n");
+        }
+        out
+    }
+}
+
+// "#crew", or "@codex + @lead" for a direct thread.
+pub fn channel_label(m: &Message) -> String {
+    match m.channel_kind {
+        ChannelKind::Channel => format!("#{}", m.channel),
+        ChannelKind::Direct => m.channel.replace('+', " + "),
+    }
+}
+
+fn attr(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+// A body keeps its code and markup, but cannot write a tag of ag's own.
+fn body_text(text: &str) -> String {
+    text.replace("</ag-", "&lt;/ag-").replace("<ag-", "&lt;ag-")
+}
+
+// Which messages an inbox or a history holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    // Only messages not read yet.
+    #[serde(default)]
+    pub unread: bool,
+    // Only messages newer than this id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+// A member as written: an agent's @name in the project, or a person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Who {
+    Agent(String),
+    Person(String),
+}
+
+impl Who {
+    pub(super) fn member(&self) -> String {
+        match self {
+            Who::Agent(name) => format!("@{name}"),
+            Who::Person(name) => name.clone(),
+        }
+    }
+}
+
+// Room and channel names: lowercase letters, digits and -, so they read
+// the same in a URL, a command and a message.
+pub fn check_room_name(name: &str, what: &str) -> Result<()> {
+    let ok = (1..=40).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !name.starts_with('-');
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::invalid(format!(
+            "{name:?} is not a {what} name: use a-z, 0-9 and -, at most 40 characters"
+        )))
+    }
+}
+
+fn check_text(value: &str, what: &str, max: usize, may_be_empty: bool) -> Result<()> {
+    if (!may_be_empty && value.trim().is_empty()) || value.len() > max {
+        return Err(Error::invalid(format!(
+            "a {what} takes {}at most {max} bytes",
+            if may_be_empty { "" } else { "some text and " }
+        )));
+    }
+    if value
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+    {
+        return Err(Error::invalid(format!(
+            "a {what} may not hold control characters"
+        )));
+    }
+    Ok(())
+}
+
+impl Db {
+    // Reads a member as written, checking that the person or the agent
+    // name exists in the project.
+    pub(super) fn who(&self, project: &str, text: &str) -> Result<Who> {
+        let text = text.trim();
+        if let Some(name) = text.strip_prefix('@') {
+            crate::server::actor::check_agent_name(name)?;
+            let known: Option<i64> = {
+                use rusqlite::OptionalExtension;
+                self.conn
+                    .query_row(
+                        "SELECT person_id FROM agent_names WHERE project = ?1 AND name = ?2",
+                        rusqlite::params![project, name],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(sql)?
+            };
+            if known.is_none() {
+                return Err(Error::not_found(format!(
+                    "no agent @{name} in {project}: an agent takes a name with `ag agent name {name}`"
+                )));
+            }
+            return Ok(Who::Agent(name.to_string()));
+        }
+        let person = self.person(text)?;
+        Ok(Who::Person(person.name))
+    }
+
+    // The person behind a member, as an actor, to check what they reach.
+    pub(super) fn person_of(&self, project: &str, who: &Who) -> Result<Actor> {
+        use rusqlite::OptionalExtension;
+        let name = match who {
+            Who::Person(name) => name.clone(),
+            Who::Agent(agent) => self
+                .conn
+                .query_row(
+                    "SELECT p.name FROM agent_names a JOIN people p ON p.id = a.person_id
+                     WHERE a.project = ?1 AND a.name = ?2",
+                    rusqlite::params![project, agent],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(sql)?
+                .ok_or_else(|| Error::not_found(format!("no agent @{agent} in {project}")))?,
+        };
+        let person = self.person(&name)?;
+        Ok(Actor::person(person.id, &person.name))
+    }
+}
+
+#[cfg(test)]
+mod tests;

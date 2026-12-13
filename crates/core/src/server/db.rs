@@ -4,6 +4,7 @@
 
 mod access;
 mod approvals;
+mod mail;
 mod place;
 mod runs;
 mod skill_syncs;
@@ -13,6 +14,10 @@ pub use access::{Grant, Level, Reach};
 pub use approvals::{
     APPROVED_TTL, Approval, ApprovalFilter, ApprovalKind, ApprovalState, DEFAULT_ASK_TTL,
     MAX_ASK_TTL, NewApproval,
+};
+pub use mail::{
+    AgentName, Channel, ChannelKind, Envelope, InboxItem, MAX_HOPS, MailFilter, Message,
+    MessageKind, NewMessage, NewRoom, PURGE_AFTER, Receipt, Role, Room, RoomMember, RoomState,
 };
 pub use place::Place;
 pub use runs::{
@@ -30,7 +35,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 7;
+const VERSION: i64 = 8;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -241,8 +246,104 @@ CREATE TABLE skill_syncs (
 );
 ";
 
+// Version 8: the mailroom. Rooms of a project hold channels and direct
+// threads; people and named agents are their members; every message is a
+// row, and each member it reaches has a receipt that says when it was
+// delivered and read. A member is a person's name or an agent's `@name`.
+const MAIL: &str = "
+CREATE TABLE rooms (
+    id INTEGER PRIMARY KEY,
+    project TEXT NOT NULL,
+    name TEXT NOT NULL,
+    purpose TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL CHECK (state IN ('open', 'closing', 'archived', 'deleted')),
+    created_by TEXT NOT NULL,
+    creator_id INTEGER NOT NULL REFERENCES people(id),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    closing_at INTEGER,
+    archived_at INTEGER,
+    deleted_at INTEGER,
+    deleted_by TEXT,
+    state_before_delete TEXT
+);
+CREATE UNIQUE INDEX rooms_name ON rooms(project, name) WHERE state != 'deleted';
+CREATE TABLE room_members (
+    room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    member TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('lead', 'member')),
+    added_by TEXT NOT NULL,
+    added_at INTEGER NOT NULL,
+    PRIMARY KEY (room_id, member)
+);
+CREATE TABLE agent_names (
+    project TEXT NOT NULL,
+    name TEXT NOT NULL,
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    session_id TEXT REFERENCES sessions(id),
+    wake TEXT NOT NULL DEFAULT 'pull',
+    may_open_rooms INTEGER NOT NULL DEFAULT 0,
+    state TEXT,
+    state_note TEXT,
+    state_at INTEGER,
+    created_at INTEGER NOT NULL,
+    bound_at INTEGER NOT NULL,
+    PRIMARY KEY (project, name)
+);
+CREATE INDEX agent_names_session ON agent_names(session_id);
+CREATE TABLE channels (
+    id INTEGER PRIMARY KEY,
+    room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('channel', 'direct')),
+    topic TEXT NOT NULL DEFAULT '',
+    people_only INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE (room_id, name)
+);
+CREATE TABLE channel_members (
+    channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    member TEXT NOT NULL,
+    listen INTEGER NOT NULL DEFAULT 1,
+    joined_at INTEGER NOT NULL,
+    PRIMARY KEY (channel_id, member)
+);
+CREATE TABLE messages (
+    id INTEGER PRIMARY KEY,
+    room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    reply_to INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+    author TEXT NOT NULL,
+    author_kind TEXT NOT NULL CHECK (author_kind IN ('person', 'agent', 'system')),
+    person_id INTEGER REFERENCES people(id),
+    session_id TEXT REFERENCES sessions(id),
+    actor TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('note', 'task', 'system')),
+    to_names TEXT NOT NULL DEFAULT '',
+    cites TEXT NOT NULL DEFAULT '',
+    task_id INTEGER REFERENCES tasks(id),
+    body TEXT NOT NULL,
+    hops INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX messages_channel ON messages(channel_id, id);
+CREATE INDEX messages_session ON messages(session_id, created_at);
+CREATE TABLE receipts (
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    member TEXT NOT NULL,
+    project TEXT NOT NULL,
+    addressed INTEGER NOT NULL DEFAULT 0,
+    delivered_at INTEGER,
+    via TEXT,
+    read_at INTEGER,
+    PRIMARY KEY (message_id, member)
+);
+CREATE INDEX receipts_member ON receipts(project, member, read_at);
+";
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 7] = [SCHEMA, ACCESS, PLACE, TASKS, RUNS, APPROVALS, SKILLS];
+const STEPS: [&str; 8] = [SCHEMA, ACCESS, PLACE, TASKS, RUNS, APPROVALS, SKILLS, MAIL];
 
 pub struct Db {
     conn: Connection,
