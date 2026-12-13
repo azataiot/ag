@@ -195,9 +195,11 @@
   }
   function patchList(now, next) {
     var keep = {}, count = 0;
-    Array.prototype.forEach.call(now.children, function (li) { keep[key(li)] = li; });
+    // Both lists are copied first: a row moved into the page leaves `next`,
+    // and the live child lists would skip the rows after it.
+    Array.prototype.slice.call(now.children).forEach(function (li) { keep[key(li)] = li; });
     var before = null;
-    Array.prototype.forEach.call(next.children, function (li) {
+    Array.prototype.slice.call(next.children).forEach(function (li) {
       var k = key(li), old = k && keep[k];
       if (old) {
         delete keep[k];
@@ -225,9 +227,9 @@
     var lists = now.querySelectorAll(".list"), nextLists = next.querySelectorAll(".list");
     var same = now.children.length === next.children.length && lists.length === nextLists.length;
     if (same) {
-      var count = 0;
-      for (var i = 0; i < now.children.length; i++) {
-        var a = now.children[i], b = next.children[i];
+      var count = 0, olds = Array.prototype.slice.call(now.children), news = Array.prototype.slice.call(next.children);
+      for (var i = 0; i < olds.length; i++) {
+        var a = olds[i], b = news[i];
         if (a.outerHTML === b.outerHTML) continue;
         var la = a.matches(".list") ? [a] : a.querySelectorAll(".list"), lb = b.matches(".list") ? [b] : b.querySelectorAll(".list");
         var shell = a.cloneNode(true), shellNext = b.cloneNode(true);
