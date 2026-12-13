@@ -105,6 +105,31 @@ impl Doc {
     }
 }
 
+// What a review round approves: the doc's text without the value of its
+// top-level `status:`, since an approval itself moves that value. The
+// SHA-256 of the rest, so a later edit anywhere else is a new subject.
+pub fn review_subject(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let subject = match split_frontmatter(text) {
+        Some((fm, after)) => {
+            let kept: String = fm
+                .split_inclusive('\n')
+                .filter(|line| {
+                    !line.split_once(':').is_some_and(|(key, _)| {
+                        !key.starts_with([' ', '\t']) && key.trim() == "status"
+                    })
+                })
+                .collect();
+            format!("---\n{kept}---\n{after}")
+        }
+        None => text.to_string(),
+    };
+    Sha256::digest(subject.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 pub fn body(text: &str) -> &str {
     split_frontmatter(text)
         .map(|(_, after)| after.trim_start_matches(['\r', '\n']))
@@ -154,4 +179,24 @@ pub fn set_status_if_in_review(doc: &Doc, new_status: &str) -> Result<bool> {
     let updated = format!("---{eol}{}{closing}{after}", out_lines.join(eol));
     write_atomic(&doc.path, &updated)?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod review_subject_tests {
+    use super::review_subject;
+
+    #[test]
+    fn the_status_line_does_not_change_the_subject_and_the_text_does() {
+        let sent = "---\ntype: plan\nstatus: awaiting_approval\n---\n# Plan\n\nOne.\n";
+        let approved = sent.replace("awaiting_approval", "approved");
+        let edited = approved.replace("One.", "Two.");
+        assert_eq!(review_subject(sent), review_subject(&approved));
+        assert_ne!(review_subject(&approved), review_subject(&edited));
+        let retitled = sent.replace("type: plan", "type: spec");
+        assert_ne!(review_subject(sent), review_subject(&retitled));
+        assert_ne!(
+            review_subject("no frontmatter"),
+            review_subject("no frontmatter.")
+        );
+    }
 }
