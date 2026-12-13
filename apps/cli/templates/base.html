@@ -84,8 +84,20 @@
 <main{% block main_class %}{% endblock %}>
 {% block content %}{% endblock %}
 </main>
+{%- if layout.server %}
+<dialog id="a3t_find" class="find" aria-label="Search">
+<input id="a3t_find-q" type="text" dir="auto" enterkeyhint="search" placeholder="Search docs, mail, tasks and skills" aria-label="Search docs, mail, tasks and skills" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="a3t_find-list" aria-autocomplete="list">
+<div class="find-kinds" role="group" aria-label="Search in">
+<button type="button" class="chip" data-find-kind="all" aria-pressed="true">All</button>
+<button type="button" class="chip" data-find-kind="docs" aria-pressed="false">Docs</button>
+<button type="button" class="chip" data-find-kind="mail" aria-pressed="false">Mail</button>
+<button type="button" class="chip" data-find-kind="tasks" aria-pressed="false">Tasks</button>
+<button type="button" class="chip" data-find-kind="skills" aria-pressed="false">Skills</button>
+</div>
+{%- else %}
 <dialog id="a3t_find" class="find" aria-label="Search docs">
 <input id="a3t_find-q" type="text" dir="auto" enterkeyhint="search" placeholder="Search docs" aria-label="Search docs" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="a3t_find-list" aria-autocomplete="list">
+{%- endif %}
 <ul id="a3t_find-list" class="find-list" role="listbox" aria-label="Results"></ul>
 <p class="find-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> open</span><span><kbd>esc</kbd> close</span></p>
 </dialog>

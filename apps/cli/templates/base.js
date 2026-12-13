@@ -450,18 +450,27 @@
 }());
 
 // The command palette: jump to a section, a project or a command, or
-// search the docs, from one box.
+// search the docs, and on a server mail, tasks and skills, from one box.
+// A search waits for two letters and a pause in the typing, and a newer
+// one cancels the request of the one before.
 (function () {
   var dlg = document.getElementById("a3t_find"), input = document.getElementById("a3t_find-q"), list = document.getElementById("a3t_find-list");
   if (!dlg || !dlg.showModal || !window.fetch) return;
   var ag = window.agConsole || { onNav: function () {} };
-  var timer = 0, seq = 0, active = -1, items = [], entries = [];
+  var MIN = 2, WAIT = 200;
+  var timer = 0, seq = 0, active = -1, items = [], entries = [], ctl = null, kind = "all";
+  var chips = dlg.querySelectorAll("[data-find-kind]");
+  // The groups of an answer, in the order shown. Old stores stay apart
+  // from the server's docs.
+  var GROUPS = [["hits", "Docs"], ["mail", "Mail"], ["tasks", "Tasks"], ["skills", "Skills"], ["legacy", "Old stores, read only"]];
+  var NAMES = { docs: "docs", mail: "mail", tasks: "tasks", skills: "skills" };
+  function letters(q) { return Array.from ? Array.from(q).length : q.length; }
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
   function show(q) {
     if (!dlg.open) dlg.showModal();
     if (typeof q === "string") { input.value = q; }
     input.focus(); input.select();
-    stale(); run();
+    run(true);
   }
   ag.find = show;
   function commands() {
@@ -542,32 +551,100 @@
     li.addEventListener("mousemove", function () { if (active !== i) pick(i); });
     items.push(li); entries.push(entry);
   }
-  function draw(q, hits) {
-    var keep = hits && active >= 0 && entries[active] && !entries[active].hit ? active : -1;
+  function signInHref() { return "/sign-in?next=" + encodeURIComponent(location.pathname + location.search); }
+  // `found` is null before a search, {wait} while one runs, {data} with
+  // its answer, or {error}: offline, signed-out or server.
+  function draw(q, found) {
+    var done = found && (found.data || found.error);
+    var keep = done && active >= 0 && entries[active] && !entries[active].hit ? active : -1;
+    var lead = -1;
     list.textContent = ""; items = []; entries = [];
-    var cmds = commands().filter(function (c) { return !q || matches(c, q); });
+    // A filter asks for results, so commands show only under All.
+    var cmds = kind !== "all" && q ? [] : commands().filter(function (c) { return !q || matches(c, q); });
     if (q) cmds = cmds.slice(0, 6);
     if (cmds.length) { group(q ? "Jump to" : "Jump to or run"); cmds.forEach(add); }
-    if (hits) {
-      if (hits.length) { group("Docs"); hits.forEach(function (h) { add({ href: h.url, hit: h }); }); }
-      else if (!cmds.length) note("No matches");
-    } else if (q && hits === undefined) {
-      note("Searching docs…");
+    var what = NAMES[kind] || "";
+    if (found && found.data) {
+      var any = false;
+      GROUPS.forEach(function (g) {
+        var hits = found.data[g[0]] || [];
+        if (!hits.length) return;
+        any = true;
+        group(g[1]);
+        hits.forEach(function (h) { add({ href: h.url, hit: h }); });
+      });
+      if (!any && !cmds.length) note(what ? "No " + what + " matches" : "No matches");
+    } else if (found && found.wait) {
+      note(what ? "Searching " + what + "…" : "Searching…");
+    } else if (found && found.error === "signed-out") {
+      note("You are signed out, so the server cannot search. Sign in again, then search here.");
+      lead = items.length;
+      add({ label: "Sign in again", sub: "Then come back to this page", icon: "→", href: signInHref() });
+    } else if (found && found.error === "offline") {
+      note("The server cannot be reached: you may be offline. Check the connection, then type again to search.");
+    } else if (found && found.error) {
+      note("The server could not search just now. Press Enter to open the full search page.");
+      lead = items.length;
+      add({ label: "Search for “" + q + "”", sub: "The full search page", icon: "⌕", href: "/search?q=" + encodeURIComponent(q) });
+    } else if (q && letters(q) < MIN && !cmds.length) {
+      note("Type one more letter to search.");
     }
-    pick(keep >= 0 && keep < items.length ? keep : items.length ? 0 : -1);
+    pick(lead >= 0 ? lead : keep >= 0 && keep < items.length ? keep : items.length ? 0 : -1);
   }
-  function run() {
-    var q = input.value.trim(), mine = ++seq;
-    draw(q, q ? undefined : null);
-    if (!q) return;
+  // Drops the search that waits or runs: its answer is never drawn.
+  function cancel() {
+    seq++;
     clearTimeout(timer);
-    timer = setTimeout(function () {
-      fetch("/search/results?q=" + encodeURIComponent(q))
-        .then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
-        .then(function (d) { if (mine === seq) draw(q, d.hits); })
-        .catch(function () { if (mine === seq) { draw(q, null); note("Search failed. Try again."); } });
-    }, 150);
+    if (ctl) { ctl.abort(); ctl = null; }
   }
+  function search(q, mine) {
+    var url = "/search/results?q=" + encodeURIComponent(q) + (kind !== "all" ? "&kind=" + kind : "");
+    var own = window.AbortController ? new AbortController() : null;
+    ctl = own;
+    fetch(url, { signal: own ? own.signal : undefined, credentials: "same-origin", headers: { Accept: "application/json" } })
+      .then(function (r) {
+        if (r.status === 401 || r.status === 403) throw { why: "signed-out" };
+        if (!r.ok) throw { why: "server" };
+        return r.json().catch(function () { throw { why: "server" }; });
+      })
+      .then(function (d) {
+        if (mine !== seq) return;
+        if (ctl === own) ctl = null;
+        draw(q, { data: d });
+      }, function (e) {
+        // An aborted request shows nothing: a newer search took its place.
+        if (mine !== seq || (e && e.name === "AbortError")) return;
+        if (ctl === own) ctl = null;
+        // fetch rejects with no status when the server is out of reach.
+        draw(q, { error: e && e.why ? e.why : "offline" });
+      });
+  }
+  function run(now) {
+    var q = input.value.trim();
+    cancel();
+    var mine = seq;
+    if (letters(q) < MIN) { draw(q, null); return; }
+    draw(q, { wait: true });
+    if (now) search(q, mine);
+    else timer = setTimeout(function () { search(q, mine); }, WAIT);
+  }
+  function choose(next) {
+    kind = next;
+    chips.forEach(function (b) { b.setAttribute("aria-pressed", String(b.getAttribute("data-find-kind") === next)); });
+  }
+  chips.forEach(function (b, i) {
+    b.addEventListener("click", function (e) {
+      choose(b.getAttribute("data-find-kind"));
+      // A click goes back to typing; a key press stays on the chips.
+      if (e.detail) input.focus();
+      run(true);
+    });
+    b.addEventListener("keydown", function (e) {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      e.preventDefault();
+      chips[(i + (e.key === "ArrowRight" ? 1 : -1) + chips.length) % chips.length].focus();
+    });
+  });
   function go(e) {
     var entry = entries[active], q = input.value.trim();
     if (entry && entry.run) { dlg.close(); entry.run(); return; }
@@ -575,8 +652,7 @@
     if (!url) return;
     if (e.metaKey || e.ctrlKey) window.open(url, "_blank"); else location.href = url;
   }
-  function stale() { seq++; }
-  input.addEventListener("input", function () { stale(); run(); });
+  input.addEventListener("input", function () { run(); });
   input.addEventListener("keydown", function (e) {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
@@ -585,6 +661,7 @@
     else if (e.key === "Escape") { e.preventDefault(); dlg.close(); }
   });
   dlg.addEventListener("click", function (e) { if (e.target === dlg) dlg.close(); });
+  dlg.addEventListener("close", cancel);
   document.addEventListener("keydown", function (e) {
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); if (dlg.open) dlg.close(); else show(); }
   });

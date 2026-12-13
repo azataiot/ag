@@ -661,6 +661,45 @@ impl Db {
         self.messages_where("r.project = ?1 AND r.state != 'deleted'", project, filter)
     }
 
+    // The newest messages, at most `limit`, whose text or author holds
+    // every word of `text`, from the projects a person reads: the mail the
+    // console's search finds. Like `all_mail`, it is for people and leaves
+    // deleted rooms out.
+    pub fn search_mail(&self, by: &Actor, text: &str, limit: usize) -> Result<Vec<Message>> {
+        if by.agent.is_some() {
+            return Err(Error::permission(
+                "only people search all the mail; an agent reads its inbox",
+            ));
+        }
+        let words = crate::server::db::like_words(text);
+        if words.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let reach = self.reach(by)?;
+        let matched = crate::server::db::like_clause(words.len(), &["m.body", "m.author"]);
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT {MESSAGE_COLS} FROM {MESSAGE_FROM}
+                 WHERE r.state != 'deleted' AND {matched} ORDER BY m.id DESC"
+            ))
+            .map_err(sql)?;
+        let mut rows = stmt
+            .query(rusqlite::params_from_iter(words.iter()))
+            .map_err(sql)?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next().map_err(sql)? {
+            let message = message_row(row).map_err(sql)?;
+            if reach.reads(&message.project) {
+                found.push(message);
+                if found.len() == limit {
+                    break;
+                }
+            }
+        }
+        Ok(found)
+    }
+
     fn messages_where(
         &self,
         clause: &str,

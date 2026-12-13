@@ -489,6 +489,40 @@ fn sql(e: rusqlite::Error) -> Error {
     Error::new(format!("server database: {e}"))
 }
 
+// The words of a search, at most eight, each as a LIKE pattern that finds
+// it anywhere, with `\` escaping LIKE's own % and _.
+fn like_words(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .take(8)
+        .map(|word| {
+            let mut pattern = String::from("%");
+            for c in word.chars() {
+                if matches!(c, '%' | '_' | '\\') {
+                    pattern.push('\\');
+                }
+                pattern.push(c);
+            }
+            pattern.push('%');
+            pattern
+        })
+        .collect()
+}
+
+// A condition that needs every word in one of `columns`, with the words
+// as the parameters ?1, ?2 and on.
+fn like_clause(words: usize, columns: &[&str]) -> String {
+    (1..=words)
+        .map(|n| {
+            let any: Vec<String> = columns
+                .iter()
+                .map(|c| format!("{c} LIKE ?{n} ESCAPE '\\'"))
+                .collect();
+            format!("({})", any.join(" OR "))
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
 impl Db {
     pub fn open(path: &Path) -> Result<Db> {
         let conn = Connection::open(path).map_err(sql)?;
@@ -1006,6 +1040,31 @@ fn restrict(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_word_matches_itself_and_not_a_like_pattern() {
+        assert_eq!(
+            like_words(" 50%  a_b c\\d "),
+            ["%50\\%%", "%a\\_b%", "%c\\\\d%"]
+        );
+        assert_eq!(
+            like_clause(2, &["t.title", "t.body"]),
+            "(t.title LIKE ?1 ESCAPE '\\' OR t.body LIKE ?1 ESCAPE '\\') AND \
+             (t.title LIKE ?2 ESCAPE '\\' OR t.body LIKE ?2 ESCAPE '\\')"
+        );
+        let db = Db::in_memory();
+        let ana = {
+            db.add_person("Ana").unwrap();
+            db.authenticate(&db.add_person_token("Ana", "").unwrap())
+                .unwrap()
+                .unwrap()
+        };
+        db.add_task(&ana, "demo", "Ship 50% of it", "").unwrap();
+        db.add_task(&ana, "demo", "Ship 500 of it", "").unwrap();
+        let found = db.search_tasks(&ana, "50%", 5).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].title, "Ship 50% of it");
+    }
 
     fn session_for(db: &Db, person: &Actor) -> (Session, String) {
         db.start_session(

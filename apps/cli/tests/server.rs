@@ -5786,3 +5786,263 @@ fn the_inbox_stays_fast_at_20000_docs() {
         assert!(took < std::time::Duration::from_millis(1500), "{took:?}");
     }
 }
+
+#[test]
+fn the_palette_finds_mail_tasks_and_skills_that_the_viewer_may_open() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let token_of = |name: &str| {
+        let added = text(&ag(&["person", "add", name]));
+        added.lines().nth(1).unwrap().to_string()
+    };
+    let (ana, sam) = (token_of("Ana"), token_of("Sam"));
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    std::fs::create_dir_all(data_dir.join("projects/secret/docs")).unwrap();
+    text(&ag(&["access", "grant", "Ana", "secret"]));
+    let server = start(&sb, data);
+    let http = client();
+    let api = |method: &str, path: &str, token: &str, body: serde_json::Value| {
+        let request = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("{}/api/v1{path}", server.base))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .unwrap();
+        let mut response = http.run(request).unwrap();
+        let status = response.status().as_u16();
+        let text = response.body_mut().read_to_string().unwrap_or_default();
+        assert!(
+            (200..300).contains(&status),
+            "{method} {path}: {status} {text}"
+        );
+        serde_json::from_str::<serde_json::Value>(&text).unwrap_or(serde_json::Value::Null)
+    };
+    let get = |path: &str, token: Option<&str>| {
+        let mut request = http.get(format!("{}{path}", server.base));
+        if let Some(token) = token {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        let mut got = request.call().unwrap();
+        let status = got.status().as_u16();
+        (status, got.body_mut().read_to_string().unwrap())
+    };
+    let search = |query: &str, token: &str| {
+        let (status, body) = get(&format!("/search/results?{query}"), Some(token));
+        assert_eq!(status, 200, "{query}: {body}");
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()
+    };
+    let urls = |found: &serde_json::Value, group: &str| -> Vec<String> {
+        found[group]
+            .as_array()
+            .unwrap_or_else(|| panic!("no {group}: {found}"))
+            .iter()
+            .map(|h| h["url"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // A doc, mail in an open room of each project and in a deleted one,
+    // a task in each project, and skills in the hub and in each project.
+    api(
+        "PUT",
+        "/p/demo/docs/crossing",
+        &ana,
+        serde_json::json!({"text": "---\ntitle: Zebra plan\n---\n\nStripes.\n", "base": "new"}),
+    );
+    let room = |project: &str, name: &str| {
+        api(
+            "POST",
+            &format!("/p/{project}/rooms"),
+            &ana,
+            serde_json::json!({"name": name, "purpose": "Paint"}),
+        );
+    };
+    let send = |project: &str, room: &str, body: &str| {
+        api(
+            "POST",
+            &format!("/p/{project}/mail"),
+            &ana,
+            serde_json::json!({"room": room, "body": body}),
+        )["id"]
+            .as_i64()
+            .unwrap()
+    };
+    room("demo", "fix");
+    let fix = send(
+        "demo",
+        "fix",
+        "The zebra crossing\nneeds new paint by Friday",
+    );
+    room("secret", "vault");
+    send("secret", "vault", "Zebra keys rotate tonight");
+    room("demo", "old");
+    send("demo", "old", "A zebra from the old room");
+    api(
+        "DELETE",
+        "/p/demo/rooms/old?confirm=old",
+        &ana,
+        serde_json::json!({}),
+    );
+    api(
+        "POST",
+        "/p/demo/tasks",
+        &ana,
+        serde_json::json!({"title": "Paint the zebra", "body": "Use white paint."}),
+    );
+    api(
+        "POST",
+        "/p/secret/tasks",
+        &ana,
+        serde_json::json!({"title": "Zebra secret"}),
+    );
+    let skill = |path: &str, name: &str, description: &str| {
+        let files = serde_json::json!([{"path": "SKILL.md",
+            "text": format!("---\nname: {name}\ndescription: {description}\n---\nDo it.\n")}]);
+        api(
+            "PUT",
+            path,
+            &ana,
+            serde_json::json!({"files": files, "base": "new"}),
+        );
+    };
+    skill(
+        "/u/skills/crossings",
+        "crossings",
+        "Helps with zebra crossings.",
+    );
+    skill("/p/demo/skills/stripes", "stripes", "Paints zebra stripes.");
+    skill("/p/secret/skills/vault", "vault", "Guards the zebra keys.");
+
+    // Sam reads demo alone: each group holds what he may open, and the
+    // deleted room and the closed project leave nothing.
+    let found = search("q=zebra", &sam);
+    assert_eq!(urls(&found, "hits"), ["/p/demo/docs/crossing"], "{found}");
+    let mail_url = format!("/p/demo/mail?room=fix&channel=general&m={fix}");
+    assert_eq!(urls(&found, "mail"), [mail_url.as_str()], "{found}");
+    assert_eq!(found["mail"][0]["title"], "The zebra crossing", "{found}");
+    assert_eq!(found["mail"][0]["status"], "Ana", "{found}");
+    assert_eq!(found["mail"][0]["place"], "demo/fix #general", "{found}");
+    assert_eq!(urls(&found, "tasks"), ["/p/demo/tasks/1"], "{found}");
+    assert_eq!(found["tasks"][0]["status"], "open", "{found}");
+    assert_eq!(
+        urls(&found, "skills"),
+        ["/u/skills/crossings", "/p/demo/skills/stripes"],
+        "{found}"
+    );
+    let text = found.to_string();
+    assert!(
+        !text.contains("secret") && !text.contains("room=old"),
+        "{text}"
+    );
+    // Each link opens for him.
+    let (status, page) = get(&mail_url, Some(&sam));
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("needs new paint"), "{page}");
+    assert_eq!(get("/p/demo/tasks/1", Some(&sam)).0, 200);
+    assert_eq!(get("/p/demo/skills/stripes", Some(&sam)).0, 200);
+
+    // Ana reads both projects.
+    let found = search("q=zebra", &ana);
+    assert_eq!(urls(&found, "mail").len(), 2, "{found}");
+    assert!(urls(&found, "mail")[0].starts_with("/p/secret/mail?room=vault"));
+    assert_eq!(
+        urls(&found, "tasks"),
+        ["/p/secret/tasks/2", "/p/demo/tasks/1"]
+    );
+    assert!(urls(&found, "skills").contains(&"/p/secret/skills/vault".to_string()));
+
+    // A kind narrows the answer to its group; every word must match.
+    let only = search("q=zebra&kind=mail", &sam);
+    assert_eq!(urls(&only, "mail"), [mail_url.as_str()]);
+    for group in ["hits", "legacy", "tasks", "skills"] {
+        assert!(urls(&only, group).is_empty(), "{group}: {only}");
+    }
+    let only = search("q=zebra%20white&kind=tasks", &sam);
+    assert_eq!(urls(&only, "tasks"), ["/p/demo/tasks/1"], "{only}");
+    assert!(urls(&only, "mail").is_empty() && urls(&only, "hits").is_empty());
+    let only = search("q=zebra&kind=docs", &sam);
+    assert_eq!(urls(&only, "hits"), ["/p/demo/docs/crossing"]);
+    assert!(urls(&only, "mail").is_empty() && urls(&only, "skills").is_empty());
+    let only = search("q=stripes&kind=skills", &sam);
+    assert_eq!(urls(&only, "skills"), ["/p/demo/skills/stripes"], "{only}");
+    let (status, body) = get("/search/results?q=zebra&kind=people", Some(&sam));
+    assert_eq!(status, 400, "{body}");
+
+    // An agent's token finds tasks but no mail, as an agent reads only its
+    // inbox; and a request with no token is refused.
+    let started = api(
+        "POST",
+        "/sessions",
+        &ana,
+        serde_json::json!({"agent": "claude", "machine": "dev"}),
+    );
+    let agent = started["token"].as_str().unwrap().to_string();
+    let found = search("q=zebra", &agent);
+    assert!(urls(&found, "mail").is_empty(), "{found}");
+    assert_eq!(urls(&found, "tasks").len(), 2, "{found}");
+    assert_eq!(get("/search/results?q=zebra", None).0, 401);
+
+    // A server's palette offers a chip for each kind.
+    let (_, home) = get("/", Some(&sam));
+    for kind in ["all", "docs", "mail", "tasks", "skills"] {
+        assert!(
+            home.contains(&format!("data-find-kind=\"{kind}\"")),
+            "{kind}: {home}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
+fn the_palette_searches_after_a_pause_and_narrows_by_kind_in_a_browser() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    let plan = data_dir.join("projects/demo/docs/plan/index.md");
+    std::fs::create_dir_all(plan.parent().unwrap()).unwrap();
+    std::fs::write(&plan, "---\ntitle: Zebra plan\n---\n\nStripes.\n").unwrap();
+    let server = start(&sb, data);
+    let post = |path: &str, body: serde_json::Value| {
+        let sent = client()
+            .post(format!("{}/api/v1{path}", server.base))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .send(body.to_string())
+            .unwrap();
+        assert!(sent.status().is_success(), "{path}: {}", sent.status());
+    };
+    post(
+        "/p/demo/rooms",
+        serde_json::json!({"name": "fix", "purpose": "Paint"}),
+    );
+    post(
+        "/p/demo/mail",
+        serde_json::json!({"room": "fix", "body": "The zebra crossing needs paint"}),
+    );
+    post(
+        "/p/demo/tasks",
+        serde_json::json!({"title": "Paint the zebra"}),
+    );
+    let status = std::process::Command::new("node")
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/palette.cjs"))
+        .arg(&server.base)
+        .arg(&token)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}

@@ -40,7 +40,7 @@ fn scope_of(project: Option<&str>) -> Scope<'_> {
 }
 
 // The page of a skill, and where its versions are read through the API.
-fn skill_href(project: Option<&str>, name: &str) -> String {
+pub(super) fn skill_href(project: Option<&str>, name: &str) -> String {
     match project {
         Some(p) => format!("/p/{p}/skills/{name}"),
         None => format!("/u/skills/{name}"),

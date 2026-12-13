@@ -2913,10 +2913,18 @@ fn search_shows_results_as_a_page_and_as_json() {
     assert_eq!(code, 200);
     assert!(json.contains("\"url\":\"/p/myapp/docs/alpha\""), "{json}");
     assert!(json.contains("\"title\":\"alpha title\""), "{json}");
+    // A store has no server, so docs are all the palette finds.
+    assert!(
+        json.contains("\"mail\":[],\"tasks\":[],\"skills\":[]"),
+        "{json}"
+    );
+    let (_, mail_only) = get(&server, "/search/results?q=zebra&kind=mail");
+    assert!(!mail_only.contains("/p/myapp/docs/alpha"), "{mail_only}");
     let (_, none) = get(&server, "/search?q=nothinghere");
     assert!(none.contains("No matches"), "{none}");
     let (_, home_page) = get(&server, "/");
     assert!(home_page.contains("<dialog id=\"a3t_find\""), "{home_page}");
+    assert!(!home_page.contains("data-find-kind"), "{home_page}");
     assert!(home_page.contains("action=\"/search\""), "{home_page}");
     let (_, doc_page) = get(&server, "/p/myapp/docs/alpha");
     assert!(doc_page.contains("<dialog id=\"a3t_find\""), "{doc_page}");
