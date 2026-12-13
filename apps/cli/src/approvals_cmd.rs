@@ -119,6 +119,11 @@ pub struct RuleEntries {
     /// A secrets layer (an --env of `ag secrets run`): an agent's use waits
     #[arg(long = "secret")]
     secrets: Vec<String>,
+    /// Green merges: an agent's `gh pr merge` needs no yes once every check
+    /// on the pull request's head commit has passed and someone other than
+    /// its author approved that commit in a review
+    #[arg(long)]
+    green_merges: bool,
 }
 
 impl RuleEntries {
@@ -127,11 +132,12 @@ impl RuleEntries {
             branches: self.branches,
             commands: self.commands,
             secrets: self.secrets,
+            green_merges: self.green_merges,
         }
         .dedup();
         if rules.is_empty() {
             return Err(Error::invalid(
-                "name at least one --branch, --command or --secret",
+                "name at least one --branch, --command, --secret or --green-merges",
             ));
         }
         Ok(rules)
@@ -326,7 +332,7 @@ fn rules_cmd(
 
 // "branches main, release/*; secrets production"
 fn listed(rules: &Rules) -> String {
-    [
+    let mut out: Vec<String> = [
         ("branches", &rules.branches),
         ("commands", &rules.commands),
         ("secrets", &rules.secrets),
@@ -334,9 +340,14 @@ fn listed(rules: &Rules) -> String {
     .iter()
     .filter(|(_, items)| !items.is_empty())
     .map(|(what, items)| format!("{what} {}", items.join(", ")))
-    .collect::<Vec<_>>()
-    .join("; ")
+    .collect();
+    if rules.green_merges {
+        out.push("green merges".to_string());
+    }
+    out.join("; ")
 }
+
+const GREEN_MERGES: &str = "  green merges: an agent merges a pull request with `gh pr merge` and no yes once every check on its head commit passed and someone other than its author approved that commit";
 
 fn rules_lines(on_server: &ProjectRules, local: &Rules) -> Vec<String> {
     let mut lines = Vec::new();
@@ -362,6 +373,9 @@ fn rules_lines(on_server: &ProjectRules, local: &Rules) -> Vec<String> {
             if !items.is_empty() {
                 lines.push(format!("  {what}: {}", items.join(", ")));
             }
+        }
+        if on_server.rules.green_merges {
+            lines.push(GREEN_MERGES.to_string());
         }
     }
     let extra = local.without(&on_server.rules);
@@ -516,6 +530,25 @@ pub fn gate(input: &str, process_cwd: &Path) -> Option<String> {
         ApprovalKind::Merge => "merge",
         _ => "step",
     };
+    // Under green merges, a person already said yes to merging a pull
+    // request whose checks and review passed. When the server could not be
+    // read, the copy kept from an earlier read does not loosen anything.
+    let mut not_green = None;
+    if matches!(kind, ApprovalKind::Merge)
+        && rules.green_merges
+        && unread.is_none()
+        && let Some(merge) = ag_core::gate::gh_merge(command)
+    {
+        match green_merge(&cwd, &merge) {
+            Green::Go => return None,
+            Green::Refuse(why) => return Some(why),
+            Green::Ask(why) => not_green = Some(why),
+        }
+    }
+    let asked = |why: String| match &not_green {
+        Some(note) => Some(format!("{why} Green merges do not cover it yet: {note}.")),
+        None => Some(why),
+    };
     if let Some(why) = unread {
         return Some(format!(
             "ag guard: this {what} may need a person's yes, and the ag server could not be read: {why}"
@@ -541,7 +574,61 @@ pub fn gate(input: &str, process_cwd: &Path) -> Option<String> {
         ttl: None,
         consume: true,
     };
-    spend_yes(&remote, &project.name, &ask, "ag guard", what)
+    spend_yes(&remote, &project.name, &ask, "ag guard", what).and_then(asked)
+}
+
+enum Green {
+    // Every check passed and a review approved the commit the command pins.
+    Go,
+    // Green, but the command must pin the commit that was checked.
+    Refuse(String),
+    // Not green yet: a person is asked as before, and told why.
+    Ask(String),
+}
+
+// Reads the pull request with gh, as the agent's own shell would, and says
+// whether this merge needs no yes. The merge has to pin the head commit
+// that was checked with --match-head-commit, so a push after the check
+// makes GitHub refuse the merge rather than merge commits no one checked.
+fn green_merge(cwd: &Path, merge: &ag_core::gate::GhMerge) -> Green {
+    let mut gh = std::process::Command::new("gh");
+    gh.current_dir(cwd).args(["pr", "view"]);
+    if let Some(select) = &merge.select {
+        gh.arg(select);
+    }
+    if let Some(repo) = &merge.repo {
+        gh.args(["--repo", repo]);
+    }
+    gh.args([
+        "--json",
+        "number,state,isDraft,headRefOid,author,reviews,statusCheckRollup",
+    ]);
+    let view = match gh.stdin(std::process::Stdio::null()).output() {
+        Ok(out) if out.status.success() => {
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).ok()
+        }
+        _ => None,
+    };
+    let Some(view) = view else {
+        return Green::Ask("gh could not read the pull request".to_string());
+    };
+    if let Some(why) = ag_core::gate::not_green(&view) {
+        return Green::Ask(why);
+    }
+    let head = view
+        .get("headRefOid")
+        .and_then(|h| h.as_str())
+        .unwrap_or_default();
+    let number = view.get("number").and_then(|n| n.as_i64()).unwrap_or(0);
+    match &merge.head {
+        Some(pinned) if pinned == head => Green::Go,
+        Some(pinned) => Green::Refuse(format!(
+            "ag guard: pull request {number} moved: its head is {head}, not {pinned}. Check it again before you merge."
+        )),
+        None => Green::Refuse(format!(
+            "ag guard: pull request {number} is green, so this merge needs no yes once it names the commit that was checked. Run it again with `--match-head-commit {head}`."
+        )),
+    }
 }
 
 // Asks for a yes and spends it when a person already gave one. Returns why

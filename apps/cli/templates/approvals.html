@@ -40,6 +40,7 @@
 {%- if !r.branches.is_empty() %}<span class="snippet" dir="auto">Protected branches: {{ r.branches.replace("\n", ", ") }}</span>{% endif %}
 {%- if !r.commands.is_empty() %}<span class="snippet" dir="auto">Guarded commands: {{ r.commands.replace("\n", ", ") }}</span>{% endif %}
 {%- if !r.secrets.is_empty() %}<span class="snippet" dir="auto">Guarded secrets layers: {{ r.secrets.replace("\n", ", ") }}</span>{% endif %}
+{%- if r.green_merges %}<span class="snippet">Green merges: an agent merges a pull request with no yes once every check on its head commit passed and someone other than its author approved that commit.</span>{% endif %}
 {%- endif %}
 {%- if let Some((who, when)) = r.changed %}
 <span class="row-meta"><span dir="auto">Set by {{ who }}</span><span class="dot-sep" title="{{ when.full }}">{{ when.short }}</span></span>
@@ -53,6 +54,7 @@
 <textarea id="ag_commands-{{ r.project }}" name="commands" autocomplete="off">{{ r.commands }}</textarea></div>
 <div class="field"><label for="ag_secrets-{{ r.project }}">Guarded secrets layers, one a line</label>
 <textarea id="ag_secrets-{{ r.project }}" name="secrets" autocomplete="off">{{ r.secrets }}</textarea></div>
+<div class="field"><label class="check"><input type="checkbox" name="green_merges" value="1"{% if r.green_merges %} checked{% endif %}> Green merges: an agent may run <code>gh pr merge</code> with no yes once every check on the pull request's head commit passed and someone other than its author approved that commit</label></div>
 <div class="actions"><button type="submit">Save rules</button></div>
 </form>
 </details>
