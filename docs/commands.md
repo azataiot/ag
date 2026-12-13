@@ -52,7 +52,7 @@
 | `ag remote set`, `login`, `status`, `logout`, `unset` | Point this machine at an ag server, so `ag docs get`, `ag docs put`, `ag comments`, `ag review` and `ag search` use it |
 | `ag update` | Install the latest release, or the release of a tag |
 | `ag migrate` | Show how to move this project and this install from the former names `az` and `az.toml` to ag, and the list of global secrets from the project file into the store. `--yes` makes the change. See [Move from az to ag](install.md#move-from-az-to-ag) |
-| `ag hook session-start`, `ag hook stop`, `ag guard` | The commands that the agent hooks call. The hooks call them under the former name, `az` |
+| `ag hook session-start`, `ag hook stop`, `ag guard` | The commands that the agent hooks call. Hooks installed before the rename call them as `az`, and `ag hooks install` replaces them |
 
 Each command prints its flags with `--help`.
 
@@ -69,6 +69,10 @@ The installer writes up to three hooks:
 - **Session start**: links the project, syncs, then links the rules, the worktree include file, the project skills and the hub skills.
 - **Stop**: syncs, at most one time in five minutes.
 - **Guard**: refuses a tool call that names a key or a decrypted secret.
+
+Each hook calls `ag`, such as `ag hook stop`. An install replaces a hook from before the rename that calls `az`, and adds no second one.
+
+On a machine that uses an [ag server](server.md), session start and stop do not sync the store: the server holds the docs, rules and skills.
 
 The sync of a hook takes only the project of the session. The edits of other projects stay on this machine, so a half-written doc in one project never leaves with the work of another. A plain `ag sync` takes every project.
 

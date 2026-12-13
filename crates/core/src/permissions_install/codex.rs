@@ -3,7 +3,11 @@ use toml::{Table, Value};
 
 const TABLE: &str = "sandbox_workspace_write";
 const KEY: &str = "writable_roots";
-const HEAD: &str = "# az hooks install --permissions writes this file. az replaces any change.";
+const HEAD: &str = "# ag hooks install --permissions writes this file. ag replaces any change.";
+// The head line from before the rename, so a file that it wrote is still
+// a3t's and gets the new head.
+const LEGACY_HEAD: &str =
+    "# az hooks install --permissions writes this file. az replaces any change.";
 
 // `allow` runs the command outside the sandbox, so `ag sync` can write the
 // store's `.git` and reach its remote. Codex reads every `.rules` file in the
@@ -29,7 +33,7 @@ fn rules() -> String {
 // The whole file belongs to a3t. A file of that name without the head line
 // is the owner's, so it stays.
 pub fn rules_updated(text: &str) -> Result<String, String> {
-    if text.is_empty() || text.lines().next() == Some(HEAD) {
+    if text.is_empty() || matches!(text.lines().next(), Some(HEAD | LEGACY_HEAD)) {
         Ok(rules())
     } else {
         Err("this file has no a3t head line, so it is the owner's and stays as it is".into())
@@ -229,4 +233,16 @@ pub fn present(
     let listed = listed(config);
     let store = wanted.is_some_and(|w| w.iter().all(|x| listed.contains(x)));
     vec![("store", store), ("az", rules_text == rules())]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rules_file_from_before_the_rename_gets_the_ag_head() {
+        let old = rules().replacen(HEAD, LEGACY_HEAD, 1);
+        assert_eq!(rules_updated(&old).unwrap(), rules());
+        assert!(rules_updated("# mine\n").is_err());
+    }
 }

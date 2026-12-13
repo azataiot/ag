@@ -10,16 +10,18 @@ const STOP_INTERVAL: Duration = Duration::from_secs(300);
 // A hook never fails a session: each problem becomes one line for the agent
 // to pass on, and the session goes on with the local state.
 pub fn session_start(home: &Home, cwd: &Path, file_pane_hint: bool) -> Vec<String> {
-    session_start_with(home, cwd, file_pane_hint, true)
+    session_start_with(home, cwd, file_pane_hint, false)
 }
 
-// The same, with the rules and skill links left to the caller: a machine
-// that uses an ag server links them from the server's copy instead.
+// The same, on a machine that uses an ag server when `server` is true. The
+// server is then the source of truth: the store is not synced with git, and
+// the rules and skill links come from the server's copy instead, which the
+// caller links.
 pub fn session_start_with(
     home: &Home,
     cwd: &Path,
     file_pane_hint: bool,
-    links: bool,
+    server: bool,
 ) -> Vec<String> {
     let (project, mut lines) = owned(cwd);
     let Some(project) = project else {
@@ -34,13 +36,15 @@ pub fn session_start_with(
     let has_link = linked.is_ok();
     step("the ./a3t link", linked);
     let mut held = Vec::new();
-    step(
-        "sync",
-        sync::sync_project(home, &project.name).map(|report| held = held_lines(report)),
-    );
+    if !server {
+        step(
+            "sync",
+            sync::sync_project(home, &project.name).map(|report| held = held_lines(report)),
+        );
+    }
     // The links go through ./a3t, and come after the sync so that rules and
     // skills another machine just pushed are linked in this session.
-    if has_link && links {
+    if has_link && !server {
         step("the rules link", rules::link(home, &project).map(drop));
         step(
             "the worktree include link",
@@ -51,7 +55,7 @@ pub fn session_start_with(
             skills::link(home, &project.name, &project.root).map(drop),
         );
     }
-    if links {
+    if !server {
         step(
             "the hub skill links",
             crate::home::user_home().and_then(|user_home| {
@@ -114,12 +118,14 @@ pub fn server_links(remote: &crate::remote::Remote, cwd: &Path) -> Vec<String> {
     lines
 }
 
-pub fn stop(home: &Home, cwd: &Path) -> Vec<String> {
+// On a machine that uses an ag server (`server`), the server is the source
+// of truth, so stop does not sync the store with git.
+pub fn stop(home: &Home, cwd: &Path, server: bool) -> Vec<String> {
     let (project, mut lines) = owned(cwd);
     let Some(project) = project else {
         return lines;
     };
-    if !due(home, &project.name) {
+    if server || !due(home, &project.name) {
         return lines;
     }
     match sync::sync_project(home, &project.name) {

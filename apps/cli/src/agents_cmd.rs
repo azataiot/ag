@@ -211,6 +211,9 @@ pub fn run_hook(event: &HookEvent) -> Outcome {
         (Err(e), _) => vec![format!("ag: {e}")],
         _ => Vec::new(),
     };
+    // A server that is set but cannot be read, such as one with no token
+    // yet, still counts: the server, not git, is then the source of truth,
+    // so the hooks do not sync the store.
     let uses_server = !matches!(remote, Ok(None));
     // With a server, a store that was never set up is no store at all.
     let located = located.and_then(|(home, cwd)| {
@@ -224,9 +227,9 @@ pub fn run_hook(event: &HookEvent) -> Outcome {
         (Err(_), _) if uses_server => Vec::new(),
         (Err(e), _) => vec![format!("a3t: {e}")],
         (Ok((home, cwd)), HookEvent::SessionStart { file_pane_hint }) => {
-            hook::session_start_with(&home, &cwd, *file_pane_hint, !uses_server)
+            hook::session_start_with(&home, &cwd, *file_pane_hint, uses_server)
         }
-        (Ok((home, cwd)), HookEvent::Stop) => hook::stop(&home, &cwd),
+        (Ok((home, cwd)), HookEvent::Stop) => hook::stop(&home, &cwd, uses_server),
     });
     Outcome { lines, code: 0 }
 }

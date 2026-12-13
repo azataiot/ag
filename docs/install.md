@@ -75,7 +75,7 @@ gh release download --repo azataiot/ag --pattern 'ag-aarch64-apple-darwin.tar.gz
 
 On Linux, the pattern is the archive of your platform from the table above. Then examine the checksum and install as above.
 
-The archive holds two copies of one binary, `ag` and `az`. Install `ag` in a folder on your `PATH`. The link `az` keeps the agent hooks and scripts from before the rename working, because they call `az` by name. `az` does the same as `ag`, and on a terminal it says that it is the former name. `ag migrate` moves a project and an install to the new name: see [Move from az to ag](#move-from-az-to-ag).
+The archive holds two copies of one binary, `ag` and `az`. Install `ag` in a folder on your `PATH`. The link `az` keeps scripts and agent hooks from before the rename working, because they call `az` by name. `ag hooks install` replaces those hooks with hooks that call `ag`. `az` does the same as `ag`, and on a terminal it says that it is the former name. `ag migrate` moves a project and an install to the new name: see [Move from az to ag](#move-from-az-to-ag).
 
 Other programs use these names too. The Silver Searcher is also `ag`, and the Azure CLI is also `az`. If one of them is installed, the folder of ag must come first on `PATH`. `ag --version` must then print one line, `ag` and the version.
 

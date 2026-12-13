@@ -47,7 +47,7 @@ fn entries(agent: Agent) -> Vec<(&'static str, Entry)> {
         .map(|&(name, event, marker, argument, _)| {
             // Only what the hook prints for the agent goes to stdout: a
             // problem goes nowhere, and the hook never fails the session.
-            let command = format!("az mail hook {argument} 2>/dev/null || true {marker}");
+            let command = format!("ag mail hook {argument} 2>/dev/null || true {marker}");
             (
                 name,
                 Entry {
@@ -173,7 +173,7 @@ mod tests {
                 "mail-end"
             ]
         );
-        assert!(with.contains("az mail hook stop 2>/dev/null || true # ag-mail-stop"));
+        assert!(with.contains("ag mail hook stop 2>/dev/null || true # ag-mail-stop"));
         assert!(with.contains("say done"));
         assert_eq!(updated(Agent::Claude, &with).unwrap(), with);
         let without = removed(Agent::Claude, &with).unwrap();
@@ -187,5 +187,15 @@ mod tests {
             ["mail-start", "mail-stop", "mail-prompt"]
         );
         assert!(!codex.contains("Notification"));
+    }
+
+    #[test]
+    fn an_az_mail_hook_is_replaced_by_the_ag_one_and_removed_too() {
+        let old = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"az mail hook stop 2>/dev/null || true # ag-mail-stop","timeout":15}]}]}}"#;
+        let new = updated(Agent::Codex, old).unwrap();
+        assert_eq!(new.matches("# ag-mail-stop").count(), 1, "{new}");
+        assert!(!new.contains("az mail hook"), "{new}");
+        let without = removed(Agent::Codex, old).unwrap();
+        assert!(!without.contains("ag-mail-stop"), "{without}");
     }
 }
