@@ -26,7 +26,25 @@ pub fn render(markdown: &str, docs_url: &str, doc: &Doc) -> String {
 // Renders a single already-stripped markdown block for diff views without
 // replacing `:::question` blocks with placeholder tokens.
 pub fn render_diff_block(block: &str, docs_url: &str, doc: &Doc) -> String {
-    render_body(block, docs_url, doc, false).html
+    render_body(block, Links::Doc(docs_url, doc), false).html
+}
+
+// Renders Markdown that is not a doc, such as a file of a skill in the
+// skill editor's preview: the same Markdown as a doc page, with raw HTML
+// shown as text and unsafe links emptied. A relative link stays as written,
+// for the page to resolve, and a relative image shows no picture, since
+// nothing on the server answers for it. The frontmatter is left out.
+pub fn render_markdown(markdown: &str) -> String {
+    render_body(body(markdown), Links::AsWritten, false).html
+}
+
+// Where the links of rendered Markdown lead.
+#[derive(Clone, Copy)]
+enum Links<'a> {
+    // A doc's: relative links open the doc's files and the scope's docs.
+    Doc(&'a str, &'a Doc),
+    // As written: only unsafe schemes are emptied.
+    AsWritten,
 }
 
 fn callout_kind(first_line: &str) -> Option<(&'static str, &'static str, &str)> {
@@ -49,7 +67,7 @@ fn callout_kind(first_line: &str) -> Option<(&'static str, &'static str, &str)> 
 // content, and the page must not execute it. `docs_url` is the web path of
 // the doc's scope, such as `/p/myapp/docs`.
 pub fn render_rich(markdown: &str, docs_url: &str, doc: &Doc) -> RenderedDoc {
-    render_body(body(markdown), docs_url, doc, true)
+    render_body(body(markdown), Links::Doc(docs_url, doc), true)
 }
 
 fn markdown_options() -> pulldown_cmark::Options {
@@ -242,12 +260,7 @@ fn transform_events<'a>(
     final_events
 }
 
-fn render_body(
-    markdown_body: &str,
-    docs_url: &str,
-    doc: &Doc,
-    parse_questions: bool,
-) -> RenderedDoc {
+fn render_body(markdown_body: &str, links: Links<'_>, parse_questions: bool) -> RenderedDoc {
     use pulldown_cmark::{Event, Parser, Tag, html};
 
     let (processed, questions) = if parse_questions {
@@ -267,7 +280,10 @@ fn render_body(
                 title,
                 id,
             }) => {
-                let dest_url = link(safe_url(dest_url), docs_url, doc);
+                let dest_url = match links {
+                    Links::Doc(docs_url, doc) => link(safe_url(dest_url), docs_url, doc),
+                    Links::AsWritten => safe_url(dest_url),
+                };
                 if is_external(&dest_url) {
                     Event::Html(external_link(&dest_url, &title).into())
                 } else {
@@ -286,7 +302,17 @@ fn render_body(
                 id,
             }) => Event::Start(Tag::Image {
                 link_type,
-                dest_url: file_link(safe_url(dest_url), docs_url, doc),
+                dest_url: match links {
+                    Links::Doc(docs_url, doc) => file_link(safe_url(dest_url), docs_url, doc),
+                    Links::AsWritten => {
+                        let url = safe_url(dest_url);
+                        if is_external(&url) {
+                            url
+                        } else {
+                            pulldown_cmark::CowStr::Borrowed("")
+                        }
+                    }
+                },
                 title,
                 id,
             }),

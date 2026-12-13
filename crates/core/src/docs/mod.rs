@@ -20,7 +20,7 @@ pub use questions::{
 };
 pub use render::{
     CachedLinks, Heading, LinkIdentity, MarkdownLinkCache, RenderedDoc, render, render_diff_block,
-    render_rich,
+    render_markdown, render_rich,
 };
 pub use route::{Route, url};
 

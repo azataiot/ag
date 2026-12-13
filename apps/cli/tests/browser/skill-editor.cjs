@@ -2,8 +2,9 @@ const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
 
 // Signs in with a person token, writes a new hub skill in the editor,
-// saves it twice, sees the live check refuse a broken SKILL.md, and opens
-// the built-in ag skill.
+// saves it twice, sees the live check refuse a broken SKILL.md, folds the
+// file list away, reads the Markdown as a preview and side by side, opens
+// the built-in ag skill, and deletes the new skill by typing its name.
 async function check() {
   const [base, token] = process.argv.slice(2);
   const launchOpts = process.env.CHROME_CHANNEL === "bundled"
@@ -58,9 +59,83 @@ async function check() {
     const main = body.files.find((f) => f.path === "SKILL.md");
     assert.match(main.text, /Use their first name\./);
 
+    // A skill with one file opens with the file list folded away; the
+    // button and the shortcut show it, and the choice stays.
+    const grid = page.locator("[data-skill-grid]");
+    const filesButton = page.locator('[data-skill-action="files"]');
+    const fileList = page.locator("#ag_skill-files");
+    assert.equal(await grid.getAttribute("data-files"), "hidden");
+    assert.equal(await filesButton.getAttribute("aria-expanded"), "false");
+    assert.equal(await fileList.isVisible(), false);
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+b");
+    await fileList.waitFor({ state: "visible" });
+    assert.equal(await filesButton.getAttribute("aria-expanded"), "true");
+    await page.keyboard.press("ControlOrMeta+b");
+    await fileList.waitFor({ state: "hidden" });
+    await filesButton.click();
+    await fileList.waitFor({ state: "visible" });
+    await page.reload();
+    await ready();
+    await fileList.waitFor({ state: "visible" });
+    await filesButton.click();
+    await fileList.waitFor({ state: "hidden" });
+
+    // Edit, Preview and Split: the preview shows the frontmatter as a small
+    // header and the rest as a page, and follows the text as it changes.
+    const preview = page.locator("[data-skill-preview]");
+    const editorPane = page.locator("div[data-skill-editor]");
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+e");
+    await preview.locator(".skill-front-name").filter({ hasText: "greet" }).waitFor();
+    await preview.locator(".skill-front-desc").filter({ hasText: "Greets people by name." }).waitFor();
+    await preview.locator(".skill-prose h1").filter({ hasText: "Greet" }).waitFor();
+    assert.equal(await editorPane.isVisible(), false);
+    assert.equal(await page.locator('[data-skill-mode="preview"]').getAttribute("aria-pressed"), "true");
+    await page.keyboard.press("ControlOrMeta+e");
+    await editorPane.waitFor({ state: "visible" });
+    await preview.waitFor({ state: "hidden" });
+    await page.locator('[data-skill-mode="split"]').click();
+    await preview.waitFor({ state: "visible" });
+    assert.equal(await editorPane.isVisible(), true);
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+End");
+    await page.keyboard.insertText("\n## Tone\n");
+    await preview.locator(".skill-prose h2").filter({ hasText: "Tone" }).waitFor();
+    await page.locator('[data-skill-mode="edit"]').click();
+    await preview.waitFor({ state: "hidden" });
+    await page.locator('[data-skill-action="save"]').click();
+    await page.locator("[data-skill-state]").filter({ hasText: /^Saved$/ }).waitFor();
+
     await page.goto(base + "/u/skills/ag");
     await ready();
     await checkList.filter({ hasText: "SKILL.md passes the check." }).waitFor();
+
+    // Deleting asks for the skill's name typed in full.
+    await page.goto(base + "/u/skills/greet");
+    await ready();
+    await page.locator('[data-skill-action="delete"]').click();
+    const dialog = page.locator("#ag_skill-delete");
+    await dialog.waitFor({ state: "visible" });
+    await dialog.locator("[data-skill-delete-reach] li").filter({ hasText: "Its history stays on the server." }).waitFor();
+    const go = dialog.locator("[data-skill-delete-go]");
+    const typed = dialog.locator("[data-skill-delete-name]");
+    assert.equal(await go.isDisabled(), true);
+    await typed.fill("gree");
+    assert.equal(await go.isDisabled(), true);
+    await typed.fill("Greet");
+    assert.equal(await go.isDisabled(), true);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal((await page.request.get(base + "/api/v1/u/skills/greet", { headers: { Accept: "application/json" } })).status(), 200);
+    await page.locator('[data-skill-action="delete"]').click();
+    await dialog.waitFor({ state: "visible" });
+    assert.equal(await typed.inputValue(), "");
+    await typed.fill("greet");
+    assert.equal(await go.isDisabled(), false);
+    await go.click();
+    await page.waitForURL(base + "/skills");
+    assert.equal((await page.request.get(base + "/api/v1/u/skills/greet", { headers: { Accept: "application/json" } })).status(), 404);
 
     assert.deepEqual(failures, []);
   } finally {
