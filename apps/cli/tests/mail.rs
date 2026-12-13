@@ -631,6 +631,124 @@ fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
         .find(|a| a["name"] == "hooked")
         .unwrap();
     assert_eq!(hooked["state"], "working", "{agents}");
+
+    // A Claude Code channel: the bridge pushes new mail for its agent at
+    // once, and puts a tool's permission prompt to people as an approval.
+    let mut command = sb.command(
+        env!("CARGO_BIN_EXE_ag"),
+        "dev",
+        &folder,
+        &["mail", "bridge", "--name", "bridged"],
+    );
+    command.env("CLAUDE_CODE_SESSION_ID", "c-10");
+    let mut bridge = command
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = bridge.stdin.take().unwrap();
+    let (lines, heard) = std::sync::mpsc::channel::<Value>();
+    let output = bridge.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(output).lines() {
+            let Ok(line) = line else { break };
+            if let Ok(value) = serde_json::from_str(&line) {
+                let _ = lines.send(value);
+            }
+        }
+    });
+    let say = |input: &mut std::process::ChildStdin, value: Value| {
+        use std::io::Write;
+        writeln!(input, "{value}").unwrap();
+        input.flush().unwrap();
+    };
+    let next = |want: &dyn Fn(&Value) -> bool| loop {
+        let value = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+        if want(&value) {
+            return value;
+        }
+    };
+    say(
+        &mut input,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "claude-code", "version": "1"}}}),
+    );
+    let ready = next(&|v| v["id"] == 1);
+    let caps = &ready["result"]["capabilities"]["experimental"];
+    assert!(caps.get("claude/channel").is_some(), "{ready}");
+    assert!(caps.get("claude/channel/permission").is_some(), "{ready}");
+    say(
+        &mut input,
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    );
+    say(
+        &mut input,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+    );
+    assert_eq!(next(&|v| v["id"] == 2)["result"]["tools"], json!([]));
+    let named = Instant::now();
+    while !api
+        .ok("GET", "/p/demo/agents", &ana, json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a["name"] == "bridged")
+    {
+        assert!(named.elapsed() < Duration::from_secs(20), "never named");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    api.ok(
+        "POST",
+        "/p/demo/rooms/review/members",
+        &ana,
+        json!({"member": "@bridged"}),
+    );
+    api.ok(
+        "POST",
+        "/p/demo/mail",
+        &worker,
+        json!({"to": ["@bridged"], "body": "Look at the flaky test"}),
+    );
+    let pushed = next(&|v| v["method"] == "notifications/claude/channel");
+    let content = pushed["params"]["content"].as_str().unwrap();
+    assert!(content.contains("Look at the flaky test"), "{pushed}");
+    assert!(content.contains("for_you=\"yes\""), "{pushed}");
+    assert_eq!(pushed["params"]["meta"]["room"], "review", "{pushed}");
+
+    say(
+        &mut input,
+        json!({"jsonrpc": "2.0", "method": "notifications/claude/channel/permission_request",
+            "params": {"request_id": "abcde", "tool_name": "Bash",
+                "description": "Run the tests", "input_preview": "cargo test"}}),
+    );
+    let asked = Instant::now();
+    let approval = loop {
+        let pending = api.ok("GET", "/p/demo/approvals", &ana, json!({}));
+        let found = pending
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["subject"] == "Bash: cargo test")
+            .cloned();
+        if let Some(found) = found {
+            break found;
+        }
+        assert!(asked.elapsed() < Duration::from_secs(20), "{pending}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    api.ok(
+        "POST",
+        &format!("/p/demo/approvals/{}/approve", approval["id"]),
+        &ana,
+        json!({}),
+    );
+    let answered = next(&|v| v["method"] == "notifications/claude/channel/permission");
+    assert_eq!(answered["params"]["request_id"], "abcde", "{answered}");
+    assert_eq!(answered["params"]["behavior"], "allow", "{answered}");
+    drop(input);
+    let _ = bridge.wait();
 }
 
 fn session_token(api: &Api, person: &str, agent: &str) -> String {
