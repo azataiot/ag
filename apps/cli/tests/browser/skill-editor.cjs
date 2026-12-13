@@ -104,7 +104,18 @@ async function check() {
       }));
       throw new Error("The preview did not open: " + JSON.stringify(seen));
     });
-    await preview.locator(".skill-front-name").filter({ hasText: "greet" }).waitFor();
+    await preview.locator(".skill-front-name").filter({ hasText: "greet" }).waitFor({ timeout: 8000 }).catch(async (e) => {
+      const seen = await page.evaluate(() => {
+        const out = [];
+        for (let el = document.querySelector(".skill-front-name"); el; el = el.parentElement) {
+          const r = el.getBoundingClientRect();
+          const cs = getComputedStyle(el);
+          out.push([el.tagName, el.className, el.hidden, cs.display, cs.visibility, Math.round(r.width), Math.round(r.height)]);
+        }
+        return { chain: out, viewport: [innerWidth, innerHeight], html: document.querySelector("[data-skill-preview]").outerHTML.slice(0, 600) };
+      });
+      throw new Error("The preview header is not visible: " + JSON.stringify(seen) + " " + e.message);
+    });
     await preview.locator(".skill-front-desc").filter({ hasText: "Greets people by name." }).waitFor();
     await preview.locator(".skill-prose h1").filter({ hasText: "Greet" }).waitFor();
     assert.equal(await editorPane.isVisible(), false);
