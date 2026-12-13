@@ -84,6 +84,20 @@ pub fn server_links(remote: &crate::remote::Remote, cwd: &Path) -> Vec<String> {
             ));
         }
     }
+    // The project's docs, so they can still be read if the server goes
+    // away during the session. Only changed docs are fetched.
+    if let Some(name) = name {
+        // A project the server has no docs folder for has nothing to keep.
+        if let Err(e) = remote.fetch_docs(Some(name)).or_else(|e| match e.kind() {
+            crate::ErrorKind::NotFound => Ok(Default::default()),
+            _ => Err(e),
+        }) {
+            lines.push(format!(
+                "ag: cannot fetch {name}'s docs from {}: {e}",
+                remote.url
+            ));
+        }
+    }
     let mirror = remote.mirror();
     if let Some(project) = &project {
         match crate::kit::link_project(&mirror, project) {

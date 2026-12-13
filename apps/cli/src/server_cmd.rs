@@ -29,8 +29,11 @@ pub enum ServerAction {
         #[arg(long)]
         from: Option<PathBuf>,
         /// Take the store's version of files that differ on the server
-        #[arg(long)]
+        #[arg(long, conflicts_with = "docs")]
         replace: bool,
+        /// Only docs: copy the ones the server lacks and list the ones it has at another revision
+        #[arg(long)]
+        docs: bool,
     },
     /// Make each flat doc that an import brought in a folder, as `ag docs fold` does in a store
     Fold,
@@ -148,48 +151,56 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
             )?;
             vec![]
         }
-        ServerAction::Import { from, replace } => {
+        ServerAction::Import {
+            from,
+            replace,
+            docs,
+        } => {
             let from = match from {
                 Some(dir) => ag_core::Home {
                     root: std::path::absolute(dir)?,
                 },
                 None => ag_core::Home::locate()?,
             };
-            let report =
-                server::import::import(&server, &from, &server::import::Options { replace })?;
-            if !report.copied.is_empty() {
-                ag_core::search::rebuild(&server.home)?;
-            }
-            let mut lines = Vec::new();
-            if report.copied.is_empty() {
-                lines.push(format!(
-                    "nothing new to copy from {}: {} files already match",
-                    from.root.display(),
-                    report.same
-                ));
+            if docs {
+                import_docs(&server, &from)?
             } else {
-                let counts: Vec<String> = report
-                    .copied
-                    .iter()
-                    .map(|(folder, n)| format!("{n} in {folder}"))
-                    .collect();
-                lines.push(format!(
-                    "copied from {}: {}",
-                    from.root.display(),
-                    counts.join(", ")
-                ));
+                let report =
+                    server::import::import(&server, &from, &server::import::Options { replace })?;
+                if !report.copied.is_empty() {
+                    ag_core::search::rebuild(&server.home)?;
+                }
+                let mut lines = Vec::new();
+                if report.copied.is_empty() {
+                    lines.push(format!(
+                        "nothing new to copy from {}: {} files already match",
+                        from.root.display(),
+                        report.same
+                    ));
+                } else {
+                    let counts: Vec<String> = report
+                        .copied
+                        .iter()
+                        .map(|(folder, n)| format!("{n} in {folder}"))
+                        .collect();
+                    lines.push(format!(
+                        "copied from {}: {}",
+                        from.root.display(),
+                        counts.join(", ")
+                    ));
+                }
+                if !report.skipped.is_empty() {
+                    lines.push(format!(
+                        "left behind {} links or other entries that are not files: {}",
+                        report.skipped.len(),
+                        report.skipped.join(", ")
+                    ));
+                }
+                if let Some(history) = report.history {
+                    lines.push(format!("the store's history is kept at {history}"));
+                }
+                lines
             }
-            if !report.skipped.is_empty() {
-                lines.push(format!(
-                    "left behind {} links or other entries that are not files: {}",
-                    report.skipped.len(),
-                    report.skipped.join(", ")
-                ));
-            }
-            if let Some(history) = report.history {
-                lines.push(format!("the store's history is kept at {history}"));
-            }
-            lines
         }
         ServerAction::Fold => {
             let lines = server.fold()?;
@@ -420,4 +431,53 @@ fn shown_once(person: &str, token: String) -> Vec<String> {
         format!("token for {person} (shown once, keep it somewhere safe):"),
         token,
     ]
+}
+
+fn import_docs(server: &server::Server, from: &ag_core::Home) -> ag_core::Result<Vec<String>> {
+    let report = server::import::import_docs(server, from)?;
+    if !report.imported.is_empty() {
+        ag_core::search::rebuild(&server.home)?;
+    }
+    let mut lines = Vec::new();
+    let place = from.root.display();
+    if report.imported.is_empty() {
+        lines.push(format!("no doc to copy from {place}"));
+    } else {
+        lines.push(format!(
+            "copied {} docs from {place}: {}",
+            report.imported.len(),
+            report.imported.join(", ")
+        ));
+    }
+    if report.same > 0 {
+        lines.push(format!(
+            "{} docs are already on the server as they are",
+            report.same
+        ));
+    }
+    for c in &report.conflicts {
+        lines.push(format!(
+            "{} is on the server at another revision, so the server's copy stays (store {}, server {})",
+            c.doc,
+            short(&c.store),
+            short(&c.server)
+        ));
+    }
+    if !report.conflicts.is_empty() {
+        lines.push(
+            "to keep a store's version, read both and write the one you want with `ag docs put --base <server revision>`"
+                .to_string(),
+        );
+    }
+    for u in &report.unreadable {
+        lines.push(format!("cannot read {u}"));
+    }
+    if let Some(history) = report.history {
+        lines.push(format!("the store's history is kept at {history}"));
+    }
+    Ok(lines)
+}
+
+fn short(revision: &str) -> &str {
+    revision.get(..12).unwrap_or(revision)
 }

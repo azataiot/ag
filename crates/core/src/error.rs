@@ -15,6 +15,9 @@ pub struct Error {
     message: String,
     // The files a sync stopped on, when it stopped on a conflict.
     paths: Vec<String>,
+    // The server could not be reached at all, so a copy on this machine
+    // may stand in for its answer.
+    unreachable: bool,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -25,6 +28,7 @@ impl Error {
             kind: ErrorKind::Other,
             message: message.into(),
             paths: Vec::new(),
+            unreachable: false,
         }
     }
 
@@ -33,6 +37,7 @@ impl Error {
             kind: ErrorKind::NotFound,
             message: message.into(),
             paths: Vec::new(),
+            unreachable: false,
         }
     }
 
@@ -41,6 +46,7 @@ impl Error {
             kind: ErrorKind::Invalid,
             message: message.into(),
             paths: Vec::new(),
+            unreachable: false,
         }
     }
 
@@ -49,6 +55,7 @@ impl Error {
             kind: ErrorKind::Conflict,
             message: message.into(),
             paths: Vec::new(),
+            unreachable: false,
         }
     }
 
@@ -57,6 +64,7 @@ impl Error {
             kind: ErrorKind::Permission,
             message: message.into(),
             paths: Vec::new(),
+            unreachable: false,
         }
     }
 
@@ -70,6 +78,19 @@ impl Error {
     pub(crate) fn with_paths(mut self, paths: Vec<String>) -> Self {
         self.paths = paths;
         self
+    }
+
+    // A failure to reach a server: the kind stays Other, so a caller that
+    // waits out a server that is down still does.
+    pub(crate) fn unreachable(message: impl Into<String>) -> Self {
+        Error {
+            unreachable: true,
+            ..Error::new(message)
+        }
+    }
+
+    pub fn is_unreachable(&self) -> bool {
+        self.unreachable
     }
 
     pub fn paths(&self) -> &[String] {
@@ -90,6 +111,7 @@ impl Error {
             kind,
             message: format!("{}: {e}", path.display()),
             paths: Vec::new(),
+            unreachable: false,
         }
     }
 }
@@ -113,6 +135,7 @@ impl From<std::io::Error> for Error {
             kind,
             message: e.to_string(),
             paths: Vec::new(),
+            unreachable: false,
         }
     }
 }

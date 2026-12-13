@@ -296,12 +296,62 @@ pub fn docs(remote: &Remote, cwd: &Path, action: DocsAction) -> Result<Vec<Strin
         DocsAction::Get { doc, user, project } => {
             let flag = flag(user, project.as_deref());
             let project = doc_project(cwd, user, project.as_deref())?;
-            let found = remote
-                .doc(project.as_deref(), &doc)
-                .map_err(|e| not_on_server(e, remote, &doc, &flag))?;
+            let found = match remote.doc(project.as_deref(), &doc) {
+                Ok(found) => {
+                    if let Err(e) = remote.mirror_doc(project.as_deref(), &found) {
+                        eprintln!("ag: this machine's copy of {doc} was not updated: {e}");
+                    }
+                    found
+                }
+                Err(e) if e.is_unreachable() => {
+                    let (found, at) = remote
+                        .mirrored_doc(project.as_deref(), &doc)
+                        .map_err(|m| Error::new(format!("{e}, and {m}")))?;
+                    eprintln!("ag: {e}");
+                    eprintln!("ag: {}", offline_note(at));
+                    found
+                }
+                Err(e) => return Err(not_on_server(e, remote, &doc, &flag)),
+            };
             eprintln!("revision: {}", found.revision);
             print!("{}", found.text);
             Ok(Vec::new())
+        }
+        DocsAction::List { user, project } => {
+            let project = doc_project(cwd, user, project.as_deref())?;
+            let mut lines = Vec::new();
+            let entries = match remote.doc_list(project.as_deref()) {
+                Ok(listed) => {
+                    if let Err(e) = remote.fetch_docs(project.as_deref()) {
+                        lines.push(format!(
+                            "ag: this machine's copy of the docs was not updated: {e}"
+                        ));
+                    }
+                    lines.extend(
+                        listed
+                            .unreadable
+                            .iter()
+                            .map(|u| format!("the server cannot read {u}")),
+                    );
+                    listed.docs
+                }
+                Err(e) if e.is_unreachable() => {
+                    let (docs, at) = remote.mirrored_list(project.as_deref())?;
+                    lines.push(format!("ag: {e}"));
+                    lines.push(format!("ag: {}", offline_note(at)));
+                    docs
+                }
+                Err(e) => return Err(e),
+            };
+            let mut shown: Vec<String> = entries
+                .iter()
+                .map(|d| docs_cmd::list_line(&d.name, &d.title, d.status.as_deref()))
+                .collect();
+            if shown.is_empty() {
+                shown.push("no docs".to_string());
+            }
+            shown.extend(lines);
+            Ok(shown)
         }
         DocsAction::Put {
             doc,
@@ -355,6 +405,24 @@ pub fn url(
         .doc(project.as_deref(), doc)
         .map_err(|e| not_on_server(e, remote, doc, &flag))?;
     Ok(vec![remote.doc_url(project.as_deref(), doc)?])
+}
+
+// What a reader learns from a doc or list that came from this machine's
+// copy: that it may be behind, and since when.
+fn offline_note(at: Option<u64>) -> String {
+    match at {
+        Some(at) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(at);
+            let minutes = now.saturating_sub(at) / 60;
+            format!(
+                "this is this machine's read-only copy, fetched {minutes} minutes ago, so it may be behind the server"
+            )
+        }
+        None => "this is this machine's read-only copy, so it may be behind the server".to_string(),
+    }
 }
 
 // A doc the server does not have may be one written as a file and pushed

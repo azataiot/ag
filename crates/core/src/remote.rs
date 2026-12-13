@@ -254,6 +254,143 @@ impl Remote {
         self.get(&doc_path(project, doc)?)
     }
 
+    // A scope's docs as the server lists them, each with its revision.
+    pub fn doc_list(&self, project: Option<&str>) -> Result<DocList> {
+        self.get(&format!("{}/docs", scope_path(project)?))
+    }
+
+    // This machine's read-only copy of the server's docs, laid out as a
+    // store, so a doc can still be read when the server cannot be reached.
+    pub fn docs_mirror(&self) -> Home {
+        Home {
+            root: self.dir.join("mirror").join("docs"),
+        }
+    }
+
+    // Brings a scope's docs into the mirror: only the docs whose revision
+    // changed are fetched, and docs the server no longer lists are removed.
+    pub fn fetch_docs(&self, project: Option<&str>) -> Result<DocsFetched> {
+        let listed = self.doc_list(project)?;
+        let dir = mirror_docs_dir(&self.docs_mirror(), project)?;
+        let mut out = DocsFetched {
+            listed: listed.docs.len(),
+            ..DocsFetched::default()
+        };
+        let mut names = std::collections::HashSet::new();
+        for entry in &listed.docs {
+            crate::docs::check_part(&entry.name)?;
+            names.insert(entry.name.clone());
+            let file = dir.join(&entry.name).join("index.md");
+            let held = std::fs::read_to_string(&file)
+                .ok()
+                .map(|t| crate::docs::revision(&t));
+            if !entry.revision.is_empty() && held.as_deref() == Some(entry.revision.as_str()) {
+                continue;
+            }
+            let doc = match self.doc(project, &entry.name) {
+                Ok(doc) => doc,
+                // Removed between the list and the read.
+                Err(e) if e.kind() == crate::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            mirror_write(&file, &doc.text)?;
+            out.fetched += 1;
+        }
+        match std::fs::read_dir(&dir) {
+            Ok(entries) => {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if names.contains(&name) || name.starts_with('.') {
+                        continue;
+                    }
+                    let path = entry.path();
+                    if path.join("index.md").is_file() {
+                        std::fs::remove_dir_all(&path).map_err(|e| Error::io(&path, e))?;
+                        out.removed += 1;
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Error::io(&dir, e)),
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+        crate::fs_util::write_atomic(&dir.join(FETCHED), now.to_string().as_bytes(), None, true)?;
+        Ok(out)
+    }
+
+    // Keeps one doc's mirror copy as the server just sent it.
+    pub fn mirror_doc(&self, project: Option<&str>, doc: &DocText) -> Result<()> {
+        crate::docs::check_part(&doc.name)?;
+        let dir = mirror_docs_dir(&self.docs_mirror(), project)?;
+        mirror_write(&dir.join(&doc.name).join("index.md"), &doc.text)
+    }
+
+    // A doc from the mirror, with when its scope was last fetched in
+    // seconds since the epoch, for a machine that cannot reach the server.
+    pub fn mirrored_doc(
+        &self,
+        project: Option<&str>,
+        name: &str,
+    ) -> Result<(DocText, Option<u64>)> {
+        crate::docs::check_part(name)?;
+        let dir = mirror_docs_dir(&self.docs_mirror(), project)?;
+        let file = dir.join(name).join("index.md");
+        let text = match std::fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Error::not_found(format!(
+                    "this machine has no copy of {name}: it is fetched from the server at the start of a session and by `ag docs list`"
+                )));
+            }
+            Err(e) => return Err(Error::io(&file, e)),
+        };
+        let doc = DocText {
+            project: project.map(str::to_string),
+            name: name.to_string(),
+            title: crate::docs::frontmatter(&text)
+                .get("title")
+                .cloned()
+                .unwrap_or_else(|| name.to_string()),
+            revision: crate::docs::revision(&text),
+            text,
+        };
+        Ok((doc, fetched_at(&dir)))
+    }
+
+    // The mirror's docs of a scope, as a list, for a machine that cannot
+    // reach the server.
+    pub fn mirrored_list(&self, project: Option<&str>) -> Result<(Vec<DocEntry>, Option<u64>)> {
+        let dir = mirror_docs_dir(&self.docs_mirror(), project)?;
+        let mut docs = Vec::new();
+        match std::fs::read_dir(&dir) {
+            Ok(entries) => {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let Ok(text) = std::fs::read_to_string(entry.path().join("index.md")) else {
+                        continue;
+                    };
+                    let meta = crate::docs::frontmatter(&text);
+                    docs.push(DocEntry {
+                        title: meta.get("title").cloned().unwrap_or_else(|| name.clone()),
+                        kind: meta.get("type").cloned(),
+                        status: meta.get("status").cloned(),
+                        revision: crate::docs::revision(&text),
+                        changed_at: 0,
+                        name,
+                    });
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Error::io(&dir, e)),
+        }
+        docs.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok((docs, fetched_at(&dir)))
+    }
+
     // Agents' memory notes, of a project or of the person's own.
     pub fn notes(&self, project: Option<&str>) -> Result<crate::notes::Notes> {
         self.get(&notes_path(project, None)?)
@@ -618,10 +755,9 @@ impl Remote {
         let request = request
             .body(body.unwrap_or_default())
             .map_err(|e| Error::new(e.to_string()))?;
-        let mut response = self
-            .http
-            .run(request)
-            .map_err(|e| Error::new(format!("cannot reach the ag server at {}: {e}", self.url)))?;
+        let mut response = self.http.run(request).map_err(|e| {
+            Error::unreachable(format!("cannot reach the ag server at {}: {e}", self.url))
+        })?;
         let status = response.status().as_u16();
         let text = response
             .body_mut()
@@ -1151,6 +1287,64 @@ pub fn place_of(dir: &Path) -> Place {
         branch: git(&["symbolic-ref", "--quiet", "--short", "HEAD"]),
         head: git(&["rev-parse", "--verify", "--quiet", "HEAD"]),
     }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocList {
+    pub docs: Vec<DocEntry>,
+    #[serde(default)]
+    pub unreadable: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocEntry {
+    pub name: String,
+    pub title: String,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    // Empty from a server older than the docs mirror.
+    #[serde(default)]
+    pub revision: String,
+    #[serde(default)]
+    pub changed_at: i64,
+}
+
+#[derive(Debug, Default)]
+pub struct DocsFetched {
+    pub listed: usize,
+    pub fetched: usize,
+    pub removed: usize,
+}
+
+const FETCHED: &str = ".fetched";
+
+fn mirror_docs_dir(mirror: &Home, project: Option<&str>) -> Result<PathBuf> {
+    Ok(match project {
+        Some(p) => {
+            crate::docs::check_part(p)?;
+            mirror.root.join("projects").join(p).join("docs")
+        }
+        None => mirror.root.join("user").join("docs"),
+    })
+}
+
+// Mirror copies are read-only, so a hand edit fails rather than being lost
+// at the next fetch: docs are written with `ag docs put`.
+fn mirror_write(file: &Path, text: &str) -> Result<()> {
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+    }
+    crate::fs_util::write_atomic(file, text.as_bytes(), Some(0o444), true)
+}
+
+fn fetched_at(dir: &Path) -> Option<u64> {
+    std::fs::read_to_string(dir.join(FETCHED))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 #[derive(Debug, Deserialize)]
