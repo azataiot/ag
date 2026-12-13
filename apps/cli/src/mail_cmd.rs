@@ -300,6 +300,15 @@ pub enum RoomAction {
         #[arg(long)]
         project: Option<String>,
     },
+    /// How many agent replies in a row the room takes before a person has
+    /// to step in: a number, or `default` (people only)
+    Hops {
+        room: String,
+        /// From 1 to 1000, or `default`
+        hops: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -674,6 +683,27 @@ fn room(cwd: &Path, remote: &Remote, action: RoomAction) -> Result<Vec<String>> 
         RoomAction::Archive { room, project: n } => state(remote, cwd, n, &room, "archive")?,
         RoomAction::Reopen { room, project: n } => state(remote, cwd, n, &room, "reopen")?,
         RoomAction::Restore { room, project: n } => state(remote, cwd, n, &room, "restore")?,
+        RoomAction::Hops {
+            room,
+            hops,
+            project: named,
+        } => {
+            let project = project(cwd, named)?;
+            let hops = match hops.trim() {
+                "default" => None,
+                n => Some(n.parse::<i64>().map_err(|_| {
+                    Error::invalid(format!(
+                        "{n:?} is not a number of agent replies: give one from 1 to 1000, or `default`"
+                    ))
+                })?),
+            };
+            let set = remote.set_room_hops(&project, &room, hops)?;
+            vec![format!(
+                "{} stops a chain at {}",
+                set.name,
+                hops_shown(&set)
+            )]
+        }
         RoomAction::Delete {
             room,
             confirm,
@@ -842,6 +872,7 @@ fn room_shown(r: &Room, channels: &[Channel]) -> Vec<String> {
     if !r.purpose.is_empty() {
         lines.push(r.purpose.clone());
     }
+    lines.push(format!("stops a chain at {}", hops_shown(r)));
     for m in &r.members {
         lines.push(format!("  {}\t{}", m.member, m.role.as_str()));
     }
@@ -849,6 +880,19 @@ fn room_shown(r: &Room, channels: &[Channel]) -> Vec<String> {
         lines.push(format!("  {}", channel_line(c)));
     }
     lines
+}
+
+// "30 agent replies in a row (the default)"
+fn hops_shown(r: &Room) -> String {
+    format!(
+        "{} agent replies in a row with no person{}",
+        r.hop_limit(),
+        if r.max_hops.is_none() {
+            " (the default)"
+        } else {
+            ""
+        }
+    )
 }
 
 fn channel_line(c: &Channel) -> String {

@@ -476,30 +476,82 @@ fn a_body_cannot_forge_the_envelope_and_cites_come_from_the_server() {
     assert!(text.contains("The fixture lives in tests/"));
 }
 
+// Agents answer each other from `last` until the room stops them, and give
+// how many agent messages the chain held, the refusal and the last one.
+fn chain(db: &Db, lead: &Actor, codex: &Actor, last: Message) -> (i64, Error, Message) {
+    let mut last = last;
+    let mut held = last.hops;
+    for turn in 0..(MAX_HOPS + 2) {
+        let by = if turn % 2 == 0 { codex } else { lead };
+        match db.reply_mail(by, "demo", last.id, "pong", &[]) {
+            Ok(reply) => {
+                held = reply.hops;
+                last = reply;
+            }
+            Err(e) => return (held, e, last),
+        }
+    }
+    panic!("the chain never stopped");
+}
+
 #[test]
 fn a_chain_of_agents_stops_for_a_person() {
     let db = Db::in_memory();
     let (ana, lead, codex) = crew(&db);
-    let mut last = db
+    let first = db
         .send_mail(&lead, "demo", &note("fix", &["@codex"], "ping"))
         .unwrap();
-    let mut stopped = false;
-    for turn in 0..(MAX_HOPS + 2) {
-        let by = if turn % 2 == 0 { &codex } else { &lead };
-        match db.reply_mail(by, "demo", last.id, "pong", &[]) {
-            Ok(reply) => last = reply,
-            Err(e) => {
-                assert_eq!(e.kind(), crate::ErrorKind::Conflict);
-                stopped = true;
-                break;
-            }
-        }
-    }
-    assert!(stopped);
+    assert_eq!(first.hops, 1);
+    let (held, e, last) = chain(&db, &lead, &codex, first);
+    assert_eq!(held, DEFAULT_HOPS);
+    assert_eq!(DEFAULT_HOPS, 30);
+    assert_eq!(e.kind(), crate::ErrorKind::Conflict);
+    let said = e.to_string();
+    assert!(said.contains("agent reply 31 in a row"), "{said}");
+    assert!(said.contains("stops a chain at 30"), "{said}");
+    assert!(said.contains("A person's reply"), "{said}");
     // A person steps in and the count starts again.
     let human = db
         .reply_mail(&ana, "demo", last.id, "carry on", &[])
         .unwrap();
     assert_eq!(human.hops, 0);
-    assert!(db.reply_mail(&lead, "demo", human.id, "ok", &[]).is_ok());
+    let (held, _, _) = chain(&db, &lead, &codex, human);
+    assert_eq!(held, DEFAULT_HOPS);
+}
+
+#[test]
+fn a_person_sets_a_rooms_limit_and_an_agent_never_does() {
+    let db = Db::in_memory();
+    let (ana, lead, codex) = crew(&db);
+
+    // Not an agent, not even the room's lead.
+    let e = db
+        .set_room_hops(&lead, "demo", "fix", Some(100))
+        .unwrap_err();
+    assert_eq!(e.kind(), crate::ErrorKind::Permission);
+    assert!(db.set_room_hops(&ana, "demo", "fix", Some(0)).is_err());
+    assert!(
+        db.set_room_hops(&ana, "demo", "fix", Some(MAX_HOPS + 1))
+            .is_err()
+    );
+
+    let room = db.set_room_hops(&ana, "demo", "fix", Some(5)).unwrap();
+    assert_eq!(room.max_hops, Some(5));
+    assert_eq!(room.hop_limit(), 5);
+    let first = db
+        .send_mail(&lead, "demo", &note("fix", &["@codex"], "ping"))
+        .unwrap();
+    let (held, e, _) = chain(&db, &lead, &codex, first);
+    assert_eq!(held, 5);
+    assert!(e.to_string().contains("stops a chain at 5"), "{e}");
+
+    // Higher than the default too, and back to the default.
+    db.set_room_hops(&ana, "demo", "fix", Some(40)).unwrap();
+    let first = db
+        .send_mail(&lead, "demo", &note("fix", &["@codex"], "again"))
+        .unwrap();
+    assert_eq!(chain(&db, &lead, &codex, first).0, 40);
+    let room = db.set_room_hops(&ana, "demo", "fix", None).unwrap();
+    assert_eq!(room.max_hops, None);
+    assert_eq!(room.hop_limit(), DEFAULT_HOPS);
 }

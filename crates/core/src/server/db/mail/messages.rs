@@ -12,8 +12,10 @@ use crate::{Error, Result};
 use rusqlite::{OptionalExtension, Row, params};
 
 // Agent replies in a row with no person among them, before ag stops the
-// chain and asks for a person.
-pub const MAX_HOPS: i64 = 12;
+// chain and asks for a person, in a room where no person set another
+// number. A person sets a room's own between 1 and MAX_HOPS.
+pub const DEFAULT_HOPS: i64 = 30;
+pub const MAX_HOPS: i64 = 1_000;
 
 // Messages one agent session may send in a minute.
 const RATE: i64 = 30;
@@ -209,9 +211,11 @@ impl Db {
             (true, Some((p, _, _))) => p.hops + 1,
             (true, None) => 1,
         };
-        if hops > MAX_HOPS {
+        let limit = room.hop_limit();
+        if hops > limit {
             return Err(Error::conflict(format!(
-                "{hops} agent replies in a row with no person: ask a person to step in"
+                "this would be agent reply {hops} in a row with no person, and room {} stops a chain at {limit}: ask a person to step in. A person's reply in this thread starts the count again, and a person can change the room's limit with `ag mail room hops {} <number>`",
+                room.name, room.name
             )));
         }
 

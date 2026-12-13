@@ -200,6 +200,15 @@ impl Remote {
         )
     }
 
+    // Sets the room's limit on agent replies in a row; None is the default.
+    pub fn set_room_hops(&self, project: &str, room: &str, hops: Option<i64>) -> Result<Room> {
+        self.send(
+            "PUT",
+            &format!("{}/hops", room_path(project, room)?),
+            &json!({ "hops": hops }),
+        )
+    }
+
     pub fn channels(&self, project: &str, room: &str) -> Result<Vec<Channel>> {
         self.get(&format!("{}/channels", room_path(project, room)?))
     }

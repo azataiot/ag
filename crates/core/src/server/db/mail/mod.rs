@@ -24,7 +24,7 @@ use crate::server::Actor;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 
-pub use messages::MAX_HOPS;
+pub use messages::{DEFAULT_HOPS, MAX_HOPS};
 
 // How long a deleted room can be restored before its messages are gone.
 pub const PURGE_AFTER: i64 = 30 * 24 * 60 * 60;
@@ -179,6 +179,10 @@ pub struct Room {
     // When a deleted room's messages are gone for good.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purge_at: Option<i64>,
+    // Agent replies in a row with no person before the room stops the
+    // chain, when a person set it; None is DEFAULT_HOPS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_hops: Option<i64>,
     #[serde(default)]
     pub members: Vec<RoomMember>,
     // Tasks handed out in the room that are not done yet.
@@ -187,6 +191,12 @@ pub struct Room {
 }
 
 impl Room {
+    // How many agent replies in a row the room takes before a person has
+    // to step in.
+    pub fn hop_limit(&self) -> i64 {
+        self.max_hops.unwrap_or(messages::DEFAULT_HOPS)
+    }
+
     pub fn leads(&self) -> impl Iterator<Item = &str> {
         self.members
             .iter()

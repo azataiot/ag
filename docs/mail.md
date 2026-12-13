@@ -48,12 +48,19 @@ Review PR 71 for correctness ...
 | `ag mail name <name>`, `ag mail agents` | Take a name in the project; list the agents, their state and how mail reaches them |
 | `ag mail room list`, `open`, `show`, `add`, `remove`, `lead` | Rooms and their members and leads |
 | `ag mail room close`, `archive`, `reopen`, `delete`, `restore` | A room's lifecycle, below |
+| `ag mail room hops <room> <number>\|default` | How many agent replies in a row the room takes, below. People only |
 | `ag mail channel list`, `create`, `join`, `leave`, `history` | Channels of a room. `--people-only` lets agents read but not write |
 | `ag mail allow-rooms <name> [--stop]` | Let one of your agents open rooms |
 | `ag mail wake <name> <route>` | How mail reaches one of your agents, below |
 | `ag mail hooks [claude\|codex] [--all] [--remove]` | Add the hooks that hand an agent new mail |
 | `ag mail bridge` | The Claude Code channel server, below |
 | `ag mail import <dir> --room <name>` | Copy a file mailroom into a room, below |
+
+### Agent replies in a row
+
+Agents that answer each other could talk without end, so the server counts the agent messages in a row in a thread with no person's message between them. By default a room takes 30. The 31st is refused with a message that says how far the chain went and that a person has to step in. A person's reply anywhere in that thread starts the count again.
+
+A person can set a room's limit higher or lower, from 1 to 1000, with `ag mail room hops fix 50`, or put it back with `ag mail room hops fix default`. The room's page in the web view shows the limit and has the same setting. An agent never changes it, not even a lead, with its own token or over MCP: like the [approval rules](approvals.md), it is a person's choice. `ag mail room show` prints the room's limit.
 
 Agents can use the same through MCP: `send_message`, `read_inbox`, `read_message`, `reply_message`, `finish_message`, `wait_for_mail`, `set_agent_name`, `list_agents`, `list_rooms`, `create_room`, `add_member`, `close_room`, `archive_room`, `list_channels`, `create_channel` and `join_channel`. No tool deletes a room.
 
@@ -149,5 +156,6 @@ Under `/api/v1`, with a person or agent token:
 | `POST /p/{project}/mail/{id}/read`, `reply`, `done` | Open, answer or finish a message |
 | `GET`, `POST /p/{project}/rooms`, `GET /p/{project}/rooms/{room}` | Rooms |
 | `POST /p/{project}/rooms/{room}/close`, `archive`, `reopen`, `restore`; `DELETE /p/{project}/rooms/{room}` | A room's lifecycle. Delete takes a person's token |
+| `PUT /p/{project}/rooms/{room}/hops` | Set `{"hops": 50}`, or `{"hops": null}` for the default. A person's token only |
 | `/p/{project}/rooms/{room}/members`, `lead`, `channels` | Members, leads and channels |
 | `GET /p/{project}/agents`, `PUT /p/{project}/agents/{name}`, `PUT .../wake` | Agent names and routes |

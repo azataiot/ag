@@ -42,6 +42,7 @@ pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Ro
             axum::routing::delete(remove_member),
         )
         .route(&at("/p/{project}/rooms/{room}/lead"), post(hand_lead))
+        .route(&at("/p/{project}/rooms/{room}/hops"), put(set_hops))
         .route(
             &at("/p/{project}/rooms/{room}/channels"),
             get(channels).post(create_channel),
@@ -525,6 +526,28 @@ async fn hand_lead(
     let actor = actor!(write viewer, headers);
     write(app, actor, StatusCode::OK, move |db, by| {
         db.hand_room_lead(by, &project, &room, &input.member, input.keep)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct Hops {
+    // None goes back to the default.
+    #[serde(default)]
+    hops: Option<i64>,
+}
+
+// A person sets the room's limit on agent replies in a row.
+async fn set_hops(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path((project, room)): Path<(String, String)>,
+    Json(input): Json<Hops>,
+) -> Response {
+    let actor = actor!(write viewer, headers);
+    write(app, actor, StatusCode::OK, move |db, by| {
+        db.set_room_hops(by, &project, &room, input.hops)
     })
     .await
 }
