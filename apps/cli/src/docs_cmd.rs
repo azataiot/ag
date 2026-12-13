@@ -377,6 +377,14 @@ pub fn outgoing_problems(home: &Home, docs: &[(Option<String>, String)]) -> Vec<
     out
 }
 
+// The docs of store paths, each once.
+pub fn docs_of(paths: &[String]) -> Vec<(Option<String>, String)> {
+    let mut docs: Vec<(Option<String>, String)> = paths.iter().filter_map(|p| doc_of(p)).collect();
+    docs.sort();
+    docs.dedup();
+    docs
+}
+
 // The doc of a store path: `projects/<p>/docs/<name>/…` or
 // `projects/<p>/docs/<name>.md`, and `user/docs/…` for the person's own.
 fn doc_of(path: &str) -> Option<(Option<String>, String)> {

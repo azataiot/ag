@@ -68,6 +68,16 @@ pub fn refuse_old_aside(root: &Path) -> Result<()> {
     )))
 }
 
+// Every file under the docs folders that a sync listed as new or changed,
+// kept for the command line to check the docs it pushed: a check after the
+// sync then needs no git command of its own.
+static LISTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+// The doc files the syncs of this process listed, and forget them.
+pub fn take_listed() -> Vec<String> {
+    std::mem::take(&mut *LISTED.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 // The docs folders, as git pathspecs from the store root.
 const DOC_PATHS: [&str; 2] = [":(glob)projects/*/docs/**", ":(glob)user/docs/**"];
 
@@ -98,6 +108,10 @@ pub fn held_back(home: &Home) -> Result<Vec<Held>> {
         .collect();
     paths.sort_unstable();
     paths.dedup();
+    LISTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .extend(paths.iter().map(|p| p.to_string()));
     let kept = kept_copies(home);
     let mut held = Vec::new();
     for rel in paths {
