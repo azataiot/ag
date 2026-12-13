@@ -7,6 +7,7 @@ mod hub_cmd;
 mod mail_bridge;
 mod mail_cmd;
 mod mail_import;
+mod mermaid;
 mod remote_cmd;
 mod runner_cmd;
 mod secrets_cmd;
@@ -811,12 +812,26 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
             if let Some(remote) = &remote {
                 let here = if here { current()? } else { None };
                 let pushed: Vec<_> = pushed
-                    .into_iter()
+                    .iter()
                     .filter(|(p, _)| here.is_none() || p == &here)
+                    .cloned()
                     .collect();
                 for warning in docs_cmd::not_on_server(remote, &pushed) {
                     lines.push(warning);
                 }
+            }
+            // The docs the sync pushed are checked too, diagrams and all,
+            // from the files the sync listed, so no git command is added.
+            if !plan {
+                let mut checked = pushed.clone();
+                checked.extend(docs_cmd::docs_of(&ag_core::screen::take_listed()));
+                if here {
+                    let project = current()?;
+                    checked.retain(|(p, _)| p == &project);
+                }
+                checked.sort();
+                checked.dedup();
+                lines.extend(docs_cmd::outgoing_problems(&home, &checked));
             }
             lines
         }

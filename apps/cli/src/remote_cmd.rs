@@ -320,7 +320,13 @@ pub fn docs(remote: &Remote, cwd: &Path, action: DocsAction) -> Result<Vec<Strin
                 &put.revision,
             )])
         }
-        DocsAction::Check { doc, user, project } => {
+        DocsAction::Check {
+            path: Some(path), ..
+        } => docs_cmd::check_path(cwd, &path),
+        DocsAction::Check {
+            doc, user, project, ..
+        } => {
+            let doc = doc.unwrap_or_default();
             let flag = flag(user, project.as_deref());
             let project = doc_project(cwd, user, project.as_deref())?;
             let found = remote

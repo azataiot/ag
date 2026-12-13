@@ -605,6 +605,15 @@ fn put_doc(
     name: &str,
     input: &DocWrite,
 ) -> ag_core::Result<DocWritten> {
+    // A diagram that does not parse is refused before anything is written,
+    // so the agent learns it while it still has the text in hand.
+    let diagrams = crate::mermaid::check(&input.text);
+    if let Some(refused) = crate::mermaid::refusal(name, &diagrams) {
+        return Err(ag_core::Error::invalid(refused));
+    }
+    for why in &diagrams.unchecked {
+        eprintln!("ag: {name}: {why}; written without that check");
+    }
     let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
     let put = docs::put(
         &app.home,

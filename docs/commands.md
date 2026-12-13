@@ -22,7 +22,7 @@
 | `ag docs get`, `ag docs put` | Print a doc's text, or write it whole. `--base` refuses a write over a newer edit |
 | `ag review <doc>` | Wait for the next round of comments, or answer the round with `--done` |
 | `ag brief <address>` | Print what an agent needs to join the work on a doc or a sheet |
-| `ag docs check`, `ag docs fold` | Validate the typed questions of a doc, or make flat docs into folders |
+| `ag docs check`, `ag docs fold` | Check the typed questions and mermaid diagrams of a doc or of Markdown files (`--path`), or make flat docs into folders |
 | `ag sheets set`, `list`, `get` | Write, list and print tables with tabs |
 | `ag pages add`, `list` | Add and list HTML pages |
 | `ag data push`, `add`, `pull`, `list` | Datasets and models on a Xet hub |

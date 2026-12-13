@@ -943,7 +943,7 @@ const TOOLS: [Tool; 32] = [
     ),
     (
         "write_doc",
-        "Write a doc's whole markdown text. Pass `base`: the revision you read, or \"new\" for a doc that must not exist yet. A doc that changed since you read it is refused: read it again and merge.",
+        "Write a doc's whole markdown text. Pass `base`: the revision you read, or \"new\" for a doc that must not exist yet. A doc that changed since you read it is refused: read it again and merge. A mermaid diagram that does not parse is refused too, with its line and the parser's error: fix it and write again.",
         false,
         r#"PROJECT, DOC, "text": {"type": "string"}, "base": {"type": "string"}"#,
         &["doc", "text"],

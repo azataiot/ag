@@ -23,9 +23,14 @@ pub enum CommentAction {
 
 #[derive(Subcommand)]
 pub enum DocsAction {
-    /// Validate typed questions in a document
+    /// Check a doc's typed questions and mermaid diagrams, or with `--path`
+    /// every Markdown file in a file or folder, without writing anything
     Check {
-        doc: String,
+        #[arg(required_unless_present = "path", conflicts_with = "path")]
+        doc: Option<String>,
+        /// A Markdown file, or a folder whose Markdown files are all checked
+        #[arg(long)]
+        path: Option<std::path::PathBuf>,
         #[arg(long, conflicts_with = "project")]
         user: bool,
         #[arg(long)]
@@ -112,16 +117,93 @@ pub fn review(home: &Home, cwd: &Path, req: ReviewRequest) -> Result<Vec<String>
     Ok(lines)
 }
 
-// The typed questions of a doc's text, read from a store or a server.
+// The typed questions and mermaid diagrams of a doc's text, read from a
+// store, a server or a file: an error names every one that is wrong.
 pub(crate) fn checked(doc: &str, text: &str) -> Result<Vec<String>> {
-    let parsed = ag_core::docs::document_questions(text);
-    if !parsed.errors.is_empty() {
-        return Err(ag_core::Error::new(parsed.errors.join("\n")));
+    let (line, errors) = check_text(doc, text);
+    if !errors.is_empty() {
+        return Err(ag_core::Error::invalid(errors.join("\n")));
     }
-    Ok(vec![format!(
-        "{doc}: {} questions checked",
-        parsed.blocks.len()
-    )])
+    Ok(vec![line])
+}
+
+// One doc's check: the line that sums it up, and what is wrong in it.
+fn check_text(doc: &str, text: &str) -> (String, Vec<String>) {
+    let parsed = ag_core::docs::document_questions(text);
+    let diagrams = crate::mermaid::check(text);
+    let mut errors: Vec<String> = parsed
+        .errors
+        .iter()
+        .map(|e| format!("{doc}: {e}"))
+        .collect();
+    errors.extend(
+        diagrams
+            .problems
+            .iter()
+            .map(|p| format!("{doc}: {}", p.describe())),
+    );
+    let mut line = format!(
+        "{doc}: {} questions and {} mermaid diagrams checked",
+        parsed.blocks.len(),
+        diagrams.diagrams
+    );
+    for why in &diagrams.unchecked {
+        line.push_str(&format!("; {why}, so it is unchecked"));
+    }
+    (line, errors)
+}
+
+// `ag docs check --path`: a Markdown file, or every one in a folder and the
+// folders under it, checked like a doc before it is written.
+pub(crate) fn check_path(cwd: &Path, path: &Path) -> Result<Vec<String>> {
+    let root = cwd.join(path);
+    let mut files = Vec::new();
+    if root.is_dir() {
+        markdown_files(&root, &mut files)?;
+        files.sort();
+    } else if root.is_file() {
+        files.push(root.clone());
+    } else {
+        return Err(ag_core::Error::not_found(format!(
+            "no file or folder {}",
+            path.display()
+        )));
+    }
+    let mut lines = Vec::new();
+    let mut errors = Vec::new();
+    for file in &files {
+        let shown = file.strip_prefix(cwd).unwrap_or(file).display().to_string();
+        let text = std::fs::read_to_string(file)
+            .map_err(|e| ag_core::Error::new(format!("cannot read {shown}: {e}")))?;
+        let (line, wrong) = check_text(&shown, &text);
+        lines.push(line);
+        errors.extend(wrong);
+    }
+    if !errors.is_empty() {
+        return Err(ag_core::Error::invalid(errors.join("\n")));
+    }
+    if files.is_empty() {
+        lines.push(format!("no Markdown file in {}", path.display()));
+    }
+    Ok(lines)
+}
+
+fn markdown_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<()> {
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| ag_core::Error::new(format!("cannot read {}: {e}", dir.display())))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => markdown_files(&path, out)?,
+            Ok(t) if t.is_file() && path.extension().is_some_and(|e| e == "md") => out.push(path),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 // How a doc command names the doc's scope again, for the next command.
@@ -194,7 +276,13 @@ pub fn brief(home: &Home, address: &str) -> Result<Vec<String>> {
 
 pub fn docs(home: &Home, cwd: &Path, action: DocsAction) -> Result<Vec<String>> {
     match action {
-        DocsAction::Check { doc, user, project } => {
+        DocsAction::Check {
+            path: Some(path), ..
+        } => check_path(cwd, &path),
+        DocsAction::Check {
+            doc, user, project, ..
+        } => {
+            let doc = doc.unwrap_or_default();
             use ag_core::docs;
             let project = doc_project(cwd, user, project.as_deref())?;
             let scope = project.as_deref().map_or(Scope::User, Scope::Project);
@@ -227,6 +315,9 @@ pub fn docs(home: &Home, cwd: &Path, action: DocsAction) -> Result<Vec<String>> 
                 Some("new") => docs::Base::New,
                 Some(revision) => docs::Base::Revision(revision),
             };
+            if let Some(refused) = crate::mermaid::refusal(&doc, &crate::mermaid::check(&text)) {
+                return Err(ag_core::Error::invalid(refused));
+            }
             let put = docs::put(home, scope, &doc, &text, base)?;
             let mut lines = vec![written_line(&doc, put.created, put.changed, &put.revision)];
             if put.changed {
@@ -252,6 +343,42 @@ pub fn outgoing_docs(home: &Home) -> Vec<(Option<String>, String)> {
             .lines()
             .map(str::to_string),
     );
+    let mut docs: Vec<(Option<String>, String)> = paths.iter().filter_map(|p| doc_of(p)).collect();
+    docs.sort();
+    docs.dedup();
+    docs
+}
+
+// What is wrong in the docs a sync pushes, as warnings: the sync still
+// pushes them, since a person's edit must not wait on a diagram, but the
+// writer learns which diagram the web view will not draw.
+pub fn outgoing_problems(home: &Home, docs: &[(Option<String>, String)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (project, name) in docs {
+        let scope = project.as_deref().map_or(Scope::User, Scope::Project);
+        let Ok(text) = ag_core::docs::find(home, scope, name).and_then(|d| ag_core::docs::read(&d))
+        else {
+            continue;
+        };
+        let shown = match project {
+            Some(p) => format!("{p}/{name}"),
+            None => name.clone(),
+        };
+        let (_, errors) = check_text(&shown, &text);
+        if errors.is_empty() {
+            continue;
+        }
+        out.extend(errors.into_iter().map(|e| format!("warning: {e}")));
+        out.push(format!(
+            "warning: {shown} was pushed as it is, and the web view shows an error where it is wrong: fix it, then `ag docs check{} {name}` checks it again",
+            flag(project.is_none(), project.as_deref())
+        ));
+    }
+    out
+}
+
+// The docs of store paths, each once.
+pub fn docs_of(paths: &[String]) -> Vec<(Option<String>, String)> {
     let mut docs: Vec<(Option<String>, String)> = paths.iter().filter_map(|p| doc_of(p)).collect();
     docs.sort();
     docs.dedup();

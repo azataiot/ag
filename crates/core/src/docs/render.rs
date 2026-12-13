@@ -70,6 +70,54 @@ pub fn render_rich(markdown: &str, docs_url: &str, doc: &Doc) -> RenderedDoc {
     render_body(body(markdown), Links::Doc(docs_url, doc), true)
 }
 
+// A mermaid diagram in a doc: its number among the doc's diagrams, from 1,
+// the doc's line its first line of code is on, and its code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MermaidBlock {
+    pub number: usize,
+    pub line: usize,
+    pub code: String,
+}
+
+// The mermaid fences of a doc's text, read with the same Markdown options
+// as the page that renders them, so a check sees the diagrams the web view
+// draws.
+pub fn mermaid_blocks(text: &str) -> Vec<MermaidBlock> {
+    use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+    let mut blocks = Vec::new();
+    let mut open: Option<(usize, String)> = None;
+    for (event, range) in Parser::new_ext(text, markdown_options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
+                if info
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|lang| lang.eq_ignore_ascii_case("mermaid")) =>
+            {
+                // The fence's own line, then the code's first.
+                let line = text[..range.start].matches('\n').count() + 2;
+                open = Some((line, String::new()));
+            }
+            Event::Text(t) => {
+                if let Some((_, code)) = open.as_mut() {
+                    code.push_str(&t);
+                }
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                if let Some((line, code)) = open.take() {
+                    blocks.push(MermaidBlock {
+                        number: blocks.len() + 1,
+                        line,
+                        code,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    blocks
+}
+
 fn markdown_options() -> pulldown_cmark::Options {
     use pulldown_cmark::Options;
     Options::ENABLE_TABLES
@@ -634,5 +682,23 @@ fn file_link<'a>(
         )
         .into(),
         _ => url,
+    }
+}
+
+#[cfg(test)]
+mod mermaid_tests {
+    use super::*;
+
+    #[test]
+    fn mermaid_blocks_are_found_with_their_line() {
+        let text = "---\nstatus: draft\n---\n# Plan\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\n```rust\nfn main() {}\n```\n\n- item\n\n  ```Mermaid title\n  pie\n  ```\n";
+        let blocks = mermaid_blocks(text);
+        assert_eq!(blocks.len(), 2, "{blocks:?}");
+        assert_eq!(blocks[0].number, 1);
+        assert_eq!(blocks[0].line, 7);
+        assert_eq!(blocks[0].code, "flowchart LR\n  A --> B\n");
+        assert_eq!(blocks[1].number, 2);
+        assert_eq!(blocks[1].line, 18);
+        assert_eq!(blocks[1].code, "pie\n");
     }
 }

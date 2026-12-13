@@ -23,12 +23,24 @@ ag review plan                                # wait for the owner's next round 
 ag review plan --done                         # mark the round answered, then sync
 ag brief /p/myapp/docs/plan                   # the file, the round, the hand-off and the next commands
 ag comments plan --project myapp              # from any folder, not only from a checkout of myapp
-ag docs check plan                            # validate the typed questions in the doc
+ag docs check plan                            # check the doc's typed questions and mermaid diagrams
+ag docs check --path notes                    # the same for every Markdown file in a folder
 ```
 
 `ag url` needs the address of the web view. Set it one time with `ag setup --web-url`. On a machine that uses an ag server, `ag url` prints the doc's page on the server, such as `https://ag.example/p/myapp/docs/plan`, and fails when the server has no such doc. Hand a person that address: a review there reaches `ag review` at once.
 
 With an ag server, create a doc with `ag docs put <doc> <file> --base new` or the `write_doc` tool. A doc written as a file and pushed with `ag sync` goes to the store, not to the server: `ag sync` warns for each such doc, and `ag review`, `ag comments`, `ag url` and `ag docs get` fail with a message that says how to create it.
+
+### Mermaid diagrams
+
+A ```` ```mermaid ```` block is drawn by the web view. ag checks every diagram with the same mermaid build the web view uses (11.17.2), so a diagram that does not parse is caught when it is written, not when a person opens the page:
+
+- `ag docs put` and the `write_doc` tool refuse a doc whose diagram does not parse, and write nothing. The error names the diagram, its line in the diagram and in the doc, and what the parser expected: fix it and write again. Refusing is the safer choice, since the agent still has the text in hand, and a saved doc with a warning is easy to miss.
+- `ag sync` pushes a doc written as a file even when a diagram is wrong, since a sync carries other changes too, and prints a warning for each wrong diagram.
+- `ag docs check <doc>` checks a doc without writing it, and `ag docs check --path <file or folder>` checks Markdown files on disk, every one under a folder.
+- In the web view, a diagram that does not parse shows its source with the parser's error and line under it.
+
+The check runs mermaid's parser in an engine inside ag, with a few browser functions stood in for. If that engine cannot check a diagram, the diagram is written unchecked rather than refused.
 
 ### Finished docs
 
