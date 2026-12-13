@@ -241,6 +241,73 @@ pub fn put(home: &Home, scope: Scope, path: &str, text: &str, base: Base) -> Res
     })
 }
 
+// A note's file from the store's root, as git names it.
+fn relative(home: &Home, scope: Scope, path: &str) -> Result<String> {
+    let parts = note_path(path)?;
+    let file = memory_dir(home, scope)?.join(parts.join("/"));
+    Ok(file
+        .strip_prefix(&home.root)
+        .map_err(|e| Error::new(e.to_string()))?
+        .to_string_lossy()
+        .replace('\\', "/"))
+}
+
+// Who changed a note and when, the newest first, from the git history that
+// an ag server keeps of its writes.
+pub fn history(
+    home: &Home,
+    scope: Scope,
+    path: &str,
+    limit: usize,
+) -> Result<Vec<crate::hub::Change>> {
+    let file = relative(home, scope, path)?;
+    if !crate::git::head_exists(&home.root)? {
+        return Ok(Vec::new());
+    }
+    let count = format!("-{}", limit.clamp(1, 500));
+    let out = crate::git::run_offline(
+        &home.root,
+        &[
+            "log",
+            &count,
+            "--format=%H%x1f%ct%x1f%an%x1f%s",
+            "--",
+            &file,
+        ],
+    )?;
+    Ok(out
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split('\u{1f}');
+            Some(crate::hub::Change {
+                commit: parts.next()?.to_string(),
+                at: parts.next()?.parse().ok()?,
+                author: parts.next()?.to_string(),
+                subject: parts.next().unwrap_or_default().to_string(),
+            })
+        })
+        .collect())
+}
+
+// A note as it was at a commit of its history.
+pub fn read_at(home: &Home, scope: Scope, path: &str, commit: &str) -> Result<Note> {
+    let ok = (7..=64).contains(&commit.len()) && commit.bytes().all(|b| b.is_ascii_hexdigit());
+    if !ok {
+        return Err(Error::invalid(format!("{commit:?} is not a commit")));
+    }
+    let file = relative(home, scope, path)?;
+    let bytes = crate::git::blob(&home.root, commit, &file)
+        .map_err(|_| Error::not_found(format!("no commit {commit} in the history")))?
+        .ok_or_else(|| Error::not_found(format!("the note {path} was not there at {commit}")))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| Error::invalid(format!("{path} at {commit} is not text")))?;
+    Ok(Note {
+        path: path.to_string(),
+        revision: revision(&text),
+        text,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,5 +378,43 @@ mod tests {
             assert!(!outside.join("x.md").exists());
             assert!(list(&home, Scope::User).unwrap().notes.is_empty());
         }
+    }
+
+    #[test]
+    fn a_note_has_a_history_and_old_versions_from_git() {
+        let (_tmp, home) = home();
+        let root = home.root.clone();
+        crate::git::run(&root, &["init", "--quiet"]).unwrap();
+        let scope = Scope::Project("demo");
+        assert!(history(&home, scope, "plan.md", 10).unwrap().is_empty());
+        let commit = |subject: &str| {
+            crate::server::history::commit(&root, &crate::server::history::Author::Server, subject)
+                .unwrap()
+                .unwrap()
+        };
+        put(&home, scope, "plan.md", "One.\n", Base::New).unwrap();
+        let first = commit("memory.create plan");
+        put(&home, scope, "plan.md", "Two.\n", Base::Any).unwrap();
+        commit("memory.write plan");
+        let changes = history(&home, scope, "plan.md", 10).unwrap();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].subject, "memory.write plan");
+        assert_eq!(changes[1].commit, first);
+        assert_eq!(changes[0].author, "ag server");
+        assert_eq!(
+            read_at(&home, scope, "plan.md", &first).unwrap().text,
+            "One.\n"
+        );
+        assert_eq!(
+            read_at(&home, scope, "other.md", &first)
+                .unwrap_err()
+                .kind(),
+            crate::ErrorKind::NotFound
+        );
+        assert_eq!(
+            read_at(&home, scope, "plan.md", "nope").unwrap_err().kind(),
+            crate::ErrorKind::Invalid
+        );
+        assert!(history(&home, scope, "../x.md", 10).is_err());
     }
 }

@@ -5212,3 +5212,348 @@ fn a_person_follows_tasks_and_runs_in_the_web_view() {
         "{asked}"
     );
 }
+
+#[test]
+fn the_memory_pages_show_notes_their_history_and_save_an_edit() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let token_of = |name: &str| {
+        let added = text(&ag(&["person", "add", name]));
+        format!("Bearer {}", added.lines().nth(1).unwrap())
+    };
+    let (ana, sam) = (token_of("Ana"), token_of("Sam"));
+    for project in ["demo", "secret"] {
+        std::fs::create_dir_all(data_dir.join(format!("projects/{project}/docs"))).unwrap();
+    }
+    text(&ag(&["access", "grant", "Ana", "secret"]));
+    let server = start(&sb, data);
+    let http = client();
+    let url = |path: &str| format!("{}{path}", server.base);
+    let put = |path: &str, body: &str| {
+        let request = ureq::http::Request::builder()
+            .method("PUT")
+            .uri(url(&format!("/api/v1{path}")))
+            .header("Authorization", &ana)
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .unwrap();
+        http.run(request).unwrap().status().as_u16()
+    };
+    assert_eq!(
+        put("/u/memory/codex/mac/notes.md", r##"{"text":"# Mine\n"}"##),
+        201
+    );
+    assert_eq!(
+        put(
+            "/p/demo/memory/claude/plan.md",
+            r##"{"text":"# Plan\n\nShip on **Friday**.\n"}"##
+        ),
+        201
+    );
+    assert_eq!(
+        put("/p/secret/memory/keys.md", r#"{"text":"Rotate.\n"}"#),
+        201
+    );
+    let get = |token: &str, path: &str| {
+        let mut response = http
+            .get(&url(path))
+            .header("Authorization", token)
+            .call()
+            .unwrap();
+        let status = response.status().as_u16();
+        (status, response.body_mut().read_to_string().unwrap())
+    };
+    let post = |token: &str, origin: &str, path: &str, form: &[(&str, &str)]| {
+        let mut response = http
+            .post(&url(path))
+            .header("Authorization", token)
+            .header("Origin", origin)
+            .send_form(form.iter().copied())
+            .unwrap();
+        let status = response.status().as_u16();
+        let location = response
+            .headers()
+            .get("location")
+            .map(|l| l.to_str().unwrap().to_string());
+        (
+            status,
+            location,
+            response.body_mut().read_to_string().unwrap(),
+        )
+    };
+
+    // The list: the person's own notes, then each project they read.
+    let (status, page) = get(&ana, "/memory");
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("Notes outside projects"), "{page}");
+    assert!(
+        page.contains(r#"href="/u/memory/codex/mac/notes.md""#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"href="/p/demo/memory/claude/plan.md""#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"href="/p/secret/memory/keys.md""#),
+        "{page}"
+    );
+    assert!(page.contains(r#"href="/memory" title="Memory (G Y)""#));
+    let (_, page) = get(&sam, "/memory");
+    assert!(!page.contains("secret"), "{page}");
+    assert_eq!(get(&sam, "/p/secret/memory/keys.md").0, 403);
+
+    // A note: its text as Markdown, its history and the form that edits it.
+    let (status, page) = get(&ana, "/p/demo/memory/claude/plan.md");
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("<strong>Friday</strong>"), "{page}");
+    assert!(
+        page.contains("created by <span dir=\"auto\">Ana</span>"),
+        "{page}"
+    );
+    let base_of = |page: &str| {
+        page.split(r#"name="base" value=""#)
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or_else(|| panic!("no base in {page}"))
+            .to_string()
+    };
+    let first = base_of(&page);
+    let (status, location, body) = post(
+        &ana,
+        &server.base,
+        "/p/demo/memory/claude/plan.md",
+        &[
+            ("text", "# Plan\r\n\r\nShip the 18th.\r\n"),
+            ("base", &first),
+        ],
+    );
+    assert_eq!(status, 303, "{body}");
+    assert_eq!(location.as_deref(), Some("/p/demo/memory/claude/plan.md"));
+    let written =
+        std::fs::read_to_string(data_dir.join("projects/demo/memory/claude/plan.md")).unwrap();
+    assert_eq!(written, "# Plan\n\nShip the 18th.\n");
+    let (_, page) = get(&ana, "/p/demo/memory/claude/plan.md");
+    assert!(page.contains("Ship the 18th."), "{page}");
+    assert!(
+        page.contains("changed by <span dir=\"auto\">Ana</span>"),
+        "{page}"
+    );
+    assert_ne!(base_of(&page), first);
+    let old = page
+        .split("/p/demo/memory/claude/plan.md?at=")
+        .nth(2)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_else(|| panic!("no second version in {page}"))
+        .to_string();
+    let (status, page) = get(&ana, &format!("/p/demo/memory/claude/plan.md?at={old}"));
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("<strong>Friday</strong>"), "{page}");
+    assert!(page.contains("Back to the current version"), "{page}");
+    assert!(page.contains("Save as the current version"), "{page}");
+    assert_eq!(get(&ana, "/p/demo/memory/claude/plan.md?at=zzz").0, 400);
+
+    // An edit based on an older version writes nothing and keeps the text.
+    let (status, _, page) = post(
+        &ana,
+        &server.base,
+        "/p/demo/memory/claude/plan.md",
+        &[("text", "Stale words.\n"), ("base", &first)],
+    );
+    assert_eq!(status, 409, "{page}");
+    assert!(page.contains("changed since you read it"), "{page}");
+    assert!(page.contains("Stale words."), "{page}");
+    let unchanged =
+        std::fs::read_to_string(data_dir.join("projects/demo/memory/claude/plan.md")).unwrap();
+    assert_eq!(unchanged, "# Plan\n\nShip the 18th.\n");
+
+    // A post from another site, or into a project the person may not
+    // write in, is refused.
+    let (status, _, _) = post(
+        &ana,
+        "https://elsewhere.example",
+        "/p/demo/memory/claude/plan.md",
+        &[("text", "x\n"), ("base", &first)],
+    );
+    assert_eq!(status, 403);
+    let (status, _, _) = post(
+        &sam,
+        &server.base,
+        "/p/secret/memory/keys.md",
+        &[("text", "x\n"), ("base", "abc")],
+    );
+    assert_eq!(status, 403);
+
+    // The person's own notes edit the same way.
+    let (_, page) = get(&ana, "/u/memory/codex/mac/notes.md");
+    let (status, _, _) = post(
+        &ana,
+        &server.base,
+        "/u/memory/codex/mac/notes.md",
+        &[("text", "# Mine, again\n"), ("base", &base_of(&page))],
+    );
+    assert_eq!(status, 303);
+
+    let log = std::process::Command::new("git")
+        .args(["log", "--format=%an|%s"])
+        .current_dir(&data_dir)
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&log.stdout);
+    assert!(
+        log.contains("Ana|memory.write projects/demo/memory/claude/plan.md"),
+        "{log}"
+    );
+    assert!(
+        log.contains("Ana|memory.write memory/codex/mac/notes.md"),
+        "{log}"
+    );
+}
+
+#[test]
+fn the_agents_page_shows_who_works_where_in_the_projects_one_reads() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let token_of = |name: &str| {
+        let added = text(&ag(&["person", "add", name]));
+        format!("Bearer {}", added.lines().nth(1).unwrap())
+    };
+    let (ana, sam) = (token_of("Ana"), token_of("Sam"));
+    for project in ["demo", "secret"] {
+        std::fs::create_dir_all(data_dir.join(format!("projects/{project}/docs"))).unwrap();
+    }
+    text(&ag(&["access", "grant", "Ana", "secret"]));
+    let server = start(&sb, data);
+    let http = client();
+    let url = |path: &str| format!("{}{path}", server.base);
+    let call = |method: &str, token: &str, path: &str, body: serde_json::Value| {
+        let request = ureq::http::Request::builder()
+            .method(method)
+            .uri(url(&format!("/api/v1{path}")))
+            .header("Authorization", token)
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .unwrap();
+        let mut response = http.run(request).unwrap();
+        let status = response.status().as_u16();
+        let body = response.body_mut().read_to_string().unwrap();
+        assert!(status < 300, "{method} {path}: {status} {body}");
+        serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default()
+    };
+    let start_session = |agent: &str, machine: &str, project: &str| {
+        let started = call(
+            "POST",
+            &ana,
+            "/sessions",
+            serde_json::json!({"agent": agent, "machine": machine, "project": project}),
+        );
+        (
+            format!("Bearer {}", started["token"].as_str().unwrap()),
+            started["session"].as_str().unwrap().to_string(),
+        )
+    };
+    let (codex, _) = start_session("codex", "mac", "demo");
+    call(
+        "PUT",
+        &codex,
+        "/sessions/current",
+        serde_json::json!({"branch": "lexer", "head": "abcdef1234", "worktree": "/work/app"}),
+    );
+    call("PUT", &codex, "/p/demo/agents/scout", serde_json::json!({}));
+    call(
+        "POST",
+        &codex,
+        "/agents/state",
+        serde_json::json!({"state": "blocked", "note": "waiting on a review"}),
+    );
+    call(
+        "POST",
+        &ana,
+        "/p/demo/tasks",
+        serde_json::json!({"title": "Fix the lexer"}),
+    );
+    call(
+        "POST",
+        &codex,
+        "/p/demo/tasks/1/claim",
+        serde_json::json!({}),
+    );
+    start_session("claude", "dev", "secret");
+    let (gone, gone_id) = start_session("grok", "lab", "demo");
+    call("DELETE", &gone, "/sessions/current", serde_json::json!({}));
+
+    let page = |token: &str, query: &str| {
+        let mut response = http
+            .get(&url(&format!("/agents{query}")))
+            .header("Authorization", token)
+            .call()
+            .unwrap();
+        let status = response.status().as_u16();
+        (status, response.body_mut().read_to_string().unwrap())
+    };
+    let (status, shown) = page(&ana, "");
+    assert_eq!(status, 200, "{shown}");
+    let working = shown
+        .split(r#"<h2 id="lately">"#)
+        .next()
+        .unwrap()
+        .to_string();
+    assert!(
+        working.contains(r#"<a href="/p/demo/mail">@scout</a>"#),
+        "{working}"
+    );
+    assert!(
+        working.contains("codex, started by Ana, on mac"),
+        "{working}"
+    );
+    assert!(working.contains("<code>lexer@abcdef1</code>"), "{working}");
+    assert!(working.contains("/work/app"), "{working}");
+    assert!(
+        working.contains(r#"<span class="badge attn">blocked</span>"#),
+        "{working}"
+    );
+    assert!(
+        working.contains("#1 Fix the lexer · waiting on a review"),
+        "{working}"
+    );
+    assert!(
+        working.contains("claude, started by Ana, on dev"),
+        "{working}"
+    );
+    assert!(!working.contains(&gone_id), "{working}");
+    let lately = shown.split(r#"<h2 id="lately">"#).nth(1).unwrap();
+    assert!(lately.contains(&gone_id), "{lately}");
+    assert!(lately.contains("grok, started by Ana, on lab"), "{lately}");
+    assert!(
+        lately.contains(r#"<span class="badge draft">ended</span>"#),
+        "{lately}"
+    );
+    assert!(
+        shown.contains(r#"href="/agents" title="Agents""#),
+        "{shown}"
+    );
+
+    let (_, shown) = page(&ana, "?project=secret");
+    assert!(shown.contains("claude, started by Ana, on dev"), "{shown}");
+    assert!(!shown.contains("@scout"), "{shown}");
+    let (status, shown) = page(&sam, "");
+    assert_eq!(status, 200);
+    assert!(shown.contains("@scout"), "{shown}");
+    assert!(!shown.contains("secret"), "{shown}");
+    assert!(!shown.contains("on dev"), "{shown}");
+    assert_eq!(page(&sam, "?project=secret").0, 403);
+}

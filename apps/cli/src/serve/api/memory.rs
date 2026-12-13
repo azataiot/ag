@@ -54,21 +54,22 @@ async fn read(State(app): Shared, viewer: Viewer, Path(parts): Parts) -> Respons
 }
 
 #[derive(Deserialize)]
-pub(super) struct NoteWrite {
-    pub(super) text: String,
+pub(in crate::serve) struct NoteWrite {
+    pub(in crate::serve) text: String,
     #[serde(default)]
-    pub(super) base: Option<String>,
+    pub(in crate::serve) base: Option<String>,
 }
 
 #[derive(Serialize)]
-pub(super) struct NoteWritten {
-    pub(super) revision: String,
-    pub(super) created: bool,
-    pub(super) changed: bool,
+pub(in crate::serve) struct NoteWritten {
+    pub(in crate::serve) revision: String,
+    pub(in crate::serve) created: bool,
+    pub(in crate::serve) changed: bool,
 }
 
-// Writes a note and records it in the history, as the API and MCP both do.
-pub(super) fn put(
+// Writes a note and records it in the history, as the API, MCP and the
+// web view all do.
+pub(in crate::serve) fn put(
     app: &App,
     viewer: Viewer,
     project: Option<&str>,

@@ -106,6 +106,8 @@ Each project has tasks that people and their agents claim, hand off and finish, 
 
 The web view's Skills page, at `/skills`, lists the hub skills and each project's skills and opens each in an editor. See [Rules and skills](rules-and-skills.md#in-the-browser).
 
+The web view's Memory page, at `/memory`, lists the memory notes of the person and of each project they read, and opens each with its history and an edit form; its Agents page, at `/agents`, shows the agent sessions that work now and lately. See [Web view](web-view.md#console-and-keyboard).
+
 The web view's board, at `/board`, shows who works on what: the agent sessions that work now with their project, branch, worktree and the tasks they hold, then the runs that wait or work, the claimed, open and lately finished tasks, the runs that ended lately and the runners, in the projects you read. `/board?project=<name>` shows one project, and the inbox links to it.
 
 Each task and run on the board links to its own page: `/p/<project>/tasks/<n>` shows a task's steps and runs and lets a person who writes in the project claim, hand off, finish or reopen it, and `/p/<project>/runs/<n>` shows a run and, to its person, its output as it grows. `/tasks` and `/runs` list them all. See [Web view](web-view.md#console-and-keyboard).

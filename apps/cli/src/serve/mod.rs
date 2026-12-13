@@ -1,4 +1,5 @@
 mod access;
+mod agents;
 mod api;
 mod approvals;
 mod board;
@@ -8,6 +9,7 @@ mod identity;
 mod inspector;
 mod legacy;
 mod mail;
+mod memory;
 mod nav;
 mod pages;
 mod runs;
@@ -134,6 +136,10 @@ pub(crate) fn serve(
             .route("/p/{project}/mail/rooms", post(mail::open_room))
             .route("/p/{project}/mail/rooms/{room}/{action}", post(mail::on_room))
             .route("/p/{project}/mail/{id}/{action}", post(mail::on_message))
+            .route("/memory", get(memory::index))
+            .route("/u/memory/{*path}", get(memory::note).post(memory::save))
+            .route("/p/{project}/memory/{*path}", get(memory::note).post(memory::save))
+            .route("/agents", get(agents::page))
             .route("/skills", get(skills::page))
             .route("/skills/new", get(skills::start))
             .route("/u/skills/{name}", get(skills::editor).post(skills::save))
