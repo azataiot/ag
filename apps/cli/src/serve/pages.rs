@@ -13,7 +13,6 @@ pub(super) async fn pierre_asset(headers: HeaderMap) -> Response {
     )
     .await
 }
-const MERMAID_GZ: &[u8] = include_bytes!("../../assets/mermaid-11.17.2.min.js.gz");
 const PAGE_SANDBOX_CSP: &str = "sandbox allow-scripts allow-forms allow-popups";
 
 pub(super) fn is_page_route(path: &str) -> bool {
@@ -38,7 +37,7 @@ pub(super) fn pages_origin(host: &str) -> String {
 }
 
 pub(super) async fn mermaid_asset(headers: HeaderMap) -> Response {
-    javascript_asset(headers, MERMAID_GZ).await
+    javascript_asset(headers, crate::mermaid::GZ).await
 }
 
 pub(super) async fn javascript_asset(headers: HeaderMap, bytes: &'static [u8]) -> Response {

@@ -65,9 +65,35 @@ export function initMermaidAndZoom(onLayout) {
   stage.addEventListener("pointerup", lift);
   stage.addEventListener("pointercancel", lift);
 
+  // A diagram that does not parse keeps its source on the page, with the
+  // parser's error and line under it, in place of mermaid's bomb picture.
+  function broken(div, e) {
+    var msg = String(e && e.message || e).split("\n").map(function (l) { return l.trim(); })
+      .filter(function (l) { return l && l.indexOf("...") !== 0 && !/^[-^]+$/.test(l); })
+      .join(" ").replace(/^Parsing failed:\s*/, "");
+    var line = e && e.hash && e.hash.loc ? e.hash.loc.first_line : null;
+    if (line == null) { var m = /line (\d+)/.exec(msg); if (m) line = +m[1]; }
+    var fig = document.createElement("figure");
+    fig.className = "mermaid-broken";
+    var pre = document.createElement("pre"), code = document.createElement("code");
+    code.textContent = div.textContent;
+    pre.appendChild(code);
+    var cap = document.createElement("figcaption");
+    cap.setAttribute("role", "note");
+    cap.textContent = "This diagram does not parse" + (line != null ? ", line " + line : "") + ": " + msg;
+    fig.appendChild(pre);
+    fig.appendChild(cap);
+    div.replaceWith(fig);
+  }
+
   if (window.mermaid) {
     window.mermaid.initialize({ startOnLoad: false, theme: "neutral" });
-    window.mermaid.run({ querySelector: "#a3t_doc .mermaid" }).then(function () { arm(); onLayout(); }, function () { arm(); onLayout(); });
+    var divs = Array.prototype.slice.call(document.querySelectorAll("#a3t_doc .mermaid"));
+    Promise.all(divs.map(function (div) {
+      return window.mermaid.parse(div.textContent).then(function () {}, function (e) { broken(div, e); });
+    })).then(function () {
+      return window.mermaid.run({ querySelector: "#a3t_doc .mermaid" });
+    }).then(function () { arm(); onLayout(); }, function () { arm(); onLayout(); });
   } else {
     arm();
   }

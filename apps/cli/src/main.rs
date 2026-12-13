@@ -7,6 +7,7 @@ mod hub_cmd;
 mod mail_bridge;
 mod mail_cmd;
 mod mail_import;
+mod mermaid;
 mod remote_cmd;
 mod runner_cmd;
 mod secrets_cmd;
@@ -791,10 +792,13 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
             } else {
                 ag_core::remote::Remote::configured().ok().flatten()
             };
-            let pushed = remote
-                .as_ref()
-                .map(|_| docs_cmd::outgoing_docs(&home))
-                .unwrap_or_default();
+            // The docs the sync pushes are also checked, diagrams and all.
+            let pushed = if plan {
+                Vec::new()
+            } else {
+                docs_cmd::outgoing_docs(&home)
+            };
+            let warnings = docs_cmd::outgoing_problems(&home, &pushed);
             let mut lines = if plan {
                 sync::plan(&home, current()?.as_deref())?
             } else if here {
@@ -818,6 +822,7 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
                     lines.push(warning);
                 }
             }
+            lines.extend(warnings);
             lines
         }
         Command::Doctor => doctor::doctor(&home, &cwd),

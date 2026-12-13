@@ -21,8 +21,8 @@ pub use questions::{
     render_questions_into_html,
 };
 pub use render::{
-    CachedLinks, Heading, LinkIdentity, MarkdownLinkCache, RenderedDoc, render, render_diff_block,
-    render_markdown, render_rich,
+    CachedLinks, Heading, LinkIdentity, MarkdownLinkCache, MermaidBlock, RenderedDoc,
+    mermaid_blocks, render, render_diff_block, render_markdown, render_rich,
 };
 pub use route::{Route, url};
 

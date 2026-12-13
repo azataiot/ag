@@ -250,9 +250,16 @@ fn import_brings_a_store_to_the_server() {
     assert!(again.contains("nothing new to copy"), "{again}");
 }
 
+// A JSON answer, or the last message of an event stream: a long MCP tool
+// call answers a client that accepts one with a stream.
 fn json(response: &mut ureq::http::Response<ureq::Body>) -> serde_json::Value {
     let body = response.body_mut().read_to_string().unwrap();
-    serde_json::from_str(&body).unwrap_or_else(|e| panic!("{e}: {body}"))
+    let last = body
+        .lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .next_back()
+        .unwrap_or(&body);
+    serde_json::from_str(last).unwrap_or_else(|e| panic!("{e}: {body}"))
 }
 
 #[test]
@@ -624,6 +631,39 @@ fn two_machines_and_two_agents_share_a_doc_through_ag_remote() {
     let hits = text(&run("mac", &["search", "Friday"], ""));
     assert!(hits.contains("demo/plan"), "{hits}");
 
+    // A mermaid diagram that does not parse is refused with its line, and
+    // nothing is written; one that parses is written.
+    let broken = "# Flow\n\n```mermaid\nflowchart LR\n  A --> B\n  B -->> C[\n```\n";
+    let refused = failed(put("mac", broken, Some("new")));
+    assert!(
+        refused.contains("mermaid diagram 1 (line 3 of the diagram, line 6 of the doc)"),
+        "{refused}"
+    );
+    assert!(refused.contains("Nothing was written"), "{refused}");
+    let mut args = vec![
+        "docs",
+        "put",
+        "flow",
+        "-",
+        "--project",
+        "demo",
+        "--base",
+        "new",
+    ];
+    assert!(failed(run("mac", &args, broken)).contains("does not parse"));
+    args.truncate(6);
+    let fixed = broken.replace("-->> C[", "--> C[Done]");
+    assert!(text(&run("mac", &args, &fixed)).starts_with("created flow"));
+    let checked = text(&run(
+        "dev",
+        &["docs", "check", "flow", "--project", "demo"],
+        "",
+    ));
+    assert_eq!(
+        checked.trim(),
+        "flow: 0 questions and 1 mermaid diagrams checked"
+    );
+
     // A comment from the mac, a round from the browser, an answer from dev.
     let added = text(&run(
         "mac",
@@ -872,6 +912,20 @@ fn an_agent_uses_the_server_through_mcp() {
             .unwrap()
             .contains("changed")
     );
+    let diagram = "```mermaid\nsequenceDiagram\n  Alice->>: Hi\n```\n";
+    let refused = call(
+        Some(&session),
+        &person,
+        "write_doc",
+        serde_json::json!({"project": "demo", "doc": "seq", "text": diagram, "base": "new"}),
+    );
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let said = refused["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        said.contains("line 2 of the diagram, line 3 of the doc"),
+        "{said}"
+    );
+    assert!(said.contains("got 'TXT'"), "{said}");
     let hits = call(
         Some(&session),
         &person,
@@ -1615,7 +1669,7 @@ fn docs_check_fold_and_memory_work_with_a_server() {
 
     assert_eq!(
         text(&run(&["docs", "check", "plan"])),
-        "plan: 1 questions checked\n"
+        "plan: 1 questions and 0 mermaid diagrams checked\n"
     );
     assert!(failed(run(&["docs", "check", "broken"])).contains("exactly one"));
     assert!(failed(run(&["docs", "fold"])).contains("ag server fold"));

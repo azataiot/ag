@@ -231,6 +231,13 @@ fn a_doc_renders_headings_tables_and_mermaid() {
             .any(|(_, body)| body.contains("mermaid.run(")),
         "{doc_modules:?}"
     );
+    // A diagram that does not parse keeps its source, with the error under it.
+    assert!(
+        doc_modules
+            .iter()
+            .any(|(_, body)| body.contains("mermaid.parse(") && body.contains("mermaid-broken")),
+        "{doc_modules:?}"
+    );
 }
 
 #[test]
@@ -4756,6 +4763,71 @@ fn typed_questions_validate_and_guide_both_scopes() {
     assert!(
         error.contains("line 7") && error.contains("ready") && error.contains("exactly one"),
         "{error}"
+    );
+}
+
+#[test]
+fn docs_check_finds_broken_diagrams_in_a_folder_and_a_sync_warns_of_them() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let repo = s.root.join("repo");
+    write(
+        &repo.join("notes/good.md"),
+        "# Good\n\n```mermaid\nsequenceDiagram\n  Alice->>Bob: Hi\n```\n",
+    );
+    write(
+        &repo.join("notes/deep/bad.md"),
+        "# Bad\n\nIntro.\n\n```mermaid\nflowchart LR\n  A --> B\n  B -->> C[\n```\n",
+    );
+    write(
+        &repo.join("notes/.hidden/skip.md"),
+        "```mermaid\nnope\n```\n",
+    );
+    let out = s.az("alpha", &repo, &["docs", "check", "--path", "notes"]);
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains(
+            "notes/deep/bad.md: mermaid diagram 1 (line 3 of the diagram, line 8 of the doc)"
+        ),
+        "{error}"
+    );
+    assert!(
+        !error.contains("good.md") && !error.contains("skip.md"),
+        "{error}"
+    );
+    let good = s.az(
+        "alpha",
+        &repo,
+        &["docs", "check", "--path", "notes/good.md"],
+    );
+    assert_ok(&good);
+    assert_eq!(
+        stdout(&good).trim(),
+        "notes/good.md: 0 questions and 1 mermaid diagrams checked"
+    );
+
+    // A doc written as a file still syncs, and the sync says what is wrong.
+    doc(
+        &s.a3t_home("alpha"),
+        "myapp",
+        "flow",
+        "plan",
+        "draft",
+        "```mermaid\npie title Pets\n  \"Dogs\" 386\n```",
+    );
+    let synced = s.az("alpha", &s.root, &["sync"]);
+    assert_ok(&synced);
+    let said = stdout(&synced);
+    assert!(
+        said.contains(
+            "warning: myapp/flow: mermaid diagram 1 (line 2 of the diagram, line 9 of the doc)"
+        ),
+        "{said}"
+    );
+    assert!(
+        said.contains("ag docs check --project myapp flow"),
+        "{said}"
     );
 }
 
