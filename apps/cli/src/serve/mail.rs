@@ -49,6 +49,10 @@ pub(super) struct RoomRow {
     // When a deleted room's mail is gone for good.
     purge: Option<Ago>,
     deleted_by: Option<String>,
+    // How many agent replies in a row the room takes with no person, and
+    // whether that is the server's default.
+    hops: i64,
+    hops_default: bool,
     on: bool,
 }
 
@@ -204,6 +208,8 @@ fn room_row(now: i64, room: &Room, on: bool) -> RoomRow {
         when: view::ago(now, room.updated_at),
         purge: room.purge_at.map(|at| view::ago(now, at)),
         deleted_by: room.deleted_by.clone(),
+        hops: room.hop_limit(),
+        hops_default: room.max_hops.is_none(),
         on,
     }
 }
@@ -568,6 +574,10 @@ pub(super) struct RoomForm {
     // A delete types the room's name to confirm it.
     #[serde(default)]
     confirm: String,
+    // The room's limit on agent replies in a row: a number, or empty for
+    // the default.
+    #[serde(default)]
+    hops: String,
 }
 
 // "@codex, @qa Ana" as a list of members.
@@ -764,9 +774,21 @@ pub(super) async fn on_room(
                 db.delete_room(by, &project, &room, form.confirm.trim())?;
                 Ok(None)
             }),
+            "hops" => write(&app, &viewer, &project, shown, |db, by| {
+                let hops = match form.hops.trim() {
+                    "" => None,
+                    n => Some(n.parse::<i64>().map_err(|_| {
+                        ag_core::Error::invalid(format!(
+                            "a room's limit on agent replies in a row is a number, not {n:?}"
+                        ))
+                    })?),
+                };
+                db.set_room_hops(by, &project, &room, hops)?;
+                Ok(None)
+            }),
             _ => app.fail(
                 StatusCode::NOT_FOUND,
-                "no such action: close, archive, reopen, delete or restore",
+                "no such action: close, archive, reopen, delete, restore or hops",
             ),
         }
     })

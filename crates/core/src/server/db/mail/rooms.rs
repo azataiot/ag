@@ -41,7 +41,7 @@ fn agent_row(row: &Row) -> rusqlite::Result<AgentName> {
 }
 
 const ROOM_SELECT: &str = "SELECT id, project, name, purpose, state, created_by, created_at,
-    updated_at, closing_at, archived_at, deleted_at, deleted_by FROM rooms";
+    updated_at, closing_at, archived_at, deleted_at, deleted_by, max_hops FROM rooms";
 
 fn room_row(row: &Row) -> rusqlite::Result<Room> {
     let state: String = row.get(4)?;
@@ -60,6 +60,7 @@ fn room_row(row: &Row) -> rusqlite::Result<Room> {
         deleted_at,
         deleted_by: row.get(11)?,
         purge_at: deleted_at.map(|at| at + PURGE_AFTER),
+        max_hops: row.get(12)?,
         members: Vec::new(),
         open_tasks: 0,
     })
@@ -638,6 +639,48 @@ impl Db {
             by,
             "room.remove",
             &format!("{project}/{}:{who}", room.name),
+            None,
+        )?;
+        self.room_by_id(room.id)
+    }
+
+    // A person sets how many agent replies in a row the room takes before
+    // it stops the chain for a person, or gives None for the default. An
+    // agent never does, not even a lead: the limit is what keeps agents
+    // from talking among themselves without end.
+    pub fn set_room_hops(
+        &self,
+        by: &Actor,
+        project: &str,
+        room: &str,
+        hops: Option<i64>,
+    ) -> Result<Room> {
+        if by.agent.is_some() {
+            return Err(Error::permission(
+                "an agent never changes a room's limit on agent replies: a person does, in the web view or with `ag mail room hops` in their own terminal",
+            ));
+        }
+        let room = self.room(by, project, room)?;
+        self.check_access(by, project, Level::Write)?;
+        if let Some(n) = hops
+            && !(1..=super::MAX_HOPS).contains(&n)
+        {
+            return Err(Error::invalid(format!(
+                "a room's limit on agent replies in a row is from 1 to {}",
+                super::MAX_HOPS
+            )));
+        }
+        self.conn
+            .execute(
+                "UPDATE rooms SET max_hops = ?2, updated_at = ?3 WHERE id = ?1",
+                params![room.id, hops, now()],
+            )
+            .map_err(sql)?;
+        let limit = hops.unwrap_or(super::DEFAULT_HOPS);
+        self.record(
+            by,
+            "room.hops",
+            &format!("{project}/{}:{limit}", room.name),
             None,
         )?;
         self.room_by_id(room.id)

@@ -396,6 +396,23 @@ fn agents_and_a_person_use_ag_mail_from_the_command_line() {
     let history = text(&mail("dev", &["channel", "history", "fix", "notes"]));
     assert!(history.contains("Ana\t@lead check CI"), "{history}");
 
+    // Only a person changes how many agent replies in a row the room takes.
+    assert!(
+        !mail("dev", &["room", "hops", "fix", "100"])
+            .status
+            .success()
+    );
+    let hops = text(&mail("home", &["room", "hops", "fix", "12"]));
+    assert_eq!(
+        hops.trim(),
+        "fix stops a chain at 12 agent replies in a row with no person"
+    );
+    let hops = text(&mail("home", &["room", "hops", "fix", "default"]));
+    assert!(
+        hops.contains("30 agent replies in a row with no person (the default)"),
+        "{hops}"
+    );
+
     // Only a person deletes, by typing the name; a deleted room comes back.
     let listed = text(&mail("home", &["room", "list"]));
     assert!(listed.starts_with("fix\topen\tled by @lead"), "{listed}");
@@ -1083,6 +1100,32 @@ fn a_person_reads_and_writes_mail_and_steers_rooms_in_the_browser() {
     assert!(room.contains("Run the login test"), "{room}");
     assert!(room.contains("Fix login"), "{room}");
     assert!(room.contains("/p/demo/mail/rooms/fix/archive"), "{room}");
+
+    // The room shows its limit on agent replies in a row, and Ana changes
+    // it there; an agent cannot, through the API either.
+    assert!(
+        room.contains("Agents stop after 30 replies in a row with no person (the default)"),
+        "{room}"
+    );
+    let (status, _, _) = post("/p/demo/mail/rooms/fix/hops", &[("hops", "7")]);
+    assert_eq!(status, 303);
+    let (_, room) = page("/p/demo/mail?room=fix");
+    assert!(
+        room.contains("Agents stop after 7 replies in a row"),
+        "{room}"
+    );
+    let (status, _, body) = post("/p/demo/mail/rooms/fix/hops", &[("hops", "many")]);
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("is a number"), "{body}");
+    let (status, refused) = api.call(
+        "PUT",
+        "/p/demo/rooms/fix/hops",
+        &codex,
+        json!({"hops": 500}),
+    );
+    assert_eq!(status, 403, "{refused}");
+    let rooms = api.ok("PUT", "/p/demo/rooms/fix/hops", &ana, json!({"hops": null}));
+    assert!(rooms["max_hops"].is_null(), "{rooms}");
 
     // A post from another site is refused.
     let foreign = api
