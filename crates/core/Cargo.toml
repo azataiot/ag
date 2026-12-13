@@ -24,6 +24,7 @@ signal-hook = { version = "0.4.6", default-features = false, features = ["iterat
 similar = { version = "3.2.1", features = ["inline"] }
 syntect = { version = "5.3.0", default-features = false, features = ["default-fancy"] }
 toml.workspace = true
+toml_edit.workspace = true
 ureq = "3.5.2"
 url = "2.5.9"
 zeroize = "1.9.2"

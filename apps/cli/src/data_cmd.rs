@@ -140,10 +140,10 @@ pub fn data(home: &Home, cwd: &Path, action: DataAction) -> Result<Vec<String>> 
     }
     let access = UserSettings::load()?.hub()?;
     let token_name = access.token_name.clone();
-    let globals = secrets_cmd::globals(&project);
+    let globals = secrets_cmd::globals(home, &project)?;
     if !globals.contains(&token_name) {
         return Err(ag_core::Error::new(format!(
-            "this project does not use the hub token. Add it to az.toml:\n[secrets]\nglobal = [\"{token_name}\"]"
+            "this project does not use the hub token: run `ag secrets allow {token_name}` in it"
         )));
     }
     let token = ag_core::secrets::run::value(home, &project.name, &globals, &token_name)?

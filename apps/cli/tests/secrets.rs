@@ -2993,3 +2993,189 @@ fn deleting_a_secret_sends_the_delete() {
     );
     assert!(remote.contains(".deleted"), "{remote}");
 }
+
+// The project of `s.machine`, with its project file under the current name.
+fn ag_project(repo: &Path, toml: &str) {
+    let _ = std::fs::remove_file(repo.join("az.toml"));
+    std::fs::write(repo.join("ag.toml"), toml).unwrap();
+}
+
+fn store_settings(s: &Sandbox, machine: &str) -> String {
+    std::fs::read_to_string(s.a3t_home(machine).join("user/settings.toml")).unwrap_or_default()
+}
+
+#[test]
+fn allow_keeps_the_list_in_the_store_and_out_of_the_repo() {
+    let s = Sandbox::new();
+    let east = s.machine("east");
+    ag_project(&east, "[project]\nname = \"app\"\n");
+    assert_ok(&s.az_input(
+        "east",
+        &east,
+        &["secrets", "set", "SHARED_TOKEN", "--global"],
+        "shared",
+    ));
+    assert_ok(&s.az_input(
+        "east",
+        &east,
+        &["secrets", "set", "OTHER_GLOBAL", "--global"],
+        "other",
+    ));
+    let before = git_env(&s.root, &east, &["status", "--porcelain"]);
+
+    assert_ok(&s.az("east", &east, &["secrets", "allow", "SHARED_TOKEN"]));
+    assert_ok(&s.az("east", &east, &["secrets", "allow", "SHARED_TOKEN"]));
+    assert_eq!(
+        std::fs::read_to_string(east.join("ag.toml")).unwrap(),
+        "[project]\nname = \"app\"\n"
+    );
+    assert_eq!(git_env(&s.root, &east, &["status", "--porcelain"]), before);
+    let settings = store_settings(&s, "east");
+    assert!(settings.contains("[secrets.allow]"), "{settings}");
+    assert_eq!(settings.matches("SHARED_TOKEN").count(), 1, "{settings}");
+
+    assert_eq!(run_print(&s, "east", &east, &[], "SHARED_TOKEN"), "shared");
+    assert_eq!(run_print(&s, "east", &east, &[], "OTHER_GLOBAL"), "");
+
+    let listed = stdout(&s.az("east", &east, &["secrets", "list"]));
+    let line = |name: &str| {
+        listed
+            .lines()
+            .find(|l| l.starts_with(&format!("{name} ")))
+            .unwrap_or_else(|| panic!("no {name} in {listed}"))
+            .to_string()
+    };
+    assert!(line("SHARED_TOKEN").ends_with("  allowed"), "{listed}");
+    assert!(!line("OTHER_GLOBAL").contains("allowed"), "{listed}");
+
+    let unset = s.az("east", &east, &["secrets", "allow", "MISSING_TOKEN"]);
+    assert!(!unset.status.success());
+    assert!(stderr(&unset).contains("not set"), "{}", stderr(&unset));
+    assert!(!store_settings(&s, "east").contains("MISSING_TOKEN"));
+
+    assert_ok(&s.az("east", &east, &["secrets", "disallow", "SHARED_TOKEN"]));
+    assert_eq!(run_print(&s, "east", &east, &[], "SHARED_TOKEN"), "");
+    assert!(!store_settings(&s, "east").contains("SHARED_TOKEN"));
+}
+
+#[test]
+fn an_allowed_global_reaches_the_other_mac_with_the_store() {
+    let s = Sandbox::new();
+    let (east, west) = joined(&s);
+    ag_project(&east, "[project]\nname = \"app\"\n");
+    ag_project(&west, "[project]\nname = \"app\"\n");
+    assert_ok(&s.az_input(
+        "east",
+        &east,
+        &["secrets", "set", "SHARED_TOKEN", "--global"],
+        "shared",
+    ));
+    assert_ok(&s.az("east", &east, &["secrets", "allow", "SHARED_TOKEN"]));
+    assert_ok(&s.az("east", &s.root, &["sync"]));
+    assert_ok(&s.az("west", &s.root, &["sync"]));
+    assert_eq!(run_print(&s, "west", &west, &[], "SHARED_TOKEN"), "shared");
+}
+
+#[test]
+fn a_list_in_the_project_file_still_works_and_warns() {
+    let s = Sandbox::new();
+    let east = s.machine("east");
+    ag_project(
+        &east,
+        "[project]\nname = \"app\"\n\n[secrets]\nglobal = [\"SHARED_TOKEN\"]\n",
+    );
+    assert_ok(&s.az_input(
+        "east",
+        &east,
+        &["secrets", "set", "SHARED_TOKEN", "--global"],
+        "shared",
+    ));
+    assert_eq!(run_print(&s, "east", &east, &[], "SHARED_TOKEN"), "shared");
+    let out = s.az("east", &east, &["secrets", "run", "--", "true"]);
+    assert_ok(&out);
+    assert!(stderr(&out).contains("ag migrate"), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "");
+    let doctor = stdout(&s.az("east", &east, &["doctor"]));
+    assert!(doctor.contains("ag migrate"), "{doctor}");
+
+    // Also on the store list: taking it off there still leaves the file.
+    assert_ok(&s.az("east", &east, &["secrets", "allow", "SHARED_TOKEN"]));
+    for _ in 0..2 {
+        let off = s.az("east", &east, &["secrets", "disallow", "SHARED_TOKEN"]);
+        assert!(!off.status.success());
+        assert!(
+            stdout(&off).contains("app still uses SHARED_TOKEN"),
+            "{}",
+            stdout(&off)
+        );
+        assert!(!stdout(&off).contains("no longer uses"), "{}", stdout(&off));
+    }
+    assert!(!store_settings(&s, "east").contains("SHARED_TOKEN"));
+    assert_eq!(run_print(&s, "east", &east, &[], "SHARED_TOKEN"), "shared");
+}
+
+#[test]
+fn migrate_moves_the_list_to_the_store_and_keeps_the_rest_of_the_file() {
+    let s = Sandbox::new();
+    let east = s.machine("east");
+    ag_project(
+        &east,
+        "# the project of the app\n[project]\nname = \"app\"\n\n[secrets]\n# shared keys\nglobal = [\"SHARED_TOKEN\", \"OTHER_GLOBAL\"]\n\n[workflow]\nbranch = \"pr\" # land by PR\n",
+    );
+    for name in ["SHARED_TOKEN", "OTHER_GLOBAL"] {
+        assert_ok(&s.az_input(
+            "east",
+            &east,
+            &["secrets", "set", name, "--global"],
+            "shared",
+        ));
+    }
+    let dry = s.az("east", &east, &["migrate"]);
+    assert_ok(&dry);
+    assert!(
+        stdout(&dry).contains("[secrets] global"),
+        "{}",
+        stdout(&dry)
+    );
+    assert!(!store_settings(&s, "east").contains("SHARED_TOKEN"));
+
+    assert_ok(&s.az("east", &east, &["migrate", "--yes"]));
+    assert_eq!(
+        std::fs::read_to_string(east.join("ag.toml")).unwrap(),
+        "# the project of the app\n[project]\nname = \"app\"\n\n[workflow]\nbranch = \"pr\" # land by PR\n"
+    );
+    let settings = store_settings(&s, "east");
+    assert!(
+        settings.contains("OTHER_GLOBAL") && settings.contains("SHARED_TOKEN"),
+        "{settings}"
+    );
+    let out = s.az("east", &east, &["secrets", "run", "--", "true"]);
+    assert_ok(&out);
+    assert!(!stderr(&out).contains("ag migrate"), "{}", stderr(&out));
+    assert_eq!(run_print(&s, "east", &east, &[], "OTHER_GLOBAL"), "shared");
+}
+
+#[test]
+fn migrate_renames_a_former_project_file_and_then_moves_its_list() {
+    let s = Sandbox::new();
+    let east = s.machine("east");
+    std::fs::write(
+        east.join("az.toml"),
+        "[project]\nname = \"app\"\n\n[secrets]\nglobal = [\"SHARED_TOKEN\"]\n",
+    )
+    .unwrap();
+    assert_ok(&s.az_input(
+        "east",
+        &east,
+        &["secrets", "set", "SHARED_TOKEN", "--global"],
+        "shared",
+    ));
+    assert_ok(&s.az("east", &east, &["migrate", "--yes"]));
+    assert!(!east.join("az.toml").exists());
+    assert_eq!(
+        std::fs::read_to_string(east.join("ag.toml")).unwrap(),
+        "[project]\nname = \"app\"\n"
+    );
+    assert!(store_settings(&s, "east").contains("SHARED_TOKEN"));
+    assert_eq!(run_print(&s, "east", &east, &[], "SHARED_TOKEN"), "shared");
+}

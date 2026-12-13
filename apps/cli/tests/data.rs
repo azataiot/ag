@@ -334,11 +334,15 @@ fn a_project_without_the_token_opt_in_is_told_what_to_add() {
     let out = data(&t, &["push", "ocr-lines", &d, "--keep", &d]);
     assert!(!out.status.success());
     assert!(
-        stderr(&out).contains("global = [\"HUB_TOKEN\"]"),
+        stderr(&out).contains("ag secrets allow HUB_TOKEN"),
         "{}",
         stderr(&out)
     );
     assert_eq!(hf_log(&t.s), "");
+
+    assert_ok(&t.s.az("alpha", &t.repo, &["secrets", "allow", "HUB_TOKEN"]));
+    assert_ok(&data(&t, &["push", "ocr-lines", &d, "--keep", &d]));
+    assert!(hf_log(&t.s).contains("token:match"), "{}", hf_log(&t.s));
 }
 
 #[test]

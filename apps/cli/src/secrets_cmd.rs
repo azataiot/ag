@@ -86,6 +86,10 @@ pub enum SecretsAction {
         #[arg(long)]
         check: bool,
     },
+    /// Let this project use a global secret. The list lives in the store, not in the repo
+    Allow { name: String },
+    /// Stop this project from using a global secret
+    Disallow { name: String },
     /// Re-encrypt every secret to the current recipients
     Rotate,
 }
@@ -161,8 +165,53 @@ pub fn secrets(home: &Home, cwd: &std::path::Path, action: SecretsAction) -> Res
             lines.into()
         }
         SecretsAction::List { pattern } => {
-            let project = Project::find(cwd).ok().map(|p| p.name);
-            store::list(home, project.as_deref(), pattern.as_deref())?.into()
+            let project = Project::find(cwd).ok();
+            let allowed = match &project {
+                Some(p) => globals(home, p)?,
+                None => Vec::new(),
+            };
+            let name = project.map(|p| p.name);
+            store::list(home, name.as_deref(), pattern.as_deref(), &allowed)?.into()
+        }
+        SecretsAction::Allow { name } => {
+            let project = Project::find(cwd)?;
+            if !store::global_is_set(home, &name)? {
+                return Err(Error::new(format!(
+                    "{name} is not set in the global layer: set it first with `ag secrets set --global {name}`"
+                )));
+            }
+            let changed =
+                home.change_allowed_globals(&project.name, std::slice::from_ref(&name), &[])?;
+            vec![allow_line(
+                changed,
+                &format!("{} may use {name}", project.name),
+            )]
+            .into()
+        }
+        SecretsAction::Disallow { name } => {
+            let project = Project::find(cwd)?;
+            store::check_name(&name)?;
+            let changed =
+                home.change_allowed_globals(&project.name, &[], std::slice::from_ref(&name))?;
+            // A list in the project file still grants the name: say so, and
+            // do not report that access ended.
+            if project.listed_globals().contains(&name) {
+                let mut lines = Vec::new();
+                if changed {
+                    lines.push(format!("{name} is off the store list of {}", project.name));
+                }
+                lines.push(format!(
+                    "{} still uses {name}: {} lists it in [secrets] global. Remove it there",
+                    project.name,
+                    project.file.display()
+                ));
+                return Ok(Outcome { lines, code: 1 });
+            }
+            vec![allow_line(
+                changed,
+                &format!("{} no longer uses {name}", project.name),
+            )]
+            .into()
         }
         SecretsAction::Run {
             env,
@@ -171,7 +220,10 @@ pub fn secrets(home: &Home, cwd: &std::path::Path, action: SecretsAction) -> Res
             command,
         } => {
             let project = Project::find(cwd)?;
-            let globals = globals(&project);
+            let globals = globals(home, &project)?;
+            if let Some(notice) = project.allow_list_notice() {
+                eprintln!("note: {notice}");
+            }
             if explain {
                 run::explain(home, &project.name, env.as_deref(), &globals, keep_existing)?.into()
             } else {
@@ -273,19 +325,24 @@ fn layer(cwd: &std::path::Path, target: &Target) -> Result<Layer> {
     Layer::project(&Project::find(cwd)?.name, target.env.as_deref())
 }
 
-pub fn globals(project: &Project) -> Vec<String> {
-    project
-        .table
-        .get("secrets")
-        .and_then(|s| s.get("global"))
-        .and_then(|g| g.as_array())
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|i| i.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
+// The global secrets that the project may use: the list in the store, and
+// a list that the project file still holds until `ag migrate` moves it.
+pub fn globals(home: &Home, project: &Project) -> Result<Vec<String>> {
+    let mut names = home.allowed_globals(&project.name)?;
+    for name in project.listed_globals() {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+fn allow_line(changed: bool, done: &str) -> String {
+    if changed {
+        format!("{done}. The list is in the store: `ag sync` sends it to the other machines")
+    } else {
+        format!("{done} already: nothing changed")
+    }
 }
 
 fn read_value(name: &str) -> Result<Vec<u8>> {

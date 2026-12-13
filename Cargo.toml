@@ -13,3 +13,4 @@ ag-core = { path = "crates/core" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+toml_edit = "0.22"

@@ -7,6 +7,7 @@ The benefit: each machine that you approve gets every secret with `ag sync`. An 
 ```bash
 ag key init                                    # one time per machine
 ag secrets set OPENAI_API_KEY --global         # value from stdin, never an argument
+ag secrets allow OPENAI_API_KEY                # let this project use a global secret
 ag secrets set DATABASE_URL --env staging      # this project's staging layer
 ag secrets set GOOGLE_APPLICATION_CREDENTIALS --file vision.json
 ag secrets list 'S3_*'                         # names and layers, never values
@@ -26,12 +27,18 @@ In a terminal, `ag secrets set` asks for the value and does not show it. A file 
 
 ## Layers
 
-Secrets sit in layers: `global` for secrets shared across projects, then each project’s `base`, then its environments, such as `staging` or `production`. A lookup falls through from the environment to `base`, and to the global items the project lists in `ag.toml`:
+Secrets sit in layers: `global` for secrets shared across projects, then each project’s `base`, then its environments, such as `staging` or `production`. A lookup falls through from the environment to `base`, and then to the global secrets that the project may use.
+
+A project gets no global secret until you allow it. Without the list, every command of every repo would get every global key. Run `ag secrets allow <NAME>` in the project folder, and `ag secrets disallow <NAME>` to take it back. `ag secrets list` ends the line of each allowed global with `allowed`.
+
+The list lives in `user/settings.toml` of the store, keyed by project, and `ag sync` sends it to the other machines:
 
 ```toml
-[secrets]
-global = ["OPENAI_API_KEY"]
+[secrets.allow]
+myapp = ["OPENAI_API_KEY"]
 ```
+
+The list is not in `ag.toml`, because a repo commits that file, and a name tells every reader which keys the project holds. An older project lists its globals in `[secrets] global` of `ag.toml`. That list still works, and `ag secrets run` and `ag doctor` then print a note. `ag migrate --yes` moves the names into the store and removes the list from the file. A name that a repo already committed stays in its git history.
 
 ## Keys
 
