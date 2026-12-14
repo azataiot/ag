@@ -2002,7 +2002,7 @@ fn a_status_chip_finds_its_doc_when_the_status_has_spaces() {
 }
 
 #[test]
-fn a_sheet_page_spans_the_full_width_and_a_doc_page_does_not() {
+fn a_sheet_page_and_a_doc_page_share_the_one_page_width() {
     let s = Sandbox::new();
     s.setup("alpha");
     let home = s.a3t_home("alpha");
@@ -2015,7 +2015,7 @@ fn a_sheet_page_spans_the_full_width_and_a_doc_page_does_not() {
     write(&sheet.join("results.csv"), "run,loss\nr1,2.5\n");
     let server = serve(&s, "alpha");
     let (_, html) = get(&server, "/p/myapp/sheets/runs");
-    assert!(html.contains("<main class=\"wide\">"), "{html}");
+    assert!(html.contains("<main>"), "{html}");
     let (_, html) = get(&server, "/p/myapp/docs/plan-x");
     assert!(html.contains("<main>"), "{html}");
 }
@@ -3044,12 +3044,27 @@ fn every_page_has_the_one_wide_page_width() {
     }
     let (status, css) = get(&server, style_href.as_deref().unwrap());
     assert_eq!(status, 200);
-    assert!(css.contains(":root {\n  --page: 1120px;"), "{css}");
+    assert!(css.contains("--page: 1320px;"), "{css}");
+    assert!(
+        !css.contains("main.console"),
+        "every page shares one width: {css}"
+    );
+    assert!(
+        !css.contains("not(.doc-page)"),
+        "the sidebar docks beside docs too: {css}"
+    );
     assert_eq!(css.matches("--page:").count(), 1, "{css}");
     assert!(css.contains("scrollbar-gutter: stable"), "{css}");
     assert!(css.contains(".doc-page .prose > :is(p,"), "{css}");
     let (_, page) = get(&server, "/p/myapp/docs/plan-a");
     assert!(page.contains("<body class=\"doc-page\">"), "{page}");
+    // The comments' own header closes the panel, and an empty list says how
+    // to start one.
+    assert!(
+        page.contains("class=\"sec-toggle col-close\" data-close-panel"),
+        "{page}"
+    );
+    assert!(page.contains("No comments yet."), "{page}");
 }
 
 #[test]
