@@ -18,10 +18,13 @@ pub struct Detection {
 // Claude starts other agents, and a child inherits its variables, so Claude
 // comes last. Only exact names count: a plugin in a Claude shell sets
 // variables that start with the name of another agent.
-const SIGNS: [(Agent, &str); 4] = [
+// pi sets PI_SESSION_ID only in the shell of its bash tool; its marker
+// PI_CODING_AGENT reaches every child of pi, so it is no sign.
+const SIGNS: [(Agent, &str); 5] = [
     (Agent::Codex, "CODEX_THREAD_ID"),
     (Agent::Grok, "GROK_SESSION_ID"),
     (Agent::Agy, "ANTIGRAVITY_CONVERSATION_ID"),
+    (Agent::Pi, "PI_SESSION_ID"),
     (Agent::Claude, "CLAUDE_CODE_SESSION_ID"),
 ];
 const CLAUDE_FLAG: &str = "CLAUDECODE";
@@ -129,6 +132,27 @@ mod tests {
         );
         assert_eq!(name(&[("CLAUDECODE", "1")]).as_deref(), Some("claude"));
         assert_eq!(name(&[]), None);
+    }
+
+    #[test]
+    fn pi_is_found_by_its_session_and_comes_before_claude() {
+        let pi = from(&[
+            ("PI_CODING_AGENT", "true"),
+            ("PI_SESSION_ID", "0199a2b4-pi"),
+            ("CLAUDECODE", "1"),
+            ("CLAUDE_CODE_SESSION_ID", "c-1"),
+        ])
+        .agent
+        .unwrap();
+        assert_eq!(pi.name, "pi");
+        assert_eq!(pi.variable, "PI_SESSION_ID");
+        assert_eq!(pi.session.as_deref(), Some("0199a2b4-pi"));
+        // The marker alone reaches every child of pi, so it names no agent.
+        assert_eq!(name(&[("PI_CODING_AGENT", "true")]), None);
+        let named = from(&[("A3T_AGENT", "pi"), ("PI_SESSION_ID", "p-1")])
+            .agent
+            .unwrap();
+        assert_eq!(named.session.as_deref(), Some("p-1"));
     }
 
     #[test]

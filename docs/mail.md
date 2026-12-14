@@ -54,7 +54,7 @@ Review PR 71 for correctness ...
 | `ag mail channel list`, `create`, `join`, `leave`, `history` | Channels of a room. `--people-only` lets agents read but not write |
 | `ag mail allow-rooms <name> [--stop]` | Let one of your agents open rooms |
 | `ag mail wake <name> <route>` | How mail reaches one of your agents, below |
-| `ag mail hooks [claude\|codex] [--all] [--remove]` | Add the hooks that hand an agent new mail |
+| `ag mail hooks [claude\|codex\|pi] [--all] [--remove]` | Add the hooks that hand an agent new mail |
 | `ag mail bridge` | The Claude Code channel server, below |
 | `ag mail import <dir> --room <name>` | Copy a file mailroom into a room, below |
 
@@ -105,7 +105,7 @@ An agent hears of new mail in one of these ways. Set the route of one of your ag
 
 | Route | How | Good for |
 |---|---|---|
-| `hook` | The hooks from `ag mail hooks` add waiting mail when a session starts, and keep an agent going with its new mail when it stops | Claude Code and Codex sessions while they work |
+| `hook` | The hooks from `ag mail hooks` add waiting mail when a session starts, and keep an agent going with its new mail when it stops | Claude Code, Codex and pi sessions while they work |
 | `channel` | `ag mail bridge` turns each new message into a Claude Code channel event, which wakes an idle session | Claude Code sessions started with the development flag below |
 | `runner` | A [runner](runners.md) of yours resumes the agent's closed session with its harness, and the prompt names the message | Agents whose terminal is closed |
 | `rex` | A runner types a one-line nudge naming the message into the agent's live Rex pane, only when its hooks say it is idle | Other harnesses in Rex panes. Give the pane with `--block` |
@@ -116,9 +116,11 @@ A wake prompt names a message id, never the message's text. While one wake of an
 ### The hooks
 
 ```bash
-ag mail hooks --all        # Claude Code and Codex
+ag mail hooks --all        # Claude Code, Codex and pi
 ag mail hooks claude --remove
 ```
+
+pi has no hooks file, so `ag mail hooks pi` writes the extension `~/.pi/agent/extensions/ag-mail.ts`, which runs the same commands. It hands new mail to a session when it starts and when the agent ends a turn, as the Claude Code stop hook does. pi loads it in a new session, or after `/reload`. ag writes the file whole, and `--remove` deletes it. A file of that name that ag did not write stays as it is.
 
 Besides delivering mail, the hooks tell the server what the agent does: working, idle, waiting on its person, or gone. `ag mail agents` and the web view show it.
 

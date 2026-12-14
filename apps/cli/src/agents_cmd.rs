@@ -19,7 +19,7 @@ pub enum HookEvent {
 
 #[derive(Subcommand)]
 pub enum RulesAction {
-    /// Link user/AGENTS.md for one agent: claude, codex, agy or grok
+    /// Link user/AGENTS.md for one agent: claude, codex, agy, grok or pi
     Install {
         agent: Option<String>,
         /// Every agent
@@ -54,7 +54,7 @@ pub enum RulesAction {
 
 #[derive(Subcommand)]
 pub enum HooksAction {
-    /// Add the a3t entries for one agent: claude, codex, agy or grok
+    /// Add the a3t entries for one agent: claude, codex, agy, grok or pi
     Install {
         agent: Option<String>,
         /// Every agent
@@ -111,7 +111,7 @@ pub enum SkillsAction {
     List,
     /// Link this project's skills into the repo for every agent
     Link,
-    /// Link the hub skills for one agent: claude, codex, agy or grok
+    /// Link the hub skills for one agent: claude, codex, agy, grok or pi
     Install {
         agent: Option<String>,
         /// Every agent
@@ -463,7 +463,7 @@ fn chosen_agents(agent: Option<String>, all: bool) -> Result<Vec<hooks_install::
         (Some(name), false) => Ok(vec![hooks_install::Agent::parse(&name)?]),
         (None, true) => Ok(hooks_install::AGENTS.to_vec()),
         _ => Err(ag_core::Error::new(
-            "name one agent (claude, codex, agy, grok) or pass --all",
+            "name one agent (claude, codex, agy, grok, pi) or pass --all",
         )),
     }
 }

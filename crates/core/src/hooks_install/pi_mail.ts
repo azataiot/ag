@@ -1,0 +1,91 @@
+// ag mail for pi. # ag-mail-pi
+//
+// `ag mail hooks pi` writes this file and `ag mail hooks pi --remove` takes
+// it out; ag rewrites it whole, so keep your own changes in another file.
+// It runs the same `ag mail hook` commands as the Claude Code hooks: new
+// mail reaches the session when it starts and when the agent ends a turn,
+// and the server hears when the agent works and when the session ends.
+import { spawn } from "node:child_process";
+
+// A hook waits on the server at most this long, so a dead network never
+// holds a session.
+const TIMEOUT_MS = 15_000;
+
+// Runs `ag mail hook <event>` and gives its output, or "" on any problem:
+// a hook never fails the session. pi sets PI_SESSION_ID only in the shell
+// of its bash tool, so the extension sets it for ag to know the session.
+function hook(event: string, ctx: any): Promise<string> {
+  return new Promise((resolve) => {
+    const env: Record<string, string | undefined> = { ...process.env };
+    const session = ctx?.sessionManager?.getSessionId?.();
+    if (session) env.PI_SESSION_ID = session;
+    let out = "";
+    let child: any;
+    try {
+      child = spawn("ag", ["mail", "hook", event], {
+        cwd: ctx.cwd,
+        env,
+        stdio: ["pipe", "pipe", "ignore"],
+      });
+    } catch {
+      resolve("");
+      return;
+    }
+    const timer = setTimeout(() => child.kill(), TIMEOUT_MS);
+    child.stdout.on("data", (chunk: any) => (out += chunk));
+    child.on("error", () => {
+      clearTimeout(timer);
+      resolve("");
+    });
+    child.on("close", () => {
+      clearTimeout(timer);
+      resolve(out);
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.end(JSON.stringify({ cwd: ctx.cwd }));
+  });
+}
+
+// The mail text in a hook's output: the reason of a stop, or the context
+// of a session start.
+function mail(out: string): string | undefined {
+  for (const line of out.split("\n")) {
+    try {
+      const value = JSON.parse(line);
+      const text = value?.reason ?? value?.hookSpecificOutput?.additionalContext;
+      if (typeof text === "string" && text) return text;
+    } catch {}
+  }
+  return undefined;
+}
+
+export default function (pi: any) {
+  pi.on("session_start", async (_event: any, ctx: any) => {
+    const text = mail(await hook("session-start", ctx));
+    if (text) {
+      pi.sendMessage({ customType: "ag-mail", content: text, display: true }, { deliverAs: "nextTurn" });
+    }
+  });
+
+  pi.on("before_agent_start", async (_event: any, ctx: any) => {
+    // Only tells the server that the agent works, so the prompt does not wait.
+    void hook("prompt", ctx);
+  });
+
+  // New mail for the agent keeps it going, as a Claude Code stop hook does.
+  pi.on("agent_end", async (_event: any, ctx: any) => {
+    const text = mail(await hook("stop", ctx));
+    if (text) {
+      pi.sendMessage(
+        { customType: "ag-mail", content: text, display: true },
+        { deliverAs: "followUp", triggerTurn: true },
+      );
+    }
+  });
+
+  // A reload keeps the session; a quit, a new session or a switch ends it.
+  pi.on("session_shutdown", async (event: any, ctx: any) => {
+    if (event?.reason === "reload") return;
+    await hook("end", ctx);
+  });
+}

@@ -15,9 +15,16 @@ pub enum Agent {
     Codex,
     Agy,
     Grok,
+    Pi,
 }
 
-pub const AGENTS: [Agent; 4] = [Agent::Claude, Agent::Codex, Agent::Agy, Agent::Grok];
+pub const AGENTS: [Agent; 5] = [
+    Agent::Claude,
+    Agent::Codex,
+    Agent::Agy,
+    Agent::Grok,
+    Agent::Pi,
+];
 
 impl Agent {
     pub fn parse(name: &str) -> Result<Agent> {
@@ -26,7 +33,7 @@ impl Agent {
             .find(|a| a.name() == name)
             .ok_or_else(|| {
                 Error::new(format!(
-                    "unknown agent {name:?}: use claude, codex, agy, grok or --all"
+                    "unknown agent {name:?}: use claude, codex, agy, grok, pi or --all"
                 ))
             })
     }
@@ -37,6 +44,7 @@ impl Agent {
             Agent::Codex => "codex",
             Agent::Agy => "agy",
             Agent::Grok => "grok",
+            Agent::Pi => "pi",
         }
     }
 
@@ -47,6 +55,7 @@ impl Agent {
             Agent::Codex => crate::home::codex_home(user_home),
             Agent::Agy => user_home.join(".gemini"),
             Agent::Grok => user_home.join(".grok"),
+            Agent::Pi => crate::home::pi_home(user_home),
         }
     }
 
@@ -57,6 +66,8 @@ impl Agent {
             Agent::Codex => dir.join("hooks.json"),
             Agent::Agy => dir.join("config/hooks.json"),
             Agent::Grok => dir.join("config.toml"),
+            // pi has no hooks file: its mail hooks are an extension.
+            Agent::Pi => dir.join(mail::PI_EXTENSION),
         }
     }
 
@@ -66,7 +77,13 @@ impl Agent {
             Agent::Codex => events::updated(text, false),
             Agent::Agy => agy::updated(text),
             Agent::Grok => grok::updated(text),
+            Agent::Pi => Err("pi takes no guard hook yet".into()),
         }
+    }
+
+    /// Whether ag has a guard hook for this agent.
+    pub fn takes_guard(self) -> bool {
+        self != Agent::Pi
     }
 }
 
@@ -82,6 +99,12 @@ pub const TRUST_HINT: &str =
 
 /// Puts the hook entries of one agent into `edits` and says what changes.
 pub fn plan(edits: &mut Edits, agent: Agent, user_home: &Path) -> Result<String> {
+    if !agent.takes_guard() {
+        return Ok(format!(
+            "{}: no guard hook for this agent yet",
+            agent.name()
+        ));
+    }
     let file = agent.file(user_home);
     Ok(if edits.apply(&file, &|text| agent.updated(text))? {
         // Codex skips a new or changed hook until the owner trusts it.
@@ -117,6 +140,8 @@ struct Planned {
     real: PathBuf,
     first: String,
     last: String,
+    // The plan deletes the file in place of writing `last`.
+    gone: bool,
 }
 
 // The file behind `file`, with each link followed, also for a file that does
@@ -149,12 +174,50 @@ impl Edits {
         file: &Path,
         update: &dyn Fn(&str) -> std::result::Result<String, String>,
     ) -> Result<bool> {
-        let refuse =
-            |why: String| Error::new(format!("{}: {why}. Nothing was written", file.display()));
+        let refuse = refusal(file);
+        let index = self.slot(file)?;
+        if self.files[index].gone {
+            return Err(refuse("the plan already deletes it".into()));
+        }
+        let before = self.files[index].last.clone();
+        let after = update(&before).map_err(&refuse)?;
+        if after == before {
+            return Ok(false);
+        }
+        // A broken settings file stops every session of that agent, so the
+        // new text must pass the same parser before it replaces the old file.
+        if update(&after).as_deref() != Ok(after.as_str()) {
+            return Err(refuse("the new file did not read back as written".into()));
+        }
+        self.files[index].last = after;
+        Ok(true)
+    }
+
+    /// Plans to delete `file`, a file that ag wrote whole, and tells whether
+    /// it is there to delete. `owned` refuses a file that is not ag's.
+    pub(crate) fn remove(
+        &mut self,
+        file: &Path,
+        owned: &dyn Fn(&str) -> std::result::Result<(), String>,
+    ) -> Result<bool> {
+        let index = self.slot(file)?;
+        let planned = &mut self.files[index];
+        if planned.gone || (planned.last.is_empty() && !planned.real.exists()) {
+            return Ok(false);
+        }
+        owned(&planned.last).map_err(refusal(file))?;
+        planned.last = String::new();
+        planned.gone = true;
+        Ok(true)
+    }
+
+    // The place of `file` in the plan, read the first time it is named.
+    fn slot(&mut self, file: &Path) -> Result<usize> {
+        let refuse = refusal(file);
         // A settings file can be a link into a dotfiles repo. The write goes
         // to the file behind it, so the link stays.
-        let real = real_path(file).map_err(refuse)?;
-        let index = match self.files.iter().position(|p| p.real == real) {
+        let real = real_path(file).map_err(&refuse)?;
+        Ok(match self.files.iter().position(|p| p.real == real) {
             Some(i) if self.files[i].name != file => {
                 return Err(refuse(format!(
                     "it is one file with {}, and two agents cannot share it",
@@ -175,22 +238,11 @@ impl Edits {
                     real,
                     first: text.clone(),
                     last: text,
+                    gone: false,
                 });
                 self.files.len() - 1
             }
-        };
-        let before = self.files[index].last.clone();
-        let after = update(&before).map_err(refuse)?;
-        if after == before {
-            return Ok(false);
-        }
-        // A broken settings file stops every session of that agent, so the
-        // new text must pass the same parser before it replaces the old file.
-        if update(&after).as_deref() != Ok(after.as_str()) {
-            return Err(refuse("the new file did not read back as written".into()));
-        }
-        self.files[index].last = after;
-        Ok(true)
+        })
     }
 
     /// Tells whether this plan writes the file behind `path`.
@@ -209,10 +261,10 @@ impl Edits {
     // `between` runs after each file is replaced, so a test can save a file
     // in the middle of an install.
     fn write_with(self, between: &dyn Fn()) -> Result<()> {
-        let changed: Vec<&Planned> = self.files.iter().filter(|p| p.first != p.last).collect();
+        let changed: Vec<&Planned> = self.files.iter().filter(|p| p.changes()).collect();
         // A file the plan read but does not write still counts: the grants
         // of a plan rely on the guard in a hooks file that is already right.
-        let kept: Vec<&Planned> = self.files.iter().filter(|p| p.first == p.last).collect();
+        let kept: Vec<&Planned> = self.files.iter().filter(|p| !p.changes()).collect();
         // An agent can save its settings while the plan runs. That save must
         // not be lost, so a file that is no longer as the plan read it stops
         // every write.
@@ -223,10 +275,14 @@ impl Edits {
         // replaced, so a write error stops the install with nothing changed.
         let mut staged = Vec::new();
         for planned in &changed {
+            if planned.gone {
+                staged.push(None);
+                continue;
+            }
             if let Some(parent) = planned.real.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
             }
-            staged.push(stage(&planned.real, &planned.last)?);
+            staged.push(Some(stage(&planned.real, &planned.last)?));
         }
         let mut written = Vec::new();
         let mut published: Vec<&Planned> = Vec::new();
@@ -246,7 +302,10 @@ impl Edits {
                         Error::new(format!("{e}. Already written: {}", written.join(", ")))
                     }
                 })?;
-            staged.publish()?;
+            match staged {
+                Some(staged) => staged.publish()?,
+                None => planned.delete()?,
+            }
             written.push(planned.name.display().to_string());
             published.push(planned);
             between();
@@ -255,7 +314,31 @@ impl Edits {
     }
 }
 
+fn refusal(file: &Path) -> impl Fn(String) -> Error + '_ {
+    move |why| Error::new(format!("{}: {why}. Nothing was written", file.display()))
+}
+
 impl Planned {
+    fn changes(&self) -> bool {
+        self.first != self.last || (self.gone && self.real.exists())
+    }
+
+    // The file goes, and a link to it too, so the agent finds neither.
+    fn delete(&self) -> Result<()> {
+        match std::fs::remove_file(&self.real) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(Error::io(&self.real, e));
+            }
+            _ => {}
+        }
+        if self.name != self.real
+            && std::fs::symlink_metadata(&self.name).is_ok_and(|m| m.file_type().is_symlink())
+        {
+            std::fs::remove_file(&self.name).map_err(|e| Error::io(&self.name, e))?;
+        }
+        Ok(())
+    }
+
     fn unchanged(&self) -> Result<()> {
         self.holds(&self.first)
     }
@@ -327,7 +410,7 @@ pub fn turned_off(agent: Agent, user_home: &Path) -> Option<(&'static str, PathB
             let file = agent.config_dir(user_home).join("config.toml");
             codex_off(&read(&file)).then_some(("features.hooks", file))
         }
-        Agent::Agy | Agent::Grok => None,
+        Agent::Agy | Agent::Grok | Agent::Pi => None,
     }
 }
 
@@ -363,6 +446,7 @@ pub fn present(agent: Agent, user_home: &Path) -> Vec<&'static str> {
     match agent {
         Agent::Claude => events::installed(&text, true),
         Agent::Codex => events::installed(&text, false),
+        Agent::Pi => Vec::new(),
         Agent::Agy | Agent::Grok => {
             if !text.is_empty() && agent.updated(&text).as_deref() == Ok(text.as_str()) {
                 vec!["guard"]

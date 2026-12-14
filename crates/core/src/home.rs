@@ -432,6 +432,13 @@ pub fn claude_home(user_home: &std::path::Path) -> PathBuf {
     config_dir("CLAUDE_CONFIG_DIR", user_home, ".claude")
 }
 
+/// The folder pi reads its settings, extensions and global rules from:
+/// `PI_CODING_AGENT_DIR` when it is set, as pi itself does, else
+/// `~/.pi/agent`.
+pub fn pi_home(user_home: &std::path::Path) -> PathBuf {
+    config_dir("PI_CODING_AGENT_DIR", user_home, ".pi/agent")
+}
+
 fn config_dir(var: &str, user_home: &std::path::Path, default: &str) -> PathBuf {
     match std::env::var_os(var).filter(|v| !v.is_empty()) {
         Some(dir) => {

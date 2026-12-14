@@ -90,6 +90,7 @@ A reply from an agent shows the agent and the machine, such as “claude on east
 | `CODEX_THREAD_ID` | codex |
 | `GROK_SESSION_ID` | grok |
 | `ANTIGRAVITY_CONVERSATION_ID` | agy |
+| `PI_SESSION_ID` | pi |
 | `CLAUDE_CODE_SESSION_ID`, or `CLAUDECODE` set to 1 | claude |
 
 Claude comes last, because an agent that Claude starts keeps the Claude variables. With no match, the reply shows “Agent on east”. `ag doctor` names the variable that it used, and never its value.

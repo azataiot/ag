@@ -174,10 +174,10 @@ pub enum MailAction {
         #[command(subcommand)]
         action: ChannelAction,
     },
-    /// Add the hooks that hand an agent new mail: claude or codex
+    /// Add the hooks that hand an agent new mail: claude, codex or pi
     Hooks {
         agent: Option<String>,
-        /// Claude Code and Codex both
+        /// Claude Code, Codex and pi
         #[arg(long)]
         all: bool,
         /// Take them out again
@@ -1114,7 +1114,7 @@ fn install_hooks(agent: Option<String>, all: bool, install: bool) -> Result<Vec<
         (None, true) => AGENTS.into_iter().filter(|a| mail::takes(*a)).collect(),
         _ => {
             return Err(Error::invalid(
-                "name one agent, claude or codex, or use --all",
+                "name one agent, claude, codex or pi, or use --all",
             ));
         }
     };

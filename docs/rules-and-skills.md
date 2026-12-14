@@ -24,7 +24,7 @@ A project can also keep a worktree include file in the store: `~/.a3t/projects/m
 One rules file can hold for every project and every agent: `~/.a3t/user/AGENTS.md`. Link it to the place where each agent reads its global rules:
 
 ```bash
-ag rules install --all   # or one of: claude, codex, agy, grok
+ag rules install --all   # or one of: claude, codex, agy, grok, pi
 ```
 
 The benefit: you change one file. After `ag sync`, each agent that you linked, on each machine, reads the new text through its link. `ag rules get --global` and `ag rules put --global` read and write it.
@@ -40,9 +40,11 @@ A skill is a folder with a `SKILL.md` file. The store has two places for skills:
 
 ```bash
 ag skills list             # hub skills and this project's skills
-ag skills install --all    # link the hub skills for each agent: claude, codex, agy or grok
+ag skills install --all    # link the hub skills for each agent: claude, codex, agy, grok or pi
 ag skills link             # link this project's skills into .claude/skills and .agents/skills
 ```
+
+Claude gets the links in `~/.claude/skills`. Codex, agy, Grok and pi all read `~/.agents/skills`, so one link there reaches the four of them. pi gets no second link in `~/.pi/agent/skills`, where the same skill would clash with the first.
 
 The benefit: you write a skill one time, and no repo holds a copy that can drift. On each machine, the session-start hook syncs and then links the skills for every agent. `ag skills install --all` and `ag skills link` do the same links by hand. When a skill leaves the store, ag removes its link.
 

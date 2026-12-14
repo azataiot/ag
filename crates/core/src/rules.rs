@@ -41,7 +41,7 @@ pub fn global_target(agent: Agent, user_home: &Path) -> PathBuf {
     let dir = agent.config_dir(user_home);
     match agent {
         Agent::Claude => dir.join("CLAUDE.md"),
-        Agent::Codex | Agent::Agy | Agent::Grok => dir.join(FILE),
+        Agent::Codex | Agent::Agy | Agent::Grok | Agent::Pi => dir.join(FILE),
     }
 }
 
