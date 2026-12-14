@@ -117,7 +117,8 @@ impl SecretKind {
         }
     }
 
-    fn sealed(self) -> bool {
+    // True for a version that holds a value or a file.
+    pub fn sealed(self) -> bool {
         matches!(self, SecretKind::Value | SecretKind::File)
     }
 }
@@ -147,6 +148,10 @@ pub struct SecretVersion {
     pub sealed_to: Vec<i64>,
     pub revision: i64,
     pub created_at: i64,
+    // When its value stops working, as seconds since 1970 in UTC. Plain
+    // text and not signed: it informs, and never blocks a read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
 }
 
 impl SecretVersion {
@@ -192,6 +197,19 @@ pub struct NewSecretVersion {
     pub device: i64,
     #[serde(default)]
     pub sealed_to: Vec<i64>,
+    // When a value or file stops working, as seconds since 1970 in UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+}
+
+// A change of the expiry of a version that exists: the version in use
+// when `version` is left out.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExpiryChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(flatten)]
+    pub expiry: crate::secrets::expiry::ExpiryInput,
 }
 
 // New ciphertext for versions that exist, sealed to a scope's recipients
@@ -221,7 +239,7 @@ pub struct SecretRead {
 
 const VERSION_SELECT: &str = "SELECT v.env, v.name, v.version, v.kind, v.target, v.ciphertext,
     v.signature, v.device_id, p2.name || '/' || d.name, p.name, v.session_id, v.sealed_to,
-    v.revision, v.created_at
+    v.revision, v.created_at, v.expires_at
     FROM secret_versions v JOIN people p ON p.id = v.person_id
     JOIN devices d ON d.id = v.device_id JOIN people p2 ON p2.id = d.person_id";
 
@@ -246,8 +264,31 @@ fn version_row(
             sealed_to: ids(&sealed),
             revision: row.get(12)?,
             created_at: row.get(13)?,
+            expires_at: row.get(14)?,
         })
     }
+}
+
+// The version in use among the versions of one name: what a pin points
+// at, while no delete came after it, or else the newest version.
+pub fn in_use(versions: &[SecretVersion]) -> Option<&SecretVersion> {
+    let newest = versions.iter().max_by(|a, b| a.version.cmp(&b.version))?;
+    if newest.kind == SecretKind::Pin {
+        let target = versions
+            .iter()
+            .find(|v| Some(&v.version) == newest.target.as_ref())?;
+        let deleted = versions
+            .iter()
+            .any(|d| d.kind == SecretKind::Deleted && d.version > target.version);
+        if !deleted {
+            return Some(target);
+        }
+        return versions
+            .iter()
+            .filter(|v| v.kind != SecretKind::Pin)
+            .max_by(|a, b| a.version.cmp(&b.version));
+    }
+    Some(newest)
 }
 
 fn ids(text: &str) -> Vec<i64> {
@@ -375,6 +416,19 @@ impl Db {
         } else if new.target.is_some() {
             return Err(Error::invalid("only a pin points at another version"));
         }
+        if let Some(at) = new.expires_at {
+            if !kind.sealed() {
+                return Err(Error::invalid(format!(
+                    "a {} version has no value to expire",
+                    kind.as_str()
+                )));
+            }
+            crate::secrets::expiry::ExpiryInput {
+                expires_at: Some(at),
+                ..Default::default()
+            }
+            .resolve(now())?;
+        }
         Ok(kind)
     }
 
@@ -398,8 +452,9 @@ impl Db {
         let revision = self.bump_revision(scope)?;
         let inserted = self.conn.execute(
             "INSERT INTO secret_versions (scope, env, name, version, kind, target, ciphertext,
-             signature, device_id, person_id, session_id, sealed_to, revision, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+             signature, device_id, person_id, session_id, sealed_to, revision, created_at,
+             expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 scope.to_string(),
                 new.env,
@@ -414,7 +469,8 @@ impl Db {
                 by.session_id(),
                 id_list(&new.sealed_to),
                 revision,
-                now()
+                now(),
+                new.expires_at
             ],
         );
         match inserted {
@@ -438,6 +494,62 @@ impl Db {
         )?;
         tx.commit().map_err(sql)?;
         self.secret_version(scope, &new.env, &new.name, &new.version, false)
+    }
+
+    // Sets or clears when a version's value stops working: the version in
+    // use when none is named. It needs write access to the scope, as a new
+    // version does, but no device: an expiry is plain text, not signed.
+    pub fn set_secret_expiry(
+        &self,
+        by: &Actor,
+        scope: &SecretScope,
+        env: &str,
+        name: &str,
+        change: &ExpiryChange,
+    ) -> Result<SecretVersion> {
+        self.check_scope(by, scope)?;
+        scope.check_env(env)?;
+        store::check_name(name).map_err(|e| Error::invalid(e.to_string()))?;
+        let expires_at = change.expiry.resolve(now())?;
+        if change.expiry.is_empty() {
+            return Err(Error::invalid(
+                "give an expiry: expires_at, expires, expires_in, or never to clear it",
+            ));
+        }
+        let versions: Vec<SecretVersion> = self
+            .versions_of(scope, &[env], false)?
+            .into_iter()
+            .filter(|v| v.name == name)
+            .collect();
+        let target = match &change.version {
+            Some(version) => versions.iter().find(|v| &v.version == version),
+            None => in_use(&versions),
+        };
+        let Some(target) = target else {
+            return Err(Error::not_found(match &change.version {
+                Some(version) => format!("{name} has no version {version} in {env}"),
+                None => format!("{name} is not set in {env}"),
+            }));
+        };
+        if !target.kind.sealed() {
+            return Err(Error::invalid(format!(
+                "{name} is {} in {env}: there is no value to expire",
+                target.kind.as_str()
+            )));
+        }
+        let version = target.version.clone();
+        let tx = self.conn.unchecked_transaction().map_err(sql)?;
+        let revision = self.bump_revision(scope)?;
+        self.conn
+            .execute(
+                "UPDATE secret_versions SET expires_at = ?5, revision = ?6
+                 WHERE scope = ?1 AND env = ?2 AND name = ?3 AND version = ?4",
+                params![scope.to_string(), env, name, version, expires_at, revision],
+            )
+            .map_err(sql)?;
+        self.record(by, "secret.expiry", &format!("{scope}/{env}/{name}"), None)?;
+        tx.commit().map_err(sql)?;
+        self.secret_version(scope, env, name, &version, false)
     }
 
     fn secret_version(

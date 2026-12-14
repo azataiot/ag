@@ -35,8 +35,8 @@ pub use runs::{
     RunState, RunWake, Runner, check_browser_endpoint,
 };
 pub use secrets::{
-    GLOBAL, NewSecretVersion, Rotation, SecretKind, SecretRead, SecretScope, SecretVersion,
-    SecretsOfEnv, encode as encode_ciphertext,
+    ExpiryChange, GLOBAL, NewSecretVersion, Rotation, SecretKind, SecretRead, SecretScope,
+    SecretVersion, SecretsOfEnv, encode as encode_ciphertext, in_use,
 };
 pub use skill_syncs::SkillSync;
 pub use tasks::{Task, TaskFilter, TaskState, TaskStep};
@@ -49,7 +49,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 13;
+const VERSION: i64 = 14;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -504,10 +504,16 @@ CREATE TABLE feedback (
 CREATE INDEX feedback_state ON feedback(state, last_at);
 ";
 
+// Version 14: when a secret's value stops working, as seconds since 1970
+// in UTC. Plain text next to the ciphertext, so lists show it unopened.
+const EXPIRY: &str = "
+ALTER TABLE secret_versions ADD COLUMN expires_at INTEGER;
+";
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 13] = [
+const STEPS: [&str; 14] = [
     SCHEMA, ACCESS, PLACE, TASKS, RUNS, APPROVALS, SKILLS, MAIL, WAKE, HOPS, ROOM_NAMES, VAULT,
-    FEEDBACK,
+    FEEDBACK, EXPIRY,
 ];
 
 pub struct Db {

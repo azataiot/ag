@@ -12,7 +12,7 @@ use super::approvals::with_db;
 use super::{blocking, failed, reader, writer};
 use crate::serve::{App, Shared, Viewer};
 use ag_core::server::Actor;
-use ag_core::server::db::{NewDevice, NewSecretVersion, Rotation, SecretScope};
+use ag_core::server::db::{ExpiryChange, NewDevice, NewSecretVersion, Rotation, SecretScope};
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
@@ -40,6 +40,10 @@ pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Ro
             .route(
                 &at(&format!("{scope}/secrets/{{env}}/{{name}}")),
                 put(put_secret),
+            )
+            .route(
+                &at(&format!("{scope}/secrets/{{env}}/{{name}}/expiry")),
+                put(set_expiry),
             )
             .route(&at(&format!("{scope}/secrets-rotate")), post(rotate))
             .route(&at(&format!("{scope}/secrets-recipients")), get(recipients))
@@ -241,6 +245,36 @@ async fn put_secret(
             db.put_secret(&actor, &scope_of(&actor, &params)?, &input)
         }) {
             Ok(version) => (StatusCode::CREATED, Json(version)).into_response(),
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
+}
+
+// Sets or clears when a secret stops working: plain text, so no device
+// signs it and no ciphertext moves.
+async fn set_expiry(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(params): Params,
+    Json(input): Json<ExpiryChange>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        match with_db(&app, |db| {
+            db.set_secret_expiry(
+                &actor,
+                &scope_of(&actor, &params)?,
+                param(&params, "env"),
+                param(&params, "name"),
+                &input,
+            )
+        }) {
+            Ok(version) => Json(version).into_response(),
             Err(e) => failed(&app, &e),
         }
     })

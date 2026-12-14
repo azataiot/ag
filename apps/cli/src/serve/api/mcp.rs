@@ -548,6 +548,12 @@ struct Args {
     commit: Option<String>,
     #[serde(default)]
     about: Option<String>,
+    #[serde(default)]
+    expires: Option<String>,
+    #[serde(default)]
+    expires_in: Option<String>,
+    #[serde(default)]
+    never: bool,
 }
 
 fn need<T>(value: Option<T>, name: &str) -> ag_core::Result<T> {
@@ -852,7 +858,42 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
                     "state": r.badge.label,
                     "versions": r.versions,
                     "by": r.by,
+                    "expires_at": r.expiry.as_ref().map(|e| ag_core::secrets::expiry::iso(e.at)),
+                    "expiry": r.expiry.as_ref().map(|e| e.state.as_str()),
                 })).collect::<Vec<_>>(),
+            }))
+        }
+        "set_secret_expiry" => {
+            let scope = match &project {
+                Some(p) => SecretScope::project(p)?,
+                None => SecretScope::person(&actor.person)?,
+            };
+            let env = match (&project, args.env) {
+                (_, Some(env)) => env,
+                (Some(_), None) => ag_core::secrets::store::BASE.to_string(),
+                (None, None) => ag_core::server::db::GLOBAL.to_string(),
+            };
+            let change = ag_core::server::db::ExpiryChange {
+                version: None,
+                expiry: ag_core::secrets::expiry::ExpiryInput {
+                    expires_at: None,
+                    expires: args.expires,
+                    expires_in: args.expires_in,
+                    never: args.never,
+                },
+            };
+            let name = need(args.name, "name")?;
+            let set = approvals::with_db(app, |db| {
+                db.set_secret_expiry(&actor, &scope, &env, &name, &change)
+            })?;
+            Ok(json!({
+                "env": set.env,
+                "name": set.name,
+                "version": set.version,
+                "expires_at": set.expires_at.map(ag_core::secrets::expiry::iso),
+                "expiry": set.expires_at.map(|at| {
+                    ag_core::secrets::expiry::State::of(at, ag_core::server::db::now()).as_str()
+                }),
             }))
         }
         "list_skills" => {
@@ -979,7 +1020,7 @@ type Tool = (
 const PROJECT: &str = r#""project": {"type": "string", "description": "The project's name. Leave it out for the person's own docs or memory."}"#;
 const DOC: &str = r#""doc": {"type": "string", "description": "The doc's name, as list_docs or search gives it."}"#;
 
-const TOOLS: [Tool; 38] = [
+const TOOLS: [Tool; 39] = [
     (
         "whoami",
         "Who this connection acts as: the person, and the agent and machine when it is an agent session.",
@@ -1199,10 +1240,17 @@ const TOOLS: [Tool; 38] = [
     ),
     (
         "list_secrets",
-        "The names of a project's secrets by layer, or of your own global secrets when `project` is left out: each name's state, how many versions it has, and the device that wrote the newest. Never a value: run a command with `ag secrets run` to use them.",
+        "The names of a project's secrets by layer, or of your own global secrets when `project` is left out: each name's state, how many versions it has, the device that wrote the newest, and when the value in use stops working (`expires_at` in UTC, and `expiry`: expired, soon within 14 days, or later). Never a value: run a command with `ag secrets run` to use them.",
         true,
         r#""project": {"type": "string", "description": "The project's name. Leave it out for your own global secrets."}, "env": {"type": "string", "description": "One layer, such as base or staging. Leave it out for every layer."}"#,
         &[],
+    ),
+    (
+        "set_secret_expiry",
+        "Set or clear when the value in use of a secret stops working, such as a token that its issuer ends on a date. Give exactly one of `expires` (a date like 2027-03-01, start of the day in UTC, or an RFC 3339 time), `expires_in` (30 or 30d for days, 12w, 1y, 48h, counted from now) or `never` to clear it. The date only informs: an expired value still reaches a run, with a note. It changes no value and reads no ciphertext.",
+        false,
+        r#""project": {"type": "string", "description": "The project's name. Leave it out for your own global secrets."}, "env": {"type": "string", "description": "The layer: base when left out for a project, global for your own."}, "name": {"type": "string", "description": "The secret's name."}, "expires": {"type": "string", "description": "When the value stops working: 2027-03-01 or 2027-03-01T09:00:00+03:00."}, "expires_in": {"type": "string", "description": "How long from now: 30, 90d, 12w, 1y or 48h."}, "never": {"type": "boolean", "description": "Clear the expiry."}"#,
+        &["name"],
     ),
     (
         "list_skills",

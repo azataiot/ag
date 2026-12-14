@@ -15,6 +15,7 @@ ag secrets run --env staging -- just test      # secrets reach the command, not 
 ag secrets run --explain --env production      # which layer each name comes from
 ag secrets run --keep-existing -- just dev     # a name the shell already set keeps its value
 ag secrets history DATABASE_URL --env staging  # every version, with time and machine
+ag secrets expiry GITHUB_TOKEN --expires-in 90 # when a value stops working (vault on the server)
 ag secrets use DATABASE_URL <version> --env staging   # make an older version the one in use
 ag secrets delete DATABASE_URL --env staging   # mark it deleted on every machine
 ag secrets import .env --env staging --check   # compare a dotenv file, write nothing
@@ -98,6 +99,25 @@ From then on every `ag secrets` command on that machine reads and writes the ser
 - **Offline.** Each read keeps the ciphertext on the machine in `~/.ag/vault-cache`. When the server cannot be reached, `ag secrets run` uses that copy for a layer that is not guarded, and says how old it is. A guarded layer is refused while the server is down, for agents and people alike.
 - **Rollback.** A machine remembers the newest revision of each scope that it read, and refuses a server answer older than that.
 
-The console has two pages for this. **Secrets** lists, for your own global secrets and each project you write in, every name by layer with its state, the number of versions and the device that wrote the newest, the versions a rotation still has to seal again, and the latest reads with their machine and the yes they used. **Admin** lists the people of the server, your own tokens, who reaches the projects you read, every device with its fingerprint and who vouched for it, and the latest writes. Neither shows a value, and neither changes anything.
+The console has two pages for this. **Secrets** lists, for your own global secrets and each project you write in, every name by layer with its state, the number of versions, the device that wrote the newest and its expiry, the versions a rotation still has to seal again, and the latest reads with their machine and the yes they used. **Admin** lists the people of the server, your own tokens, who reaches the projects you read, every device with its fingerprint and who vouched for it, and the latest writes. Neither shows a value, and neither changes anything.
+
+### Expiry
+
+Many tokens stop working on a date: an API key with a 90-day life, a certificate, a personal access token. On the server, a secret can carry that date, so people and agents see it before the value stops working.
+
+```bash
+ag secrets set GITHUB_TOKEN --expires-in 90          # 90 days from now: 30, 90d, 12w, 1y or 48h
+ag secrets set STRIPE_KEY --expires 2027-03-01       # a date, the start of that day in UTC
+ag secrets set CERT --file cert.pem --expires 2027-03-01T09:00:00+03:00   # an RFC 3339 time
+ag secrets expiry GITHUB_TOKEN                       # show it
+ag secrets expiry GITHUB_TOKEN --expires-in 30       # move it, without a new value
+ag secrets expiry GITHUB_TOKEN --never               # clear it
+```
+
+- **Stored in UTC.** A relative time becomes a date when it is written. `ag` prints dates in UTC, with the time of day when it is not midnight.
+- **Per version.** The expiry belongs to the version in use. A new value starts with none, so set it again with the new value. `--global` and `--env` choose the layer, as for `set`.
+- **Where it shows.** `ag secrets list`, `history`, `expiry` and `run --explain` print it, as `expires 2027-03-01 (in 77 days)`, `(in 6 days, soon)` within 14 days, or `EXPIRED 2026-12-01 (13 days ago)`. `ag secrets run` prints a note on stderr for each value that expired or expires within 14 days, and still hands the value to the command: the date informs and never blocks. The console's **Secrets** page marks each name and counts what expired or expires soon. Over MCP, `list_secrets` gives `expires_at` and `expiry` (`expired`, `soon` or `later`) for each name, and `set_secret_expiry` sets or clears it.
+- **Plain text on the server.** The date sits next to the ciphertext and is not part of what the device signs, so lists show it without opening a value and it can change without a new version. The trade-off: someone who controls the server could change a date. A date only informs, so a changed one can at worst hide a reminder, never change or reveal a value. Writing it needs write access to the project, as a new version does.
+- **Git vault.** The git vault has no place for an expiry: `--expires`, `--expires-in` and `ag secrets expiry` say to run `ag migrate --vault` first.
 
 `ag migrate --vault` keeps the git vault as it was, as a backup, and can be run again: versions that another machine already copied are skipped. In a later release the store's `~/.a3t` and `./a3t` names become `~/.ag/store` and `.ag`, with `ag migrate` and one release in which the old names still work.

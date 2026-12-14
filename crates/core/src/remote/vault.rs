@@ -5,8 +5,8 @@
 use super::{Remote, encode, scope_path};
 use crate::Result;
 use crate::server::db::{
-    Device, NewDevice, NewSecretVersion, Recipients, Rotation, SecretRead, SecretVersion,
-    SecretsOfEnv,
+    Device, ExpiryChange, NewDevice, NewSecretVersion, Recipients, Rotation, SecretRead,
+    SecretVersion, SecretsOfEnv,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -87,6 +87,27 @@ impl Remote {
                 encode(&new.name)
             ),
             new,
+        )
+    }
+
+    // Sets or clears when a secret stops working: the version in use, or
+    // the version the change names.
+    pub fn set_secret_expiry(
+        &self,
+        project: Option<&str>,
+        env: &str,
+        name: &str,
+        change: &ExpiryChange,
+    ) -> Result<SecretVersion> {
+        self.send(
+            "PUT",
+            &format!(
+                "{}/secrets/{}/{}/expiry",
+                scope_path(project)?,
+                encode(env),
+                encode(name)
+            ),
+            change,
         )
     }
 

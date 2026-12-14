@@ -16,12 +16,13 @@
 
 use super::crypto::{self, Payload};
 use super::device::{self, DeviceCard};
+use super::expiry::{self, ExpiryInput};
 use super::store::{self, BASE, Layer};
 use super::{keys, stamp};
 use crate::remote::Remote;
 use crate::server::db::{
-    Device, DeviceKind, GLOBAL, NewDevice, NewSecretVersion, RECOVERY, Rotation, SecretKind,
-    SecretVersion, SecretsOfEnv, encode_ciphertext,
+    Device, DeviceKind, ExpiryChange, GLOBAL, NewDevice, NewSecretVersion, RECOVERY, Rotation,
+    SecretKind, SecretVersion, SecretsOfEnv, encode_ciphertext,
 };
 use crate::{Error, Home, Result};
 use serde::{Deserialize, Serialize};
@@ -118,26 +119,8 @@ fn kind_label(kind: Option<SecretKind>) -> &'static str {
     }
 }
 
-// The version in use: a pin, while no delete came after what it points
-// at, or the newest version.
 fn current(versions: &[SecretVersion]) -> Option<&SecretVersion> {
-    let newest = versions.iter().max_by(|a, b| a.version.cmp(&b.version))?;
-    if newest.kind == SecretKind::Pin {
-        let target = versions
-            .iter()
-            .find(|v| Some(&v.version) == newest.target.as_ref())?;
-        let deleted = versions
-            .iter()
-            .any(|d| d.kind == SecretKind::Deleted && d.version > target.version);
-        if !deleted {
-            return Some(target);
-        }
-        return versions
-            .iter()
-            .filter(|v| v.kind != SecretKind::Pin)
-            .max_by(|a, b| a.version.cmp(&b.version));
-    }
-    Some(newest)
+    crate::server::db::in_use(versions)
 }
 
 pub struct Vault<'a> {
@@ -375,7 +358,13 @@ impl<'a> Vault<'a> {
         )
     }
 
-    pub fn set(&self, layer: &Layer, name: &str, payload: &Payload) -> Result<Vec<String>> {
+    pub fn set(
+        &self,
+        layer: &Layer,
+        name: &str,
+        payload: &Payload,
+        expires_at: Option<i64>,
+    ) -> Result<Vec<String>> {
         store::check_name(name)?;
         if let Payload::Value(bytes) = payload
             && (bytes.contains(&0) || std::str::from_utf8(bytes).is_err())
@@ -401,6 +390,7 @@ impl<'a> Vault<'a> {
             ciphertext: Some(encode_ciphertext(&ciphertext)),
             device: mine.id,
             sealed_to: seal.iter().map(|d| d.id).collect(),
+            expires_at,
             ..Default::default()
         };
         new.signature =
@@ -411,6 +401,9 @@ impl<'a> Vault<'a> {
             layer.label(),
             new.version
         )];
+        if let Some(at) = expires_at {
+            lines.push(format!("{name} {}", expiry::describe(at, expiry::now())));
+        }
         lines.extend(Self::not_sealed_line(&left));
         Ok(lines)
     }
@@ -500,6 +493,7 @@ impl<'a> Vault<'a> {
         store::check_name(name)?;
         let all = self.item_versions(layer, name)?;
         let now = current(&all).map(|v| v.version.clone());
+        let now_secs = expiry::now();
         let mut lines: Vec<String> = all
             .iter()
             .filter(|v| v.kind != SecretKind::Pin)
@@ -509,8 +503,12 @@ impl<'a> Vault<'a> {
                 } else {
                     " "
                 };
+                let until = v
+                    .expires_at
+                    .map(|at| format!("  {}", expiry::describe(at, now_secs)))
+                    .unwrap_or_default();
                 format!(
-                    "{mark} {}  {}  {}  by {}",
+                    "{mark} {}  {}  {}  by {}{until}",
                     stamp_of(&v.version),
                     tag_of(&v.version),
                     kind_label(Some(v.kind)),
@@ -522,6 +520,36 @@ impl<'a> Vault<'a> {
         Ok(lines)
     }
 
+    // Shows, sets or clears when the value in use stops working. The
+    // expiry is plain text on the server: no value is read or sealed.
+    pub fn expiry(&self, layer: &Layer, name: &str, input: &ExpiryInput) -> Result<String> {
+        store::check_name(name)?;
+        let now = expiry::now();
+        if input.is_empty() {
+            let all = self.item_versions(layer, name)?;
+            let Some(v) = current(&all).filter(|v| v.kind.sealed()) else {
+                return Err(Error::new(format!(
+                    "{name} is not set in {}",
+                    layer.label()
+                )));
+            };
+            return Ok(match v.expires_at {
+                Some(at) => format!("{name} in {} {}", layer.label(), expiry::describe(at, now)),
+                None => format!("{name} in {} has no expiry", layer.label()),
+            });
+        }
+        let (project, env) = place(layer);
+        let change = ExpiryChange {
+            version: None,
+            expiry: input.clone(),
+        };
+        let v = self.remote.set_secret_expiry(project, env, name, &change)?;
+        Ok(match v.expires_at {
+            Some(at) => format!("{name} in {} {}", layer.label(), expiry::describe(at, now)),
+            None => format!("{name} in {} no longer expires", layer.label()),
+        })
+    }
+
     // Names, layers and versions, never values: the person's own secrets,
     // and with a project, its layers.
     pub fn list(
@@ -531,6 +559,7 @@ impl<'a> Vault<'a> {
         allowed: &[String],
     ) -> Result<Vec<String>> {
         let mut lines = Vec::new();
+        let now = expiry::now();
         let mut scopes = vec![(None, self.remote.list_secrets(None, None)?)];
         if let Some(p) = project {
             scopes.push((Some(p), self.remote.list_secrets(Some(p), None)?));
@@ -551,13 +580,21 @@ impl<'a> Vault<'a> {
                     .iter()
                     .filter(|v| v.kind != SecretKind::Pin)
                     .count();
-                let kind = kind_label(current(&versions).map(|v| v.kind));
+                let in_use = current(&versions);
+                let kind = kind_label(in_use.map(|v| v.kind));
                 let mark = if project.is_none() && allowed.contains(&name) {
                     "  allowed"
                 } else {
                     ""
                 };
-                lines.push(format!("{name}  {env}  {kind}  {count} version(s){mark}"));
+                let until = in_use
+                    .filter(|v| v.kind.sealed())
+                    .and_then(|v| v.expires_at)
+                    .map(|at| format!("  {}", expiry::describe(at, now)))
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "{name}  {env}  {kind}  {count} version(s){mark}{until}"
+                ));
             }
         }
         Ok(lines)
@@ -638,6 +675,12 @@ impl<'a> Vault<'a> {
                         _ => {
                             let bytes = v.ciphertext_bytes()?.unwrap_or_default();
                             write_file(&item.join(&v.version), &bytes)?;
+                            if let Some(at) = v.expires_at {
+                                write_file(
+                                    &expiry::sidecar(&item.join(&v.version)),
+                                    format!("{at}\n").as_bytes(),
+                                )?;
+                            }
                         }
                     }
                 }
@@ -1072,6 +1115,7 @@ mod tests {
             sealed_to: Vec::new(),
             revision: 1,
             created_at: 0,
+            expires_at: None,
         }
     }
 
