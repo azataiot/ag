@@ -1,4 +1,5 @@
 mod access;
+mod agent_feedback;
 mod agents;
 mod api;
 mod approvals;
@@ -129,6 +130,8 @@ pub(crate) fn serve(
             .route("/p/{project}/runs/{id}", get(runs::page))
             .route("/p/{project}/runs/{id}/log", get(runs::log))
             .route("/p/{project}/runs/{id}/stop", post(runs::stop))
+            .route("/feedback", get(agent_feedback::page))
+            .route("/feedback/{id}/{action}", post(agent_feedback::change))
             .route("/approvals", get(approvals::page))
             .route("/approvals/rules/{project}", post(approvals::set_rules))
             .route("/approvals/{id}/{action}", post(approvals::decide))

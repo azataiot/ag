@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block main_class %} class="console feedback-page" data-live{% endblock %}
+{% block content %}
+<div class="head">
+<h1>Feedback</h1>
+<p class="sub">{% if open_total == 0 %}No feedback is open.{% else if open_total == 1 %}1 report is open.{% else %}{{ open_total }} reports are open.{% endif %} Agents report what is wrong or missing in ag itself with <code>ag feedback send</code> or the <code>send_feedback</code> tool. The same report sent again counts on the open one.</p>
+</div>
+{%- if let Some(error) = error %}
+<p class="sign-in-error" role="alert">{{ error }}</p>
+{%- endif %}
+<nav class="chips filter-chips" aria-label="State">
+{%- for c in states %}
+<a class="chip{% if c.on %} on{% endif %}" href="{{ c.href }}"{% if c.on %} aria-current="page"{% endif %}>{{ c.label }}</a>
+{%- endfor %}
+</nav>
+<nav class="chips filter-chips" aria-label="Kind">
+{%- for c in kinds %}
+<a class="chip{% if c.on %} on{% endif %}" href="{{ c.href }}"{% if c.on %} aria-current="page"{% endif %}>{{ c.label }}</a>
+{%- endfor %}
+</nav>
+{%- if !projects.is_empty() %}
+<nav class="chips filter-chips" aria-label="Project">
+{%- for c in projects %}
+<a class="chip{% if c.on %} on{% endif %}" href="{{ c.href }}"{% if c.on %} aria-current="page"{% endif %}>{{ c.label }}</a>
+{%- endfor %}
+</nav>
+{%- endif %}
+
+<section aria-labelledby="reports">
+<div class="sec"><h2 id="reports">{% if state == "open" %}Open{% else if state == "handled" %}Handled{% else if state == "dismissed" %}Dismissed{% else %}All feedback{% endif %}</h2>{% if !items.is_empty() %}<span class="count">{{ items.len() + hidden }}</span>{% endif %}</div>
+{% if items.is_empty() %}
+<p class="calm">{% if state == "open" %}Nothing to look at. An agent's report shows here as soon as it sends one.{% else %}No feedback here.{% endif %}</p>
+{% else %}
+<ul class="list">{% for f in items %}
+<li id="f{{ f.id }}"><div class="row" data-ui-key="feedback" data-ui-item="{{ f.id }}">
+<span class="row-main">
+<span class="row-title" dir="auto">#{{ f.id }} {{ f.title }}{% if f.count > 1 %} <span class="count" title="Sent {{ f.count }} times">{{ f.count }}×</span>{% endif %}</span>
+<span class="row-meta"><span class="badge {{ f.badge.class }}">{{ f.badge.label }}</span><span>{{ f.kind }}</span>{% if !f.about.is_empty() %}<code class="dot-sep" dir="auto">{{ f.about }}</code>{% endif %}{% if let Some(p) = f.project %}<a class="dot-sep" href="/p/{{ p }}">{{ p }}</a>{% endif %}<span class="dot-sep" dir="auto">{{ f.sent_by }}</span><span class="dot-sep">{{ f.through }}</span><span class="dot-sep" title="{{ f.when.full }}">{{ f.when.short }}</span></span>
+{%- if !f.body.is_empty() %}
+<details><summary>Details</summary>
+<pre class="approval-subject" dir="auto">{{ f.body }}</pre>
+</details>
+{%- endif %}
+{%- if let Some(answer) = f.answer %}
+<span class="snippet" dir="auto">{{ f.badge.label }} by {{ answer }}</span>
+{%- endif %}
+{%- if may_change %}
+<form method="post" action="/feedback/{{ f.id }}/{% if f.open %}handle{% else %}reopen{% endif %}" class="decide">
+<label class="sr-only" for="ag_note-{{ f.id }}">Note</label>
+<input id="ag_note-{{ f.id }}" name="note" maxlength="4000" placeholder="Note (optional)" autocomplete="off">
+{%- if f.open %}
+<button type="submit">Handled</button>
+<button type="submit" class="quiet" formaction="/feedback/{{ f.id }}/dismiss">Dismiss</button>
+{%- else %}
+<button type="submit" class="quiet">Reopen</button>
+{%- endif %}
+</form>
+{%- endif %}
+</span>
+</div></li>
+{% endfor %}</ul>
+{%- if hidden > 0 %}
+<p class="calm">{{ hidden }} older {% if hidden == 1 %}report is{% else %}reports are{% endif %} not shown. <code>ag feedback list --state all</code> lists them all.</p>
+{%- endif %}
+{% endif %}
+</section>
+{% endblock %}
