@@ -94,7 +94,7 @@ pub fn check_env(env: &str) -> Result<()> {
     Ok(())
 }
 
-fn machine_tag(machine: &str) -> String {
+pub fn machine_tag(machine: &str) -> String {
     let tag: String = machine
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())

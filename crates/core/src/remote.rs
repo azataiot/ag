@@ -20,7 +20,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod mail;
+mod vault;
 pub use mail::OpenedMail;
+pub use vault::{Rotated, Stale};
 
 pub const HOME_ENV: &str = "AG_CLIENT_HOME";
 pub const URL_ENV: &str = "AG_SERVER_URL";

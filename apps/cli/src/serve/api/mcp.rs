@@ -29,7 +29,7 @@ use crate::serve::{App, Shared, Viewer};
 use ag_core::notes;
 use ag_core::server::Actor;
 use ag_core::server::db::{
-    ApprovalKind, FeedbackVia, Level, NewApproval, NewFeedback, NewRun, NewSession,
+    ApprovalKind, FeedbackVia, Level, NewApproval, NewFeedback, NewRun, NewSession, SecretScope,
 };
 use axum::Json;
 use axum::Router;
@@ -532,6 +532,8 @@ struct Args {
     #[serde(default)]
     approval: Option<i64>,
     #[serde(default)]
+    env: Option<String>,
+    #[serde(default)]
     name: Option<String>,
     #[serde(default)]
     files: Option<Vec<ag_core::kit::SkillFile>>,
@@ -819,6 +821,27 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
             project,
             args.state.as_deref(),
         )?),
+        "list_secrets" => {
+            let scope = match &project {
+                Some(p) => SecretScope::project(p)?,
+                None => SecretScope::person(&actor.person)?,
+            };
+            let listed = approvals::with_db(app, |db| {
+                db.list_secrets(&actor, &scope, args.env.as_deref())
+            })?;
+            let now = ag_core::server::db::now();
+            let rows = crate::serve::vault_pages::secret_rows(&listed.versions, now);
+            Ok(json!({
+                "scope": listed.scope,
+                "secrets": rows.iter().map(|r| json!({
+                    "env": r.env,
+                    "name": r.name,
+                    "state": r.badge.label,
+                    "versions": r.versions,
+                    "by": r.by,
+                })).collect::<Vec<_>>(),
+            }))
+        }
         "list_skills" => {
             let scope = scope_of(project);
             skill_hub::known(app, scope)?;
@@ -943,7 +966,7 @@ type Tool = (
 const PROJECT: &str = r#""project": {"type": "string", "description": "The project's name. Leave it out for the person's own docs or memory."}"#;
 const DOC: &str = r#""doc": {"type": "string", "description": "The doc's name, as list_docs or search gives it."}"#;
 
-const TOOLS: [Tool; 36] = [
+const TOOLS: [Tool; 37] = [
     (
         "whoami",
         "Who this connection acts as: the person, and the agent and machine when it is an agent session.",
@@ -1152,6 +1175,13 @@ const TOOLS: [Tool; 36] = [
         "Feedback on ag that agents and people sent, newest first: what is wrong or missing, who sent it, how often, and what came of it. Without `state`, the open items.",
         true,
         r#""state": {"type": "string", "enum": ["open", "handled", "dismissed", "all"]}, "kind": {"type": "string", "enum": ["bug", "missing", "docs", "other"]}, "project": {"type": "string", "description": "Only feedback from this project."}"#,
+        &[],
+    ),
+    (
+        "list_secrets",
+        "The names of a project's secrets by layer, or of your own global secrets when `project` is left out: each name's state, how many versions it has, and the device that wrote the newest. Never a value: run a command with `ag secrets run` to use them.",
+        true,
+        r#""project": {"type": "string", "description": "The project's name. Leave it out for your own global secrets."}, "env": {"type": "string", "description": "One layer, such as base or staging. Leave it out for every layer."}"#,
         &[],
     ),
     (

@@ -178,6 +178,7 @@
 <button type="button" class="sec-toggle" id="a3t_toggle-resolved" aria-pressed="false" title="Toggle resolved comments (h)">Hide resolved</button>
 {% endif %}
 <button type="button" class="sec-toggle col-add" data-page-comment aria-controls="a3t_page-compose" aria-expanded="true" aria-label="Comment on the whole page" title="Comment on the whole page">+</button>
+<button type="button" class="sec-toggle col-close" data-close-panel aria-label="Close comments" title="Close comments (Esc)">×</button>
 </div>
 {% if !threads.is_empty() %}
 <div class="threads">
@@ -297,6 +298,8 @@
 {% endif %}
 {% endfor %}
 </div>
+{% else %}
+<p class="comments-empty">No comments yet. Select text in the doc to comment on it, or press + to comment on the whole page.</p>
 {% endif %}
 
 </div>
