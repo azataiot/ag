@@ -1,4 +1,4 @@
-import { WIDE_BP, makeCommentId, normWS, parseHtml, placeFloating } from "./shared.js";
+import { isWide, makeCommentId, normWS, parseHtml, placeFloating } from "./shared.js";
 
 export function initComments(doc, deps) {
   var docUrl = deps.docUrl;
@@ -233,7 +233,7 @@ export function initComments(doc, deps) {
             throw new Error(why ? why.textContent : "");
           }
           try { localStorage.removeItem(key); } catch (_) {}
-          if (window.innerWidth >= WIDE_BP) document.dispatchEvent(new Event("a3t-open-comments"));
+          if (isWide()) document.dispatchEvent(new Event("a3t-open-comments"));
           if (card === form) {
             closeCard();
             getSelection().removeAllRanges();
@@ -323,7 +323,7 @@ export function initComments(doc, deps) {
       anchors.setExpanded(shut, true);
       anchors.layoutComments();
       // Below the doc, the quote is far from the card, so the card stays in view.
-      var beside = window.innerWidth >= WIDE_BP;
+      var beside = isWide();
       anchors.focusThread(shut.id, beside);
       if (!beside) shut.scrollIntoView({ behavior: "smooth", block: "nearest" });
       return;

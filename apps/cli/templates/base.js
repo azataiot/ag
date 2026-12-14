@@ -10,10 +10,10 @@
   var listeners = [];
   var ag = window.agConsole = { nav: null, onNav: function (f) { listeners.push(f); if (ag.nav) f(ag.nav); } };
 
-  // The sidebar stays beside the page on wide screens, and slides over it
-  // on narrow ones and on a doc, whose reader needs the whole width.
+  // The sidebar stays beside every page on wide screens, docs included,
+  // and slides over the page on narrow ones.
   var wide = window.matchMedia ? window.matchMedia("(min-width: 900px)") : { matches: true };
-  function docked() { return !!side && wide.matches && !body.classList.contains("doc-page"); }
+  function docked() { return !!side && wide.matches; }
   var opener = document.getElementById("ag_side-open"), scrim = document.getElementById("ag_side-scrim");
   var toggle = document.getElementById("ag_side-toggle");
   function setDrawer(open) {
@@ -27,6 +27,7 @@
   function setRail(rail) {
     if (rail) root.setAttribute("data-side", "rail"); else root.removeAttribute("data-side");
     save("ag.side", rail ? "rail" : null);
+    if (window.agRoomy) window.agRoomy();
     if (toggle) {
       var label = rail ? "Expand sidebar" : "Collapse sidebar";
       toggle.setAttribute("aria-label", label);

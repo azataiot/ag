@@ -6251,6 +6251,40 @@ fn the_palette_finds_mail_tasks_and_skills_that_the_viewer_may_open() {
 
 #[test]
 #[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
+fn every_page_shares_one_shell_and_a_doc_keeps_its_comments_beside_it_in_a_browser() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    let plan = data_dir.join("projects/demo/docs/plan/index.md");
+    std::fs::create_dir_all(plan.parent().unwrap()).unwrap();
+    let body: String = (1..=12)
+        .map(|n| format!("## Step {n}\n\nStripes on step {n}, painted and checked.\n\n"))
+        .collect();
+    std::fs::write(
+        &plan,
+        format!("---\ntitle: Zebra plan\ntype: plan\nstatus: draft\n---\n\n# Zebra plan\n\nStripes.\n\n{body}"),
+    )
+    .unwrap();
+    let server = start(&sb, data);
+    let mut node = std::process::Command::new("node");
+    node.arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/layout.cjs"))
+        .arg(&server.base)
+        .arg(&token)
+        .arg("/p/demo/docs/plan");
+    let status = node.status().unwrap();
+    assert!(status.success());
+}
+
+#[test]
+#[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
 fn the_palette_searches_after_a_pause_and_narrows_by_kind_in_a_browser() {
     let sb = Sandbox::new();
     let data_dir = sb.root.join("server-data");
