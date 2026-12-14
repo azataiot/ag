@@ -11,6 +11,13 @@
 * `az secrets set`, `delete`, `use` and `import` send the changed secret to the vault remote at once, and leave other vault changes for the next sync. When the send fails, the secret stays on this machine and the next `az sync` sends it.
 * Reviewers can write their own answer to a document question and edit it after saving.
 
+## [0.17.1](https://github.com/azataiot/ag/compare/v0.17.0...v0.17.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **doctor:** stop ag doctor from waiting on the keychain without end ([#121](https://github.com/azataiot/ag/issues/121)) ([bfc9f1a](https://github.com/azataiot/ag/commit/bfc9f1a4986185d4b0a0a219eba642906d545595))
+
 ## [0.17.0](https://github.com/azataiot/ag/compare/v0.16.0...v0.17.0) (2026-12-13)
 
 
