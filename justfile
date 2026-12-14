@@ -5,7 +5,8 @@ default:
 install:
     # The package was a3t-cli before the rename: its old az would stay in ~/.cargo/bin.
     -cargo uninstall --quiet a3t-cli 2>/dev/null
-    cargo install --quiet --locked --path apps/cli
+    @echo "Building ag into ${CARGO_TARGET_DIR:-target}/local (only changed code is recompiled)"
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}" cargo install --locked --path apps/cli --profile local
     mkdir -p ~/.local/bin
     ln -sf ~/.cargo/bin/ag ~/.local/bin/ag
     ln -sf ~/.cargo/bin/ag ~/.local/bin/az

@@ -115,6 +115,8 @@ just install
 
 `just install` builds the `ag` binary with `cargo install`. It links the binary as `ag`, and as the former names `az` and `a3t`, in `~/.local/bin`.
 
+The build uses the optimized `local` profile and keeps its files in the checkout's `target` folder, or in `CARGO_TARGET_DIR` when that is set. The first build takes a few minutes. After that, `just install` and `just update` recompile only the code that changed. The `local` profile skips the link-time optimization and the single codegen unit of the release archives, so its binary is a little larger.
+
 A source build has no release source, so `ag update` stops. Run `just update` in the checkout, or set `A3T_RELEASE_REPO` to `owner/name` at build time. A debug build also reads `A3T_RELEASE_REPO` at run time.
 
 ## Move from az to ag
