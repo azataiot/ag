@@ -2823,6 +2823,46 @@ fn the_first_command_that_needs_the_key_moves_a_key_file() {
     assert_eq!(std::fs::read_to_string(&slot).unwrap().trim(), key.trim());
 }
 
+// A keychain read that never answers, as when macOS waits on a dialog that
+// nobody sees over SSH, must not stop `ag doctor`. A FIFO with no writer
+// blocks its reader the same way.
+#[test]
+fn doctor_finishes_when_the_keychain_never_answers() {
+    let s = Sandbox::new();
+    let east = s.machine("east");
+    let slot = s.identity_file("east");
+    std::fs::remove_file(&slot).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&slot)
+        .status()
+        .unwrap();
+    assert!(made.success());
+
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "east", &east, &["doctor"]);
+    cmd.env("A3T_KEYCHAIN_WAIT_MS", "300")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let started = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > std::time::Duration::from_secs(60) {
+            child.kill().unwrap();
+            panic!("ag doctor still waits on the keychain after a minute");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_ok(&out);
+    let doctor = stdout(&out);
+    assert!(doctor.starts_with("home: "), "{doctor}");
+    assert!(
+        doctor.contains("machine key: cannot read the keychain stand-in"),
+        "{doctor}"
+    );
+    assert!(doctor.contains("gave no answer in 1s"), "{doctor}");
+    assert!(doctor.contains("Always Allow"), "{doctor}");
+}
+
 #[test]
 fn key_init_changes_nothing_when_the_keychain_and_the_file_differ() {
     let s = Sandbox::new();
