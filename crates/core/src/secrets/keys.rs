@@ -8,9 +8,45 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::str::FromStr;
+use std::time::Duration;
 use zeroize::Zeroizing;
 
 pub const RECOVERY_TAG: &str = "recovery";
+
+// How long a command waits for the keychain, time enough to answer a dialog
+// at the Mac. `ag doctor` only reports, so it waits less.
+const KEY_WAIT: Duration = Duration::from_secs(60);
+const DOCTOR_KEY_WAIT: Duration = Duration::from_secs(10);
+
+// Tests set A3T_KEYCHAIN_WAIT_MS; release builds ignore it.
+fn key_wait(default: Duration) -> Duration {
+    if cfg!(debug_assertions)
+        && let Some(ms) = std::env::var("A3T_KEYCHAIN_WAIT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    default
+}
+
+fn waiting_notice(place: &str, wait: Duration) -> String {
+    format!(
+        "ag: waiting on {place} for the machine key. macOS may be asking on the Mac's own screen whether this build of ag may read it: answer there with Always Allow. ag gives up after {}s",
+        whole_seconds(wait)
+    )
+}
+
+fn whole_seconds(wait: Duration) -> u64 {
+    wait.as_secs_f32().ceil() as u64
+}
+
+fn no_answer(place: &str, wait: Duration) -> String {
+    format!(
+        "{place} gave no answer in {}s. macOS is likely waiting on a dialog on the Mac's own screen that asks to let ag read the key, which it asks after each new build of ag and which nobody sees over SSH. Answer it at the Mac with Always Allow, then run the command again",
+        whole_seconds(wait)
+    )
+}
 
 pub fn identity_path() -> Result<PathBuf> {
     Ok(config_dir()?.join("identity"))
@@ -72,6 +108,7 @@ const IDENTITY_SERVICE: &str = "a3t machine key";
 
 // The one place that holds a secret key: the macOS keychain, or a file that
 // stands in for it in debug builds.
+#[derive(Clone)]
 enum KeySlot {
     #[cfg(target_os = "macos")]
     Keychain {
@@ -92,6 +129,33 @@ impl KeySlot {
     // None only when no key is stored. Any other error is an error, so an
     // unreadable keychain never counts as an empty one.
     fn find(&self) -> Result<Option<Zeroizing<String>>> {
+        self.find_within(key_wait(KEY_WAIT))
+    }
+
+    // A keychain read can wait without end: for a build of ag that the item
+    // does not trust yet, macOS asks on the Mac's own screen, which nobody
+    // sees over SSH. So the read runs aside and gives up after `wait`.
+    fn find_within(&self, wait: Duration) -> Result<Option<Zeroizing<String>>> {
+        let slot = self.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(slot.find_now());
+        });
+        // A read that answers at once prints nothing. One that waits says
+        // so in the terminal where the command runs, since the dialog it
+        // waits on may be on a screen nobody looks at.
+        let notice_after = (wait / 3).min(Duration::from_secs(1));
+        if let Ok(found) = rx.recv_timeout(notice_after) {
+            return found;
+        }
+        eprintln!("{}", waiting_notice(&self.describe(), wait));
+        match rx.recv_timeout(wait.saturating_sub(notice_after)) {
+            Ok(found) => found,
+            Err(_) => Err(Error::new(no_answer(&self.describe(), wait))),
+        }
+    }
+
+    fn find_now(&self) -> Result<Option<Zeroizing<String>>> {
         match self {
             #[cfg(target_os = "macos")]
             KeySlot::Keychain { account } => {
@@ -201,7 +265,7 @@ pub fn identity_line() -> String {
         Ok(None) => return "machine key: none, run `ag key init`".to_string(),
         Err(e) => return format!("machine key: {e}"),
     };
-    match (slot.find(), file.exists()) {
+    match (slot.find_within(key_wait(DOCTOR_KEY_WAIT)), file.exists()) {
         (Ok(Some(_)), false) => format!("machine key: in {}", slot.describe()),
         (Ok(Some(stored)), true) => {
             let same = std::fs::read_to_string(&file)

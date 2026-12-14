@@ -2,8 +2,11 @@ use crate::init::LINK_NAME;
 use crate::{Home, Project, git};
 use std::path::{Path, PathBuf};
 
-pub fn doctor(home: &Home, cwd: &Path) -> Vec<String> {
-    let mut lines = vec![format!("home: {}", home.root.display())];
+// Hands each line to `emit` as soon as it is known, so a check that is slow
+// shows after the last line printed instead of hiding every line.
+pub fn report(home: &Home, cwd: &Path, emit: &mut dyn FnMut(String)) {
+    let mut lines = Out(emit);
+    lines.push(format!("home: {}", home.root.display()));
     lines.push(repo_line("store", &home.root));
     lines.push(repo_line("vault", &home.vault()));
     lines.push(match Project::find(cwd) {
@@ -74,7 +77,20 @@ pub fn doctor(home: &Home, cwd: &Path) -> Vec<String> {
     lines.extend(local_line(home, cwd));
     lines.extend(secret_name_lines(home, cwd));
     lines.extend(machine_key_line(home));
-    lines
+}
+
+struct Out<'a>(&'a mut dyn FnMut(String));
+
+impl Out<'_> {
+    fn push(&mut self, line: String) {
+        (self.0)(line);
+    }
+
+    fn extend(&mut self, lines: impl IntoIterator<Item = String>) {
+        for line in lines {
+            (self.0)(line);
+        }
+    }
 }
 
 // The web server runs with no vault and so with no key, and gets no line.
