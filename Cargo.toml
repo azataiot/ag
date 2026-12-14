@@ -22,3 +22,14 @@ toml_edit = "0.22"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# `just install` builds with this profile, into the checkout's kept target
+# folder. It stays optimized but drops the two settings above that make
+# every rebuild slow, and keeps incremental state, so an update recompiles
+# only the changed code: about 25 seconds instead of several minutes. The
+# release archives still build with the release profile above.
+[profile.local]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
