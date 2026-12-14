@@ -70,6 +70,7 @@
 <span class="kind sm {{ kind.class }}" aria-hidden="true">{{ kind.letter }}</span>
 <span>{{ kind.label }}</span>
 {%- if let Some(b) = status %}{% call m::badge(b) %}{% endcall %}{% endif %}
+{%- if let Some(b) = work %}{% call m::badge(b) %}{% endcall %}{% endif %}
 {%- if let Some(key) = first_question %}<a class="jump" id="a3t_review-questions" href="#a3t_question-{{ key }}">Review questions · {{ unanswered_questions }} open</a>
 {% else if has_questions %}<span class="badge ok" id="a3t_review-questions" role="status" tabindex="-1">All questions answered</span>{% endif %}
 {%- if open > 0 %}<a class="jump" href="#a3t_comments">{{ open }} open</a>{% endif %}

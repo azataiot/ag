@@ -44,6 +44,7 @@ pub fn put(home: &Home, scope: Scope, name: &str, text: &str, base: Base) -> Res
     };
     let new_revision = revision(text);
     let Some(doc) = existing else {
+        super::status::check(name, text, None)?;
         if let Base::Revision(_) = base {
             return Err(Error::conflict(format!(
                 "{name} is not there any more: read it again"
@@ -84,6 +85,7 @@ pub fn put(home: &Home, scope: Scope, name: &str, text: &str, base: Base) -> Res
         }
         _ => {}
     }
+    super::status::check(name, text, Some(&current))?;
     if current == text {
         return Ok(Put {
             doc,

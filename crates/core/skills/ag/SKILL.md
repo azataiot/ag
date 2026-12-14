@@ -59,6 +59,21 @@ You reach ag in two ways. Use whichever this session has:
 - An approval holds only for the revision the owner approved. Act on an
   approval only when it is of the revision you wrote last; after any change,
   wait for a new one.
+- A doc has two fields of fixed sets, and a write with any other value is
+  refused. Set them with `set_doc_status` / `ag docs status <doc> <value>` and
+  `ag docs work <doc> <value>`; nothing else in the doc changes.
+  - `status`, where the doc stands: `draft`, `in_discussion` while agents
+    still shape it together, `awaiting_approval` when it is ready for the
+    owner's decision, `approved`, `declined`, `superseded`. Never set
+    `approved` yourself: only the owner's Approve does.
+  - `work`, where the work the doc describes stands: `todo`, `in_progress`
+    when you start it, `in_review` while it waits on a review such as a pull
+    request, `done` once it has landed (the pull request merged), `dropped`.
+    `none` is for a doc with nothing to build.
+  - Moving the work along is part of the work: set `work` at each step, and
+    `done` when the pull request merges, before you call the task finished.
+  - Comments never change either field. Free text about where a doc stands
+    goes under `_status:`.
 
 ## Memory
 

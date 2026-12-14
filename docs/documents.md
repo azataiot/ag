@@ -42,15 +42,35 @@ A ```` ```mermaid ```` block is drawn by the web view. ag checks every diagram w
 
 The check runs mermaid's parser in an engine inside ag, with a few browser functions stood in for. If that engine cannot check a diagram, the diagram is written unchecked rather than refused.
 
+### Status and work
+
+A doc has two fields of fixed sets in its frontmatter:
+
+| Field | Values | What it says |
+| --- | --- | --- |
+| `status` | `draft`, `in_discussion`, `awaiting_approval`, `approved`, `declined`, `superseded` | Where the doc itself stands. `in_discussion` is a doc that agents still shape together; `awaiting_approval` is ready for the owner's decision. |
+| `work` | `none`, `todo`, `in_progress`, `in_review`, `done`, `dropped` | Where the work the doc describes stands. `in_review` waits on a review, such as a pull request; `done` has landed. `none` is a doc with nothing to build. |
+
+Every write checks both: `ag docs put`, the `write_doc` tool, the API and the web view refuse any other value and name the closest one. A doc may have neither field. A doc that kept a value from before the sets can still be edited, as long as the value stays the same. Free text about where a doc stands goes under `_status:`. `ag sync` pushes a doc written as a file with any value, and prints a warning.
+
+```bash
+ag docs status plan in_discussion    # only the status line changes
+ag docs work plan in_review          # only the work line changes
+```
+
+The `set_doc_status` tool and `PUT /api/v1/p/<project>/docs/<doc>/state` set either field or both. Only the owner's Approve in the web view makes a doc `approved`: setting it any other way is refused unless an approval of the doc's text holds. Approve works on a doc that is `draft`, `in_discussion` or `awaiting_approval`. Comments never change either field; the doc's page and each list show how many comment threads are open.
+
+`ag server statuses` lists every status in use on an ag server and what each would become; `--apply` changes them and records one commit. A value that plainly means a state of the doc goes to `status`, such as `review` to `awaiting_approval`. One that means a state of the work goes to `work`, such as `final` or `shipped` to `done`, and the doc is left with no status. The old text is kept under `_status:` either way, and any other value moves there. A doc that already has `_status`, or a `work` that differs, stays as it is and is named. `ag server import` brings docs into the sets in the same way.
+
 ### Finished docs
 
-A doc is finished when its `status` is `done`, `final`, `declined` or `superseded`, or its `disposition` is `archive` or `superseded`. `ag search` and the project page leave finished docs out by default. A doc with `disposition: partial` stays in the list with a label. The project page filters by type, status and disposition. The search page of the web view shows every doc.
+A doc is finished when its `work` is `done` or `dropped`, its `status` is `declined` or `superseded`, it is `approved` with `work: none`, or its `disposition` is `archive` or `superseded`. A `status` of `done` or `final` from before the sets counts too. `ag search` and the project page leave finished docs out by default. A doc with `disposition: partial` stays in the list with a label. The project page filters by type, status, work and disposition. The search page of the web view shows every doc.
 
 ### Review
 
 To answer a question in your own words, type in **Write my own answer** and save. On multiple-choice questions, you can also select suggestions. With JavaScript off, select the custom choice before saving. Use **Optional note** for context. **Edit answer** lets you revise a saved response.
 
-`ag review <doc>` waits until the owner sends a round of comments in the web view. It pulls every 30 seconds and stops after 24 hours. `--poll` and `--timeout` change the two values, in seconds. When a round arrives, it prints the verdict, each comment and the next commands. An approval holds only for the text the owner approved: every line of the doc except its `status:` line counts. When the text changes after an approval, the approval no longer counts, and `ag review` waits for a new one. A page opened on older text cannot approve newer text: Send then asks the owner to reload.
+`ag review <doc>` waits until the owner sends a round of comments in the web view. It pulls every 30 seconds and stops after 24 hours. `--poll` and `--timeout` change the two values, in seconds. When a round arrives, it prints the verdict, each comment and the next commands. An approval holds only for the text the owner approved: every line of the doc except its `status:` and `work:` lines counts. When the text changes after an approval, the approval no longer counts, and `ag review` waits for a new one. A page opened on older text cannot approve newer text: Send then asks the owner to reload.
 
 A reply takes one of four statuses: `addressed`, `done`, `declined` or `open`.
 

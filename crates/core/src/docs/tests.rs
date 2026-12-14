@@ -717,3 +717,14 @@ See [the reference](reference.md), [a site](https://example.com) and [a trick](j
     assert!(html.contains("src=\"https://example.com/a.png\""), "{html}");
     assert!(html.contains("callout-tip"), "{html}");
 }
+
+#[test]
+fn landed_or_dropped_work_finishes_a_doc_and_so_does_an_approved_doc_with_none() {
+    assert!(is_finished("approved", "done", ""));
+    assert!(is_finished("", "dropped", ""));
+    assert!(is_finished("approved", "none", ""));
+    assert!(is_finished("final", "", ""));
+    assert!(!is_finished("approved", "in_review", ""));
+    assert!(!is_finished("approved", "", ""));
+    assert!(!is_finished("in_discussion", "none", ""));
+}

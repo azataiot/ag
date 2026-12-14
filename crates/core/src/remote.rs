@@ -421,6 +421,25 @@ impl Remote {
         self.send("PUT", &doc_path(project, doc)?, &Body { text, base })
     }
 
+    // Sets a doc's status, its work or both, and nothing else.
+    pub fn set_doc_state(
+        &self,
+        project: Option<&str>,
+        doc: &str,
+        status: Option<&str>,
+        work: Option<&str>,
+    ) -> Result<StateWritten> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            status: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            work: Option<&'a str>,
+        }
+        let path = format!("{}/state", doc_path(project, doc)?);
+        self.send("PUT", &path, &Body { status, work })
+    }
+
     // A scope's rules: the global rules, or a project's AGENTS.md.
     pub fn rules(&self, project: Option<&str>) -> Result<crate::kit::Rules> {
         self.get(&format!("{}/rules", scope_path(project)?))
@@ -1378,6 +1397,15 @@ pub struct DocText {
 pub struct DocWritten {
     pub revision: String,
     pub created: bool,
+    pub changed: bool,
+}
+
+/// A doc's status and work after `set_doc_state`; empty where it has none.
+#[derive(Debug, Deserialize)]
+pub struct StateWritten {
+    pub status: String,
+    pub work: String,
+    pub revision: String,
     pub changed: bool,
 }
 
