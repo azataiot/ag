@@ -734,9 +734,7 @@ pub fn secrets_gate(
 // The shell command of a tool call: Claude Code's and Codex's tool_input,
 // or agy's toolCall args.
 fn command_of(event: &serde_json::Value) -> Option<&str> {
-    let input = event
-        .get("tool_input")
-        .or_else(|| event.get("toolCall")?.get("args"))?;
+    let input = ag_core::secrets::guard::tool_call(event).1?;
     ["command", "cmd", "CommandLine"]
         .iter()
         .find_map(|field| input.get(*field)?.as_str())

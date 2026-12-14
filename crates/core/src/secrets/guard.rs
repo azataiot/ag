@@ -56,13 +56,16 @@ pub fn check(input: &str) -> Result<bool> {
 
 // The tools that write a file carry its new text. That text can name the key
 // folder, as this source file does, so only the path of the file is judged.
-const WRITERS: [&str; 6] = [
+const WRITERS: [&str; 8] = [
     "Edit",
     "Write",
     "MultiEdit",
     "NotebookEdit",
     "write_file",
     "edit_file",
+    // pi's own tools.
+    "write",
+    "edit",
 ];
 const PATH_FIELDS: [&str; 4] = ["file_path", "notebook_path", "path", "Path"];
 const WORD_BREAKS: &str = "'\"`;|&<>()=";
@@ -802,17 +805,25 @@ impl Scope {
     }
 }
 
+// The tool an event calls and what it passes, in each agent's own words:
+// `tool_name` and `tool_input` (Claude Code, Codex, Grok), `toolCall.name`
+// and `toolCall.args` (agy), and `toolName` and `input` (pi's `tool_call`
+// event, which ag's pi extension hands over as it is).
+pub fn tool_call(event: &Value) -> (Option<&str>, Option<&Value>) {
+    if let Some(call) = event.get("toolCall") {
+        return (call.get("name").and_then(Value::as_str), call.get("args"));
+    }
+    if let Some(tool) = event.get("toolName") {
+        return (tool.as_str(), event.get("input"));
+    }
+    (
+        event.get("tool_name").and_then(Value::as_str),
+        event.get("tool_input"),
+    )
+}
+
 fn names_secret(input: &str, event: Option<&Value>, cwd: &Path, scope: &Scope) -> bool {
-    let tool = event
-        .and_then(|e| {
-            e.get("tool_name")
-                .or_else(|| e.get("toolCall")?.get("name"))
-        })
-        .and_then(Value::as_str);
-    let tool_input = event.and_then(|e| {
-        e.get("tool_input")
-            .or_else(|| e.get("toolCall")?.get("args"))
-    });
+    let (tool, tool_input) = event.map(tool_call).unwrap_or((None, None));
     if let (Some(tool), Some(tool_input)) = (tool, tool_input)
         && WRITERS.contains(&tool)
     {
@@ -1054,6 +1065,81 @@ mod tests {
             "tool_input": {"command": command},
         });
         names_secret(&event.to_string(), Some(&event), &f.work, &f.scope)
+    }
+
+    // pi's `tool_call` event, as ag's pi extension hands it to `ag guard`.
+    fn pi_refuses(f: &Fixture, tool: &str, input: serde_json::Value) -> bool {
+        let event = serde_json::json!({
+            "type": "tool_call",
+            "toolCallId": "call-1",
+            "toolName": tool,
+            "input": input,
+            "cwd": f.work,
+        });
+        names_secret(&event.to_string(), Some(&event), &f.work, &f.scope)
+    }
+
+    #[test]
+    fn a_pi_tool_call_maps_to_the_tool_and_its_input() {
+        let event = serde_json::json!({"toolName": "bash", "input": {"command": "ls"}});
+        let (tool, input) = super::tool_call(&event);
+        assert_eq!(tool, Some("bash"));
+        assert_eq!(input, Some(&serde_json::json!({"command": "ls"})));
+        let claude = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+        assert_eq!(super::tool_call(&claude).0, Some("Bash"));
+        let agy = serde_json::json!({"toolCall": {"name": "run", "args": {"cmd": "ls"}}});
+        assert_eq!(super::tool_call(&agy).0, Some("run"));
+    }
+
+    #[test]
+    fn guard_judges_pi_tool_calls() {
+        let f = fixture();
+        assert!(pi_refuses(
+            &f,
+            "bash",
+            serde_json::json!({"command": "cat ~/.config/a3t/identity"})
+        ));
+        assert!(pi_refuses(
+            &f,
+            "bash",
+            serde_json::json!({"command": "cd ~/.config && cat a*/identity"})
+        ));
+        assert!(pi_refuses(
+            &f,
+            "read",
+            serde_json::json!({"path": "~/.config/a3t/identity"})
+        ));
+        assert!(pi_refuses(
+            &f,
+            "write",
+            serde_json::json!({"path": "~/.config/a3t/identity", "content": "x"})
+        ));
+        assert!(pi_refuses(
+            &f,
+            "edit",
+            serde_json::json!({"path": "~/.config/a3t/identity", "edits": [{"oldText": "a", "newText": "b"}]})
+        ));
+        assert!(!pi_refuses(
+            &f,
+            "bash",
+            serde_json::json!({"command": "ls"})
+        ));
+        assert!(!pi_refuses(
+            &f,
+            "read",
+            serde_json::json!({"path": "notes.md"})
+        ));
+        // A file's new text may name the key folder; only its path is judged.
+        assert!(!pi_refuses(
+            &f,
+            "write",
+            serde_json::json!({"path": "notes.md", "content": "keys live in ~/.config/a3t"})
+        ));
+        assert!(!pi_refuses(
+            &f,
+            "edit",
+            serde_json::json!({"path": "notes.md", "edits": [{"oldText": "notes", "newText": "~/.config/a3t"}]})
+        ));
     }
 
     #[test]
