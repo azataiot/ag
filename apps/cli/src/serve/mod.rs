@@ -18,6 +18,7 @@ mod sign_in;
 mod skills;
 mod sync;
 mod tasks;
+pub(crate) mod vault_pages;
 
 use crate::view::{Crumb, Layout};
 use ag_core::{ErrorKind, Home};
@@ -140,6 +141,8 @@ pub(crate) fn serve(
             .route("/u/memory/{*path}", get(memory::note).post(memory::save))
             .route("/p/{project}/memory/{*path}", get(memory::note).post(memory::save))
             .route("/agents", get(agents::page))
+            .route("/secrets", get(vault_pages::secrets))
+            .route("/admin", get(vault_pages::admin))
             .route("/skills", get(skills::page))
             .route("/skills/new", get(skills::start))
             .route("/u/skills/{name}", get(skills::editor).post(skills::save))

@@ -214,6 +214,91 @@ fn secrets_move_to_the_server_and_run_from_it_on_trusted_devices() {
     assert!(reads.contains("DATABASE_URL"), "{reads}");
     assert!(!reads.contains(SECRET) && !reads.contains(NEWER));
 
+    // The console shows names, readers and devices, never a value.
+    let http: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let signed = http
+        .post(format!("{}/sign-in", server.base))
+        .header("Origin", &server.base)
+        .send_form([("token", token.as_str()), ("next", "/secrets")])
+        .unwrap();
+    let cookie = signed
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let cookie = cookie.split(';').next().unwrap().to_string();
+    let page = |path: &str| {
+        let mut got = http
+            .get(format!("{}{path}", server.base))
+            .header("Cookie", &cookie)
+            .call()
+            .unwrap();
+        assert_eq!(got.status().as_u16(), 200, "{path}");
+        got.body_mut().read_to_string().unwrap()
+    };
+    let secrets = page("/secrets");
+    assert!(secrets.contains("DATABASE_URL"), "{secrets}");
+    assert!(secrets.contains("Read lately"), "{secrets}");
+    assert!(secrets.contains("on west"), "{secrets}");
+    assert!(!secrets.contains(SECRET) && !secrets.contains(NEWER));
+    let admin = page("/admin");
+    assert!(
+        admin.contains("Ana/east") && admin.contains("Ana/west"),
+        "{admin}"
+    );
+    assert!(admin.contains(&west_print), "{admin}");
+    assert!(admin.contains("Vouched for by Ana/east"), "{admin}");
+    assert!(admin.contains("secret.rotate"), "{admin}");
+    assert!(!admin.contains(SECRET) && !admin.contains(NEWER));
+
+    // An agent lists the names over MCP, and gets no value.
+    let mcp = format!("{}/mcp?machine=east", server.base);
+    let bearer = format!("Bearer {token}");
+    let post = |session: Option<&str>, body: serde_json::Value| {
+        let mut request = ureq::http::Request::builder()
+            .method("POST")
+            .uri(&mcp)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .header("Authorization", &bearer);
+        if let Some(session) = session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        http.run(request.body(body.to_string()).unwrap()).unwrap()
+    };
+    let opened = post(
+        None,
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "claude-code", "version": "1"}}}),
+    );
+    let session = opened
+        .headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    post(
+        Some(&session),
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    );
+    let listed = post(
+        Some(&session),
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "list_secrets", "arguments": {"project": "app"}}}),
+    )
+    .body_mut()
+    .read_to_string()
+    .unwrap();
+    assert!(listed.contains("DATABASE_URL"), "{listed}");
+    assert!(!listed.contains(SECRET) && !listed.contains(NEWER) && !listed.contains("ciphertext"));
+
     // After the rotation east still reads, and that read refreshes its copy.
     assert_ok(&run_print(&s, "east", &east, &[], "DATABASE_URL"));
     assert_eq!(printed(&s, "east", "DATABASE_URL"), NEWER);

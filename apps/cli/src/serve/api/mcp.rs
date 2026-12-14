@@ -27,7 +27,7 @@ use super::{DocWrite, SearchQuery, doc_list, doc_text, found, mode, put_doc, sco
 use crate::serve::{App, Shared, Viewer};
 use ag_core::notes;
 use ag_core::server::Actor;
-use ag_core::server::db::{ApprovalKind, Level, NewApproval, NewRun, NewSession};
+use ag_core::server::db::{ApprovalKind, Level, NewApproval, NewRun, NewSession, SecretScope};
 use axum::Json;
 use axum::Router;
 use axum::extract::{Query, State};
@@ -529,6 +529,8 @@ struct Args {
     #[serde(default)]
     approval: Option<i64>,
     #[serde(default)]
+    env: Option<String>,
+    #[serde(default)]
     name: Option<String>,
     #[serde(default)]
     files: Option<Vec<ag_core::kit::SkillFile>>,
@@ -790,6 +792,27 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
             project,
             args.state.as_deref(),
         )?),
+        "list_secrets" => {
+            let scope = match &project {
+                Some(p) => SecretScope::project(p)?,
+                None => SecretScope::person(&actor.person)?,
+            };
+            let listed = approvals::with_db(app, |db| {
+                db.list_secrets(&actor, &scope, args.env.as_deref())
+            })?;
+            let now = ag_core::server::db::now();
+            let rows = crate::serve::vault_pages::secret_rows(&listed.versions, now);
+            Ok(json!({
+                "scope": listed.scope,
+                "secrets": rows.iter().map(|r| json!({
+                    "env": r.env,
+                    "name": r.name,
+                    "state": r.badge.label,
+                    "versions": r.versions,
+                    "by": r.by,
+                })).collect::<Vec<_>>(),
+            }))
+        }
         "list_skills" => {
             let scope = scope_of(project);
             skill_hub::known(app, scope)?;
@@ -914,7 +937,7 @@ type Tool = (
 const PROJECT: &str = r#""project": {"type": "string", "description": "The project's name. Leave it out for the person's own docs or memory."}"#;
 const DOC: &str = r#""doc": {"type": "string", "description": "The doc's name, as list_docs or search gives it."}"#;
 
-const TOOLS: [Tool; 34] = [
+const TOOLS: [Tool; 35] = [
     (
         "whoami",
         "Who this connection acts as: the person, and the agent and machine when it is an agent session.",
@@ -1109,6 +1132,13 @@ const TOOLS: [Tool; 34] = [
         "The questions agents asked people in a project, or in every project you read. Without `state`, the pending and approved ones.",
         true,
         r#""project": {"type": "string", "description": "The project's name. Leave it out for every project."}, "state": {"type": "string", "enum": ["open", "pending", "approved", "denied", "used", "expired", "all"]}"#,
+        &[],
+    ),
+    (
+        "list_secrets",
+        "The names of a project's secrets by layer, or of your own global secrets when `project` is left out: each name's state, how many versions it has, and the device that wrote the newest. Never a value: run a command with `ag secrets run` to use them.",
+        true,
+        r#""project": {"type": "string", "description": "The project's name. Leave it out for your own global secrets."}, "env": {"type": "string", "description": "One layer, such as base or staging. Leave it out for every layer."}"#,
         &[],
     ),
     (

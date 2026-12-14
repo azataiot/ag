@@ -5505,7 +5505,7 @@ fn the_memory_pages_show_notes_their_history_and_save_an_edit() {
     );
     assert!(page.contains(r#"href="/memory" title="Memory (G Y)""#));
     let (_, page) = get(&sam, "/memory");
-    assert!(!page.contains("secret"), "{page}");
+    assert!(!names_project(&page, "secret"), "{page}");
     assert_eq!(get(&sam, "/p/secret/memory/keys.md").0, 403);
 
     // A note: its text as Markdown, its history and the form that edits it.
@@ -5751,9 +5751,17 @@ fn the_agents_page_shows_who_works_where_in_the_projects_one_reads() {
     let (status, shown) = page(&sam, "");
     assert_eq!(status, 200);
     assert!(shown.contains("@scout"), "{shown}");
-    assert!(!shown.contains("secret"), "{shown}");
+    assert!(!names_project(&shown, "secret"), "{shown}");
     assert!(!shown.contains("on dev"), "{shown}");
     assert_eq!(page(&sam, "?project=secret").0, 403);
+}
+
+// Whether a page names a project anywhere: a link to it, a filter by it, or
+// its name as the text of an element. The sidebar's Secrets page does not
+// count as naming a project called "secret".
+fn names_project(page: &str, project: &str) -> bool {
+    let page = page.replace(r#"href="/secrets""#, "").replace(">Secrets<", "><");
+    page.contains(project)
 }
 
 // The docs of one list on a web page, in order, and its "Load older" link.

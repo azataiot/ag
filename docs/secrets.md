@@ -98,4 +98,6 @@ From then on every `ag secrets` command on that machine reads and writes the ser
 - **Offline.** Each read keeps the ciphertext on the machine in `~/.ag/vault-cache`. When the server cannot be reached, `ag secrets run` uses that copy for a layer that is not guarded, and says how old it is. A guarded layer is refused while the server is down, for agents and people alike.
 - **Rollback.** A machine remembers the newest revision of each scope that it read, and refuses a server answer older than that.
 
+The console has two pages for this. **Secrets** lists, for your own global secrets and each project you write in, every name by layer with its state, the number of versions and the device that wrote the newest, the versions a rotation still has to seal again, and the latest reads with their machine and the yes they used. **Admin** lists the people of the server, your own tokens, who reaches the projects you read, every device with its fingerprint and who vouched for it, and the latest writes. Neither shows a value, and neither changes anything.
+
 `ag migrate --vault` keeps the git vault as it was, as a backup, and can be run again: versions that another machine already copied are skipped. In a later release the store's `~/.a3t` and `./a3t` names become `~/.ag/store` and `.ag`, with `ag migrate` and one release in which the old names still work.
