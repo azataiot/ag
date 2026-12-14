@@ -1,0 +1,252 @@
+// The vault on the ag server: devices, `ag migrate --vault`, runs that read
+// from the server, trust between devices, rotation, the read log and the
+// offline copy.
+
+mod common;
+
+use common::*;
+use std::path::Path;
+
+const SECRET: &str = "s3cr3t-value-never-printed";
+const NEWER: &str = "n3wer-value-never-printed";
+
+struct Running {
+    child: std::process::Child,
+    base: String,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn start(sb: &Sandbox, data: &str) -> Running {
+    use std::io::BufRead;
+    let mut child = sb
+        .command(
+            env!("CARGO_BIN_EXE_ag"),
+            "host",
+            &sb.root,
+            &["server", "--data", data, "start", "--listen", "127.0.0.1:0"],
+        )
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let addr = line
+        .trim()
+        .strip_prefix("listening on ")
+        .unwrap()
+        .to_string();
+    Running {
+        child,
+        base: format!("http://{addr}"),
+    }
+}
+
+fn ok(out: &std::process::Output) -> String {
+    assert_ok(out);
+    stdout(out)
+}
+
+fn run_print(
+    s: &Sandbox,
+    machine: &str,
+    repo: &Path,
+    args: &[&str],
+    var: &str,
+) -> std::process::Output {
+    let out_file = s.root.join(format!("out-{machine}-{var}"));
+    let _ = std::fs::remove_file(&out_file);
+    let script = format!("printf %s \"${var}\" > {}", out_file.display());
+    let mut full: Vec<&str> = vec!["secrets", "run"];
+    full.extend(args);
+    full.extend(["--", "sh", "-c", &script]);
+    s.az(machine, repo, &full)
+}
+
+fn printed(s: &Sandbox, machine: &str, var: &str) -> String {
+    std::fs::read_to_string(s.root.join(format!("out-{machine}-{var}"))).unwrap_or_default()
+}
+
+// The id and fingerprint of a device, from `ag devices` on any machine.
+fn device(s: &Sandbox, on: &str, label: &str) -> (String, String) {
+    let list = ok(&s.az(on, &s.root, &["devices"]));
+    let line = list
+        .lines()
+        .find(|l| l.split_whitespace().nth(1) == Some(label))
+        .unwrap_or_else(|| panic!("no {label} in: {list}"));
+    let id = line.split_whitespace().next().unwrap().to_string();
+    let print = line
+        .split_whitespace()
+        .find(|w| w.starts_with("SHA256:"))
+        .unwrap()
+        .to_string();
+    (id, print)
+}
+
+#[test]
+fn secrets_move_to_the_server_and_run_from_it_on_trusted_devices() {
+    let s = Sandbox::new();
+    let east = s.machine("east");
+    let data_dir = s.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let host = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        s.az("host", &s.root, &all)
+    };
+    ok(&host(&["init"]));
+    let added = ok(&host(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    std::fs::create_dir_all(data_dir.join("projects/app/docs")).unwrap();
+    let server = start(&s, data);
+
+    assert_ok(&s.az_input("east", &east, &["secrets", "set", "DATABASE_URL"], SECRET));
+    let login = |machine: &str| {
+        ok(&s.az(
+            machine,
+            &s.root,
+            &["remote", "set", &server.base, "--machine", machine],
+        ));
+        ok(&s.az_input(
+            machine,
+            &s.root,
+            &["remote", "login"],
+            &format!("{token}\n"),
+        ));
+    };
+    login("east");
+
+    // Without --yes it only says what it would do.
+    let plan = ok(&s.az("east", &s.root, &["migrate", "--vault"]));
+    assert!(plan.contains("register this machine (east)"), "{plan}");
+    assert!(plan.contains("nothing changed yet"), "{plan}");
+    let moved = ok(&s.az("east", &s.root, &["migrate", "--vault", "--yes"]));
+    assert!(moved.contains("copied 1 version(s)"), "{moved}");
+    let again = ok(&s.az("east", &s.root, &["migrate", "--vault", "--yes"]));
+    assert!(
+        again.contains("copied 0 version(s) to the server, 1 were there already"),
+        "{again}"
+    );
+
+    // The run reads from the server, and the vault's git repo is no longer
+    // written.
+    assert_ok(&run_print(&s, "east", &east, &[], "DATABASE_URL"));
+    assert_eq!(printed(&s, "east", "DATABASE_URL"), SECRET);
+    let explained = ok(&s.az("east", &east, &["secrets", "run", "--explain"]));
+    assert!(
+        explained.contains("DATABASE_URL  base  Value"),
+        "{explained}"
+    );
+    let vault_item = s
+        .a3t_home("east")
+        .join("vault/projects/app/base/DATABASE_URL");
+    let before = std::fs::read_dir(&vault_item).unwrap().count();
+    assert_ok(&s.az_input("east", &east, &["secrets", "set", "DATABASE_URL"], NEWER));
+    assert_eq!(std::fs::read_dir(&vault_item).unwrap().count(), before);
+    assert_ok(&run_print(&s, "east", &east, &[], "DATABASE_URL"));
+    assert_eq!(printed(&s, "east", "DATABASE_URL"), NEWER);
+    let history = ok(&s.az("east", &east, &["secrets", "history", "DATABASE_URL"]));
+    assert_eq!(history.lines().count(), 2, "{history}");
+    assert!(history.contains("by Ana/east"), "{history}");
+    let oldest = history
+        .lines()
+        .find(|l| !l.starts_with('*'))
+        .and_then(|l| l.split_whitespace().next())
+        .unwrap()
+        .to_string();
+    ok(&s.az("east", &east, &["secrets", "use", "DATABASE_URL", &oldest]));
+    assert_ok(&run_print(&s, "east", &east, &[], "DATABASE_URL"));
+    assert_eq!(printed(&s, "east", "DATABASE_URL"), SECRET);
+    ok(&s.az_input("east", &east, &["secrets", "set", "DATABASE_URL"], NEWER));
+
+    // A second machine of Ana's joins: until a trusted device vouches for
+    // it, and someone rotates, it cannot read.
+    let west = s.machine("west");
+    login("west");
+    ok(&s.az("west", &s.root, &["migrate", "--vault", "--yes"]));
+    let refused = run_print(&s, "west", &west, &[], "DATABASE_URL");
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("does not trust"),
+        "{}",
+        stderr(&refused)
+    );
+    let (west_id, west_print) = device(&s, "west", "Ana/west");
+    let (east_id, east_print) = device(&s, "east", "Ana/east");
+    let wrong = s.az(
+        "east",
+        &s.root,
+        &["devices", "trust", &west_id, "--fingerprint", &east_print],
+    );
+    assert!(!wrong.status.success());
+    ok(&s.az(
+        "east",
+        &s.root,
+        &["devices", "trust", &west_id, "--fingerprint", &west_print],
+    ));
+    ok(&s.az(
+        "west",
+        &s.root,
+        &["devices", "trust", &east_id, "--fingerprint", &east_print],
+    ));
+    let rotated = ok(&s.az("east", &east, &["secrets", "rotate"]));
+    assert!(rotated.contains("re-encrypted"), "{rotated}");
+    assert_ok(&run_print(&s, "west", &west, &[], "DATABASE_URL"));
+    assert_eq!(printed(&s, "west", "DATABASE_URL"), NEWER);
+
+    // Every read of ciphertext is in the log, with the machine.
+    let reads = ureq::get(format!("{}/api/v1/p/app/secrets-reads", server.base))
+        .header("Authorization", &format!("Bearer {token}"))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_to_string()
+        .unwrap();
+    assert!(reads.contains("\"machine\":\"west\""), "{reads}");
+    assert!(reads.contains("DATABASE_URL"), "{reads}");
+    assert!(!reads.contains(SECRET) && !reads.contains(NEWER));
+
+    // After the rotation east still reads, and that read refreshes its copy.
+    assert_ok(&run_print(&s, "east", &east, &[], "DATABASE_URL"));
+    assert_eq!(printed(&s, "east", "DATABASE_URL"), NEWER);
+
+    // With the server down, an unguarded layer runs from the copy.
+    drop(server);
+    let offline = run_print(&s, "east", &east, &[], "DATABASE_URL");
+    assert_ok(&offline);
+    assert!(
+        stderr(&offline).contains("running from this machine's copy"),
+        "{}",
+        stderr(&offline)
+    );
+    assert_eq!(printed(&s, "east", "DATABASE_URL"), NEWER);
+    let never = run_print(&s, "east", &east, &["--env", "prod"], "DATABASE_URL");
+    assert!(!never.status.success());
+
+    // No file of the copy holds a value in plain text.
+    let mut stack = vec![s.root.join("home/ag-east")];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                let text = String::from_utf8_lossy(&bytes);
+                assert!(
+                    !text.contains(SECRET) && !text.contains(NEWER),
+                    "{}",
+                    path.display()
+                );
+            }
+        }
+    }
+}

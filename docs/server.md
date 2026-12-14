@@ -154,6 +154,13 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 | `POST /p/<project>/approvals/{n}/{approve, deny or use}` | A person answers, with `note`; the asking session spends a yes with `use`. See [Approvals](approvals.md) |
 | `GET /p/<project>/approval-rules`, `PUT /p/<project>/approval-rules` | A project's approval rules: `branches`, `commands` and `secrets`. Anyone who reads the project reads them; a `PUT` sets all three at once, from a person's token only. See [Approvals](approvals.md#the-rules) |
 | `/runners`, `/runs`, `/browser` | Runners and the runs they do. See [Runners](runners.md#the-api) |
+| `GET /devices?revoked=true`, `POST /devices` | Every device on the server, with its signatures, and add one of the caller's own: `name`, `kind` (`device` or `recovery`), `recipient`, `signer` and `signature`. See [Secrets on the server](secrets.md#secrets-on-the-server) |
+| `POST /devices/{id}/sign`, `DELETE /devices/{id}` | Vouch for a device (`by`, one of the caller's devices, and `signature`), and revoke one of the caller's own |
+| `GET /{scope}/secrets?env=E` | Names, versions, writers and times, never ciphertext. No read is logged |
+| `GET /{scope}/secrets/{env}?machine=M&guarded=true` | The ciphertext of a layer and the base layer under it. The read is logged, and for a guarded layer an agent session's yes is checked and spent |
+| `PUT /{scope}/secrets/{env}/{name}` | Add a version: a value, a file, a delete or a pin, signed by one of the caller's devices. A version that is already there answers 409 |
+| `POST /{scope}/secrets-rotate`, `GET /{scope}/secrets-recipients` | Replace the ciphertext of the versions in use, sealed again; and the devices a scope's secrets must be sealed to |
+| `GET /{scope}/secrets-reads?limit=N`, `GET /secrets/stale` | The read log of a scope, newest first, and the versions that a revoked or new device makes stale |
 | `GET /{scope}/skills` | The skills with their files: `u` is the hub skills, a project its own. Files that are not text or are over 1 MiB are named in `skipped` |
 
 ## MCP
