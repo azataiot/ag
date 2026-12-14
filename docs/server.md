@@ -17,7 +17,7 @@ ag server start --listen 127.0.0.1:3420 --allow-host ag.example
 
 Put the server behind a TLS proxy, as for [`ag serve`](web-view.md), and give the proxy's host name to `--allow-host`. `--data` or `AG_SERVER_HOME` names another data folder.
 
-The data folder has the layout of a store (`projects/`, `user/`, `skills/`, `memory/`, `vault/`), a database `server.sqlite` with the people, token digests, agent sessions and the log of writes, and a git repository whose commits are the history. `ag server import` copies the vault's ciphertext only: the server never holds a key.
+The data folder has the layout of a store (`projects/`, `user/`, `skills/`, `memory/`, `vault/`), a database `server.sqlite` with the people, token digests, agent sessions and the log of writes, and a git repository whose commits are the history. `ag server import` copies the vault's ciphertext only, as a backup: the server never holds a key. The server's secrets come from machines, because each device must sign its own card: run `ag migrate --vault --yes` on a machine that holds a key, as [Secrets on the server](secrets.md#secrets-on-the-server) says.
 
 | Command | What it does |
 |---|---|

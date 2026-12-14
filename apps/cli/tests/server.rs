@@ -460,6 +460,14 @@ fn import_brings_a_store_to_the_server() {
     let local = store.join("projects/demo/local/notes.txt");
     std::fs::create_dir_all(local.parent().unwrap()).unwrap();
     std::fs::write(&local, "this machine only").unwrap();
+    let sealed = store.join("vault/global/API_KEY/20261201T000000Z-mac.value.age");
+    std::fs::create_dir_all(sealed.parent().unwrap()).unwrap();
+    std::fs::write(&sealed, "ciphertext").unwrap();
+    sb.git(&store.join("vault"), &["add", "-A"]);
+    sb.git(
+        &store.join("vault"),
+        &["commit", "--quiet", "-m", "a secret"],
+    );
     let data_dir = sb.root.join("server-data");
     let data = data_dir.to_str().unwrap();
     text(&sb.az("host", &sb.root, &["server", "--data", data, "init"]));
@@ -470,6 +478,8 @@ fn import_brings_a_store_to_the_server() {
         &["server", "--data", data, "import", "--from", from],
     ));
     assert!(said.contains("copied from"), "{said}");
+    // The vault's files stay a backup: machines move the secrets.
+    assert!(said.contains("ag migrate --vault --yes"), "{said}");
     assert!(data_dir.join("projects/demo/docs/plan/index.md").is_file());
     assert!(!data_dir.join("projects/demo/local/notes.txt").exists());
     let again = text(&sb.az(
@@ -5760,7 +5770,9 @@ fn the_agents_page_shows_who_works_where_in_the_projects_one_reads() {
 // its name as the text of an element. The sidebar's Secrets page does not
 // count as naming a project called "secret".
 fn names_project(page: &str, project: &str) -> bool {
-    let page = page.replace(r#"href="/secrets""#, "").replace(">Secrets<", "><");
+    let page = page
+        .replace(r#"href="/secrets""#, "")
+        .replace(">Secrets<", "><");
     page.contains(project)
 }
 
