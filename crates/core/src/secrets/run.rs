@@ -30,12 +30,12 @@ pub fn explain(
         .items
         .into_iter()
         .map(|r| {
-            let layer = if caller_keeps(keep_existing, &r.name) {
-                "shell".to_string()
-            } else {
-                r.layer
-            };
+            // A name the shell keeps uses the shell's value, whose expiry
+            // the vault does not know.
+            let kept = caller_keeps(keep_existing, &r.name);
+            let layer = if kept { "shell".to_string() } else { r.layer };
             let until = super::expiry::read_sidecar(&r.path)
+                .filter(|_| !kept)
                 .map(|at| format!("  {}", super::expiry::describe(at, now)))
                 .unwrap_or_default();
             format!("{}  {layer}  {:?}{until}", r.name, r.kind)

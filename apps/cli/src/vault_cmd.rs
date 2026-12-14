@@ -164,9 +164,12 @@ pub fn secrets(home: &Home, cwd: &Path, action: SecretsAction) -> Result<Outcome
             until,
         } => {
             let layer = layer(cwd, target.global, target.env.as_deref())?;
-            // The expiry is read before the value, so a typo costs no typing.
-            let expires_at = until.input(false).resolve(expiry::now())?;
+            // The expiry is checked before the value, so a typo costs no
+            // typing, and resolved after it, so "in 1h" counts from the write.
+            let until = until.input(false);
+            until.resolve(expiry::now())?;
             let payload = read_payload(&name, file.as_deref())?;
+            let expires_at = until.resolve(expiry::now())?;
             Vault::open(&remote)?
                 .set(&layer, &name, &payload, expires_at)?
                 .into()
