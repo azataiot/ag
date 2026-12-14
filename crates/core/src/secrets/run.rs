@@ -25,16 +25,20 @@ pub fn explain(
     keep_existing: bool,
 ) -> Result<Vec<String>> {
     let resolution = store::resolve(home, project, env, globals)?;
+    let now = super::expiry::now();
     let mut lines: Vec<String> = resolution
         .items
         .into_iter()
         .map(|r| {
-            let layer = if caller_keeps(keep_existing, &r.name) {
-                "shell".to_string()
-            } else {
-                r.layer
-            };
-            format!("{}  {layer}  {:?}", r.name, r.kind)
+            // A name the shell keeps uses the shell's value, whose expiry
+            // the vault does not know.
+            let kept = caller_keeps(keep_existing, &r.name);
+            let layer = if kept { "shell".to_string() } else { r.layer };
+            let until = super::expiry::read_sidecar(&r.path)
+                .filter(|_| !kept)
+                .map(|at| format!("  {}", super::expiry::describe(at, now)))
+                .unwrap_or_default();
+            format!("{}  {layer}  {:?}{until}", r.name, r.kind)
         })
         .collect();
     for name in resolution.hidden {
@@ -75,6 +79,19 @@ pub fn run(
         .ok_or_else(|| Error::new("no command given after --"))?;
     sweep_stale();
     let resolution = store::resolve(home, project, env, globals)?;
+    // A value past its expiry still goes to the command: the date only
+    // informs, so a note on stderr says which ones to renew.
+    let now = super::expiry::now();
+    for item in &resolution.items {
+        if caller_keeps(keep_existing, &item.name) {
+            continue;
+        }
+        if let Some(line) = super::expiry::read_sidecar(&item.path)
+            .and_then(|at| super::expiry::note(&item.name, &item.layer, at, now))
+        {
+            eprintln!("note: {line}");
+        }
+    }
     let mut files: Option<FileSecrets> = None;
     let mut cmd = Command::new(program);
     cmd.args(args);

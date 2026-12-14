@@ -335,3 +335,170 @@ fn secrets_move_to_the_server_and_run_from_it_on_trusted_devices() {
         }
     }
 }
+
+#[test]
+fn secrets_on_the_server_carry_an_expiry_that_lists_and_runs_show() {
+    let s = Sandbox::new();
+    let east = s.machine("east");
+    let data_dir = s.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let host = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        s.az("host", &s.root, &all)
+    };
+    ok(&host(&["init"]));
+    let added = ok(&host(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    std::fs::create_dir_all(data_dir.join("projects/app/docs")).unwrap();
+    let server = start(&s, data);
+
+    // The git vault has no place for an expiry, and says where it lives.
+    let refused = s.az_input(
+        "east",
+        &east,
+        &["secrets", "set", "API_TOKEN", "--expires-in", "30"],
+        SECRET,
+    );
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("ag migrate --vault"),
+        "{}",
+        stderr(&refused)
+    );
+    assert_ok(&s.az_input("east", &east, &["secrets", "set", "DATABASE_URL"], SECRET));
+    ok(&s.az(
+        "east",
+        &s.root,
+        &["remote", "set", &server.base, "--machine", "east"],
+    ));
+    ok(&s.az_input("east", &s.root, &["remote", "login"], &format!("{token}\n")));
+    ok(&s.az("east", &s.root, &["migrate", "--vault", "--yes"]));
+
+    // Relative input becomes a date at write time.
+    let set = ok(&s.az_input(
+        "east",
+        &east,
+        &["secrets", "set", "API_TOKEN", "--expires-in", "30"],
+        SECRET,
+    ));
+    assert!(set.contains("API_TOKEN expires"), "{set}");
+    assert!(set.contains("(in 30 days)"), "{set}");
+    let list = ok(&s.az("east", &east, &["secrets", "list"]));
+    let line = list.lines().find(|l| l.starts_with("API_TOKEN")).unwrap();
+    assert!(
+        line.contains("expires") && line.contains("(in 30 days)"),
+        "{list}"
+    );
+    let plain = list
+        .lines()
+        .find(|l| l.starts_with("DATABASE_URL"))
+        .unwrap();
+    assert!(!plain.contains("expires"), "{list}");
+    let shown = ok(&s.az("east", &east, &["secrets", "expiry", "API_TOKEN"]));
+    assert!(shown.contains("API_TOKEN in base expires"), "{shown}");
+    let none = ok(&s.az("east", &east, &["secrets", "expiry", "DATABASE_URL"]));
+    assert!(none.contains("has no expiry"), "{none}");
+
+    // A past date marks it expired, and a run still gets the value, with a
+    // note that names it.
+    let moved = ok(&s.az(
+        "east",
+        &east,
+        &["secrets", "expiry", "API_TOKEN", "--expires", "2020-01-01"],
+    ));
+    assert!(moved.contains("EXPIRED 2020-01-01"), "{moved}");
+    let ran = run_print(&s, "east", &east, &[], "API_TOKEN");
+    assert_ok(&ran);
+    assert_eq!(printed(&s, "east", "API_TOKEN"), SECRET);
+    assert!(
+        stderr(&ran).contains("API_TOKEN (base) expired on 2020-01-01"),
+        "{}",
+        stderr(&ran)
+    );
+    assert!(!stderr(&ran).contains("DATABASE_URL"), "{}", stderr(&ran));
+    let explained = ok(&s.az("east", &east, &["secrets", "run", "--explain"]));
+    assert!(explained.contains("EXPIRED 2020-01-01"), "{explained}");
+    let history = ok(&s.az("east", &east, &["secrets", "history", "API_TOKEN"]));
+    assert!(history.contains("EXPIRED 2020-01-01"), "{history}");
+
+    // A new value starts with no expiry of its own.
+    assert_ok(&s.az_input("east", &east, &["secrets", "set", "API_TOKEN"], NEWER));
+    let renewed = ok(&s.az("east", &east, &["secrets", "expiry", "API_TOKEN"]));
+    assert!(renewed.contains("has no expiry"), "{renewed}");
+
+    // An exact time with an offset is kept in UTC, and --never clears it.
+    let exact = ok(&s.az(
+        "east",
+        &east,
+        &[
+            "secrets",
+            "expiry",
+            "API_TOKEN",
+            "--expires",
+            "2099-03-01T09:30:00+03:00",
+        ],
+    ));
+    assert!(exact.contains("2099-03-01 06:30 UTC"), "{exact}");
+    let cleared = ok(&s.az(
+        "east",
+        &east,
+        &["secrets", "expiry", "API_TOKEN", "--never"],
+    ));
+    assert!(cleared.contains("no longer expires"), "{cleared}");
+    let ran = run_print(&s, "east", &east, &[], "API_TOKEN");
+    assert_ok(&ran);
+    assert!(!stderr(&ran).contains("expire"), "{}", stderr(&ran));
+
+    // Global secrets take one too, and bad input changes nothing.
+    let global = ok(&s.az_input(
+        "east",
+        &east,
+        &[
+            "secrets",
+            "set",
+            "--global",
+            "GH_TOKEN",
+            "--expires",
+            "2099-01-01",
+        ],
+        SECRET,
+    ));
+    assert!(global.contains("expires 2099-01-01"), "{global}");
+    for bad in [
+        vec![
+            "secrets",
+            "expiry",
+            "GH_TOKEN",
+            "--global",
+            "--expires-in",
+            "0",
+        ],
+        vec![
+            "secrets",
+            "expiry",
+            "GH_TOKEN",
+            "--global",
+            "--expires",
+            "soon",
+        ],
+        vec![
+            "secrets",
+            "expiry",
+            "GH_TOKEN",
+            "--global",
+            "--expires",
+            "2099-01-01",
+            "--never",
+        ],
+        vec!["secrets", "expiry", "MISSING", "--expires-in", "5"],
+    ] {
+        assert!(!s.az("east", &east, &bad).status.success(), "{bad:?}");
+    }
+    let still = ok(&s.az(
+        "east",
+        &east,
+        &["secrets", "expiry", "GH_TOKEN", "--global"],
+    ));
+    assert!(still.contains("expires 2099-01-01"), "{still}");
+}

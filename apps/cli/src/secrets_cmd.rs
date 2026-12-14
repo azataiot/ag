@@ -1,4 +1,5 @@
 use ag_core::secrets::crypto::Payload;
+use ag_core::secrets::expiry::ExpiryInput;
 use ag_core::secrets::store::{self, Layer};
 use ag_core::secrets::{dotenv, guard, keys, run};
 use ag_core::{Error, Home, Project, Result, sync};
@@ -32,6 +33,34 @@ pub struct Target {
     pub env: Option<String>,
 }
 
+// When a value stops working: an exact date or a length of time from now.
+// It is stored in UTC, and needs the vault on the ag server.
+#[derive(Args)]
+pub struct Until {
+    /// When the value stops working: a date (2027-03-01, start of the day in
+    /// UTC) or an RFC 3339 time (2027-03-01T09:00:00+03:00)
+    #[arg(long, conflicts_with = "expires_in")]
+    pub expires: Option<String>,
+    /// How long until the value stops working, from now: 30 or 30d (days),
+    /// 12w (weeks), 1y (365 days) or 48h (hours)
+    #[arg(long)]
+    pub expires_in: Option<String>,
+}
+
+impl Until {
+    pub fn input(&self, never: bool) -> ExpiryInput {
+        ExpiryInput {
+            expires_at: None,
+            expires: self.expires.clone(),
+            expires_in: self.expires_in.clone(),
+            never,
+        }
+    }
+}
+
+const EXPIRY_NEEDS_SERVER: &str =
+    "an expiry needs the vault on the ag server: run `ag migrate --vault` first";
+
 #[derive(Subcommand)]
 pub enum SecretsAction {
     /// Add a new version of a secret. The value comes from stdin, never an argument
@@ -42,6 +71,20 @@ pub enum SecretsAction {
         /// Store this file as a file secret
         #[arg(long)]
         file: Option<PathBuf>,
+        #[command(flatten)]
+        until: Until,
+    },
+    /// Show when a secret stops working, or set or clear it. Without
+    /// --expires, --expires-in or --never it shows the expiry
+    Expiry {
+        name: String,
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        until: Until,
+        /// Clear the expiry: the value does not stop working
+        #[arg(long, conflicts_with_all = ["expires", "expires_in"])]
+        never: bool,
     },
     /// List names, layers and versions, never values
     List { pattern: Option<String> },
@@ -154,7 +197,15 @@ pub fn secrets(home: &Home, cwd: &std::path::Path, action: SecretsAction) -> Res
     }
     let machine = || home.settings().map(|s| s.machine);
     Ok(match action {
-        SecretsAction::Set { name, target, file } => {
+        SecretsAction::Set {
+            name,
+            target,
+            file,
+            until,
+        } => {
+            if !until.input(false).is_empty() {
+                return Err(Error::new(EXPIRY_NEEDS_SERVER));
+            }
             let layer = layer(cwd, &target)?;
             let payload = match file {
                 Some(path) => Payload::file(
@@ -288,6 +339,7 @@ pub fn secrets(home: &Home, cwd: &std::path::Path, action: SecretsAction) -> Res
                 code: if imported.ok { 0 } else { 1 },
             }
         }
+        SecretsAction::Expiry { .. } => return Err(Error::new(EXPIRY_NEEDS_SERVER)),
         SecretsAction::Rotate => store::rotate(home)?.into(),
     })
 }

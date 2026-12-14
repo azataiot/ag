@@ -13,9 +13,10 @@
 
 use super::{App, Shared, Viewer, blocking, home_crumb, render};
 use crate::view::{self, Ago, Badge, Crumb, Layout};
+use ag_core::secrets::expiry::{self, State as Until};
 use ag_core::server::Actor;
 use ag_core::server::db::{
-    Db, Device, DeviceKind, Level, Reach, SecretKind, SecretScope, SecretVersion,
+    Db, Device, DeviceKind, Level, Reach, SecretKind, SecretScope, SecretVersion, in_use,
 };
 use askama::Template;
 use axum::extract::State;
@@ -33,6 +34,45 @@ pub(crate) struct SecretRow {
     pub(crate) versions: usize,
     pub(crate) by: String,
     pub(crate) when: Ago,
+    pub(crate) expiry: Option<ExpiryRow>,
+}
+
+// When the value in use stops working. The date only informs: the server
+// keeps it next to the ciphertext, and a run still uses an expired value.
+pub(crate) struct ExpiryRow {
+    pub(crate) state: Until,
+    pub(crate) at: i64,
+    // "expired" or "expires soon", for a value that needs a new one.
+    pub(crate) badge: Option<Badge>,
+    // "2027-03-01 (in 77 days)"
+    pub(crate) text: String,
+}
+
+fn expiry_row(at: i64, now: i64) -> ExpiryRow {
+    let state = Until::of(at, now);
+    let badge = match state {
+        Until::Expired => Some(("expired", "no")),
+        Until::Soon => Some(("expires soon", "attn")),
+        Until::Later => None,
+    }
+    .map(|(label, class)| Badge {
+        label: label.to_string(),
+        class,
+    });
+    let text = match state {
+        Until::Later => format!(
+            "expires {} ({})",
+            expiry::date(at),
+            expiry::distance(at, now)
+        ),
+        _ => format!("{} ({})", expiry::date(at), expiry::distance(at, now)),
+    };
+    ExpiryRow {
+        state,
+        at,
+        badge,
+        text,
+    }
 }
 
 pub(super) struct ReadRow {
@@ -50,6 +90,8 @@ pub(super) struct ScopeRow {
     pub(super) href: Option<String>,
     pub(super) secrets: Vec<SecretRow>,
     pub(super) stale: usize,
+    pub(super) expired: usize,
+    pub(super) expiring: usize,
     pub(super) reads: Vec<ReadRow>,
 }
 
@@ -134,6 +176,7 @@ pub(crate) fn secret_rows(versions: &[SecretVersion], now: i64) -> Vec<SecretRow
         .filter_map(|((env, name), mut all)| {
             all.sort_by(|a, b| a.version.cmp(&b.version));
             let newest = *all.last()?;
+            let owned: Vec<SecretVersion> = all.iter().map(|v| (*v).clone()).collect();
             Some(SecretRow {
                 env: env.to_string(),
                 name: name.to_string(),
@@ -144,6 +187,10 @@ pub(crate) fn secret_rows(versions: &[SecretVersion], now: i64) -> Vec<SecretRow
                     .count(),
                 by: newest.device_name.clone(),
                 when: view::ago(now, newest.created_at),
+                expiry: in_use(&owned)
+                    .filter(|v| v.kind.sealed())
+                    .and_then(|v| v.expires_at)
+                    .map(|at| expiry_row(at, now)),
             })
         })
         .collect()
@@ -181,12 +228,22 @@ fn scope_rows(app: &App, viewer: &Viewer) -> ag_core::Result<Vec<ScopeRow>> {
             SecretScope::Project(p) => (p.clone(), Some(format!("/p/{p}"))),
             SecretScope::Person(_) => ("Your global secrets".to_string(), None),
         };
+        let secrets = secret_rows(&listed.versions, now);
+        let count = |state: Until| {
+            secrets
+                .iter()
+                .filter(|r| r.expiry.as_ref().is_some_and(|e| e.state == state))
+                .count()
+        };
+        let (expired, expiring) = (count(Until::Expired), count(Until::Soon));
         rows.push(ScopeRow {
             id: scope.to_string().replace('/', "-"),
             title,
             href,
-            secrets: secret_rows(&listed.versions, now),
+            secrets,
             stale,
+            expired,
+            expiring,
             reads: reads
                 .into_iter()
                 .map(|r| ReadRow {
@@ -394,6 +451,7 @@ mod tests {
             sealed_to: Vec::new(),
             revision: 1,
             created_at: 0,
+            expires_at: None,
         }
     }
 
@@ -426,6 +484,62 @@ mod tests {
                 ("base", "A", "value", 2),
                 ("base", "B", "deleted", 1),
                 ("prod", "A", "file", 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_version_in_use_says_when_it_expires() {
+        let day = 86_400;
+        let now = 1_797_206_400;
+        let mut old = version("base", "A", "20261201T000000Z", SecretKind::Value);
+        old.expires_at = Some(now - day);
+        let mut new = version("base", "A", "20261202T000000Z", SecretKind::Value);
+        new.expires_at = Some(now + 5 * day);
+        let mut later = version("base", "B", "20261201T000000Z", SecretKind::Value);
+        later.expires_at = Some(now + 77 * day);
+        let mut gone = version("base", "C", "20261201T000000Z", SecretKind::Value);
+        gone.expires_at = Some(now - day);
+        let rows = secret_rows(
+            &[
+                old,
+                new,
+                later,
+                gone,
+                version("base", "C", "20261202T000000Z", SecretKind::Deleted),
+                version("base", "D", "20261201T000000Z", SecretKind::Value),
+            ],
+            now,
+        );
+        let seen: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                let e = r.expiry.as_ref();
+                (
+                    r.name.as_str(),
+                    e.map(|e| e.state),
+                    e.and_then(|e| e.badge.as_ref()).map(|b| b.label.as_str()),
+                    e.map(|e| e.text.as_str()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (
+                    "A",
+                    Some(Until::Soon),
+                    Some("expires soon"),
+                    Some("2026-12-19 (in 5 days)")
+                ),
+                (
+                    "B",
+                    Some(Until::Later),
+                    None,
+                    Some("expires 2027-03-01 (in 77 days)")
+                ),
+                ("C", None, None, None),
+                ("D", None, None, None),
             ]
         );
     }

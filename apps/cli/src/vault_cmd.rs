@@ -6,7 +6,7 @@ use ag_core::remote::Remote;
 use ag_core::secrets::cache::{self, Vault};
 use ag_core::secrets::crypto::Payload;
 use ag_core::secrets::store::{self, BASE, Layer};
-use ag_core::secrets::{crypto, device, dotenv, keys, run, stamp};
+use ag_core::secrets::{crypto, device, dotenv, expiry, keys, run, stamp};
 use ag_core::server::db::{DeviceKind, SecretKind};
 use ag_core::{Error, Home, Project, Result};
 use clap::Subcommand;
@@ -157,10 +157,31 @@ fn read_payload(name: &str, file: Option<&Path>) -> Result<Payload> {
 pub fn secrets(home: &Home, cwd: &Path, action: SecretsAction) -> Result<Outcome> {
     let remote = remote()?;
     Ok(match action {
-        SecretsAction::Set { name, target, file } => {
+        SecretsAction::Set {
+            name,
+            target,
+            file,
+            until,
+        } => {
             let layer = layer(cwd, target.global, target.env.as_deref())?;
+            // The expiry is checked before the value, so a typo costs no
+            // typing, and resolved after it, so "in 1h" counts from the write.
+            let until = until.input(false);
+            until.resolve(expiry::now())?;
             let payload = read_payload(&name, file.as_deref())?;
-            Vault::open(&remote)?.set(&layer, &name, &payload)?.into()
+            let expires_at = until.resolve(expiry::now())?;
+            Vault::open(&remote)?
+                .set(&layer, &name, &payload, expires_at)?
+                .into()
+        }
+        SecretsAction::Expiry {
+            name,
+            target,
+            until,
+            never,
+        } => {
+            let layer = layer(cwd, target.global, target.env.as_deref())?;
+            vec![Vault::open(&remote)?.expiry(&layer, &name, &until.input(never))?].into()
         }
         SecretsAction::List { pattern } => {
             let project = Project::find(cwd).ok();
@@ -348,7 +369,12 @@ fn import(vault: &Vault, layer: &Layer, entries: &[dotenv::Entry], check: bool) 
     }
     let mut notes = BTreeSet::new();
     for (name, value) in &differ {
-        let set = vault.set(layer, name, &Payload::value(value.as_bytes().to_vec()))?;
+        let set = vault.set(
+            layer,
+            name,
+            &Payload::value(value.as_bytes().to_vec()),
+            None,
+        )?;
         notes.extend(set.into_iter().skip(1));
     }
     lines.extend(notes);
