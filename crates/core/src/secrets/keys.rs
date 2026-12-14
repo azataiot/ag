@@ -30,10 +30,21 @@ fn key_wait(default: Duration) -> Duration {
     default
 }
 
+fn waiting_notice(place: &str, wait: Duration) -> String {
+    format!(
+        "ag: waiting on {place} for the machine key. macOS may be asking on the Mac's own screen whether this build of ag may read it: answer there with Always Allow. ag gives up after {}s",
+        whole_seconds(wait)
+    )
+}
+
+fn whole_seconds(wait: Duration) -> u64 {
+    wait.as_secs_f32().ceil() as u64
+}
+
 fn no_answer(place: &str, wait: Duration) -> String {
     format!(
         "{place} gave no answer in {}s. macOS is likely waiting on a dialog on the Mac's own screen that asks to let ag read the key, which it asks after each new build of ag and which nobody sees over SSH. Answer it at the Mac with Always Allow, then run the command again",
-        wait.as_secs_f32().ceil() as u64
+        whole_seconds(wait)
     )
 }
 
@@ -130,7 +141,15 @@ impl KeySlot {
         std::thread::spawn(move || {
             let _ = tx.send(slot.find_now());
         });
-        match rx.recv_timeout(wait) {
+        // A read that answers at once prints nothing. One that waits says
+        // so in the terminal where the command runs, since the dialog it
+        // waits on may be on a screen nobody looks at.
+        let notice_after = (wait / 3).min(Duration::from_secs(1));
+        if let Ok(found) = rx.recv_timeout(notice_after) {
+            return found;
+        }
+        eprintln!("{}", waiting_notice(&self.describe(), wait));
+        match rx.recv_timeout(wait.saturating_sub(notice_after)) {
             Ok(found) => found,
             Err(_) => Err(Error::new(no_answer(&self.describe(), wait))),
         }

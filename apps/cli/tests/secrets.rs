@@ -2861,6 +2861,13 @@ fn doctor_finishes_when_the_keychain_never_answers() {
     );
     assert!(doctor.contains("gave no answer in 1s"), "{doctor}");
     assert!(doctor.contains("Always Allow"), "{doctor}");
+    // The person at the terminal hears of the wait while it lasts.
+    let said = stderr(&out);
+    assert!(
+        said.contains("ag: waiting on the keychain stand-in"),
+        "{said}"
+    );
+    assert!(said.contains("ag gives up after 1s"), "{said}");
 }
 
 #[test]
