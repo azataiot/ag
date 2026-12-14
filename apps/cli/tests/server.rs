@@ -6475,4 +6475,118 @@ fn an_agent_sends_feedback_on_ag_and_a_person_handles_it() {
         serde_json::json!({"kind": "docs", "title": "two\nlines"}),
     );
     assert_eq!(bad["isError"], true, "{bad}");
+
+    // In the web view, the feedback page lists it and a person marks it.
+    let url = |path: &str| format!("{}{path}", server.base);
+    let sign_in = |token: &str| {
+        let signed = http
+            .post(&url("/sign-in"))
+            .header("Origin", &server.base)
+            .send_form([("token", token), ("next", "/feedback")])
+            .unwrap();
+        signed
+            .headers()
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    let (ana_cookie, sam_cookie) = (sign_in(&ana), sign_in(&sam));
+    let page = |cookie: &str, path: &str| {
+        let mut got = http
+            .get(&url(path))
+            .header("Cookie", cookie)
+            .call()
+            .unwrap();
+        assert_eq!(got.status().as_u16(), 200, "{path}");
+        got.body_mut().read_to_string().unwrap()
+    };
+    let shown = page(&ana_cookie, "/feedback");
+    assert!(shown.contains("3 reports are open."), "{shown}");
+    assert!(shown.contains("#1 No way to mark a doc done"), "{shown}");
+    assert!(shown.contains("Sent 2 times"), "{shown}");
+    assert!(shown.contains("ag tasks list is slow"), "{shown}");
+    assert!(shown.contains("over MCP"), "{shown}");
+    assert!(shown.contains(r#"action="/feedback/1/handle""#), "{shown}");
+    assert!(shown.contains(r#"href="/feedback?kind=docs""#), "{shown}");
+    let docs_only = page(&ana_cookie, "/feedback?kind=docs");
+    assert!(
+        docs_only.contains("#3 The skill never names ag rules"),
+        "{docs_only}"
+    );
+    assert!(!docs_only.contains("#1 No way"), "{docs_only}");
+    let sams = page(&sam_cookie, "/feedback");
+    assert!(!sams.contains("slow"), "{sams}");
+    assert!(sams.contains("2 reports are open."), "{sams}");
+    let mut nav = http
+        .get(&url("/nav"))
+        .header("Cookie", &ana_cookie)
+        .call()
+        .unwrap();
+    assert_eq!(json(&mut nav)["counts"]["feedback"], 3);
+
+    // A post from another site is refused, and so is an agent's token.
+    let foreign = http
+        .post(&url("/feedback/1/handle"))
+        .header("Cookie", &ana_cookie)
+        .header("Origin", "https://elsewhere.example")
+        .send_form([("note", "")])
+        .unwrap();
+    assert_eq!(foreign.status().as_u16(), 403);
+    let started = ureq::http::Request::builder()
+        .method("POST")
+        .uri(url("/api/v1/sessions"))
+        .header("Authorization", &person)
+        .header("Content-Type", "application/json")
+        .body(r#"{"agent":"codex","machine":"lab"}"#.to_string())
+        .unwrap();
+    let mut started = http.run(started).unwrap();
+    let agent_token = json(&mut started)["token"].as_str().unwrap().to_string();
+    let by_agent = http
+        .post(&url("/feedback/1/handle"))
+        .header("Authorization", format!("Bearer {agent_token}"))
+        .header("Origin", &server.base)
+        .send_form([("note", "")])
+        .unwrap();
+    assert_eq!(by_agent.status().as_u16(), 403);
+
+    let handled = http
+        .post(&url("/feedback/1/handle"))
+        .header("Cookie", &ana_cookie)
+        .header("Origin", &server.base)
+        .send_form([("note", "statuses landed")])
+        .unwrap();
+    assert_eq!(handled.status().as_u16(), 303);
+    assert_eq!(handled.headers().get("location").unwrap(), "/feedback#f1");
+    let after = page(&ana_cookie, "/feedback");
+    assert!(after.contains("2 reports are open."), "{after}");
+    assert!(!after.contains("#1 No way"), "{after}");
+    let closed = page(&ana_cookie, "/feedback?state=handled");
+    assert!(
+        closed.contains("handled by Ana: statuses landed"),
+        "{closed}"
+    );
+    assert!(
+        closed.contains(r#"action="/feedback/1/reopen""#),
+        "{closed}"
+    );
+    // Marking it again shows the page with why.
+    let mut twice = http
+        .post(&url("/feedback/1/handle"))
+        .header("Cookie", &ana_cookie)
+        .header("Origin", &server.base)
+        .send_form([("note", "")])
+        .unwrap();
+    assert_eq!(twice.status().as_u16(), 409);
+    assert!(
+        twice
+            .body_mut()
+            .read_to_string()
+            .unwrap()
+            .contains("already handled")
+    );
 }
