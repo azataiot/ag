@@ -102,7 +102,7 @@ fn files(agent: Agent, user_home: &Path) -> Vec<PathBuf> {
             let codex = agent.config_dir(user_home);
             vec![codex.join("config.toml"), codex.join("rules/a3t.rules")]
         }
-        Agent::Agy | Agent::Grok => Vec::new(),
+        Agent::Agy | Agent::Grok | Agent::Pi => Vec::new(),
     }
 }
 
@@ -121,7 +121,7 @@ pub fn plan(edits: &mut Edits, home: &Home, agent: Agent, user_home: &Path) -> R
             changed |= edits.apply(&files[0], &|text| codex::config_updated(text, &roots))?;
             changed |= edits.apply(&files[1], &codex::rules_updated)?;
         }
-        Agent::Agy | Agent::Grok => {
+        Agent::Agy | Agent::Grok | Agent::Pi => {
             return Ok(format!(
                 "{}: no permission rules for this agent yet",
                 agent.name()
@@ -155,7 +155,7 @@ pub fn doctor_lines(home: &Home, user_home: &Path) -> Vec<String> {
                     &read(&files[1]),
                     places.codex_roots().ok().as_deref(),
                 ),
-                Agent::Agy | Agent::Grok => return None,
+                Agent::Agy | Agent::Grok | Agent::Pi => return None,
             };
             let name = agent.name();
             if agent == Agent::Codex && codex::profile(&read(&files[0])) {

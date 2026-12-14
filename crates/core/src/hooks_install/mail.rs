@@ -2,11 +2,22 @@
 // and when it stops, and tells the server when it works, waits on its
 // person or ends. They are installed apart from the a3t hooks, by
 // `ag mail hooks install`, because only an agent that takes mail needs them.
+// pi has no hooks file, so its mail hooks are one extension file that runs
+// the same commands.
 
 use super::events::{Entry, parsed, with_entries};
 use super::{Agent, Edits};
 use serde_json::Value;
 use std::path::Path;
+
+/// The file of the pi extension, in pi's config folder.
+pub const PI_EXTENSION: &str = "extensions/ag-mail.ts";
+/// The whole extension, as `ag mail hooks pi` writes it.
+pub const PI_MAIL: &str = include_str!("pi_mail.ts");
+// The mark on the extension's first line, which makes the file ag's.
+const PI_MARKER: &str = "# ag-mail-pi";
+// The `ag mail hook` commands the extension runs, as named for the others.
+const PI_HOOKS: [&str; 4] = ["mail-start", "mail-stop", "mail-prompt", "mail-end"];
 
 // A hook waits on the server at most this long, so a dead network never
 // holds a session.
@@ -62,19 +73,42 @@ fn entries(agent: Agent) -> Vec<(&'static str, Entry)> {
         .collect()
 }
 
-/// Whether an agent takes the mail hooks: Claude Code and Codex do.
+/// Whether an agent takes the mail hooks: Claude Code, Codex and pi do.
 pub fn takes(agent: Agent) -> bool {
-    matches!(agent, Agent::Claude | Agent::Codex)
+    matches!(agent, Agent::Claude | Agent::Codex | Agent::Pi)
+}
+
+// ag writes the pi extension whole. A file of that name that ag did not
+// write is the user's, so it stays.
+fn pi_owned(text: &str) -> Result<(), String> {
+    if text.lines().next().is_some_and(|l| l.contains(PI_MARKER)) {
+        Ok(())
+    } else {
+        Err("a file of that name that ag did not write is there, so it stays".into())
+    }
 }
 
 /// The file's text with every mail hook of the agent present.
 pub fn updated(agent: Agent, text: &str) -> Result<String, String> {
+    if agent == Agent::Pi {
+        if !text.is_empty() {
+            pi_owned(text)?;
+        }
+        return Ok(PI_MAIL.to_string());
+    }
     let entries: Vec<Entry> = entries(agent).into_iter().map(|(_, e)| e).collect();
     with_entries(text, &entries)
 }
 
 /// The mail hooks in the file exactly as the installer writes them.
 pub fn installed(agent: Agent, text: &str) -> Vec<&'static str> {
+    if agent == Agent::Pi {
+        return if text == PI_MAIL {
+            PI_HOOKS.to_vec()
+        } else {
+            Vec::new()
+        };
+    }
     let root = parsed(text).unwrap_or(Value::Null);
     entries(agent)
         .into_iter()
@@ -136,10 +170,10 @@ pub fn plan(
         )));
     }
     let file = agent.file(user_home);
-    let changed = if install {
-        edits.apply(&file, &|text| updated(agent, text))?
-    } else {
-        edits.apply(&file, &|text| removed(agent, text))?
+    let changed = match (install, agent) {
+        (true, _) => edits.apply(&file, &|text| updated(agent, text))?,
+        (false, Agent::Pi) => edits.remove(&file, &pi_owned)?,
+        (false, _) => edits.apply(&file, &|text| removed(agent, text))?,
     };
     let what = match (install, changed) {
         (true, true) => "installed the ag mail hooks in",
@@ -147,10 +181,13 @@ pub fn plan(
         (false, true) => "took the ag mail hooks out of",
         (false, false) => "no ag mail hooks in",
     };
-    let hint = if install && changed && agent == Agent::Codex {
-        format!(". Next: {}", super::TRUST_HINT)
-    } else {
-        String::new()
+    let hint = match agent {
+        Agent::Codex if install && changed => format!(". Next: {}", super::TRUST_HINT),
+        Agent::Pi if changed && install => {
+            ". pi loads it in a new session, or after /reload".to_string()
+        }
+        Agent::Pi if changed => ". A running pi session keeps it until /reload".to_string(),
+        _ => String::new(),
     };
     Ok(format!("{}: {what} {}{hint}", agent.name(), file.display()))
 }
@@ -187,6 +224,78 @@ mod tests {
             ["mail-start", "mail-stop", "mail-prompt"]
         );
         assert!(!codex.contains("Notification"));
+    }
+
+    #[test]
+    fn the_pi_extension_is_written_whole_and_only_ag_s_is_replaced() {
+        assert!(PI_MAIL.lines().next().unwrap().contains(PI_MARKER));
+        assert_eq!(updated(Agent::Pi, "").unwrap(), PI_MAIL);
+        assert_eq!(installed(Agent::Pi, PI_MAIL), PI_HOOKS);
+        // An older extension of ag's is replaced by this one.
+        let old = "// ag mail for pi. # ag-mail-pi\nexport default function () {}\n";
+        assert!(installed(Agent::Pi, old).is_empty());
+        assert_eq!(updated(Agent::Pi, old).unwrap(), PI_MAIL);
+        // A user's own file of that name stays.
+        let mine = "export default function (pi) {}\n";
+        assert!(updated(Agent::Pi, mine).is_err());
+        assert!(pi_owned(mine).is_err());
+        for (argument, hook) in [
+            ("session-start", "session_start"),
+            ("stop", "agent_end"),
+            ("prompt", "before_agent_start"),
+            ("end", "session_shutdown"),
+        ] {
+            assert!(
+                PI_MAIL.contains(&format!("hook(\"{argument}\"")),
+                "{argument}"
+            );
+            assert!(PI_MAIL.contains(&format!("pi.on(\"{hook}\"")), "{hook}");
+        }
+    }
+
+    #[test]
+    fn the_pi_extension_goes_in_and_out_of_pi_s_folder() {
+        let home = std::env::temp_dir().join(format!("ag-pi-mail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let file = home.join(".pi/agent/extensions/ag-mail.ts");
+
+        let mut edits = Edits::default();
+        let line = plan(&mut edits, Agent::Pi, &home, true).unwrap();
+        assert!(
+            line.starts_with("pi: installed the ag mail hooks in"),
+            "{line}"
+        );
+        edits.write().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), PI_MAIL);
+
+        let mut edits = Edits::default();
+        let line = plan(&mut edits, Agent::Pi, &home, true).unwrap();
+        assert!(line.contains("already present"), "{line}");
+        edits.write().unwrap();
+
+        let mut edits = Edits::default();
+        let line = plan(&mut edits, Agent::Pi, &home, false).unwrap();
+        assert!(
+            line.starts_with("pi: took the ag mail hooks out of"),
+            "{line}"
+        );
+        edits.write().unwrap();
+        assert!(!file.exists());
+
+        let mut edits = Edits::default();
+        let line = plan(&mut edits, Agent::Pi, &home, false).unwrap();
+        assert!(line.starts_with("pi: no ag mail hooks in"), "{line}");
+        edits.write().unwrap();
+
+        // The user's own file of that name is neither replaced nor deleted.
+        std::fs::write(&file, "export default function () {}\n").unwrap();
+        for install in [true, false] {
+            let mut edits = Edits::default();
+            assert!(plan(&mut edits, Agent::Pi, &home, install).is_err());
+        }
+        assert!(file.exists());
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

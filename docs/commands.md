@@ -65,7 +65,7 @@ Each command prints its flags with `--help`.
 The agent hooks do the work at each session of Claude Code and Codex. You do not run `ag init` and `ag sync` by hand there:
 
 ```bash
-ag hooks install --all   # or one of: claude, codex, agy, grok
+ag hooks install --all   # or one of: claude, codex, agy, grok, pi
 ```
 
 The installer writes up to three hooks:
@@ -92,8 +92,9 @@ The installer adds its own entries to the settings of each agent and leaves ever
 | Codex | `codex` | `~/.codex/hooks.json` | session start, stop, guard | `~/.codex/AGENTS.md` | `~/.agents/skills` |
 | Antigravity | `agy` | `~/.gemini/config/hooks.json` | guard | `~/.gemini/AGENTS.md` | `~/.agents/skills` |
 | Grok | `grok` | `~/.grok/config.toml` | guard | `~/.grok/AGENTS.md` | `~/.agents/skills` |
+| pi | `pi` | none yet | none yet | `~/.pi/agent/AGENTS.md` | `~/.agents/skills` |
 
-When `CLAUDE_CONFIG_DIR` or `CODEX_HOME` is set, the hooks, the permission rules and the global rules link use that folder in place of `~/.claude` or `~/.codex`, as the agent does. `ag memory` and the skills folders still use the default folders.
+When `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `PI_CODING_AGENT_DIR` is set, the hooks, the permission rules and the global rules link use that folder in place of `~/.claude`, `~/.codex` or `~/.pi/agent`, as the agent does. `ag memory` and the skills folders still use the default folders.
 
 Two flags add more to the same run:
 

@@ -165,12 +165,13 @@ pub fn link(home: &Home, project: &str, repo: &Path) -> Result<Vec<String>> {
     Ok(report)
 }
 
-// Claude reads only its own folder. Codex, agy and Grok all read
-// ~/.agents/skills, so one link there reaches the three of them.
+// Claude reads only its own folder. Codex, agy, Grok and pi all read
+// ~/.agents/skills, so one link there reaches the four of them. pi also
+// reads its own folder, but a skill in both is a name clash it warns of.
 pub fn global_dir(agent: Agent, user_home: &Path) -> PathBuf {
     match agent {
         Agent::Claude => agent.config_dir(user_home).join("skills"),
-        Agent::Codex | Agent::Agy | Agent::Grok => user_home.join(".agents/skills"),
+        Agent::Codex | Agent::Agy | Agent::Grok | Agent::Pi => user_home.join(".agents/skills"),
     }
 }
 
