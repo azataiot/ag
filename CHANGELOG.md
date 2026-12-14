@@ -11,6 +11,18 @@
 * `az secrets set`, `delete`, `use` and `import` send the changed secret to the vault remote at once, and leave other vault changes for the next sync. When the send fails, the secret stays on this machine and the next `az sync` sends it.
 * Reviewers can write their own answer to a document question and edit it after saving.
 
+## [0.19.0](https://github.com/azataiot/ag/compare/v0.18.0...v0.19.0) (2026-12-14)
+
+
+### Features
+
+* **agents:** run ag guard on pi tool calls ([#136](https://github.com/azataiot/ag/issues/136)) ([66d5d61](https://github.com/azataiot/ag/commit/66d5d61b5c86aadb267b220da07b897d3d97c95b)), closes [#134](https://github.com/azataiot/ag/issues/134)
+* **agents:** support pi as an agent: identity, skills and mail ([#135](https://github.com/azataiot/ag/issues/135)) ([c0c52f5](https://github.com/azataiot/ag/commit/c0c52f527431467d031b68c78992e36956105e3c)), closes [#133](https://github.com/azataiot/ag/issues/133)
+* **docs:** fixed sets for a doc's status and its work ([#130](https://github.com/azataiot/ag/issues/130)) ([99cd0ea](https://github.com/azataiot/ag/commit/99cd0ea62dcea88fcda099d2f7459ba4c38e9742))
+* **secrets:** expiry dates for secrets on the server ([#132](https://github.com/azataiot/ag/issues/132)) ([1d2dd13](https://github.com/azataiot/ag/commit/1d2dd13d50a9c8180f653e75243d4ac6e01b99b8))
+* **server:** feedback from agents on ag itself ([#128](https://github.com/azataiot/ag/issues/128)) ([b56435d](https://github.com/azataiot/ag/commit/b56435d8d7b27ba58b90d21803a38ec5dfcd7e38))
+* **web:** a feedback page for what agents report about ag ([#129](https://github.com/azataiot/ag/issues/129)) ([81797fa](https://github.com/azataiot/ag/commit/81797fa30db36d3d592ee5ac2c92ffd12fa18b01))
+
 ## [0.18.0](https://github.com/azataiot/ag/compare/v0.17.1...v0.18.0) (2026-12-14)
 
 
