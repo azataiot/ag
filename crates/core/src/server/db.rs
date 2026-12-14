@@ -5,6 +5,7 @@
 mod access;
 mod approval_rules;
 mod approvals;
+mod feedback;
 mod mail;
 mod place;
 mod runs;
@@ -16,6 +17,9 @@ pub use approval_rules::ProjectRules;
 pub use approvals::{
     APPROVED_TTL, Approval, ApprovalFilter, ApprovalKind, ApprovalState, DEFAULT_ASK_TTL,
     MAX_ASK_TTL, NewApproval,
+};
+pub use feedback::{
+    Feedback, FeedbackFilter, FeedbackKind, FeedbackState, FeedbackVia, NewFeedback,
 };
 pub use mail::{
     AgentName, Channel, ChannelKind, DEFAULT_HOPS, Envelope, InboxItem, MAX_HOPS, MailFilter,
@@ -38,7 +42,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 11;
+const VERSION: i64 = 12;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -400,9 +404,38 @@ CREATE INDEX agent_names_name ON agent_names(project, name);
 ALTER TABLE runs ADD COLUMN wake_room INTEGER NOT NULL DEFAULT 0;
 ";
 
+// Version 12: feedback on ag itself, from the agents and people who use it:
+// what is wrong or missing, who hit it where, and what came of it.
+const FEEDBACK: &str = "
+CREATE TABLE feedback (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('bug', 'missing', 'docs', 'other')),
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    about TEXT NOT NULL DEFAULT '',
+    project TEXT,
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    session_id TEXT REFERENCES sessions(id),
+    sent_by TEXT NOT NULL,
+    agent TEXT,
+    machine TEXT,
+    version TEXT NOT NULL DEFAULT '',
+    via TEXT NOT NULL CHECK (via IN ('cli', 'mcp', 'api')),
+    state TEXT NOT NULL CHECK (state IN ('open', 'handled', 'dismissed')),
+    count INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    last_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    handled_by TEXT,
+    handled_at INTEGER,
+    note TEXT
+);
+CREATE INDEX feedback_state ON feedback(state, last_at);
+";
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 11] = [
-    SCHEMA, ACCESS, PLACE, TASKS, RUNS, APPROVALS, SKILLS, MAIL, WAKE, HOPS, ROOM_NAMES,
+const STEPS: [&str; 12] = [
+    SCHEMA, ACCESS, PLACE, TASKS, RUNS, APPROVALS, SKILLS, MAIL, WAKE, HOPS, ROOM_NAMES, FEEDBACK,
 ];
 
 pub struct Db {

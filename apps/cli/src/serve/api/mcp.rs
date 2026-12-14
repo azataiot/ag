@@ -17,6 +17,7 @@
 // allows.
 
 use super::approvals;
+use super::feedback;
 use super::hub::{self as skill_hub, Outcome};
 use super::kit;
 use super::memory::{self, NoteWrite};
@@ -27,7 +28,9 @@ use super::{DocWrite, SearchQuery, doc_list, doc_text, found, mode, put_doc, sco
 use crate::serve::{App, Shared, Viewer};
 use ag_core::notes;
 use ag_core::server::Actor;
-use ag_core::server::db::{ApprovalKind, Level, NewApproval, NewRun, NewSession};
+use ag_core::server::db::{
+    ApprovalKind, FeedbackVia, Level, NewApproval, NewFeedback, NewRun, NewSession,
+};
 use axum::Json;
 use axum::Router;
 use axum::extract::{Query, State};
@@ -536,6 +539,8 @@ struct Args {
     installed: Option<bool>,
     #[serde(default)]
     commit: Option<String>,
+    #[serde(default)]
+    about: Option<String>,
 }
 
 fn need<T>(value: Option<T>, name: &str) -> ag_core::Result<T> {
@@ -565,7 +570,9 @@ async fn call(
     // A tool on one project needs access to it: reading for a read-only
     // tool, writing for the rest.
     if let Some(project) = args.project.clone() {
-        let read_only = TOOLS.iter().any(|t| t.0 == name && t.2);
+        // Feedback only names the project it came from: reading it is
+        // enough to send some.
+        let read_only = TOOLS.iter().any(|t| t.0 == name && t.2) || name == "send_feedback";
         let need = if read_only { Level::Read } else { Level::Write };
         let (work, who) = (app.clone(), actor.clone());
         let checked = tokio::task::spawn_blocking(move || {
@@ -784,6 +791,28 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
             let id = need(args.run, "run")?;
             to_value(runs::with_db(app, |db| db.stop_run(&actor, id))?)
         }
+        "send_feedback" => to_value(feedback::send(
+            app,
+            &actor,
+            &NewFeedback {
+                kind: args.kind,
+                title: need(args.title, "title")?,
+                body: args.body.unwrap_or_default(),
+                about: args.about.unwrap_or_default(),
+                project: args.project.clone(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
+            },
+            FeedbackVia::Mcp,
+        )?),
+        "list_feedback" => to_value(feedback::list(
+            app,
+            &Viewer(Some(actor)),
+            &feedback::ListQuery {
+                state: args.state,
+                kind: args.kind,
+                project: args.project.clone(),
+            },
+        )?),
         "list_approvals" => to_value(approvals::list(
             app,
             &Viewer(Some(actor)),
@@ -914,7 +943,7 @@ type Tool = (
 const PROJECT: &str = r#""project": {"type": "string", "description": "The project's name. Leave it out for the person's own docs or memory."}"#;
 const DOC: &str = r#""doc": {"type": "string", "description": "The doc's name, as list_docs or search gives it."}"#;
 
-const TOOLS: [Tool; 34] = [
+const TOOLS: [Tool; 36] = [
     (
         "whoami",
         "Who this connection acts as: the person, and the agent and machine when it is an agent session.",
@@ -1109,6 +1138,20 @@ const TOOLS: [Tool; 34] = [
         "The questions agents asked people in a project, or in every project you read. Without `state`, the pending and approved ones.",
         true,
         r#""project": {"type": "string", "description": "The project's name. Leave it out for every project."}, "state": {"type": "string", "enum": ["open", "pending", "approved", "denied", "used", "expired", "all"]}"#,
+        &[],
+    ),
+    (
+        "send_feedback",
+        "Tell the people who run ag about a bug, a missing command or tool, or wrong or missing docs in ag itself, found while you used it. Not for your own task's problems, the project's code or a refusal you were meant to get. Check list_feedback first: the same summary sent again while open only counts once more. Say what you did, what happened and what you expected.",
+        false,
+        r#""kind": {"type": "string", "enum": ["bug", "missing", "docs", "other"], "description": "bug: ag does not do what it says; missing: a command, option or tool the work needed; docs: help, a skill or the docs are wrong or silent."}, "title": {"type": "string", "description": "One line: what is wrong or missing."}, "about": {"type": "string", "description": "The command or tool it is about, such as `ag docs put` or write_doc."}, "body": {"type": "string", "description": "Markdown: what you did, what happened, what you expected, and how you worked around it."}, "project": {"type": "string", "description": "The project you worked in. Leave it out for your session's own."}"#,
+        &["kind", "title"],
+    ),
+    (
+        "list_feedback",
+        "Feedback on ag that agents and people sent, newest first: what is wrong or missing, who sent it, how often, and what came of it. Without `state`, the open items.",
+        true,
+        r#""state": {"type": "string", "enum": ["open", "handled", "dismissed", "all"]}, "kind": {"type": "string", "enum": ["bug", "missing", "docs", "other"]}, "project": {"type": "string", "description": "Only feedback from this project."}"#,
         &[],
     ),
     (
