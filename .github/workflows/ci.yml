@@ -82,7 +82,7 @@ jobs:
           cargo test -p ag-cli --test server -- --ignored --exact the_palette_searches_after_a_pause_and_narrows_by_kind_in_a_browser | tee "$log"
           grep -q '1 passed;' "$log"
           mkdir -p "$RUNNER_TEMP/screenshots"
-          AG_SCREENSHOTS_LOG=1 AG_SCREENSHOTS="$RUNNER_TEMP/screenshots" cargo test -p ag-cli --test server -- --ignored --exact every_page_shares_one_shell_and_a_doc_keeps_its_comments_beside_it_in_a_browser | tee "$log"
+          AG_SCREENSHOTS="$RUNNER_TEMP/screenshots" cargo test -p ag-cli --test server -- --ignored --exact every_page_shares_one_shell_and_a_doc_keeps_its_comments_beside_it_in_a_browser | tee "$log"
           grep -q '1 passed;' "$log"
       - name: Keep the layout screenshots
         if: always()
