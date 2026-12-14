@@ -13,10 +13,10 @@ use zeroize::Zeroizing;
 
 pub const RECOVERY_TAG: &str = "recovery";
 
-// How long a command waits for the keychain, time enough to answer a dialog
-// at the Mac. `ag doctor` only reports, so it waits less.
+// How long a command waits for the keychain, `ag doctor` too: time enough
+// to see the terminal line and answer the dialog at the Mac, as through
+// Screen Sharing on a Mac with no monitor.
 const KEY_WAIT: Duration = Duration::from_secs(60);
-const DOCTOR_KEY_WAIT: Duration = Duration::from_secs(10);
 
 // Tests set A3T_KEYCHAIN_WAIT_MS; release builds ignore it.
 fn key_wait(default: Duration) -> Duration {
@@ -265,7 +265,7 @@ pub fn identity_line() -> String {
         Ok(None) => return "machine key: none, run `ag key init`".to_string(),
         Err(e) => return format!("machine key: {e}"),
     };
-    match (slot.find_within(key_wait(DOCTOR_KEY_WAIT)), file.exists()) {
+    match (slot.find(), file.exists()) {
         (Ok(Some(_)), false) => format!("machine key: in {}", slot.describe()),
         (Ok(Some(stored)), true) => {
             let same = std::fs::read_to_string(&file)
@@ -725,6 +725,14 @@ fn keychain_find() -> Result<Option<String>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_command_waits_a_minute_for_the_keychain() {
+        let notice = super::waiting_notice("the keychain", super::KEY_WAIT);
+        assert!(notice.contains("gives up after 60s"), "{notice}");
+        let given_up = super::no_answer("the keychain", super::KEY_WAIT);
+        assert!(given_up.contains("no answer in 60s"), "{given_up}");
+    }
+
     #[test]
     fn a_locked_keychain_says_how_to_unlock_it() {
         let locked = super::keychain_failure(-25308, "User interaction is not allowed.");
