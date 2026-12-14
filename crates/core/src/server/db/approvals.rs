@@ -305,7 +305,7 @@ impl Db {
     }
 
     // The newest pending or approved question of a session for one thing.
-    fn open_approval(
+    pub(super) fn open_approval(
         &self,
         session: &str,
         project: &str,

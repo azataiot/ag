@@ -26,10 +26,10 @@ pub enum KeyAction {
 pub struct Target {
     /// Use the global layer instead of this project
     #[arg(long, conflicts_with = "env")]
-    global: bool,
+    pub global: bool,
     /// Use this environment of the project (default: base)
     #[arg(long)]
-    env: Option<String>,
+    pub env: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -147,6 +147,11 @@ fn approve_interactive(home: &Home, machine: &str) -> Result<String> {
 }
 
 pub fn secrets(home: &Home, cwd: &std::path::Path, action: SecretsAction) -> Result<Outcome> {
+    // Once `ag migrate --vault` moved them, secrets live on the ag server.
+    // The allow lists of global secrets stay in the store.
+    if crate::vault_cmd::on_server() && !matches!(action, SecretsAction::Disallow { .. }) {
+        return crate::vault_cmd::secrets(home, cwd, action);
+    }
     let machine = || home.settings().map(|s| s.machine);
     Ok(match action {
         SecretsAction::Set { name, target, file } => {
@@ -227,7 +232,7 @@ pub fn secrets(home: &Home, cwd: &std::path::Path, action: SecretsAction) -> Res
             if explain {
                 run::explain(home, &project.name, env.as_deref(), &globals, keep_existing)?.into()
             } else {
-                crate::approvals_cmd::secrets_gate(&project, env.as_deref(), &command)?;
+                crate::approvals_cmd::secrets_gate(&project, env.as_deref(), &command, false)?;
                 let code = run::run(
                     home,
                     &project.name,
@@ -337,7 +342,7 @@ pub fn globals(home: &Home, project: &Project) -> Result<Vec<String>> {
     Ok(names)
 }
 
-fn allow_line(changed: bool, done: &str) -> String {
+pub fn allow_line(changed: bool, done: &str) -> String {
     if changed {
         format!("{done}. The list is in the store: `ag sync` sends it to the other machines")
     } else {
@@ -345,7 +350,7 @@ fn allow_line(changed: bool, done: &str) -> String {
     }
 }
 
-fn read_value(name: &str) -> Result<Vec<u8>> {
+pub fn read_value(name: &str) -> Result<Vec<u8>> {
     let bytes = if std::io::stdin().is_terminal() {
         rpassword::prompt_password(format!("value for {name}: "))?.into_bytes()
     } else {

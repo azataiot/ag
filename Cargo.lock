@@ -57,6 +57,7 @@ version = "0.17.1"
 dependencies = [
  "ag-skillcheck",
  "age",
+ "base64",
  "getrandom 0.4.3",
  "jsonschema",
  "libc",
