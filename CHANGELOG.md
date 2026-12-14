@@ -11,6 +11,13 @@
 * `az secrets set`, `delete`, `use` and `import` send the changed secret to the vault remote at once, and leave other vault changes for the next sync. When the send fails, the secret stays on this machine and the next `az sync` sends it.
 * Reviewers can write their own answer to a document question and edit it after saving.
 
+## [0.17.0](https://github.com/azataiot/ag/compare/v0.16.0...v0.17.0) (2026-12-13)
+
+
+### Features
+
+* **rules:** read and write AGENTS.md with ag rules get/put and MCP ([#119](https://github.com/azataiot/ag/issues/119)) ([d2645be](https://github.com/azataiot/ag/commit/d2645be8d110e9226bc1530dc4e395edd3e990c3))
+
 ## [0.16.0](https://github.com/azataiot/ag/compare/v0.15.1...v0.16.0) (2026-12-13)
 
 
