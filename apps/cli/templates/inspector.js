@@ -6,7 +6,9 @@
   const title = document.getElementById("a3t_inspector-title");
   const panels = Array.from(inspector.querySelectorAll("[data-panel]"));
   const buttons = Array.from(document.querySelectorAll("[data-open-panel]"));
-  const wide = matchMedia("(min-width: 1180px)");
+  // Wide: the inspector sits beside the doc. shell.js sets data-roomy from
+  // the width the sidebar leaves.
+  const wide = { get matches() { return document.documentElement.hasAttribute("data-roomy"); } };
   const preview = document.querySelector(".file-preview");
   const paths = new Map();
   const folders = new Map();
@@ -144,7 +146,7 @@
     for (const b of buttons) b.setAttribute("aria-expanded", String(b === button));
     if (button) {
       title.textContent = button.title;
-      if (focus) inspector.querySelector(name === "files" && search ? ".file-search" : "[data-close-panel]").focus({preventScroll:true});
+      if (focus) inspector.querySelector(name === "files" && search ? ".file-search" : name === "comments" ? "#a3t_comments [data-close-panel]" : ".inspector-head [data-close-panel]")?.focus({preventScroll:true});
     }
     if (!wide.matches && button && !wasOpen) window.scrollTo(0, 0);
     if (!wide.matches && !button && wasOpen && readingPosition !== null) window.scrollTo(0, readingPosition);
@@ -168,9 +170,11 @@
     const name = button.dataset.openPanel;
     change(shell.dataset.panel === name ? "" : name);
   });
-  inspector.querySelector("[data-close-panel]").addEventListener("click", () => change(""));
+  // The comments' close button comes back with each refresh of the list,
+  // so the inspector listens for any close button inside it.
+  inspector.addEventListener("click", e => { if (e.target.closest("[data-close-panel]")) change(""); });
   window.addEventListener("popstate", statePanel);
-  wide.addEventListener("change", statePanel);
+  window.addEventListener("ag-roomy", statePanel);
   document.addEventListener("keydown", e => {
     if (e.defaultPrevented || e.key !== "Escape" || inspector.hidden || document.querySelector("dialog[open], :popover-open") || !inspector.contains(document.activeElement)) return;
     change("");

@@ -1,4 +1,8 @@
-export var WIDE_BP = 1180;
+// The doc reads in three zones, comments beside the text, when the page
+// beside the sidebar is roomy (shell.js sets data-roomy on the root).
+export function isWide() {
+  return document.documentElement.hasAttribute("data-roomy");
+}
 
 export function isEditable(el) {
   if (!el || el.nodeType !== 1) return false;
