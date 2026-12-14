@@ -22,6 +22,10 @@ async function check() {
     page.on("pageerror", (e) => failures.push(e.message));
     const shot = async (name) => {
       if (shots) await page.screenshot({ path: path.join(shots, name + ".png") });
+      if (process.env.AG_SCREENSHOTS_LOG) {
+        const jpg = await page.screenshot({ type: "jpeg", quality: 60 });
+        console.log("SHOT " + name + " " + jpg.toString("base64"));
+      }
     };
 
     await page.goto(base + "/sign-in?next=/");
@@ -79,6 +83,7 @@ async function check() {
     const doc = await box(".doc-center");
     const card = await box("#a3t_comments .thread");
     assert.ok(card.left >= doc.left + doc.width, "cards sit beside the doc, " + JSON.stringify({ doc, card }));
+    await page.evaluate(() => window.scrollTo(0, 0));
     const order = await comments.evaluate((el) => {
       const head = el.querySelector(".col-head").getBoundingClientRect().top;
       const first = el.querySelector(".thread").getBoundingClientRect().top;
