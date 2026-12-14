@@ -29,6 +29,7 @@ pub(super) mod memory;
 mod review;
 pub(super) mod runs;
 pub(super) mod tasks;
+mod vault;
 
 pub(super) const PREFIX: &str = "/api/v1";
 const SEARCH_LIMIT: usize = 50;
@@ -65,6 +66,7 @@ pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
     let router = tasks::mount(router, &at);
     let router = runs::mount(router, &at);
     let router = approvals::mount(router, &at);
+    let router = vault::mount(router, &at);
     let router = mail::mount(router, &at);
     let router = mcp::mount(router);
     let router = review::mount(router, &at("/p/{project}/docs/{doc}"));

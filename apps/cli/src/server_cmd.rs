@@ -205,6 +205,12 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
                 for s in &report.statuses {
                     lines.push(format!("status {s}"));
                 }
+                if report.copied.contains_key("vault") {
+                    lines.push(
+                        "the vault's ciphertext is kept in the data folder as a backup. The server's secrets come from machines: run `ag migrate --vault --yes` on a machine that holds a key, and it registers itself and seals every version again to the devices of the people who write in each project"
+                            .to_string(),
+                    );
+                }
                 if let Some(history) = report.history {
                     lines.push(format!("the store's history is kept at {history}"));
                 }

@@ -146,12 +146,11 @@ pub fn data(home: &Home, cwd: &Path, action: DataAction) -> Result<Vec<String>> 
             "this project does not use the hub token: run `ag secrets allow {token_name}` in it"
         )));
     }
-    let token = ag_core::secrets::run::value(home, &project.name, &globals, &token_name)?
-        .ok_or_else(|| {
-            ag_core::Error::new(format!(
-                "no {token_name} in the vault: set it with `ag secrets set --global {token_name}`"
-            ))
-        })?;
+    let token = crate::vault_cmd::value(home, &project, &token_name)?.ok_or_else(|| {
+        ag_core::Error::new(format!(
+            "no {token_name} in the vault: set it with `ag secrets set --global {token_name}`"
+        ))
+    })?;
     let hub = datasets::hub(access, token);
     let keep_arg = |k: KeepArgs| datasets::KeepArg {
         path: k.keep,

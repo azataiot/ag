@@ -16,6 +16,7 @@ mod serve;
 mod server_cmd;
 mod shell;
 mod tasks_cmd;
+mod vault_cmd;
 mod view;
 mod worktree;
 
@@ -175,6 +176,11 @@ enum Command {
         #[command(subcommand)]
         action: KeyAction,
     },
+    /// The devices that secrets on the ag server are sealed to
+    Devices {
+        #[command(subcommand)]
+        action: Option<vault_cmd::DevicesAction>,
+    },
     /// Secrets: set, list, run, history, use, delete, rotate
     Secrets {
         #[command(subcommand)]
@@ -200,6 +206,11 @@ enum Command {
     Migrate {
         #[arg(long, help = "Make the changes; without it, only print them")]
         yes: bool,
+        #[arg(
+            long,
+            help = "Move this machine's secrets to the ag server and register it as a device"
+        )]
+        vault: bool,
         #[arg(
             long,
             help = "Copy az.toml to ag.toml and keep az.toml, instead of renaming it"
@@ -610,7 +621,11 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
     if let Command::Hook { event } = &cli.command {
         return Ok(agents_cmd::run_hook(event));
     }
-    if let Command::Migrate { yes, keep } = cli.command {
+    if let Command::Migrate { yes, keep, vault } = cli.command {
+        if vault {
+            let home = ag_core::Home::locate()?;
+            return Ok(vault_cmd::migrate(&home, yes)?.into());
+        }
         return migrate_cmd(yes, keep);
     }
     if let Command::Update { tag, check, gh } = &cli.command {
@@ -836,6 +851,7 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         }
         Command::Key { action } => return secrets_cmd::key(&home, action),
         Command::Secrets { action } => return secrets_cmd::secrets(&home, &cwd, action),
+        Command::Devices { action } => return vault_cmd::devices(&home, action),
         Command::Guard
         | Command::Hook { .. }
         | Command::Update { .. }

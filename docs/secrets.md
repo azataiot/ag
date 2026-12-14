@@ -75,3 +75,29 @@ Each machine signs its vault commits with its own SSH signing key. A sync pulls 
 4. On the new machine, run `ag sync`. The secrets now open there.
 
 To remove a machine, delete its files in `recipients/` and `signers/` of the vault, then run `ag secrets rotate`. The removed machine still holds the values that it read. Change those values at their source too.
+
+## Secrets on the server
+
+On a machine that uses an [ag server](server.md), the vault can live there instead of in git. The server holds ciphertext only and never a key: each version is encrypted on a machine to the devices that may read it, and signed by the device that wrote it.
+
+```bash
+ag migrate --vault          # says what it would do, and changes nothing
+ag migrate --vault --yes    # register this machine, copy the vault up, switch this machine to the server
+ag devices                  # every device on the server, and which ones this machine trusts
+ag devices trust <id> --fingerprint SHA256:…   # vouch for a device after you compared its fingerprint
+ag devices revoke <id>      # stop a device; run `ag secrets rotate` after
+ag secrets rotate           # encrypt every version again to the devices trusted now
+```
+
+From then on every `ag secrets` command on that machine reads and writes the server. The commands and their flags stay the same.
+
+- **Devices.** `ag migrate --vault` registers the machine's key as a device of its person, signed by the machine's SSH signing key, and the vault's recovery key as a device too. A new device reads nothing until a device that is already trusted vouches for it with `ag devices trust`, after comparing the fingerprint that `ag devices` shows on both machines, and someone runs `ag secrets rotate`. The server never decides whom to trust: each machine checks the signatures itself, starting from its own key and the signers it approved before.
+- **Who reads.** A project's secrets are encrypted to the trusted devices of the people who may write in that project, and to the recovery key. A person's global secrets are encrypted to that person's devices and the recovery key; `ag secrets allow` still says which projects use them.
+- **Guarded layers.** For a layer that the project's rules guard, an agent's read waits for a person's yes, as before. The server checks the yes and spends it when it hands out the ciphertext.
+- **The read log.** The server logs every read of ciphertext: who, on which machine, which names and versions, and when. `GET /api/v1/{scope}/secrets-reads` returns it. It never holds a value.
+- **Offline.** Each read keeps the ciphertext on the machine in `~/.ag/vault-cache`. When the server cannot be reached, `ag secrets run` uses that copy for a layer that is not guarded, and says how old it is. A guarded layer is refused while the server is down, for agents and people alike.
+- **Rollback.** A machine remembers the newest revision of each scope that it read, and refuses a server answer older than that.
+
+The console has two pages for this. **Secrets** lists, for your own global secrets and each project you write in, every name by layer with its state, the number of versions and the device that wrote the newest, the versions a rotation still has to seal again, and the latest reads with their machine and the yes they used. **Admin** lists the people of the server, your own tokens, who reaches the projects you read, every device with its fingerprint and who vouched for it, and the latest writes. Neither shows a value, and neither changes anything.
+
+`ag migrate --vault` keeps the git vault as it was, as a backup, and can be run again: versions that another machine already copied are skipped. In a later release the store's `~/.a3t` and `./a3t` names become `~/.ag/store` and `.ag`, with `ag migrate` and one release in which the old names still work.
