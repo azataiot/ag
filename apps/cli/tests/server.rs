@@ -1166,6 +1166,58 @@ fn an_agent_uses_the_server_through_mcp() {
         "{said}"
     );
     assert!(said.contains("got 'TXT'"), "{said}");
+    let odd = call(
+        Some(&session),
+        &person,
+        "write_doc",
+        serde_json::json!({"project": "demo", "doc": "odd", "text": "---\nstatus: shipped\n---\nx\n", "base": "new"}),
+    );
+    assert_eq!(odd["result"]["isError"], true, "{odd}");
+    let said = odd["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(said.contains("`work: done`"), "{said}");
+    let started = call(
+        Some(&session),
+        &person,
+        "set_doc_status",
+        serde_json::json!({"project": "demo", "doc": "plan", "status": "in_discussion", "work": "in_review"}),
+    );
+    assert_eq!(started["result"]["isError"], false, "{started}");
+    assert_eq!(started["result"]["structuredContent"]["changed"], true);
+    assert_eq!(started["result"]["structuredContent"]["work"], "in_review");
+    let reread = call(
+        Some(&session),
+        &person,
+        "read_doc",
+        serde_json::json!({"project": "demo", "doc": "plan"}),
+    );
+    let now = reread["result"]["structuredContent"]["text"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        now,
+        "---\ntitle: Plan\nstatus: in_discussion\nwork: in_review\n---\n\nShip it Friday.\n"
+    );
+    let self_approved = call(
+        Some(&session),
+        &person,
+        "set_doc_status",
+        serde_json::json!({"project": "demo", "doc": "plan", "status": "approved"}),
+    );
+    assert_eq!(self_approved["result"]["isError"], true, "{self_approved}");
+    let unknown = call(
+        Some(&session),
+        &person,
+        "set_doc_status",
+        serde_json::json!({"project": "demo", "doc": "plan", "work": "shipped"}),
+    );
+    assert_eq!(unknown["result"]["isError"], true, "{unknown}");
+    let nothing = call(
+        Some(&session),
+        &person,
+        "set_doc_status",
+        serde_json::json!({"project": "demo", "doc": "plan"}),
+    );
+    assert_eq!(nothing["result"]["isError"], true, "{nothing}");
     let hits = call(
         Some(&session),
         &person,

@@ -184,15 +184,38 @@ pub struct Badge {
     pub class: &'static str,
 }
 
-// A doc's status is free text, and most docs are done. Only the status the
-// inbox exists to show gets a color, so it stands out.
+// Where a doc stands. What waits on its owner gets the color that stands
+// out. A status from before the fixed set shows plain.
 pub fn doc_badge(status: &str) -> Option<Badge> {
     badge(status, |s| match s {
         "awaiting_approval" => "attn",
         "draft" => "draft",
+        "in_discussion" => "linked",
         "approved" => "ok",
+        "declined" => "no",
         _ => "",
     })
+}
+
+// Where the work a doc describes stands, labeled as work so it reads apart
+// from the doc's own status. A doc with no work to do shows none.
+pub fn work_badge(work: &str) -> Option<Badge> {
+    let work = work.trim();
+    if work.is_empty() || work == "none" {
+        return None;
+    }
+    let class = match work {
+        "in_progress" => "linked",
+        "in_review" => "attn",
+        "done" => "ok",
+        "dropped" => "no",
+        _ => "",
+    };
+    let label = match work {
+        "todo" => "work to do".to_string(),
+        other => format!("work {}", other.replace('_', " ")),
+    };
+    Some(Badge { label, class })
 }
 
 pub fn thread_badge(status: &str) -> Option<Badge> {
@@ -255,6 +278,7 @@ pub struct Row {
     pub title: String,
     pub kind: Kind,
     pub status: Option<Badge>,
+    pub work: Option<Badge>,
     pub context: Option<String>,
     pub reason: Option<String>,
     pub reason_kind: &'static str,
@@ -671,18 +695,30 @@ mod tests {
     }
 
     #[test]
-    fn a_doc_status_is_colored_only_when_it_awaits_approval_or_is_approved() {
+    fn a_doc_status_of_the_set_is_colored_and_an_old_one_is_plain() {
         assert_eq!(doc_badge("awaiting_approval").unwrap().class, "attn");
         assert_eq!(
             doc_badge("awaiting_approval").unwrap().label,
             "awaiting approval"
         );
         assert_eq!(doc_badge("approved").unwrap().class, "ok");
-        for neutral in ["done", "failed", "implementing"] {
+        assert_eq!(doc_badge("in_discussion").unwrap().class, "linked");
+        assert_eq!(doc_badge("declined").unwrap().class, "no");
+        for neutral in ["superseded", "done", "failed", "implementing"] {
             assert_eq!(doc_badge(neutral).unwrap().class, "", "{neutral}");
         }
         assert_eq!(doc_badge("draft").unwrap().class, "draft");
         assert!(doc_badge(" ").is_none());
+    }
+
+    #[test]
+    fn a_work_badge_reads_as_work_and_none_shows_nothing() {
+        assert_eq!(work_badge("in_review").unwrap().label, "work in review");
+        assert_eq!(work_badge("in_review").unwrap().class, "attn");
+        assert_eq!(work_badge("todo").unwrap().label, "work to do");
+        assert_eq!(work_badge("done").unwrap().class, "ok");
+        assert!(work_badge("none").is_none());
+        assert!(work_badge("").is_none());
     }
 
     #[test]

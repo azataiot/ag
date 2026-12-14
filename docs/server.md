@@ -25,6 +25,7 @@ The data folder has the layout of a store (`projects/`, `user/`, `skills/`, `mem
 | `ag server token add`, `list`, `revoke` | A person's tokens. A token is shown once; the server keeps only its digest |
 | `ag server access grant`, `revoke`, `list` | Who may read or write each project. See [Who reaches a project](#who-reaches-a-project) |
 | `ag server import --docs` | Copy only the docs the server lacks, each with its comments and files. A doc the server has at another revision is listed, never overwritten |
+| `ag server statuses`, `--apply` | List every doc status in use and what each becomes in the fixed sets of `status` and `work`; with `--apply`, change them and record one commit, the old text kept as `_status`. See [Status and work](documents.md#status-and-work). `--apply` runs only while the server is stopped |
 | `ag server reindex` | Read every doc again into the search index and the doc list. The server indexes docs at start and on each write, so run this only after files in the data folder changed by hand |
 | `ag server fold` | Make each flat doc an import brought in a folder, as `ag docs fold` does in a store, with the moves in the history. It runs only while the server is stopped |
 | `ag server sessions` | The agent sessions that have not ended, with the project, branch and worktree each one last reported |
@@ -67,6 +68,7 @@ From then on these commands go to the server instead of the store:
 | `ag docs list [--project P]` | List the scope's docs with their titles and statuses, and bring changed ones into this machine's copy |
 | `ag docs get <doc> [--project P]` | Print the doc's text. Its revision goes to stderr. When the server cannot be reached, the doc comes from this machine's copy, with a note that says so |
 | `ag docs put <doc> <file or -> [--project P] [--base REV]` | Write the doc's whole text. With `--base`, a doc that changed since that revision is refused, so read it again and merge |
+| `ag docs status <doc> <value>`, `ag docs work <doc> <value>` | Set where the doc stands, or where its work stands, and change nothing else |
 | `ag comments <doc>`, `add`, `reply` | Read, add and answer comments |
 | `ag review <doc>`, `--done` | Wait for a round, and say it is answered |
 | `ag search <words>` | Search every doc on the server |
@@ -140,6 +142,7 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 | `GET /projects` | The projects |
 | `GET /{scope}/docs` | The docs, with titles, kinds and statuses |
 | `GET`, `PUT /{scope}/docs/{doc}` | Read a doc with its revision, or write its whole text. `base` is the revision you read, or `new` |
+| `PUT /{scope}/docs/{doc}/state` | Set the doc's `status`, its `work` or both: `{"status": "in_discussion", "work": "in_review"}`. Answers both, the revision and whether the text changed |
 | `GET`, `POST /{scope}/docs/{doc}/comments`, `POST …/comments/{id}/replies` | Comments and replies |
 | `GET /{scope}/docs/{doc}/review?wait=N`, `POST …/review/done` | Wait up to a minute for a round, and answer it |
 | `GET /search?q=…` | Search, with matched words in `[` and `]` |

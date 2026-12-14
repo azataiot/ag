@@ -10,7 +10,7 @@ pub use list::{Catalog, Count, Cursor, ListFilter, Listing, Page, Status, Values
 // The index is derived from the doc files and never enters git, so a schema
 // change only drops it and builds it again.
 const INDEX: &str = "index.sqlite";
-const SCHEMA: i64 = 8;
+const SCHEMA: i64 = 9;
 const MARK_OPEN: char = '\u{1}';
 const MARK_CLOSE: char = '\u{2}';
 
@@ -21,6 +21,7 @@ pub struct Hit {
     pub title: String,
     pub kind: String,
     pub status: String,
+    pub work: String,
     pub disposition: String,
     pub url: String,
     pub snippet: Vec<Segment>,
@@ -75,7 +76,7 @@ impl Filter {
             && same(&self.disposition, &hit.disposition)
             && (self.all
                 || self.disposition.is_some()
-                || !docs::is_finished(&hit.status, &hit.disposition))
+                || !docs::is_finished(&hit.status, &hit.work, &hit.disposition))
     }
 }
 
@@ -139,7 +140,7 @@ fn query(db: &Connection, text: &str, limit: usize, filter: &Filter) -> Result<V
         let mut ranked = db
             .prepare(
                 "SELECT rowid FROM docs WHERE docs MATCH ?1 \
-                 ORDER BY bm25(docs, 0.0, 0.0, 4.0, 10.0, 2.0, 2.0, 1.0, 2.0, 0.0)",
+                 ORDER BY bm25(docs, 0.0, 0.0, 4.0, 10.0, 2.0, 2.0, 1.0, 2.0, 0.0, 0.0)",
             )
             .map_err(db_error)?;
         ranked
@@ -150,7 +151,7 @@ fn query(db: &Connection, text: &str, limit: usize, filter: &Filter) -> Result<V
     };
     let mut fields = db
         .prepare(
-            "SELECT project, name, title, kind, status, disposition \
+            "SELECT project, name, title, kind, status, disposition, work \
              FROM docs WHERE rowid = ?1",
         )
         .map_err(db_error)?;
@@ -159,7 +160,7 @@ fn query(db: &Connection, text: &str, limit: usize, filter: &Filter) -> Result<V
         if kept.len() == limit {
             break;
         }
-        let Some((project, name, title, kind, status, disposition)) = fields
+        let Some((project, name, title, kind, status, disposition, work)) = fields
             .query_row(params![rowid], |row| {
                 Ok((
                     row.get::<_, Option<String>>(0)?,
@@ -168,6 +169,7 @@ fn query(db: &Connection, text: &str, limit: usize, filter: &Filter) -> Result<V
                     row.get::<_, String>(3)?,
                     row.get::<_, String>(4)?,
                     row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
                 ))
             })
             .optional()
@@ -186,6 +188,7 @@ fn query(db: &Connection, text: &str, limit: usize, filter: &Filter) -> Result<V
             title,
             kind,
             status,
+            work,
             disposition,
             snippet: Vec::new(),
         };
@@ -320,7 +323,7 @@ fn open_file(path: &std::path::Path) -> Result<Connection> {
                  DROP TABLE IF EXISTS catalog_state;
                  CREATE VIRTUAL TABLE docs USING fts5(
                      path UNINDEXED, project UNINDEXED, name, title, kind, status, body,
-                     projects, disposition UNINDEXED,
+                     projects, disposition UNINDEXED, work UNINDEXED,
                      tokenize = 'unicode61 remove_diacritics 2',
                      prefix = '1 2 3'
                  );
@@ -339,6 +342,7 @@ fn open_file(path: &std::path::Path) -> Result<Connection> {
                      kind TEXT NOT NULL,
                      status TEXT NOT NULL,
                      disposition TEXT NOT NULL,
+                     work TEXT NOT NULL,
                      projects TEXT NOT NULL,
                      open INTEGER NOT NULL,
                      waiting INTEGER NOT NULL,
@@ -518,8 +522,8 @@ fn insert_text(
             .unwrap_or_default()
     };
     tx.execute(
-        "INSERT INTO docs (path, project, name, title, kind, status, body, projects, disposition) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO docs (path, project, name, title, kind, status, body, projects, disposition, \
+         work) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             path,
             project,
@@ -529,7 +533,8 @@ fn insert_text(
             field("status"),
             docs::body(text),
             projects.join(" "),
-            field("disposition")
+            field("disposition"),
+            field("work")
         ],
     )
     .map_err(db_error)?;
@@ -560,6 +565,8 @@ pub struct DocRow {
     pub title: String,
     pub kind: String,
     pub status: String,
+    /// Where the work the doc describes stands: a value of `docs::WORK`.
+    pub work: String,
     pub disposition: String,
     /// The projects a user doc names in its `projects:` field.
     pub projects: Vec<String>,
@@ -575,7 +582,7 @@ pub struct DocRow {
 
 impl DocRow {
     pub fn is_finished(&self) -> bool {
-        docs::is_finished(&self.status, &self.disposition)
+        docs::is_finished(&self.status, &self.work, &self.disposition)
     }
 
     pub fn url(&self) -> String {
@@ -803,7 +810,7 @@ fn select_rows(db: &Connection, filter: &str, args: impl rusqlite::Params) -> Re
 }
 
 const ROW_COLUMNS: &str = "project, name, title, kind, status, disposition, projects, open, \
-     waiting, changed_at, revision";
+     waiting, changed_at, revision, work";
 
 // One catalog row, from a query that selects `ROW_COLUMNS` first.
 fn doc_row(row: &rusqlite::Row) -> rusqlite::Result<DocRow> {
@@ -824,14 +831,15 @@ fn doc_row(row: &rusqlite::Row) -> rusqlite::Result<DocRow> {
         waiting: row.get::<_, i64>(8)? as usize,
         changed_at: row.get(9)?,
         revision: row.get(10)?,
+        work: row.get(11)?,
     })
 }
 
 fn put_row(tx: &rusqlite::Transaction, folder: &str, row: &DocRow) -> Result<()> {
     tx.execute(
         "INSERT OR REPLACE INTO doc_rows (folder, project, name, title, kind, status, \
-         disposition, projects, open, waiting, changed_at, revision, place) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+         disposition, projects, open, waiting, changed_at, revision, place, work) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             folder,
             row.project,
@@ -845,7 +853,8 @@ fn put_row(tx: &rusqlite::Transaction, folder: &str, row: &DocRow) -> Result<()>
             row.waiting as i64,
             row.changed_at,
             row.revision,
-            row.place()
+            row.place(),
+            row.work
         ],
     )
     .map_err(db_error)?;
@@ -885,6 +894,7 @@ fn row_of(project: Option<String>, doc: &Doc, at: i64, unread: &mut Vec<String>)
         title: doc.title(),
         kind: field("type"),
         status: field("status"),
+        work: field("work"),
         disposition: field("disposition"),
         projects: docs::linked_projects(doc),
         open,

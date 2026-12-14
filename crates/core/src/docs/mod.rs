@@ -6,11 +6,12 @@ mod put;
 mod questions;
 mod render;
 mod route;
+mod status;
 #[cfg(test)]
 mod tests;
 
 pub use fold::{all_flat_docs, flat_doc_line, flat_docs, fold, fold_with};
-pub(crate) use frontmatter::{FINISHED, FINISHED_DISPOSITIONS};
+pub(crate) use frontmatter::{FINISHED, FINISHED_DISPOSITIONS, FINISHED_WORK};
 pub use frontmatter::{
     body, frontmatter, is_finished, review_subject, same_value, set_status_if_in_review,
 };
@@ -33,6 +34,11 @@ pub use render::{
     render_rich,
 };
 pub use route::{Route, url};
+pub use status::{
+    Change as StatusChange, Field, OLD_STATUS, STATUSES, WORK, check as check_status, is_status,
+    is_work, migrate as migrate_status, migrated as migrated_status, plan as plan_status,
+    set as set_state, set_field, with_state,
+};
 
 use crate::{Error, Home, Result};
 use std::collections::BTreeMap;

@@ -716,3 +716,46 @@ fn search_reads_the_index_of_a_doc_and_no_other_file() {
     assert_eq!(search("giraffe").trim(), "No matches");
     assert_eq!(search("okapi").trim(), "No matches");
 }
+
+#[test]
+fn status_and_work_take_a_value_of_their_set_and_change_one_line() {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let doc = docs_dir(&s, "alpha").join("plan").join("index.md");
+    write(&doc, "---\ntitle: Plan\nstatus: draft\n---\n\nShip it.\n");
+    let run = |args: &[&str]| s.az("alpha", &s.root, args);
+    let out = run(&[
+        "docs",
+        "status",
+        "plan",
+        "in_discussion",
+        "--project",
+        "myapp",
+    ]);
+    assert_ok(&out);
+    assert!(
+        stdout(&out).contains("plan is now in discussion"),
+        "{}",
+        stdout(&out)
+    );
+    let out = run(&["docs", "work", "plan", "in_review", "--project", "myapp"]);
+    assert_ok(&out);
+    assert!(
+        stdout(&out).contains("the work of plan is now in review"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&doc).unwrap(),
+        "---\ntitle: Plan\nstatus: in_discussion\nwork: in_review\n---\n\nShip it.\n"
+    );
+    let out = run(&["docs", "work", "plan", "shipped", "--project", "myapp"]);
+    assert!(!out.status.success());
+    let out = run(&["docs", "status", "plan", "approved", "--project", "myapp"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("only the owner's Approve"),
+        "{}",
+        stderr(&out)
+    );
+}

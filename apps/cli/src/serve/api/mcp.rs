@@ -23,7 +23,10 @@ use super::memory::{self, NoteWrite};
 use super::review::{self, NewComment, NewReply, Target};
 use super::runs;
 use super::tasks::{self, NewTask, TaskAction};
-use super::{DocWrite, SearchQuery, doc_list, doc_text, found, mode, put_doc, scope_of, writer};
+use super::{
+    DocWrite, SearchQuery, doc_list, doc_text, found, mode, put_doc, scope_of, set_doc_state,
+    writer,
+};
 use crate::serve::{App, Shared, Viewer};
 use ag_core::notes;
 use ag_core::server::Actor;
@@ -499,6 +502,8 @@ struct Args {
     #[serde(default)]
     status: Option<String>,
     #[serde(default)]
+    work: Option<String>,
+    #[serde(default)]
     wait: Option<u64>,
     #[serde(default)]
     path: Option<String>,
@@ -678,6 +683,14 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
                 text: need(args.text, "text")?,
                 base: args.base,
             },
+        )?),
+        "set_doc_status" => to_value(set_doc_state(
+            app,
+            Viewer(Some(actor)),
+            project,
+            &need(args.doc, "doc")?,
+            args.status.as_deref(),
+            args.work.as_deref(),
         )?),
         "read_rules" => to_value(kit::rules_of(app, project)?),
         "write_rules" => skill_outcome(kit::put_rules(
@@ -937,7 +950,7 @@ type Tool = (
 const PROJECT: &str = r#""project": {"type": "string", "description": "The project's name. Leave it out for the person's own docs or memory."}"#;
 const DOC: &str = r#""doc": {"type": "string", "description": "The doc's name, as list_docs or search gives it."}"#;
 
-const TOOLS: [Tool; 35] = [
+const TOOLS: [Tool; 36] = [
     (
         "whoami",
         "Who this connection acts as: the person, and the agent and machine when it is an agent session.",
@@ -975,10 +988,17 @@ const TOOLS: [Tool; 35] = [
     ),
     (
         "write_doc",
-        "Write a doc's whole markdown text. Pass `base`: the revision you read, or \"new\" for a doc that must not exist yet. A doc that changed since you read it is refused: read it again and merge. A mermaid diagram that does not parse is refused too, with its line and the parser's error: fix it and write again.",
+        "Write a doc's whole markdown text. Pass `base`: the revision you read, or \"new\" for a doc that must not exist yet. A doc that changed since you read it is refused: read it again and merge. A mermaid diagram that does not parse is refused too, with its line and the parser's error: fix it and write again. A frontmatter `status:`, where the doc stands, must be one of draft, in_discussion, awaiting_approval, approved, declined or superseded; keep any other text under `_status:`. A frontmatter `work:`, where the work it describes stands, must be one of none, todo, in_progress, in_review, done or dropped.",
         false,
         r#"PROJECT, DOC, "text": {"type": "string"}, "base": {"type": "string"}"#,
         &["doc", "text"],
+    ),
+    (
+        "set_doc_status",
+        "Set where a doc stands, `status`, where its work stands, `work`, or both, and change nothing else. Status: in_discussion while agents still shape the doc, awaiting_approval when it is ready for the owner's decision; only the owner's Approve makes a doc approved. Work: in_progress when the work starts, in_review while it waits on a review such as a pull request, done when it has landed, such as when the pull request merged; none for a doc with nothing to build.",
+        false,
+        r#"PROJECT, DOC, "status": {"type": "string", "enum": ["draft", "in_discussion", "awaiting_approval", "approved", "declined", "superseded"]}, "work": {"type": "string", "enum": ["none", "todo", "in_progress", "in_review", "done", "dropped"]}"#,
+        &["doc"],
     ),
     (
         "read_rules",
@@ -1243,5 +1263,27 @@ mod tests {
         assert_eq!(agent_name("!!!"), "mcp");
         let names: std::collections::HashSet<&str> = TOOLS.iter().map(|t| t.0).collect();
         assert_eq!(names.len(), TOOLS.len());
+    }
+
+    #[test]
+    fn the_status_tool_offers_the_values_a_doc_takes() {
+        let tool = tools()
+            .into_iter()
+            .find(|t| t["name"] == "set_doc_status")
+            .unwrap();
+        let offered = |key: &str| -> Vec<String> {
+            tool["inputSchema"]["properties"][key]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(offered("status"), ag_core::docs::STATUSES);
+        assert_eq!(offered("work"), ag_core::docs::WORK);
+        let write = TOOLS.iter().find(|t| t.0 == "write_doc").unwrap();
+        for value in ag_core::docs::STATUSES.iter().chain(&ag_core::docs::WORK) {
+            assert!(write.1.contains(value), "{value}");
+        }
     }
 }

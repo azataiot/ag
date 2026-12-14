@@ -8,6 +8,7 @@ pub mod actor;
 pub mod db;
 pub mod history;
 pub mod import;
+pub mod statuses;
 pub mod token;
 
 pub use actor::{Actor, AgentSeat};
