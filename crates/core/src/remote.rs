@@ -10,8 +10,8 @@
 use crate::agent::Detected;
 use crate::comments::{QuestionAnswer, Round, Thread};
 use crate::server::db::{
-    Approval, Claimed, NewApproval, NewRun, NewRunner, Place, Run, RunEnd, RunLog, Runner, Task,
-    TaskStep,
+    Approval, Claimed, Feedback, NewApproval, NewFeedback, NewRun, NewRunner, Place, Run, RunEnd,
+    RunLog, Runner, Task, TaskStep,
 };
 use crate::{Error, Home, Result};
 use serde::de::DeserializeOwned;
@@ -945,6 +945,55 @@ impl Remote {
         self.send(
             "POST",
             &format!("{}/approvals/{id}/{action}", scope_path(Some(project))?),
+            &serde_json::json!({"note": note}),
+        )
+    }
+
+    // Sends feedback on ag itself, from this CLI.
+    pub fn send_feedback(&self, feedback: &NewFeedback) -> Result<Feedback> {
+        #[derive(Serialize)]
+        struct Sent<'a> {
+            #[serde(flatten)]
+            feedback: &'a NewFeedback,
+            via: &'static str,
+        }
+        self.send(
+            "POST",
+            "/feedback",
+            &Sent {
+                feedback,
+                via: "cli",
+            },
+        )
+    }
+
+    // The feedback this person may see: open, handled, dismissed or all,
+    // and of one kind or project when named.
+    pub fn feedback(
+        &self,
+        state: &str,
+        kind: Option<&str>,
+        project: Option<&str>,
+    ) -> Result<Vec<Feedback>> {
+        let mut path = format!("/feedback?state={}", encode(state));
+        if let Some(kind) = kind {
+            path.push_str(&format!("&kind={}", encode(kind)));
+        }
+        if let Some(project) = project {
+            path.push_str(&format!("&project={}", encode(project)));
+        }
+        self.get(&path)
+    }
+
+    pub fn feedback_item(&self, id: i64) -> Result<Feedback> {
+        self.get(&format!("/feedback/{id}"))
+    }
+
+    // handle, dismiss or reopen. The server takes this from a person only.
+    pub fn feedback_action(&self, id: i64, action: &str, note: Option<&str>) -> Result<Feedback> {
+        self.send(
+            "POST",
+            &format!("/feedback/{id}/{action}"),
             &serde_json::json!({"note": note}),
         )
     }

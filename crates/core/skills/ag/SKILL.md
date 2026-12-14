@@ -169,6 +169,18 @@ environment only with a yes for each run.
 `start_run` / `ag run` asks one of your person's runners to start an agent in a
 fresh worktree; `read_run` and `ag runs log` follow it, `stop_run` stops it.
 
+## Feedback on ag
+
+When ag itself gets in your way, tell the people who run it, once, as you hit
+it: a command or tool that fails or does not do what its help says (`bug`), a
+command, option or tool the work needed (`missing`), or help, this skill or the
+docs that are wrong or silent (`docs`). Send it with `send_feedback` or `ag
+feedback send "<one line>" --kind <kind> --about "<command or tool>" --body
+"<what you did, what happened, what you expected, how you worked around it>"`,
+then carry on with your task. Check `list_feedback` / `ag feedback list`
+first; the same summary again only counts once more. Not feedback: your own
+task's problems, the project's code, or a refusal that ag gave on purpose.
+
 ## When something is refused
 
 Say what was refused and why, in the words ag gave. Do not look for another

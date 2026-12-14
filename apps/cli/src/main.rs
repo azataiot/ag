@@ -3,6 +3,7 @@ mod approvals_cmd;
 mod assets;
 mod data_cmd;
 mod docs_cmd;
+mod feedback_cmd;
 mod hub_cmd;
 mod mail_bridge;
 mod mail_cmd;
@@ -260,6 +261,11 @@ enum Command {
     Approvals {
         #[command(subcommand)]
         action: approvals_cmd::ApprovalsAction,
+    },
+    /// Feedback on ag itself: report a bug, a missing command or wrong docs, and see what came of it
+    Feedback {
+        #[command(subcommand)]
+        action: feedback_cmd::FeedbackAction,
     },
     /// Write to people and agents in rooms and channels on the ag server
     Mail {
@@ -660,6 +666,9 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
     if let Command::Approvals { action } = cli.command {
         return Ok(approvals_cmd::run(&std::env::current_dir()?, action)?.into());
     }
+    if let Command::Feedback { action } = cli.command {
+        return Ok(feedback_cmd::run(&std::env::current_dir()?, action)?.into());
+    }
     if let Command::Mail { action } = cli.command {
         return Ok(mail_cmd::run(&std::env::current_dir()?, action)?.into());
     }
@@ -864,6 +873,7 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         | Command::Sessions
         | Command::Tasks { .. }
         | Command::Approvals { .. }
+        | Command::Feedback { .. }
         | Command::Mail { .. }
         | Command::Run { .. }
         | Command::Runs { .. }

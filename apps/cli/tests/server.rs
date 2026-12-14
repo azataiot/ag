@@ -6350,3 +6350,235 @@ fn the_palette_searches_after_a_pause_and_narrows_by_kind_in_a_browser() {
         .unwrap();
     assert!(status.success());
 }
+
+#[test]
+fn an_agent_sends_feedback_on_ag_and_a_person_handles_it() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let token_of = |name: &str| {
+        let added = text(&ag(&["person", "add", name]));
+        added.lines().nth(1).unwrap().to_string()
+    };
+    let (ana, sam) = (token_of("Ana"), token_of("Sam"));
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    std::fs::create_dir_all(data_dir.join("projects/secret/docs")).unwrap();
+    text(&ag(&["access", "grant", "Ana", "secret"]));
+    let server = start(&sb, data);
+
+    // Ana's agent works on dev, Ana herself on home, and Sam on lab.
+    let run = |machine: &str, args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut command = sb.command(env!("CARGO_BIN_EXE_ag"), machine, &sb.root, args);
+        if machine == "dev" {
+            command.env("CLAUDE_CODE_SESSION_ID", "c-1");
+        }
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for (machine, token) in [("dev", &ana), ("home", &ana), ("lab", &sam)] {
+        text(&run(
+            machine,
+            &["remote", "set", &server.base, "--machine", machine],
+            "",
+        ));
+        text(&run(machine, &["remote", "login"], &format!("{token}\n")));
+    }
+    let failed = |out: std::process::Output| {
+        assert!(!out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stderr).to_string()
+    };
+
+    // The agent reports a gap in ag itself.
+    let sent = text(&run(
+        "dev",
+        &[
+            "feedback",
+            "send",
+            "No way to mark a doc done",
+            "--kind",
+            "missing",
+            "--about",
+            "ag docs",
+            "--project",
+            "demo",
+            "--body",
+            "ag docs has no status command, only put with the frontmatter.",
+        ],
+        "",
+    ));
+    assert_eq!(sent.trim(), "sent feedback 1");
+    // The same report again counts on the open item, with the new detail kept.
+    let again = text(&run(
+        "dev",
+        &[
+            "feedback",
+            "send",
+            "no way to mark a doc done",
+            "--kind",
+            "missing",
+            "--about",
+            "ag docs",
+            "--project",
+            "demo",
+            "--body-file",
+            "-",
+        ],
+        "I had to rewrite the whole doc to change one field.\n",
+    ));
+    assert_eq!(
+        again.trim(),
+        "feedback 1 was already open: counted again, 2 times now"
+    );
+    // A kind ag doesn't know is refused.
+    assert!(
+        failed(run(
+            "dev",
+            &["feedback", "send", "Odd", "--kind", "praise"],
+            ""
+        ))
+        .contains("praise")
+    );
+    // Feedback about a closed project is for those who can read it.
+    text(&run(
+        "dev",
+        &[
+            "feedback",
+            "send",
+            "ag tasks list is slow",
+            "--kind",
+            "bug",
+            "--project",
+            "secret",
+        ],
+        "",
+    ));
+
+    let open = text(&run("home", &["feedback", "list"], ""));
+    assert!(
+        open.contains(
+            "1\topen\tmissing\tag docs\tNo way to mark a doc done  (2x)\tclaude, started by Ana, on dev"
+        ),
+        "{open}"
+    );
+    assert!(
+        open.contains("2\topen\tbug\t-\tag tasks list is slow"),
+        "{open}"
+    );
+    let shown = text(&run("home", &["feedback", "show", "1"], ""));
+    assert!(shown.contains("project: demo"), "{shown}");
+    assert!(shown.contains("(via cli)"), "{shown}");
+    assert!(shown.contains("only put with the frontmatter"), "{shown}");
+    assert!(shown.contains("rewrite the whole doc"), "{shown}");
+
+    // Sam sees what he can read, and nothing of the closed project.
+    let seen = text(&run("lab", &["feedback", "list", "--state", "all"], ""));
+    assert!(seen.contains("No way to mark a doc done"), "{seen}");
+    assert!(!seen.contains("slow"), "{seen}");
+    assert!(failed(run("lab", &["feedback", "show", "2"], "")).contains("no feedback 2"));
+
+    // An agent sends feedback; only a person says what came of it.
+    assert!(
+        failed(run("dev", &["feedback", "handle", "1"], ""))
+            .contains("only a person marks feedback")
+    );
+    let handled = text(&run(
+        "home",
+        &[
+            "feedback",
+            "handle",
+            "1",
+            "--note",
+            "doc statuses are on the way",
+        ],
+        "",
+    ));
+    assert!(handled.starts_with("1\thandled\tmissing"), "{handled}");
+    assert!(failed(run("home", &["feedback", "handle", "1"], "")).contains("already handled"));
+    let left = text(&run("home", &["feedback", "list"], ""));
+    assert!(!left.contains("No way to mark a doc done"), "{left}");
+    let reopened = text(&run("home", &["feedback", "reopen", "1"], ""));
+    assert!(reopened.starts_with("1\topen"), "{reopened}");
+
+    // Over MCP, an agent lists what's open and sends its own.
+    let http = client();
+    let mcp = format!("{}/mcp?machine=dev", server.base);
+    let person = format!("Bearer {ana}");
+    let post = |session: Option<&str>, body: serde_json::Value| {
+        let mut request = ureq::http::Request::builder()
+            .method("POST")
+            .uri(&mcp)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .header("Authorization", &person);
+        if let Some(session) = session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        http.run(request.body(body.to_string()).unwrap()).unwrap()
+    };
+    let opened = post(
+        None,
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "claude-code", "version": "1"}}}),
+    );
+    let session = opened
+        .headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    post(
+        Some(&session),
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    );
+    let mut next = 1;
+    let mut call = |tool: &str, args: serde_json::Value| {
+        next += 1;
+        let mut answered = post(
+            Some(&session),
+            serde_json::json!({"jsonrpc": "2.0", "id": next, "method": "tools/call",
+                "params": {"name": tool, "arguments": args}}),
+        );
+        json(&mut answered)["result"].clone()
+    };
+    let listed = call("list_feedback", serde_json::json!({"kind": "missing"}));
+    assert_eq!(listed["isError"], false, "{listed}");
+    let items = listed["structuredContent"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{listed}");
+    assert_eq!(items[0]["count"], 2);
+    let mcp_sent = call(
+        "send_feedback",
+        serde_json::json!({"kind": "docs", "title": "The skill never names ag rules",
+            "about": "ag skill", "project": "demo"}),
+    );
+    assert_eq!(mcp_sent["isError"], false, "{mcp_sent}");
+    let item = &mcp_sent["structuredContent"];
+    assert_eq!(item["id"], 3, "{item}");
+    assert_eq!(item["via"], "mcp", "{item}");
+    assert_eq!(item["project"], "demo", "{item}");
+    assert_eq!(item["version"], env!("CARGO_PKG_VERSION"), "{item}");
+    let bad = call(
+        "send_feedback",
+        serde_json::json!({"kind": "docs", "title": "two\nlines"}),
+    );
+    assert_eq!(bad["isError"], true, "{bad}");
+}

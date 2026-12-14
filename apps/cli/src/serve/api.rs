@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 mod approvals;
+pub(super) mod feedback;
 pub(super) mod hub;
 mod kit;
 mod mail;
@@ -67,6 +68,7 @@ pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
     let router = runs::mount(router, &at);
     let router = approvals::mount(router, &at);
     let router = vault::mount(router, &at);
+    let router = feedback::mount(router, &at);
     let router = mail::mount(router, &at);
     let router = mcp::mount(router);
     let router = review::mount(router, &at("/p/{project}/docs/{doc}"));

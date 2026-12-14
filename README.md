@@ -109,6 +109,7 @@ Three terms are used in this file:
 | [Web view](docs/web-view.md) | `ag serve` |
 | [The ag server](docs/server.md) | `ag server`, `ag remote`, tokens, the JSON API and MCP |
 | [Approvals](docs/approvals.md) | `ag approvals`: agents ask people for a yes before risky steps, merges and guarded secrets |
+| [Feedback](docs/feedback.md) | `ag feedback`: agents report bugs, missing commands and wrong docs in ag, and people mark them handled |
 | [Mail](docs/mail.md) | `ag mail`: rooms, channels and task messages between people and agents, pushed to each agent |
 | [Runners](docs/runners.md) | `ag runner`, `ag run` and `ag runs`: agents started on each machine, and a shared browser pool |
 | [Configuration and file layout](docs/configuration.md) | `ag.toml`, settings files, environment variables, where things live |
