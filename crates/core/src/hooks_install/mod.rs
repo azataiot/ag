@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 
 pub const GUARD_COMMAND: &str = "ag guard # a3t-guard";
 pub const GUARD_MARKER: &str = "# a3t-guard";
+/// pi's guard is an extension that ag writes whole.
+pub const PI_GUARD_FILE: &str = "extensions/ag-guard.ts";
+pub const PI_GUARD: &str = include_str!("pi_guard.ts");
+const PI_GUARD_MARKER: &str = "# ag-guard-pi";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Agent {
@@ -66,8 +70,8 @@ impl Agent {
             Agent::Codex => dir.join("hooks.json"),
             Agent::Agy => dir.join("config/hooks.json"),
             Agent::Grok => dir.join("config.toml"),
-            // pi has no hooks file: its mail hooks are an extension.
-            Agent::Pi => dir.join(mail::PI_EXTENSION),
+            // pi has no hooks file: its guard is an extension.
+            Agent::Pi => dir.join(PI_GUARD_FILE),
         }
     }
 
@@ -77,13 +81,23 @@ impl Agent {
             Agent::Codex => events::updated(text, false),
             Agent::Agy => agy::updated(text),
             Agent::Grok => grok::updated(text),
-            Agent::Pi => Err("pi takes no guard hook yet".into()),
+            Agent::Pi => pi_guard(text),
         }
     }
+}
 
-    /// Whether ag has a guard hook for this agent.
-    pub fn takes_guard(self) -> bool {
-        self != Agent::Pi
+// ag writes the pi guard whole. A file of that name that ag did not write is
+// the user's, so it stays.
+fn pi_guard(text: &str) -> std::result::Result<String, String> {
+    if text.is_empty()
+        || text
+            .lines()
+            .next()
+            .is_some_and(|l| l.contains(PI_GUARD_MARKER))
+    {
+        Ok(PI_GUARD.to_string())
+    } else {
+        Err("a file of that name that ag did not write is there, so it stays".into())
     }
 }
 
@@ -99,19 +113,13 @@ pub const TRUST_HINT: &str =
 
 /// Puts the hook entries of one agent into `edits` and says what changes.
 pub fn plan(edits: &mut Edits, agent: Agent, user_home: &Path) -> Result<String> {
-    if !agent.takes_guard() {
-        return Ok(format!(
-            "{}: no guard hook for this agent yet",
-            agent.name()
-        ));
-    }
     let file = agent.file(user_home);
     Ok(if edits.apply(&file, &|text| agent.updated(text))? {
-        // Codex skips a new or changed hook until the owner trusts it.
-        let hint = if agent == Agent::Codex {
-            format!(". Next: {TRUST_HINT}")
-        } else {
-            String::new()
+        let hint = match agent {
+            // Codex skips a new or changed hook until the owner trusts it.
+            Agent::Codex => format!(". Next: {TRUST_HINT}"),
+            Agent::Pi => ". pi loads it in a new session, or after /reload".to_string(),
+            _ => String::new(),
         };
         format!(
             "{}: installed the ag hook entries in {}{hint}",
@@ -446,8 +454,7 @@ pub fn present(agent: Agent, user_home: &Path) -> Vec<&'static str> {
     match agent {
         Agent::Claude => events::installed(&text, true),
         Agent::Codex => events::installed(&text, false),
-        Agent::Pi => Vec::new(),
-        Agent::Agy | Agent::Grok => {
+        Agent::Agy | Agent::Grok | Agent::Pi => {
             if !text.is_empty() && agent.updated(&text).as_deref() == Ok(text.as_str()) {
                 vec!["guard"]
             } else {
@@ -608,5 +615,69 @@ mod tests {
         assert!(error.contains("hooks.json: the file changed"), "{error}");
         assert_eq!(std::fs::read_to_string(&config).unwrap(), "b\n");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_pi_guard_is_an_extension_written_once_beside_the_mail_one() {
+        let home = std::env::temp_dir().join(format!("ag-pi-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let file = home.join(".pi/agent/extensions/ag-guard.ts");
+        assert_eq!(Agent::Pi.file(&home), file);
+        assert!(super::present(Agent::Pi, &home).is_empty());
+
+        // One plan holds the guard and the mail hooks: two files, no clash.
+        let mut edits = Edits::default();
+        let line = super::plan(&mut edits, Agent::Pi, &home).unwrap();
+        assert!(
+            line.starts_with("pi: installed the ag hook entries in"),
+            "{line}"
+        );
+        assert!(line.ends_with("/reload"), "{line}");
+        super::mail::plan(&mut edits, Agent::Pi, &home, true).unwrap();
+        edits.write().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), super::PI_GUARD);
+        assert_eq!(super::present(Agent::Pi, &home), vec!["guard"]);
+
+        let line = super::install(Agent::Pi, &home).unwrap();
+        assert!(line.contains("already present"), "{line}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), super::PI_GUARD);
+
+        // An older copy is replaced; the user's own file of that name stays.
+        std::fs::write(&file, "// ag guard for pi. # ag-guard-pi\nold\n").unwrap();
+        assert!(super::present(Agent::Pi, &home).is_empty());
+        super::install(Agent::Pi, &home).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), super::PI_GUARD);
+        std::fs::write(&file, "export default function (pi) {}\n").unwrap();
+        assert!(super::install(Agent::Pi, &home).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "export default function (pi) {}\n"
+        );
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    // The extension hands `ag guard` pi's event under the names the guard
+    // reads, and refuses the call when the guard does not answer.
+    #[test]
+    fn the_pi_guard_sends_what_the_guard_reads_and_fails_closed() {
+        let guard = super::PI_GUARD;
+        assert!(
+            guard
+                .lines()
+                .next()
+                .unwrap()
+                .contains(super::PI_GUARD_MARKER)
+        );
+        assert!(guard.contains("pi.on(\"tool_call\""));
+        assert!(guard.contains("spawn(\"ag\", [\"guard\"]"));
+        assert!(guard.contains("toolName: event.toolName"));
+        assert!(guard.contains("input: event.input"));
+        assert!(guard.contains("block: true"));
+        let event = serde_json::json!({"toolName": "bash", "input": {"command": "ls"}});
+        assert_eq!(
+            crate::secrets::guard::tool_call(&event),
+            (Some("bash"), Some(&serde_json::json!({"command": "ls"})))
+        );
     }
 }

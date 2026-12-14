@@ -73,6 +73,15 @@ fn entries(agent: Agent) -> Vec<(&'static str, Entry)> {
         .collect()
 }
 
+/// The file that holds an agent's mail hooks: its hooks file, or for pi an
+/// extension of its own beside the guard's.
+pub fn file(agent: Agent, user_home: &Path) -> std::path::PathBuf {
+    match agent {
+        Agent::Pi => agent.config_dir(user_home).join(PI_EXTENSION),
+        _ => agent.file(user_home),
+    }
+}
+
 /// Whether an agent takes the mail hooks: Claude Code, Codex and pi do.
 pub fn takes(agent: Agent) -> bool {
     matches!(agent, Agent::Claude | Agent::Codex | Agent::Pi)
@@ -169,7 +178,7 @@ pub fn plan(
             agent.name()
         )));
     }
-    let file = agent.file(user_home);
+    let file = file(agent, user_home);
     let changed = match (install, agent) {
         (true, _) => edits.apply(&file, &|text| updated(agent, text))?,
         (false, Agent::Pi) => edits.remove(&file, &pi_owned)?,

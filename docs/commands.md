@@ -82,7 +82,9 @@ The sync of a hook takes only the project of the session. The edits of other pro
 
 Session start and stop do nothing in a repo whose `ag.toml` lacks `store = "a3t"`. The guard works in every folder, because the keys open the secrets of every project. In a project with approval rules, on the ag server or in its `ag.toml`, the guard also holds an agent's push to a protected branch, `gh pr merge` and listed commands until a person says yes: see [Approvals](approvals.md). A hook never fails a session: each problem becomes one line for the agent.
 
-Antigravity and Grok get only the guard. On a machine with only those agents, run `ag sync` and `ag skills install --all` by hand.
+Antigravity, Grok and pi get only the guard. On a machine with only those agents, run `ag sync` and `ag skills install --all` by hand.
+
+pi has no hooks file, so its guard is an extension that ag writes whole, `~/.pi/agent/extensions/ag-guard.ts`. It hands each tool call to `ag guard` before it runs, and a call the guard refuses does not run. When `ag guard` cannot run, the call is refused too. pi loads the extension in a new session, or after `/reload`. A file of that name that ag did not write stays as it is.
 
 The installer adds its own entries to the settings of each agent and leaves every other entry alone. This table shows what ag does for each agent:
 
@@ -92,7 +94,7 @@ The installer adds its own entries to the settings of each agent and leaves ever
 | Codex | `codex` | `~/.codex/hooks.json` | session start, stop, guard | `~/.codex/AGENTS.md` | `~/.agents/skills` |
 | Antigravity | `agy` | `~/.gemini/config/hooks.json` | guard | `~/.gemini/AGENTS.md` | `~/.agents/skills` |
 | Grok | `grok` | `~/.grok/config.toml` | guard | `~/.grok/AGENTS.md` | `~/.agents/skills` |
-| pi | `pi` | none yet | none yet | `~/.pi/agent/AGENTS.md` | `~/.agents/skills` |
+| pi | `pi` | `~/.pi/agent/extensions/ag-guard.ts` | guard | `~/.pi/agent/AGENTS.md` | `~/.agents/skills` |
 
 When `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `PI_CODING_AGENT_DIR` is set, the hooks, the permission rules and the global rules link use that folder in place of `~/.claude`, `~/.codex` or `~/.pi/agent`, as the agent does. `ag memory` and the skills folders still use the default folders.
 
