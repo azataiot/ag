@@ -68,6 +68,7 @@ struct SearchRow {
     place: String,
     kind: view::Kind,
     status: Option<view::Badge>,
+    work: Option<view::Badge>,
     snippet: Vec<search::Segment>,
 }
 
@@ -88,6 +89,7 @@ fn row(h: search::Hit) -> SearchRow {
         place: h.place(),
         kind: view::kind(&h.kind),
         status: view::doc_badge(&h.status),
+        work: view::work_badge(&h.work),
         href: h.url,
         title: h.title,
         snippet: h.snippet,

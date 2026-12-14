@@ -4,7 +4,7 @@
 <span class="kind {{ h.kind.class }}" title="{{ h.kind.label }}" aria-hidden="true">{{ h.kind.letter }}</span>
 <span class="row-main">
 <span class="row-title" dir="auto">{{ h.title }}</span>
-<span class="row-meta">{% if let Some(b) = h.status %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}<span>{{ h.kind.label }}</span><span class="dot-sep">{{ h.place }}</span></span>
+<span class="row-meta">{% if let Some(b) = h.status %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}{% if let Some(b) = h.work %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}<span>{{ h.kind.label }}</span><span class="dot-sep">{{ h.place }}</span></span>
 {%- if !h.snippet.is_empty() %}
 <span class="snippet" dir="auto">{% for s in h.snippet %}{% if s.matched %}<mark>{{ s.text }}</mark>{% else %}{{ s.text }}{% endif %}{% endfor %}</span>
 {%- endif %}

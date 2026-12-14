@@ -25,6 +25,8 @@ pub struct Report {
     // The ref that holds the store's history, when it could be fetched.
     pub history: Option<String>,
     pub commit: Option<String>,
+    // Docs whose old status was brought into the fixed set on the way in.
+    pub statuses: Vec<String>,
 }
 
 pub struct Options {
@@ -91,6 +93,7 @@ pub fn import(server: &Server, from: &Home, options: &Options) -> Result<Report>
             )));
         }
         let bytes = std::fs::read(&from).map_err(|e| Error::io(&from, e))?;
+        let (bytes, status) = super::statuses::imported_bytes(&rel, bytes);
         match std::fs::read(&to) {
             Ok(existing) if existing == bytes => {
                 report.same += 1;
@@ -102,6 +105,7 @@ pub fn import(server: &Server, from: &Home, options: &Options) -> Result<Report>
             }
             _ => {}
         }
+        report.statuses.extend(status);
         writes.push((to, rel, bytes, meta));
     }
     if !differ.is_empty() {
@@ -152,6 +156,8 @@ pub struct DocsReport {
     pub unreadable: Vec<String>,
     pub history: Option<String>,
     pub commit: Option<String>,
+    // Docs whose old status was brought into the fixed set on the way in.
+    pub statuses: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -203,6 +209,9 @@ pub fn import_docs(server: &Server, from: &Home) -> Result<DocsReport> {
                     continue;
                 }
             };
+            // The text as the import would write it, so a doc the first
+            // import brought in is the same at the second.
+            let text = crate::docs::migrate_status(&text).unwrap_or(text);
             let store_revision = crate::docs::revision(&text);
             match crate::docs::find(&server_home, scope, &doc.name) {
                 Ok(held) => {
@@ -271,6 +280,8 @@ pub fn import_docs(server: &Server, from: &Home) -> Result<DocsReport> {
         }
         let to = target.join(rel);
         let bytes = std::fs::read(&from).map_err(|e| Error::io(&from, e))?;
+        let (bytes, status) = super::statuses::imported_bytes(rel, bytes);
+        report.statuses.extend(status);
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
         }

@@ -7,6 +7,7 @@
 <span class="row-title" dir="auto">{{ r.title }}</span>
 <span class="row-meta">
 {%- if let Some(reason) = r.reason %}<span class="badge attn">{{ reason }}</span>{% else %}{% if let Some(b) = r.status %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}{% endif %}
+{%- if let Some(b) = r.work %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}
 {%- if r.linked %}<span class="badge linked">linked</span>{% endif %}
 {%- if let Some(d) = r.disposition %}<span class="badge disposition">{{ d }}</span>{% endif %}
 <span>{{ r.kind.label }}</span>

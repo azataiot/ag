@@ -37,6 +37,12 @@ pub enum ServerAction {
     },
     /// Make each flat doc that an import brought in a folder, as `ag docs fold` does in a store
     Fold,
+    /// List every doc status, and with --apply bring each into the fixed set, old free text kept as _status
+    Statuses {
+        /// Change the docs: stop the server first. Without it, only report
+        #[arg(long)]
+        apply: bool,
+    },
     /// Read every doc again into the search index and the doc list, after files changed by hand
     Reindex,
     /// People who use this server, each with their own tokens
@@ -196,6 +202,9 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
                         report.skipped.join(", ")
                     ));
                 }
+                for s in &report.statuses {
+                    lines.push(format!("status {s}"));
+                }
                 if report.copied.contains_key("vault") {
                     lines.push(
                         "the vault's ciphertext is kept in the data folder as a backup. The server's secrets come from machines: run `ag migrate --vault --yes` on a machine that holds a key, and it registers itself and seals every version again to the devices of the people who write in each project"
@@ -212,6 +221,13 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
             let lines = server.fold()?;
             ag_core::search::rebuild(&server.home)?;
             lines
+        }
+        ServerAction::Statuses { apply } => {
+            let report = server::statuses::statuses(&server, apply)?;
+            if apply && report.commit.is_some() {
+                ag_core::search::rebuild(&server.home)?;
+            }
+            report.lines(apply)
         }
         ServerAction::Reindex => {
             server.open()?;
@@ -474,6 +490,9 @@ fn import_docs(server: &server::Server, from: &ag_core::Home) -> ag_core::Result
             "to keep a store's version, read both and write the one you want with `ag docs put --base <server revision>`"
                 .to_string(),
         );
+    }
+    for s in &report.statuses {
+        lines.push(format!("status {s}"));
     }
     for u in &report.unreadable {
         lines.push(format!("cannot read {u}"));

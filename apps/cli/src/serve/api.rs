@@ -52,6 +52,14 @@ pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
             get(read_project_doc).put(write_project_doc),
         )
         .route(&at("/u/docs/{doc}"), get(read_user_doc).put(write_user_doc))
+        .route(
+            &at("/p/{project}/docs/{doc}/state"),
+            axum::routing::put(project_doc_state),
+        )
+        .route(
+            &at("/u/docs/{doc}/state"),
+            axum::routing::put(user_doc_state),
+        )
         .route(&at("/search"), get(find));
     let router = memory::mount(router, &at);
     let router = kit::mount(router, &at);
@@ -647,6 +655,114 @@ fn put_doc(
     Ok(DocWritten {
         revision: put.revision,
         created: put.created,
+        changed: put.changed,
+    })
+}
+
+#[derive(Deserialize)]
+pub(super) struct StateWrite {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    work: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct StateWritten {
+    status: String,
+    work: String,
+    revision: String,
+    changed: bool,
+}
+
+async fn project_doc_state(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(path): Path<DocPath>,
+    Json(input): Json<StateWrite>,
+) -> Response {
+    state_write(app, viewer, headers, Some(path.project), path.doc, input).await
+}
+
+async fn user_doc_state(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(doc): Path<String>,
+    Json(input): Json<StateWrite>,
+) -> Response {
+    state_write(app, viewer, headers, None, doc, input).await
+}
+
+async fn state_write(
+    app: Arc<App>,
+    viewer: Viewer,
+    headers: HeaderMap,
+    project: Option<String>,
+    name: String,
+    input: StateWrite,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        match set_doc_state(
+            &app,
+            Viewer(Some(actor)),
+            project.as_deref(),
+            &name,
+            input.status.as_deref(),
+            input.work.as_deref(),
+        ) {
+            Ok(written) => Json(written).into_response(),
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
+}
+
+// Sets one doc's `status:`, its `work:` or both, and nothing else. Only the
+// owner's Approve in the web view makes a doc approved, so `approved` is
+// taken only while an approval of the doc's text now holds. The doc's
+// diagrams are not checked again: the text around them does not change.
+pub(super) fn set_doc_state(
+    app: &App,
+    viewer: Viewer,
+    project: Option<&str>,
+    name: &str,
+    status: Option<&str>,
+    work: Option<&str>,
+) -> ag_core::Result<StateWritten> {
+    let status = status.map(str::trim).filter(|s| !s.is_empty());
+    let work = work.map(str::trim).filter(|s| !s.is_empty());
+    let scope = scope_of(project);
+    let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let doc = docs::find(&app.home, scope, name).map_err(|e| docs::rules_not_doc(name, e))?;
+    let text = docs::read(&doc)?;
+    let updated = docs::with_state(&text, status, work)?;
+    if status == Some("approved")
+        && docs::frontmatter(&text).get("status").map(String::as_str) != Some("approved")
+    {
+        let loaded = ag_core::comments::load(&doc.comments_dir())?;
+        if !ag_core::review::approval_holds(&app.home, &doc, &loaded) {
+            return Err(ag_core::Error::permission(format!(
+                "{name} has no approval of its text now: only the owner's Approve in the web view makes it approved"
+            )));
+        }
+    }
+    let revision = docs::revision(&text);
+    let put = docs::put(&app.home, scope, name, &updated, Base::Revision(&revision))?;
+    if put.changed {
+        app.wrote(&viewer, "doc.state", &put.doc.path);
+    }
+    let meta = docs::frontmatter(&updated);
+    let field = |k: &str| meta.get(k).cloned().unwrap_or_default();
+    Ok(StateWritten {
+        status: field("status"),
+        work: field("work"),
+        revision: put.revision,
         changed: put.changed,
     })
 }

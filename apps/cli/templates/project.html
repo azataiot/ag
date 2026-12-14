@@ -8,10 +8,11 @@
 </div>
 {% call m::unread(unread, "this list") %}{% endcall %}
 
-{% if !type_chips.is_empty() || !status_chips.is_empty() || !disposition_chips.is_empty() %}
+{% if !type_chips.is_empty() || !status_chips.is_empty() || !work_chips.is_empty() || !disposition_chips.is_empty() %}
 <nav class="filters" aria-label="Filter docs">
 {% if !type_chips.is_empty() %}<div class="chips"><span class="chips-label">Type</span>{% for c in type_chips %}<a class="chip{% if c.on %} on{% endif %}" href="{{ c.href }}"{% if c.on %} aria-current="true"{% endif %}>{{ c.label }}</a>{% endfor %}</div>{% endif %}
 {% if !status_chips.is_empty() %}<div class="chips"><span class="chips-label">Status</span>{% for c in status_chips %}<a class="chip{% if c.on %} on{% endif %}" href="{{ c.href }}"{% if c.on %} aria-current="true"{% endif %}>{{ c.label }}</a>{% endfor %}</div>{% endif %}
+{% if !work_chips.is_empty() %}<div class="chips"><span class="chips-label">Work</span>{% for c in work_chips %}<a class="chip{% if c.on %} on{% endif %}" href="{{ c.href }}"{% if c.on %} aria-current="true"{% endif %}>{{ c.label }}</a>{% endfor %}</div>{% endif %}
 {% if !disposition_chips.is_empty() %}<div class="chips"><span class="chips-label">Disposition</span>{% for c in disposition_chips %}<a class="chip{% if c.on %} on{% endif %}" href="{{ c.href }}"{% if c.on %} aria-current="true"{% endif %}>{{ c.label }}</a>{% endfor %}</div>{% endif %}
 </nav>
 {% endif %}
