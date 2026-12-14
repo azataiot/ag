@@ -6,6 +6,7 @@ use crate::docs_cmd::{
     self, CommentAction, DocsAction, ReviewRequest, comment_lines, doc_project, ended_lines, flag,
     read_input, round_lines, timed_out_lines, written_line,
 };
+use ag_core::docs::Field;
 use ag_core::remote::{self, Config, Remote, Review};
 use ag_core::{Error, Result};
 use clap::Subcommand;
@@ -382,6 +383,36 @@ pub fn docs(remote: &Remote, cwd: &Path, action: DocsAction) -> Result<Vec<Strin
                 put.created,
                 put.changed,
                 &put.revision,
+            )])
+        }
+        DocsAction::Status {
+            doc,
+            status,
+            user,
+            project,
+        } => {
+            let project = doc_project(cwd, user, project.as_deref())?;
+            let set = remote.set_doc_state(project.as_deref(), &doc, Some(status.trim()), None)?;
+            Ok(vec![docs_cmd::state_line(
+                &doc,
+                Field::Status,
+                &set.status,
+                set.changed,
+            )])
+        }
+        DocsAction::Work {
+            doc,
+            work,
+            user,
+            project,
+        } => {
+            let project = doc_project(cwd, user, project.as_deref())?;
+            let set = remote.set_doc_state(project.as_deref(), &doc, None, Some(work.trim()))?;
+            Ok(vec![docs_cmd::state_line(
+                &doc,
+                Field::Work,
+                &set.work,
+                set.changed,
             )])
         }
         DocsAction::Check {

@@ -1,4 +1,4 @@
-use ag_core::docs::Scope;
+use ag_core::docs::{Field, Scope};
 use ag_core::{Home, Project, Result, sync};
 use clap::Subcommand;
 use std::path::Path;
@@ -59,6 +59,32 @@ pub enum DocsAction {
         /// Read the doc from this machine's old stores, never from the server
         #[arg(long)]
         legacy: bool,
+    },
+    /// Set where a doc stands: draft, in_discussion, awaiting_approval, approved, declined or superseded
+    ///
+    /// Only the status line changes. in_discussion is for a doc that agents
+    /// still shape together; awaiting_approval asks the owner to decide.
+    /// Only the owner's Approve in the web view makes a doc approved.
+    Status {
+        doc: String,
+        status: String,
+        #[arg(long, conflicts_with = "project")]
+        user: bool,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Set where the doc's work stands: none, todo, in_progress, in_review, done or dropped
+    ///
+    /// Only the work line changes. Set in_progress when the work starts,
+    /// in_review while it waits on a review such as a pull request, and done
+    /// when it has landed. none is for a doc with nothing to build.
+    Work {
+        doc: String,
+        work: String,
+        #[arg(long, conflicts_with = "project")]
+        user: bool,
+        #[arg(long)]
+        project: Option<String>,
     },
     /// Write a doc's whole text from a file, or from stdin with `-`
     Put {
@@ -340,6 +366,18 @@ pub fn docs(home: &Home, cwd: &Path, action: DocsAction) -> Result<Vec<String>> 
             print!("{text}");
             Ok(Vec::new())
         }
+        DocsAction::Status {
+            doc,
+            status,
+            user,
+            project,
+        } => set_state(home, cwd, &doc, user, project, Field::Status, status.trim()),
+        DocsAction::Work {
+            doc,
+            work,
+            user,
+            project,
+        } => set_state(home, cwd, &doc, user, project, Field::Work, work.trim()),
         DocsAction::Put {
             doc,
             file,
@@ -405,6 +443,12 @@ pub fn outgoing_problems(home: &Home, docs: &[(Option<String>, String)]) -> Vec<
             Some(p) => format!("{p}/{name}"),
             None => name.clone(),
         };
+        if let Err(e) = ag_core::docs::check_status(&shown, &text, None) {
+            out.push(format!(
+                "warning: {e}. It was pushed as it is: `ag docs status {name} <status>{}` and `ag docs work` set them",
+                flag(project.is_none(), project.as_deref())
+            ));
+        }
         let (_, errors) = check_text(&shown, &text);
         if errors.is_empty() {
             continue;
@@ -694,6 +738,53 @@ pub(crate) fn written_line(doc: &str, created: bool, changed: bool, revision: &s
         (false, false) => "no change to",
     };
     format!("{what} {doc} (revision {revision})")
+}
+
+// `ag docs status` and `ag docs work` on a store: one field, in place.
+fn set_state(
+    home: &Home,
+    cwd: &Path,
+    doc: &str,
+    user: bool,
+    project: Option<String>,
+    field: Field,
+    value: &str,
+) -> Result<Vec<String>> {
+    use ag_core::docs;
+    let project = doc_project(cwd, user, project.as_deref())?;
+    let scope = project.as_deref().map_or(Scope::User, Scope::Project);
+    let found = docs::find(home, scope, doc)?;
+    if field == Field::Status && value == "approved" {
+        let loaded = ag_core::comments::load(&found.comments_dir())?;
+        if !ag_core::review::approval_holds(home, &found, &loaded) {
+            return Err(ag_core::Error::permission(format!(
+                "{doc} has no approval of its text now: only the owner's Approve in the web view makes it approved"
+            )));
+        }
+    }
+    let (status, work) = match field {
+        Field::Status => (Some(value), None),
+        Field::Work => (None, Some(value)),
+    };
+    let changed = docs::set_state(&found, status, work)?;
+    let mut lines = vec![state_line(doc, field, value, changed)];
+    if changed {
+        lines.extend(sync::sync(home)?);
+    }
+    Ok(lines)
+}
+
+pub(crate) fn state_line(doc: &str, field: Field, value: &str, changed: bool) -> String {
+    let what = match field {
+        Field::Status => format!("{doc} is"),
+        Field::Work => format!("the work of {doc} is"),
+    };
+    let value = value.replace('_', " ");
+    if changed {
+        format!("{what} now {value}")
+    } else {
+        format!("{what} already {value}")
+    }
 }
 
 // The project of a doc command: none with --user, the named one with

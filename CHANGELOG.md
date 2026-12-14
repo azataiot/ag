@@ -11,6 +11,24 @@
 * `az secrets set`, `delete`, `use` and `import` send the changed secret to the vault remote at once, and leave other vault changes for the next sync. When the send fails, the secret stays on this machine and the next `az sync` sends it.
 * Reviewers can write their own answer to a document question and edit it after saving.
 
+## [0.18.0](https://github.com/azataiot/ag/compare/v0.17.1...v0.18.0) (2026-12-14)
+
+
+### Features
+
+* **server:** keep secrets on the server as ciphertext, with secrets and admin pages ([#127](https://github.com/azataiot/ag/issues/127)) ([5e02270](https://github.com/azataiot/ag/commit/5e0227018b86aaa7272c3273aae5782a992c0b15))
+* **web:** one layout for every page and a calmer comments panel ([#126](https://github.com/azataiot/ag/issues/126)) ([07420c2](https://github.com/azataiot/ag/commit/07420c20bab8b0bb2120d21c503902e09f8f4e4b))
+
+
+### Bug Fixes
+
+* **doctor:** wait as long for the keychain as other commands ([#124](https://github.com/azataiot/ag/issues/124)) ([18ea1bb](https://github.com/azataiot/ag/commit/18ea1bb27431eef26f03d3ea2336fa58ed311331))
+
+
+### Performance Improvements
+
+* **install:** reuse the build folder and a faster local profile in just install ([#123](https://github.com/azataiot/ag/issues/123)) ([fa0a4bb](https://github.com/azataiot/ag/commit/fa0a4bb5dc847f8da68914ca59eca8b9c00a9601))
+
 ## [0.17.1](https://github.com/azataiot/ag/compare/v0.17.0...v0.17.1) (2026-12-14)
 
 

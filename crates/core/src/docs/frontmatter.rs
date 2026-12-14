@@ -80,13 +80,18 @@ pub fn frontmatter(text: &str) -> BTreeMap<String, String> {
     meta
 }
 
-// A doc in one of these states, or with one of these dispositions, needs no
-// more work. Every other doc is active, also a partial one.
+// A doc in one of these states, whose work is in one of these states, or
+// with one of these dispositions, needs no more work. So does an approved
+// doc with no work to do. Every other doc is active, also a partial one.
+// `done` and `final` stay as statuses for docs from before the fixed set.
 pub(crate) const FINISHED: [&str; 4] = ["done", "final", "declined", "superseded"];
+pub(crate) const FINISHED_WORK: [&str; 2] = ["done", "dropped"];
 pub(crate) const FINISHED_DISPOSITIONS: [&str; 2] = ["archive", "superseded"];
 
-pub fn is_finished(status: &str, disposition: &str) -> bool {
+pub fn is_finished(status: &str, work: &str, disposition: &str) -> bool {
     FINISHED.iter().any(|f| same_value(f, status))
+        || FINISHED_WORK.iter().any(|f| same_value(f, work))
+        || same_value("approved", status) && same_value("none", work)
         || FINISHED_DISPOSITIONS
             .iter()
             .any(|f| same_value(f, disposition))
@@ -101,12 +106,13 @@ pub fn same_value(a: &str, b: &str) -> bool {
 impl Doc {
     pub fn is_finished(&self) -> bool {
         let field = |key: &str| self.meta.get(key).map(String::as_str).unwrap_or("");
-        is_finished(field("status"), field("disposition"))
+        is_finished(field("status"), field("work"), field("disposition"))
     }
 }
 
-// What a review round approves: the doc's text without the value of its
-// top-level `status:`, since an approval itself moves that value. The
+// What a review round approves: the doc's text without its top-level
+// `status:` and `work:`, since an approval itself moves the status and the
+// work moves on after it. The
 // SHA-256 of the rest, so a later edit anywhere else is a new subject.
 pub fn review_subject(text: &str) -> String {
     use sha2::{Digest, Sha256};
@@ -116,7 +122,7 @@ pub fn review_subject(text: &str) -> String {
                 .split_inclusive('\n')
                 .filter(|line| {
                     !line.split_once(':').is_some_and(|(key, _)| {
-                        !key.starts_with([' ', '\t']) && key.trim() == "status"
+                        !key.starts_with([' ', '\t']) && matches!(key.trim(), "status" | "work")
                     })
                 })
                 .collect();
@@ -136,8 +142,8 @@ pub fn body(text: &str) -> &str {
         .unwrap_or(text)
 }
 
-// Updates frontmatter `status:` when the doc is currently in review (`draft`
-// or `awaiting_approval`). Leaves any other status or doc without frontmatter
+// Updates frontmatter `status:` when the doc is currently in review (`draft`,
+// `in_discussion` or `awaiting_approval`). Leaves any other status or doc without frontmatter
 // untouched.
 pub fn set_status_if_in_review(doc: &Doc, new_status: &str) -> Result<bool> {
     if is_link(&doc.path) {
@@ -160,7 +166,7 @@ pub fn set_status_if_in_review(doc: &Doc, new_status: &str) -> Result<bool> {
             && key.trim() == "status"
         {
             let cur = strip_quotes(value.trim());
-            if matches!(cur, "draft" | "awaiting_approval") {
+            if matches!(cur, "draft" | "in_discussion" | "awaiting_approval") {
                 out_lines.push(format!("status: {new_status}"));
                 changed = true;
                 continue;

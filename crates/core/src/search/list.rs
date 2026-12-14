@@ -5,7 +5,7 @@
 // row nor skips one.
 
 use super::{DocRow, ROW_COLUMNS, db_error, doc_row, open};
-use crate::docs::{FINISHED, FINISHED_DISPOSITIONS};
+use crate::docs::{FINISHED, FINISHED_DISPOSITIONS, FINISHED_WORK};
 use crate::{Home, Result};
 use rusqlite::types::Value;
 use rusqlite::{Connection, params_from_iter};
@@ -82,6 +82,7 @@ pub enum Listing<'a> {
 pub struct ListFilter {
     pub kind: Option<String>,
     pub disposition: Option<String>,
+    pub work: Option<String>,
     pub status: Status,
 }
 
@@ -110,12 +111,12 @@ pub struct Count {
     pub at: Option<i64>,
 }
 
-/// The values a list's docs use, for its filters: each type, and each pair
-/// of status and disposition.
+/// The values a list's docs use, for its filters: each type, and each
+/// status, work and disposition that docs have together.
 #[derive(Debug, Default)]
 pub struct Values {
     pub kinds: Vec<String>,
-    pub states: Vec<(String, String)>,
+    pub states: Vec<(String, String, String)>,
 }
 
 /// The catalog, open for the queries of one page.
@@ -216,19 +217,27 @@ impl ListFilter {
         if let Some(disposition) = &self.disposition {
             w.and("disposition = ? COLLATE NOCASE", [text(disposition.trim())]);
         }
+        if let Some(work) = &self.work {
+            w.and("work = ? COLLATE NOCASE", [text(work.trim())]);
+        }
         match &self.status {
             Status::Any => {}
             Status::Is(status) => w.and("status = ? COLLATE NOCASE", [text(status.trim())]),
             // The stored values are trimmed, and `lower` folds ASCII alone,
             // as `docs::same_value` does.
+            // As `docs::is_finished` reads a doc.
             Status::Active => w.and(
                 &format!(
-                    "NOT (lower(status) IN ({}) OR lower(disposition) IN ({}))",
+                    "NOT (lower(status) IN ({}) OR lower(work) IN ({}) \
+                     OR (lower(status) = 'approved' AND lower(work) = 'none') \
+                     OR lower(disposition) IN ({}))",
                     marks(FINISHED.len()),
+                    marks(FINISHED_WORK.len()),
                     marks(FINISHED_DISPOSITIONS.len())
                 ),
                 FINISHED
                     .iter()
+                    .chain(FINISHED_WORK.iter())
                     .chain(FINISHED_DISPOSITIONS.iter())
                     .map(|v| text(v)),
             ),
@@ -423,13 +432,13 @@ impl Catalog {
         let mut states = self
             .db
             .prepare(&format!(
-                "SELECT DISTINCT status, disposition FROM doc_rows {}",
+                "SELECT DISTINCT status, work, disposition FROM doc_rows {}",
                 w.sql()
             ))
             .map_err(db_error)?;
         let states = states
             .query_map(params_from_iter(w.args.iter()), |row| {
-                Ok((row.get(0)?, row.get(1)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
             .map_err(db_error)?
             .collect::<rusqlite::Result<_>>()

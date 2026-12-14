@@ -14,7 +14,7 @@ pub enum Outcome {
     TimedOut,
 }
 
-const IN_REVIEW: [&str; 2] = ["draft", "awaiting_approval"];
+const IN_REVIEW: [&str; 3] = ["draft", "in_discussion", "awaiting_approval"];
 
 fn round_outcome(loaded: Loaded, round: Round) -> Outcome {
     let threads: Vec<Thread> = loaded
