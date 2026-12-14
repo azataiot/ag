@@ -655,13 +655,17 @@ fn spend_yes(
 // An agent's `ag secrets run` on an env that the approval rules guard (on
 // the server, or in `[secrets] approve` of the project file) needs a yes
 // from the person who started the agent, each time. People run as before.
+// When the vault is on the server, the yes is left for the server's read to
+// use (`use_on_read`), so the gate only checks that one is there. The
+// answer says whether the env is guarded, as far as this machine knows.
 pub fn secrets_gate(
     project: &ag_core::Project,
     env: Option<&str>,
     command: &[String],
-) -> Result<()> {
+    use_on_read: bool,
+) -> Result<bool> {
     let Some(env) = env else {
-        return Ok(());
+        return Ok(false);
     };
     let agent = !ag_core::agent::present(|name| std::env::var(name).ok()).is_empty();
     let in_file = ag_core::gate::Rules::from_table(&project.table).guards_secrets(env);
@@ -675,10 +679,15 @@ pub fn secrets_gate(
                 "ag secrets: the ag server's approval rules could not be read, so an agent's use of the {env} secrets is refused: {e}"
             )));
         }
-        Err(_) => return Ok(()),
+        Err(_) => return Ok(in_file),
     };
     if !agent && !remote.as_ref().is_some_and(Remote::has_session_token) {
-        return Ok(());
+        let guarded = in_file
+            || remote.as_ref().is_some_and(|r| {
+                let found = r.guard_rules(&project.name);
+                found.known && found.rules.guards_secrets(env)
+            });
+        return Ok(guarded);
     }
     let guarded = in_file
         || match &remote {
@@ -695,7 +704,7 @@ pub fn secrets_gate(
             None => false,
         };
     if !guarded {
-        return Ok(());
+        return Ok(false);
     }
     let what = format!("use of the {env} secrets");
     let Some(remote) = remote else {
@@ -708,10 +717,16 @@ pub fn secrets_gate(
         subject: env.to_string(),
         details: clip(&format!("To run: {}", command.join(" ")), 2000),
         ttl: None,
-        consume: true,
+        consume: !use_on_read,
     };
+    if use_on_read
+        && let Ok(a) = remote.ask_approval(&project.name, &ask)
+        && a.state == ApprovalState::Approved
+    {
+        return Ok(true);
+    }
     match spend_yes(&remote, &project.name, &ask, "ag secrets", &what) {
-        None => Ok(()),
+        None => Ok(true),
         Some(why) => Err(Error::permission(why)),
     }
 }

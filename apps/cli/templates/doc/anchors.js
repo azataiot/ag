@@ -1,4 +1,4 @@
-import { WIDE_BP, normWS } from "./shared.js";
+import { isWide, normWS } from "./shared.js";
 
 export function createAnchors(doc) {
   var hideResolved = false;
@@ -261,7 +261,7 @@ export function createAnchors(doc) {
     }
     if (cardSizes) items.forEach(function (el) { cardSizes.observe(el); });
 
-    if (window.innerWidth < WIDE_BP) {
+    if (!isWide()) {
       list.classList.remove("is-placed");
       list.style.height = "";
       items.forEach(function (el) { el.style.top = ""; });
@@ -327,7 +327,7 @@ export function createAnchors(doc) {
 
   function focusThread(id, scrollToMark) {
     if (!/^c-[A-Za-z0-9-]+$/.test(String(id || ""))) return;
-    if (window.innerWidth >= WIDE_BP || scrollToMark) document.dispatchEvent(new Event("a3t-open-comments"));
+    if (isWide() || scrollToMark) document.dispatchEvent(new Event("a3t-open-comments"));
     document.querySelectorAll("mark.hl.is-active, .thread.is-active").forEach(function (el) {
       el.classList.remove("is-active");
     });
@@ -340,7 +340,7 @@ export function createAnchors(doc) {
       var raw = marks[0].closest("[data-pierre-patch] > pre[hidden]");
       if (raw) raw.parentElement.querySelector('[data-patch-mode="raw"]')?.click();
       marks[0].scrollIntoView({ behavior: "smooth", block: "center" });
-    } else if (tEl && window.innerWidth >= WIDE_BP) {
+    } else if (tEl && isWide()) {
       tEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   }
@@ -382,7 +382,7 @@ export function createAnchors(doc) {
     var mark = e.target.closest("mark.hl");
     if (!mark) return;
     var id = mark.dataset.threadId;
-    if (window.innerWidth < WIDE_BP) {
+    if (!isWide()) {
       focusThread(id, false);
       openMobilePeek(mark, id);
       return;

@@ -5,10 +5,12 @@
 mod access;
 mod approval_rules;
 mod approvals;
+mod devices;
 mod feedback;
 mod mail;
 mod place;
 mod runs;
+mod secrets;
 mod skill_syncs;
 mod tasks;
 
@@ -18,6 +20,7 @@ pub use approvals::{
     APPROVED_TTL, Approval, ApprovalFilter, ApprovalKind, ApprovalState, DEFAULT_ASK_TTL,
     MAX_ASK_TTL, NewApproval,
 };
+pub use devices::{Device, DeviceKind, DeviceSignature, NewDevice, RECOVERY, Recipients};
 pub use feedback::{
     Feedback, FeedbackFilter, FeedbackKind, FeedbackState, FeedbackVia, NewFeedback,
 };
@@ -31,6 +34,10 @@ pub use runs::{
     BROWSER, Claimed, MAX_CHUNK, MAX_OUTPUT, NewRun, NewRunner, Run, RunEnd, RunFilter, RunLog,
     RunState, RunWake, Runner, check_browser_endpoint,
 };
+pub use secrets::{
+    GLOBAL, NewSecretVersion, Rotation, SecretKind, SecretRead, SecretScope, SecretVersion,
+    SecretsOfEnv, encode as encode_ciphertext,
+};
 pub use skill_syncs::SkillSync;
 pub use tasks::{Task, TaskFilter, TaskState, TaskStep};
 
@@ -42,7 +49,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 12;
+const VERSION: i64 = 13;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -404,7 +411,71 @@ CREATE INDEX agent_names_name ON agent_names(project, name);
 ALTER TABLE runs ADD COLUMN wake_room INTEGER NOT NULL DEFAULT 0;
 ";
 
-// Version 12: feedback on ag itself, from the agents and people who use it:
+// Version 12: the vault lives on the server as ciphertext. A device is a
+// machine's public keys, signed by the machine itself; another device may
+// sign it too, and a client trusts a device only through such signatures,
+// never on the server's word. Each version of a secret is ciphertext signed
+// by the device that wrote it, in a scope: a project (p/<project>) or a
+// person's own secrets (u/<person>). Every read of ciphertext is logged.
+const VAULT: &str = "
+CREATE TABLE devices (
+    id INTEGER PRIMARY KEY,
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('device', 'recovery')),
+    recipient TEXT NOT NULL,
+    signer TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    revoked_at INTEGER
+);
+CREATE UNIQUE INDEX devices_live ON devices(person_id, name) WHERE revoked_at IS NULL;
+CREATE TABLE device_signatures (
+    device_id INTEGER NOT NULL REFERENCES devices(id),
+    by_device INTEGER NOT NULL REFERENCES devices(id),
+    signature TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (device_id, by_device)
+);
+CREATE TABLE secret_scopes (
+    scope TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL
+);
+CREATE TABLE secret_versions (
+    id INTEGER PRIMARY KEY,
+    scope TEXT NOT NULL,
+    env TEXT NOT NULL,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('value', 'file', 'deleted', 'pin')),
+    target TEXT,
+    ciphertext BLOB,
+    signature TEXT NOT NULL,
+    device_id INTEGER NOT NULL REFERENCES devices(id),
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    session_id TEXT,
+    sealed_to TEXT NOT NULL DEFAULT '',
+    revision INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE (scope, env, name, version)
+);
+CREATE INDEX secret_versions_env ON secret_versions(scope, env, name);
+CREATE TABLE secret_reads (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    session_id TEXT,
+    actor TEXT NOT NULL,
+    machine TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    env TEXT NOT NULL,
+    names TEXT NOT NULL,
+    approval_id INTEGER
+);
+CREATE INDEX secret_reads_scope ON secret_reads(scope, at);
+";
+
+// Version 13: feedback on ag itself, from the agents and people who use it:
 // what is wrong or missing, who hit it where, and what came of it.
 const FEEDBACK: &str = "
 CREATE TABLE feedback (
@@ -434,8 +505,9 @@ CREATE INDEX feedback_state ON feedback(state, last_at);
 ";
 
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 12] = [
-    SCHEMA, ACCESS, PLACE, TASKS, RUNS, APPROVALS, SKILLS, MAIL, WAKE, HOPS, ROOM_NAMES, FEEDBACK,
+const STEPS: [&str; 13] = [
+    SCHEMA, ACCESS, PLACE, TASKS, RUNS, APPROVALS, SKILLS, MAIL, WAKE, HOPS, ROOM_NAMES, VAULT,
+    FEEDBACK,
 ];
 
 pub struct Db {
