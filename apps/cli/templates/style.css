@@ -1912,7 +1912,7 @@ main .head .sub { order: 3; }
 .chip.on .chip-n { background: color-mix(in srgb, var(--on-ink) 22%, transparent); color: var(--on-ink); }
 /* One row of pickers: project, room, tag, order and grouping. On a phone
    it scrolls sideways so the list keeps the screen. */
-.mail-view { flex: 1 1 100%; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; margin: 0; overflow-x: auto; scrollbar-width: none; padding: 2px 0; }
+.mail-view { flex: 1 1 100%; min-width: 0; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; margin: 0; overflow-x: auto; scrollbar-width: none; padding: 2px 0; }
 .mail-view::-webkit-scrollbar { display: none; }
 .mail-picker { flex: none; display: block; }
 .mail-picker select { min-height: 30px; max-width: 220px; padding: 3px 26px 3px 9px; border: 1px solid var(--line); border-radius: 999px; background-color: var(--surface); color: var(--ink); font: 12.5px/1.2 var(--sans); }
