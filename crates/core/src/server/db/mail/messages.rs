@@ -782,7 +782,7 @@ impl Db {
         answers: &[crate::docs::MailAnswer],
     ) -> Result<Message> {
         let me = self.mail_self(by, project)?;
-        let (parent, _, _) = self.visible_message(by, project, id, &me)?;
+        let (parent, room_id, _) = self.visible_message(by, project, id, &me)?;
         if by.agent.is_some() {
             return Err(Error::permission(
                 "a person answers questions in mail: reply with the picks instead",
@@ -806,8 +806,23 @@ impl Db {
             &crate::docs::answer_body(id, &answers),
             &[],
         )?;
+        let earlier = self.earlier_answer(id, &me)?;
         self.mark_answered(id, &me, reply.id, reply.created_at)?;
+        self.log_answers(by, room_id, id, reply.id, earlier, &answers)?;
         Ok(reply)
+    }
+
+    // The reply that last answered a message's questions for one member.
+    fn earlier_answer(&self, message: i64, member: &str) -> Result<Option<i64>> {
+        self.conn
+            .query_row(
+                "SELECT answer_id FROM receipts WHERE message_id = ?1 AND member = ?2",
+                params![message, member],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(sql)
     }
 
     // Marks a message's questions answered by one member, with the reply
