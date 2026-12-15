@@ -8,6 +8,7 @@ mod hub_cmd;
 mod mail_bridge;
 mod mail_cmd;
 mod mail_import;
+mod mail_log;
 mod mail_watch;
 mod mermaid;
 mod remote_cmd;
