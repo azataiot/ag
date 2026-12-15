@@ -7,7 +7,8 @@ const path = require("node:path");
 // share one width. Then it checks the doc's comments: one header row with
 // its own close button, an empty list that says how to start, cards beside
 // the doc once there are comments, the dark theme, and the narrow reader
-// beside a docked sidebar. With AG_SCREENSHOTS set, it saves a picture of
+// beside a docked sidebar, and the mail inbox wide and narrow, light and
+// dark. With AG_SCREENSHOTS set, it saves a picture of
 // each step there.
 async function check() {
   const [base, token, docPath] = process.argv.slice(2);
@@ -35,7 +36,7 @@ async function check() {
       return { left: Math.round(r.left), width: Math.round(r.width) };
     });
     let widths = null;
-    for (const [name, url] of [["inbox", "/"], ["project", "/p/demo"], ["search", "/search"], ["board", "/board"], ["tasks", "/tasks"], ["doc", docPath]]) {
+    for (const [name, url] of [["inbox", "/"], ["project", "/p/demo"], ["search", "/search"], ["board", "/board"], ["tasks", "/tasks"], ["mail", "/mail"], ["doc", docPath]]) {
       await page.goto(base + url);
       const side = await page.locator("#ag_side").evaluate((el) => {
         const r = el.getBoundingClientRect();
@@ -116,6 +117,37 @@ async function check() {
     const barLeft = await bar.evaluate((el) => Math.round(el.getBoundingClientRect().left));
     assert.equal(barLeft, sideWidth, "the review bar starts beside the sidebar");
     await shot("doc-narrow");
+
+    // Mail: one inbox for every project. Wide, the conversation opens
+    // beside the list; narrow, it takes the screen.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(base + "/mail");
+    const rows = page.locator(".mail-list .mail-row");
+    assert.equal(await rows.count(), 3, "the inbox lists every project's conversations");
+    assert.ok(await page.locator(".mail-pick").isVisible(), "the reading pane waits for a pick");
+    await shot("mail-inbox");
+    await rows.first().click();
+    await page.waitForURL(/\/mail\?m=/);
+    const listPane = await page.locator(".mail-list-pane").evaluate((el) => el.getBoundingClientRect().right);
+    const readPane = await page.locator(".mail-read-pane").evaluate((el) => el.getBoundingClientRect().left);
+    assert.ok(readPane >= listPane, "the conversation opens beside the list");
+    assert.ok(await page.locator(".mail-row.is-on").isVisible(), "the open conversation is marked in the list");
+    await shot("mail-reading");
+    await page.evaluate(() => localStorage.setItem("ag.theme", "dark"));
+    await page.reload();
+    await shot("mail-reading-dark");
+    await page.evaluate(() => localStorage.removeItem("ag.theme"));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(base + "/mail");
+    await shot("mail-phone-inbox");
+    await rows.first().click();
+    await page.waitForURL(/\/mail\?m=/);
+    assert.equal(await page.locator(".mail-list-pane").isVisible(), false, "on a phone the conversation takes the screen");
+    await shot("mail-phone-reading");
+    await page.evaluate(() => localStorage.setItem("ag.theme", "dark"));
+    await page.goto(base + "/mail");
+    await shot("mail-phone-inbox-dark");
+    await page.evaluate(() => localStorage.removeItem("ag.theme"));
 
     assert.deepEqual(failures, []);
   } finally {

@@ -20,7 +20,7 @@ ag search "rate limit" --disposition archive  # archived docs only
 ag comments plan                              # read the comments on the doc
 ag comments plan reply --status done <id> "fixed in step 2"
 ag review plan                                # wait for the owner's next round of comments
-ag review plan --done                         # mark the round answered, then sync
+ag review plan --done                         # mark the round answered (with a server, only the round)
 ag brief /p/myapp/docs/plan                   # the file, the round, the hand-off and the next commands
 ag comments plan --project myapp              # from any folder, not only from a checkout of myapp
 ag docs check plan                            # check the doc's typed questions and mermaid diagrams

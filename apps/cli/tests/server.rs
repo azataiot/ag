@@ -4241,6 +4241,33 @@ fn the_skill_editor_checks_and_saves_in_a_browser() {
 }
 
 #[test]
+#[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
+fn the_skills_page_lists_every_skill_and_opens_one_beside_the_list_in_a_browser() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    for project in ["archive", "demo", "web"] {
+        std::fs::create_dir_all(data_dir.join(format!("projects/{project}/docs"))).unwrap();
+    }
+    let server = start(&sb, data);
+    let status = std::process::Command::new("node")
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/skills-page.cjs"))
+        .arg(&server.base)
+        .arg(&token)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
 fn a_person_writes_skills_in_the_web_view() {
     let sb = Sandbox::new();
     let data_dir = sb.root.join("server-data");
@@ -4325,7 +4352,10 @@ fn a_person_writes_skills_in_the_web_view() {
     let (status, page, _) = get("/skills");
     assert_eq!(status, 200, "{page}");
     assert!(page.contains(r#"href="/u/skills/ag""#), "{page}");
-    assert!(page.contains("every agent"), "{page}");
+    assert!(page.contains("Every agent"), "{page}");
+    // One list for every skill, with a search and a filter for each place.
+    assert!(page.contains(r#"name="q""#), "{page}");
+    assert!(page.contains(r#"href="/skills?in=hub""#), "{page}");
 
     // A new skill opens in the editor with a SKILL.md to fill in.
     let (status, _, location) = get("/skills/new?name=review&where=");
@@ -4416,20 +4446,28 @@ fn a_person_writes_skills_in_the_web_view() {
 
     // A hub skill goes to every agent until it is taken back; then a
     // project installs it.
-    let (status, location) = form("/u/installs/review", &[("on", "no")]);
+    // Either change comes back to the skill, with the list's filter kept.
+    let (status, location) = form("/u/installs/review", &[("on", "no"), ("in", "hub")]);
     assert_eq!(status, 303);
-    assert_eq!(location.as_deref(), Some("/skills#s-review"));
+    assert_eq!(location.as_deref(), Some("/u/skills/review?in=hub#reach"));
     let (_, page, _) = get("/skills");
-    assert!(page.contains("not installed"), "{page}");
+    assert!(page.contains("No project yet"), "{page}");
     let (status, location) = form("/p/demo/installs", &[("name", "review"), ("on", "yes")]);
     assert_eq!(status, 303);
-    assert_eq!(location.as_deref(), Some("/skills#p-demo"));
-    let (_, page, _) = get("/skills");
-    assert!(page.contains("from the hub"), "{page}");
+    assert_eq!(location.as_deref(), Some("/u/skills/review#reach"));
+    let (_, page, _) = get("/skills?in=demo");
     assert!(
-        page.contains(r#"action="/p/demo/installs/review""#),
+        page.contains(r#"href="/u/skills/review?in=demo""#),
         "{page}"
     );
+    let (_, editor, _) = get("/u/skills/review");
+    assert!(
+        editor.contains(r#"action="/p/demo/installs/review""#),
+        "{editor}"
+    );
+    // The open skill sits beside the same list.
+    assert!(editor.contains("data-sk-rows"), "{editor}");
+    assert!(editor.contains(r#"aria-current="page""#), "{editor}");
 
     // A project's own skill, written from its page.
     let (status, _, location) = get("/skills/new?name=deploy&where=demo");
@@ -6293,7 +6331,48 @@ fn every_page_shares_one_shell_and_a_doc_keeps_its_comments_beside_it_in_a_brows
         format!("---\ntitle: Zebra plan\ntype: plan\nstatus: draft\n---\n\n# Zebra plan\n\nStripes.\n\n{body}"),
     )
     .unwrap();
+    std::fs::create_dir_all(data_dir.join("projects/ops/docs")).unwrap();
     let server = start(&sb, data);
+    // Mail in two projects, for the inbox's pictures.
+    let post = |path: &str, body: serde_json::Value| {
+        let sent = client()
+            .post(format!("{}/api/v1{path}", server.base))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .send(body.to_string())
+            .unwrap();
+        assert!(sent.status().is_success(), "{path}: {}", sent.status());
+    };
+    post(
+        "/p/demo/rooms",
+        serde_json::json!({"name": "fix", "purpose": "Fix the zebra crossing"}),
+    );
+    post(
+        "/p/ops/rooms",
+        serde_json::json!({"name": "deploy", "purpose": "Ship the paint"}),
+    );
+    for (project, room, body) in [
+        (
+            "demo",
+            "fix",
+            "The zebra crossing needs paint\n\nThe stripes by the school faded over the winter.",
+        ),
+        (
+            "ops",
+            "deploy",
+            "Paint truck booked for Friday\n\nIt comes at eight and needs the road closed.",
+        ),
+        (
+            "demo",
+            "fix",
+            "Which white do we use?\n\nThe council lists two road paints.",
+        ),
+    ] {
+        post(
+            &format!("/p/{project}/mail"),
+            serde_json::json!({"room": room, "body": body}),
+        );
+    }
     let mut node = std::process::Command::new("node");
     node.arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/layout.cjs"))
         .arg(&server.base)
@@ -6824,4 +6903,127 @@ fn a_sandboxed_agent_reaches_the_server_with_an_agent_token_and_no_client_files(
             "{said}"
         );
     }
+}
+
+// Feedback #5: an agent that closes a round must not send the half-written
+// files of other sessions. With a server, `ag review --done` writes only the
+// round there, and the machine's own store keeps every other change as it is.
+#[test]
+fn review_done_with_a_server_writes_only_the_round_and_syncs_no_store() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+
+    // The machine also has a git store, with another session's unsent work
+    // in the same project.
+    sb.setup("dev");
+    let store = sb.a3t_home("dev");
+    let other = store.join("projects/demo/docs/other/index.md");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, "# Other\n\nHalf written.\n").unwrap();
+    let remote_log = || {
+        sb.git(
+            &sb.root.join("store.git"),
+            &["log", "--all", "--format=%H %s"],
+        )
+    };
+    let remote_before = remote_log();
+
+    let run = |args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut child = sb
+            .command(env!("CARGO_BIN_EXE_ag"), "dev", &sb.root, args)
+            .env("CLAUDE_CODE_SESSION_ID", "c-1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    text(&run(
+        &["remote", "set", &server.base, "--machine", "dev"],
+        "",
+    ));
+    text(&run(&["remote", "login"], &format!("{token}\n")));
+    text(&run(
+        &[
+            "docs",
+            "put",
+            "plan",
+            "-",
+            "--project",
+            "demo",
+            "--base",
+            "new",
+        ],
+        "# Plan\n\nShip it Friday.\n",
+    ));
+    text(&run(
+        &[
+            "comments",
+            "plan",
+            "--project",
+            "demo",
+            "add",
+            "Which Friday?",
+            "--quote",
+            "Friday",
+        ],
+        "",
+    ));
+
+    let http = client();
+    let login = http
+        .get(&format!(
+            "{}/p/demo/docs/plan?ag_token={token}",
+            server.base
+        ))
+        .call()
+        .unwrap();
+    let cookie = login.headers().get("set-cookie").unwrap().to_str().unwrap();
+    let cookie = cookie.split(';').next().unwrap().to_string();
+    let sent = http
+        .post(&format!("{}/p/demo/docs/plan/send", server.base))
+        .header("Cookie", &cookie)
+        .header("Origin", &server.base)
+        .send_form([("verdict", "request_changes")])
+        .unwrap();
+    assert_eq!(sent.status().as_u16(), 303);
+
+    let done = text(&run(&["review", "plan", "--project", "demo", "--done"], ""));
+    assert_eq!(done.lines().count(), 1, "{done}");
+    assert!(done.starts_with("answered round "), "{done}");
+
+    // The server recorded the round alone.
+    let log = sb.git(&data_dir, &["log", "-1", "--format=%s", "--name-only"]);
+    assert!(
+        log.starts_with("review.done projects/demo/docs/plan/comments"),
+        "{log}"
+    );
+    assert!(!log.contains("other"), "{log}");
+    // The store did not sync: the other session's file is still unsent, and
+    // the store remote got nothing.
+    let status = sb.git(&store, &["status", "--porcelain", "--untracked-files=all"]);
+    assert!(
+        status.contains("projects/demo/docs/other/index.md"),
+        "{status}"
+    );
+    assert_eq!(remote_log(), remote_before);
 }

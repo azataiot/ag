@@ -151,7 +151,7 @@ pub(crate) fn serve(
             .route("/sw.js", get(notifications::service_worker))
             .route("/manifest.webmanifest", get(notifications::manifest))
             .route("/icon.svg", get(notifications::icon))
-            .route("/mail", get(mail::index))
+            .route("/mail", get(mail::index).post(mail::send_any))
             .route("/p/{project}/mail", get(mail::page).post(mail::send))
             .route("/p/{project}/mail/rooms", post(mail::open_room))
             .route("/p/{project}/mail/rooms/{room}/{action}", post(mail::on_room))

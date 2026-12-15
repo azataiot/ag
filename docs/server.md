@@ -78,7 +78,7 @@ From then on these commands go to the server instead of the store:
 
 Rules and skills come from the server too. The session-start hook fetches the global rules, the hub skills and the project's rules and skills into `~/.ag/mirror`, links the project's `AGENTS.md` and skills into the repo, and links the hub skills for each installed agent, as a store's hook does. `ag skills list`, `ag skills link`, `ag skills install` and `ag rules install` fetch first and then work from that copy. The linked `AGENTS.md` is read-only: `ag rules get` and `ag rules put` read and write the rules on the server, and a put updates this machine's copy at once. An agent's change to the global rules waits for its person's yes. A repo with its own `AGENTS.md` keeps it, and a link the store made gives way to the server's. When the server cannot be reached, the links stay as the last fetch left them.
 
-On a machine that uses a server, the session-start and stop hooks do not sync the store with git, because the server is the source of truth. `ag sync` by hand still syncs a store.
+On a machine that uses a server, the session-start and stop hooks do not sync the store with git, because the server is the source of truth. Writes to the server never sync the store either: `ag review <doc> --done` writes only the round, and `ag docs put` only the doc. `ag sync` by hand still syncs a store.
 
 Docs are kept on each machine the same way, read-only, in `~/.ag/mirror/docs`. The session-start hook and `ag docs list` fetch only the docs whose revision changed and drop the ones the server no longer has, and `ag docs get` keeps the doc it read. When the server cannot be reached, `ag docs get` and `ag docs list` answer from that copy and say how old it is. Write docs with `ag docs put`: the copies are read-only, and a fetch replaces them.
 
@@ -109,7 +109,7 @@ Each project has tasks that people and their agents claim, hand off and finish, 
 | `ag tasks hand <n> [--to PERSON] [--note N]` | Hand a task to a person, who must be able to write in the project, or to anyone without `--to`. The task is open again, and only that person or their agents may claim it |
 | `ag tasks done <n> [--note N]`, `ag tasks reopen <n> [--note N]` | Finish a task you hold, or open a finished one again |
 
-The web view's Skills page, at `/skills`, lists the hub skills and each project's skills and opens each in an editor. See [Rules and skills](rules-and-skills.md#in-the-browser).
+The web view's Skills page, at `/skills`, lists the hub skills and each project's skills in one list, with a search and a filter for each project, and opens each beside the list in an editor. See [Rules and skills](rules-and-skills.md#in-the-browser).
 
 The web view's Memory page, at `/memory`, lists the memory notes of the person and of each project they read, and opens each with its history and an edit form; its Agents page, at `/agents`, shows the agent sessions that work now and lately. See [Web view](web-view.md#console-and-keyboard).
 

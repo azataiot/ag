@@ -526,7 +526,11 @@ async function save() {
       note(answer.warnings && answer.warnings.length ? "Saved, with warnings: " + answer.warnings.join("; ") : "");
       state(answer.changed ? "Saved" : "Already saved");
       if (status === 201) {
-        location.replace(data.page);
+        // The list's filter and search stay; "new" goes.
+        const kept = new URLSearchParams(location.search);
+        kept.delete("new");
+        const query = kept.toString();
+        location.replace(data.page + (query ? "?" + query : ""));
         return;
       }
       if (changesOn) refreshMerge();
@@ -761,7 +765,7 @@ async function remove(confirmed) {
     const { status, answer } = await post(data.page + "/delete", { base, confirm: confirmed });
     if (status === 204) {
       deleted = true;
-      location.href = "/skills";
+      location.href = data.list || "/skills";
       return;
     }
     if (status === 202) {

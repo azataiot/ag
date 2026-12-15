@@ -1,10 +1,20 @@
 {% extends "base.html" %}
 {% block main_class %} class="console skill-page"{% endblock %}
 {% block content %}
-<div class="head skill-head">
-<h1>{{ name }}</h1>
-<p class="sub">{% if let Some(p) = project %}A skill of {{ p }}, for its agents.{% else %}A hub skill.{% endif %}
-{%- if let Some(r) = revision %} Version <code data-skill-version>{{ r }}</code>.{% else %} <span data-skill-version>New: nothing is written until you save it.</span>{% endif %}</p>
+{%- let heading = false %}
+{%- let open_new = false %}
+{%- let asked = "" %}
+<div class="skills-wrap"><div class="skills-ws" data-open>
+{% include "skills-list.html" %}
+<section class="sk-pane skill-pane" aria-labelledby="ag_skill-title">
+<a class="sk-back" href="{{ list.back_href() }}"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="m12 4-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>All skills</a>
+<div class="skill-head">
+<div class="skill-title">
+<h1 id="ag_skill-title">{{ name }}</h1>
+<p class="sub">{% if let Some(p) = project %}<span class="sk-tag">{{ p }}</span> A skill of {{ p }}, for its agents.{% else %}<span class="sk-tag hub">hub</span> A hub skill.{% endif %}
+{%- if let Some(r) = revision %} Version <code data-skill-version>{{ r }}</code>{% if machines > 0 %}, on {{ machines }} machine{% if machines != 1 %}s{% endif %}{% if behind > 0 %} ({{ behind }} with an older version){% endif %}{% endif %}.{% else %} <span data-skill-version>New: nothing is written until you save it.</span>{% endif %}
+{%- if !may_write %} You may read it, but not change it.{% endif %}</p>
+</div>
 <div class="skill-tools" role="toolbar" aria-label="Skill">
 <span class="skill-state" data-skill-state role="status" aria-live="polite"></span>
 <button type="button" class="quiet" data-skill-action="changes" aria-pressed="false" title="Show what changed since you opened it">Changes</button>
@@ -15,6 +25,43 @@
 <button type="button" data-skill-action="save" title="Save (⌘S or Ctrl+S)">Save</button>
 </div>
 </div>
+{%- if project.is_none() && revision.is_some() %}
+<details class="skill-reach" id="reach" data-skill-reach>
+<summary><span class="skill-reach-label">Who gets it</span><span class="skill-reach-now">{% if global %}Every agent{% else if !installed_in.is_empty() %}{% for p in installed_in %}<span class="sk-tag">{{ p }}</span>{% endfor %}{% else %}No project yet{% endif %}</span><span class="skill-reach-change">Change</span></summary>
+<div class="skill-reach-body">
+<form method="post" action="/u/installs/{{ name }}" class="skill-reach-all">
+{%- if !list.at.is_empty() %}<input type="hidden" name="in" value="{{ list.at }}">{% endif %}
+{%- if !list.q.is_empty() %}<input type="hidden" name="q" value="{{ list.q }}">{% endif %}
+<span><b>Every agent</b><span class="skill-reach-why">{% if global %}Every agent of every project gets it now.{% else %}Only the projects below get it.{% endif %}</span></span>
+<input type="hidden" name="on" value="{% if global %}no{% else %}yes{% endif %}">
+<button type="submit" class="switch" role="switch" aria-checked="{% if global %}true{% else %}false{% endif %}" aria-label="Every agent gets it" title="{% if global %}Take it back, so only the projects that install it get it{% else %}Give it to every agent of every project{% endif %}"><span></span></button>
+</form>
+{%- if !global %}
+{%- if reach.is_empty() %}
+<p class="skill-reach-why">No project to install it in yet.</p>
+{%- else %}
+<ul class="skill-reach-list">
+{%- for r in reach %}
+<li><span class="skill-reach-project">{{ r.project }}</span>
+{%- if r.may_write %}
+<form method="post" action="{% if r.installed %}/p/{{ r.project }}/installs/{{ name }}{% else %}/p/{{ r.project }}/installs{% endif %}">
+{%- if !r.installed %}<input type="hidden" name="name" value="{{ name }}">{% endif %}
+{%- if !list.at.is_empty() %}<input type="hidden" name="in" value="{{ list.at }}">{% endif %}
+{%- if !list.q.is_empty() %}<input type="hidden" name="q" value="{{ list.q }}">{% endif %}
+<input type="hidden" name="on" value="{% if r.installed %}no{% else %}yes{% endif %}">
+<button type="submit" class="switch" role="switch" aria-checked="{% if r.installed %}true{% else %}false{% endif %}" aria-label="{{ r.project }} gets it"><span></span></button>
+</form>
+{%- else %}
+<span class="skill-reach-why">{% if r.installed %}Installed{% else %}Not installed{% endif %}; you may not change it</span>
+{%- endif %}
+</li>
+{%- endfor %}
+</ul>
+{%- endif %}
+{%- endif %}
+</div>
+</details>
+{%- endif %}
 <p class="sign-in-error" data-skill-error role="alert" hidden></p>
 <p class="calm" data-skill-note hidden></p>
 <div class="skill-grid" data-skill-grid data-files="shown" data-mode="edit">
@@ -58,6 +105,8 @@
 </dialog>
 {%- endif %}
 <script type="application/json" id="ag_skill-data">{{ data|safe }}</script>
+</section>
+</div></div>
 {% endblock %}
 
 {% block page_keys %}
@@ -71,5 +120,6 @@
 {% endblock %}
 
 {% block scripts %}
+<script type="module" src="{{ list_script }}"></script>
 <script type="module" src="{{ script }}"></script>
 {% endblock %}
