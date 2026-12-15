@@ -330,6 +330,11 @@ impl Remote {
         self.get(&format!("{}/log{all}", room_path(project, room)?))
     }
 
+    // The logs of the rooms this shell's agent leads.
+    pub fn led_room_logs(&self, project: &str) -> Result<Vec<RoomLog>> {
+        self.get(&format!("{}/log/mine", scope_path(Some(project))?))
+    }
+
     pub fn add_log_entry(
         &self,
         project: &str,

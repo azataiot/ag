@@ -26,11 +26,11 @@ pub use feedback::{
     Feedback, FeedbackFilter, FeedbackKind, FeedbackState, FeedbackVia, NewFeedback,
 };
 pub use mail::{
-    AgentName, Channel, ChannelKind, DEFAULT_HOPS, Envelope, InboxItem, LogEntry, LogKind,
-    LogState, MAX_HOPS, MAX_LOG_ACTIVE, MAX_LOG_ENTRY, MailFilter, Message, MessageKind,
+    AgentName, Channel, ChannelKind, DEFAULT_HOPS, Envelope, InboxItem, LOG_LOAD_BUDGET, LogEntry,
+    LogKind, LogState, MAX_HOPS, MAX_LOG_ACTIVE, MAX_LOG_ENTRY, MailFilter, Message, MessageKind,
     NewLogEntry, NewMessage, NewRoom, PURGE_AFTER, Receipt, Role, Room, RoomLog, RoomMember,
     RoomState, SUMMARIZE_AT, channel_label, check_room_name, entry_number as log_entry_number,
-    number as mail_number, parse_entry_number as parse_log_entry_number,
+    log_envelope, number as mail_number, parse_entry_number as parse_log_entry_number,
     parse_number as parse_mail_number, question_state, reading_order as log_reading_order,
 };
 pub use notify::{MailNotify, Notice, NoticeCursor, Notices, NotifyChange, NotifyPrefs};

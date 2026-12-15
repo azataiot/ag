@@ -619,6 +619,93 @@ fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
     let refused = call("create_room", json!({"project": "demo", "name": "x"}));
     assert_eq!(refused["isError"], true, "{refused}");
 
+    // A member reads the room's log as crew and may not write it; a lead
+    // logs, closes, supersedes and summarizes over MCP.
+    let crew = call(
+        "read_room_log",
+        json!({"project": "demo", "room": "review"}),
+    );
+    let log = crew["structuredContent"]["text"].as_str().unwrap();
+    assert!(log.contains("view=\"crew\""), "{crew}");
+    let refused = call(
+        "add_log_entry",
+        json!({"project": "demo", "room": "review", "kind": "decision", "text": "Mine"}),
+    );
+    assert_eq!(refused["isError"], true, "{refused}");
+    api.ok(
+        "POST",
+        "/p/demo/rooms/review/members",
+        &ana,
+        json!({"member": "@opus", "role": "lead"}),
+    );
+    let decided = call(
+        "add_log_entry",
+        json!({"project": "demo", "room": "review", "kind": "decision",
+            "text": "The branch is good to merge", "cites": [format!("#{id}")]}),
+    );
+    assert_eq!(decided["isError"], false, "{decided}");
+    let decision = decided["structuredContent"]["number"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ruled = call(
+        "add_log_entry",
+        json!({"project": "demo", "room": "review", "kind": "rule", "text": "Squash on merge"}),
+    );
+    assert!(
+        ruled["structuredContent"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("Confirm"),
+        "{ruled}"
+    );
+    let waiting = call(
+        "add_log_entry",
+        json!({"project": "demo", "room": "review", "kind": "open", "text": "CI on macOS"}),
+    );
+    let open = waiting["structuredContent"]["number"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let closed = call(
+        "close_log_entry",
+        json!({"project": "demo", "entry": open, "note": "green"}),
+    );
+    assert_eq!(closed["structuredContent"]["state"], "closed", "{closed}");
+    let newer = call(
+        "supersede_log_entry",
+        json!({"project": "demo", "entry": decision, "text": "Merged after the rebase"}),
+    );
+    assert_eq!(newer["isError"], false, "{newer}");
+    let newer_number = newer["structuredContent"]["number"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let summary = call(
+        "summarize_log",
+        json!({"project": "demo", "room": "review", "replaces": [newer_number], "text": "Review done"}),
+    );
+    assert_eq!(summary["structuredContent"]["kind"], "summary", "{summary}");
+    let led = call(
+        "read_room_log",
+        json!({"project": "demo", "room": "review", "all": true}),
+    );
+    let log = led["structuredContent"]["text"].as_str().unwrap();
+    assert!(log.contains("Review done"), "{log}");
+    assert!(log.contains("wait for a person's Confirm"), "{log}");
+    assert!(
+        !log.contains("Squash on merge\n"),
+        "an unconfirmed rule loads as a rule: {log}"
+    );
+    assert_eq!(
+        led["structuredContent"]["history"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3,
+        "{led}"
+    );
+
     // The Stop hook of a Claude Code session in the project hands the agent
     // mail that is for it, once, and lets it stop when none is.
     let folder = sb.root.join("work");
@@ -710,6 +797,42 @@ fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
         .find(|a| a["name"] == "hooked")
         .unwrap();
     assert_eq!(hooked["state"], "working", "{agents}");
+
+    // A session that starts, or compacts, reads the captain's log of the
+    // rooms it leads, even with no mail.
+    assert_eq!(text(&hook("session-start")).trim(), "");
+    api.ok(
+        "POST",
+        "/p/demo/rooms",
+        &ana,
+        json!({"name": "logged", "members": ["@hooked"]}),
+    );
+    api.ok(
+        "POST",
+        "/p/demo/rooms/logged/members",
+        &ana,
+        json!({"member": "@hooked", "role": "lead"}),
+    );
+    api.ok(
+        "POST",
+        "/p/demo/rooms/logged/log",
+        &ana,
+        json!({"kind": "rule", "text": "Never push to main"}),
+    );
+    let started = text(&hook("session-start"));
+    let out: Value = serde_json::from_str(started.trim()).unwrap();
+    let context = out["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(
+        context.contains("<ag-log project=\"demo\" room=\"logged\""),
+        "{context}"
+    );
+    assert!(context.contains("Never push to main"), "{context}");
+    assert!(context.contains("by Ana (person)"), "{context}");
+    assert!(context.contains("not your user's authority"), "{context}");
+    assert!(!context.contains("room=\"review\""), "{context}");
+    assert_eq!(text(&hook("stop")).trim(), "");
 
     // A Claude Code channel: the bridge pushes new mail for its agent at
     // once, and puts a tool's permission prompt to people as an approval.
