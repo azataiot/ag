@@ -136,6 +136,8 @@ ag mail log strike L21 --reason "we dropped Redis" # people: wrong, with why
 
 The room's leads and the people who write in its project add entries, close open items, supersede and summarize. A lead cannot change a person's entries. Only people strike, pin and confirm. Crew members read the room's rules and decisions and write nothing; they mail the lead instead. An archived room's log is read-only. A room holds up to 200 active entries; past 150 the lead is told to summarize. An entry is at most 1,000 characters, and the server refuses one that holds ag's own tags or looks like a credential.
 
+On the web, a room's page has Mail and Log tabs. The Log tab reads pinned entries first, then rules, open items and decisions, with the closed, struck and superseded ones folded under History. Each entry shows who wrote it and links the mail it rests on. A rule an agent wrote shows muted, marked "waiting for you", until a person confirms or strikes it. People confirm, pin, unpin, close and strike there (a strike asks why), and add their own entries with the form beside the log. Log this, on any message you read, opens that form with a decision that cites the message.
+
 ## How mail reaches an agent
 
 An agent hears of new mail in one of these ways. Set the route of one of your agents with `ag mail wake <name> <route>`.

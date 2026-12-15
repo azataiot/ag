@@ -9,6 +9,9 @@
 <h1>{% if let Some(r) = room %}{{ r.name }}{% else if let Some(p) = scope %}Mail <span class="mail-muted">in {{ p }}</span>{% else %}Mail{% endif %}{% if let Some(c) = channel %} <span class="mail-muted">#{{ c }}</span>{% endif %}</h1>
 <p class="sub">{% if let Some(r) = room %}{% if !r.purpose.is_empty() %}<span dir="auto">{{ r.purpose }}</span> {% endif %}<span class="badge {{ r.badge.class }}">{{ r.badge.label }}</span> {{ r.members }}{% if r.open_tasks > 0 %}. {{ r.open_tasks }} {% if r.open_tasks == 1 %}task is{% else %}tasks are{% endif %} not done yet{% endif %}. <span title="{{ r.when.full }}">Changed {{ r.when.short }}</span>.{% else %}{% if needs > 0 %}{% if needs == 1 %}1 conversation waits on you{% else %}{{ needs }} conversations wait on you{% endif %}. {% endif %}{% if unread == 0 %}Nothing waits unread for you{% else if unread == 1 %}1 message waits unread for you{% else %}{{ unread }} messages wait unread for you{% endif %}{% if let Some(p) = scope %} in {{ p }}{% else %} in any project{% endif %}. You write as {{ me }}.{% endif %}</p>
 </div>
+{%- if let Some(r) = room %}{% if let Some(p) = scope %}{% if r.state != "deleted" %}
+<nav class="chips filter-chips mail-room-tabs" aria-label="Room"><a class="chip on" href="{{ r.href }}" aria-current="page">Mail</a><a class="chip" href="/p/{{ p }}/mail/rooms/{{ r.name }}/log" title="What this room decided, its rules and what it waits on">Log</a></nav>
+{%- endif %}{% endif %}{% endif %}
 {%- if let Some(error) = error %}
 <p class="sign-in-error" role="alert">{{ error }}</p>
 {%- endif %}
@@ -123,6 +126,9 @@
 {%- if m.unread %}
 <form method="post" action="/p/{{ r.project }}/mail/{{ m.id }}/read" data-mark-read>{% call keep() %}{% endcall %}<button type="submit" class="quiet"{% if m.task.is_some() && m.for_you %} title="Marks it read and takes the task"{% endif %}>Mark read</button></form>
 {%- endif %}
+{%- endif %}
+{%- if r.may_write && !m.closed %}
+<a class="log-this" href="/p/{{ m.project }}/mail/rooms/{{ m.room }}/log?cite={{ m.id }}#ag_log-add" title="Add a decision to the room's log that rests on #{{ m.id }}">Log this</a>
 {%- endif %}
 {%- if r.may_write && !r.forward_rooms.is_empty() %}
 <button type="button" class="quiet" data-forward="{{ m.id }}" data-forward-author="{{ m.author }}" title="Send a copy to members who cannot read this thread">Forward</button>

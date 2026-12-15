@@ -6,6 +6,7 @@
 // agent.
 
 mod doc_asks;
+pub(super) mod log;
 mod threads;
 
 use super::{App, Shared, Viewer, blocking, home_crumb, project_crumb, render, same_origin};
