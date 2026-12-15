@@ -88,13 +88,6 @@ jobs:
           grep -q '1 passed;' "$log"
           AG_SCREENSHOTS="$RUNNER_TEMP/screenshots" cargo test -p ag-cli --test mail -- --ignored --exact the_mail_page_filters_orders_and_groups_its_list_in_a_browser | tee "$log"
           grep -q '1 passed;' "$log"
-      - name: Print the mail screenshots (temporary)
-        if: always()
-        run: |
-          for f in "$RUNNER_TEMP"/screenshots/mail-*.png; do
-            [ -f "$f" ] || continue
-            echo "SHOT $(basename "$f") $(base64 -w0 "$f")"
-          done
       - name: Keep the layout screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
