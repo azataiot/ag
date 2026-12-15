@@ -580,6 +580,31 @@ pub struct MailFilter {
     pub after: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
+    // An inbox's tag, one of `MAIL_TAGS`: questions that wait on the
+    // reader, questions they answered, tasks, or mail addressed to them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    // Newest first: the newest messages that match, not the oldest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub newest: bool,
+}
+
+// The tags an inbox filters on.
+pub const MAIL_TAGS: [&str; 4] = ["questions", "answered", "task", "for-you"];
+
+// A tag from a person or an agent, checked against `MAIL_TAGS`.
+pub fn check_mail_tag(tag: &str) -> crate::Result<&'static str> {
+    let tag = tag.trim().trim_start_matches('#');
+    MAIL_TAGS
+        .iter()
+        .find(|t| t.eq_ignore_ascii_case(tag))
+        .copied()
+        .ok_or_else(|| {
+            crate::Error::invalid(format!(
+                "no mail tag {tag:?}: give one of {}",
+                MAIL_TAGS.join(", ")
+            ))
+        })
 }
 
 // A member as written: an agent's @name in the project, or a person.

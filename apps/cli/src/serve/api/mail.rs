@@ -139,6 +139,12 @@ struct MailQuery {
     after: Option<i64>,
     #[serde(default)]
     limit: Option<usize>,
+    // questions, answered, task or for-you.
+    #[serde(default)]
+    tag: Option<String>,
+    // Newest first.
+    #[serde(default)]
+    newest: Option<bool>,
     // Seconds to wait when nothing matches yet.
     #[serde(default)]
     wait: Option<u64>,
@@ -152,6 +158,8 @@ impl MailQuery {
             unread: self.unread.unwrap_or(false),
             after: self.after,
             limit: self.limit,
+            tag: self.tag.clone().filter(|t| !t.trim().is_empty()),
+            newest: self.newest.unwrap_or(false),
         }
     }
 }
@@ -241,8 +249,11 @@ async fn stream(
     tokio::spawn(async move {
         let mut after = filter.after.unwrap_or(0);
         loop {
+            // The stream walks forward from `after`, so it reads oldest
+            // first whatever the address asked.
             let next = MailFilter {
                 after: Some(after),
+                newest: false,
                 ..filter.clone()
             };
             let found =

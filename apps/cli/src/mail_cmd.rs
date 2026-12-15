@@ -83,6 +83,13 @@ pub enum MailAction {
         room: Option<String>,
         #[arg(long)]
         channel: Option<String>,
+        /// Only questions that wait on you (questions), questions you
+        /// answered (answered), tasks (task), or mail addressed to you (for-you)
+        #[arg(long, value_parser = mail_tag)]
+        tag: Option<String>,
+        /// Newest first, by mail number: the newest messages that match
+        #[arg(long)]
+        newest: bool,
         /// Only messages after this id
         #[arg(long, value_parser = mail_number)]
         after: Option<i64>,
@@ -610,29 +617,57 @@ pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
             all,
             room,
             channel,
+            tag,
+            newest,
             after,
             limit,
             project: named,
         } => {
             let project = project(cwd, named)?;
+            if all && tag.is_some() {
+                return Err(Error::invalid(
+                    "--tag reads your own inbox: leave out --all",
+                ));
+            }
             let filter = MailFilter {
                 room,
                 channel,
                 unread,
                 after,
                 limit,
+                tag: tag.clone(),
+                newest,
             };
             if all {
-                let found = remote.mail_all(&project, &filter)?;
+                let mut found = remote.mail_all(&project, &filter)?;
+                // A server from before --newest gives the oldest first.
+                if newest {
+                    found.sort_by_key(|m| std::cmp::Reverse(m.id));
+                }
                 if found.is_empty() {
                     vec!["no mail".to_string()]
                 } else {
                     found.iter().map(message_line).collect()
                 }
             } else {
-                let found = remote.mail_inbox(&project, &filter, 0)?;
+                let mut found = remote.mail_inbox(&project, &filter, 0)?;
+                // A server from before tags and --newest reads them as
+                // nothing asked, so the shell checks them too.
+                if let Some(tag) = tag.as_deref() {
+                    found.retain(|item| has_tag(item, tag));
+                }
+                if newest {
+                    found.sort_by_key(|item| std::cmp::Reverse(item.message.id));
+                }
                 if found.is_empty() {
-                    vec![if unread { "no unread mail" } else { "no mail" }.to_string()]
+                    vec![
+                        match (unread, tag.is_some()) {
+                            (_, true) => "no mail with that tag",
+                            (true, false) => "no unread mail",
+                            (false, false) => "no mail",
+                        }
+                        .to_string(),
+                    ]
                 } else {
                     found.iter().map(inbox_line).collect()
                 }
@@ -995,6 +1030,23 @@ fn sent_line(m: &Message) -> String {
         line.push_str(&format!(", task {task}"));
     }
     line
+}
+
+fn mail_tag(text: &str) -> std::result::Result<String, String> {
+    ag_core::server::db::check_mail_tag(text)
+        .map(str::to_string)
+        .map_err(|e| e.to_string())
+}
+
+// Whether an inbox item carries a tag of `MAIL_TAGS`.
+fn has_tag(item: &InboxItem, tag: &str) -> bool {
+    match tag {
+        "questions" => item.question_state() == Some("open"),
+        "answered" => item.question_state() == Some("answered"),
+        "task" => item.message.task.is_some(),
+        "for-you" => item.addressed,
+        _ => true,
+    }
 }
 
 // A mail's number from the command line: `412`, or `#412` quoted so the

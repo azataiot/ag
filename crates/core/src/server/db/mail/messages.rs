@@ -4,7 +4,7 @@
 
 use super::{
     ChannelKind, Envelope, GENERAL, InboxItem, MAX_BODY, MailFilter, Message, MessageKind,
-    NewMessage, Receipt, Room, RoomState, check_text,
+    NewMessage, Receipt, Room, RoomState, check_mail_tag, check_text,
 };
 use crate::server::Actor;
 use crate::server::db::{Db, Level, TaskState, now, sql};
@@ -545,6 +545,7 @@ impl Db {
     pub fn inbox(&self, by: &Actor, project: &str, filter: &MailFilter) -> Result<Vec<InboxItem>> {
         crate::docs::check_part(project)?;
         self.check_access(by, project, Level::Read)?;
+        let tag = filter.tag.as_deref().map(check_mail_tag).transpose()?;
         let me = self.mail_self(by, project)?;
         let seat = self.seat(by, project)?.sql("m.room_id");
         let mut stmt = self
@@ -557,7 +558,15 @@ impl Db {
                  AND (r.state != 'archived' OR m.kind = 'system')
                  AND (?3 = 0 OR rc.read_at IS NULL) AND m.id > ?4
                  AND (?5 IS NULL OR r.name = ?5) AND (?6 IS NULL OR c.name = ?6)
-                 ORDER BY m.id LIMIT ?7"
+                 AND (?8 IS NULL
+                   OR (?8 = 'questions' AND rc.addressed = 1 AND m.questions > 0
+                       AND rc.answered_at IS NULL)
+                   OR (?8 = 'answered' AND rc.addressed = 1 AND m.questions > 0
+                       AND rc.answered_at IS NOT NULL)
+                   OR (?8 = 'task' AND m.task_id IS NOT NULL)
+                   OR (?8 = 'for-you' AND rc.addressed = 1))
+                 ORDER BY m.id {order} LIMIT ?7",
+                order = if filter.newest { "DESC" } else { "ASC" }
             ))
             .map_err(sql)?;
         let rows = stmt
@@ -569,7 +578,8 @@ impl Db {
                     filter.after.unwrap_or(0),
                     filter.room,
                     filter.channel.as_deref().map(|c| c.trim_start_matches('#')),
-                    limit(filter)
+                    limit(filter),
+                    tag
                 ],
                 |row| {
                     Ok(InboxItem {
@@ -737,7 +747,9 @@ impl Db {
             )
             .map_err(sql)?;
         let mut found: Vec<Message> = rows.collect::<std::result::Result<_, _>>().map_err(sql)?;
-        found.reverse();
+        if !filter.newest {
+            found.reverse();
+        }
         Ok(found)
     }
 
