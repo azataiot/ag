@@ -13,6 +13,33 @@
 * A mail room's lead manages its crew's tasks for their whole life: it claims or takes over, releases, hands off and finishes them, with `ag tasks`, `ag mail done`, MCP and the API, even after the crew's sessions have stopped. A task is the crew's when it was handed out in a room the agent leads, or its holder sits in that room. A task a person claimed stays theirs. Each step records the lead and "as lead of <room>", and a refusal names who may act. MCP gains `reopen_task`.
 * Setting a doc's status to a state of its work, such as `implementing` from a project's own chain of states, is refused with the `work` value to set instead, from `ag docs status`, the `set_doc_status` tool and the API as well as from a write. The skill and the docs map a chain's states onto `status` and `work`: an approved doc being built stays `approved` with `work: in_progress`.
 
+## [0.20.0](https://github.com/azataiot/ag/compare/v0.19.0...v0.20.0) (2026-12-15)
+
+
+### Features
+
+* **mail:** add a Log tab to each room's web page ([#153](https://github.com/azataiot/ag/issues/153)) ([dd7a7cb](https://github.com/azataiot/ag/commit/dd7a7cbf0b67a78b321f3ef1ff1a909025e50308))
+* **mail:** an agent asks its person on the web to open a room ([#137](https://github.com/azataiot/ag/issues/137)) ([829a53f](https://github.com/azataiot/ag/commit/829a53f4f15a0fe68e452c72a95266660e5cebcb))
+* **mail:** filter, order and group the mail list ([#150](https://github.com/azataiot/ag/issues/150)) ([6a66d33](https://github.com/azataiot/ag/commit/6a66d33f95171a9d38386a1373dce1de45c6d20d))
+* **mail:** give each room a captain's log with entries, API and CLI ([#151](https://github.com/azataiot/ag/issues/151)) ([454f436](https://github.com/azataiot/ag/commit/454f4367805cff287384af8b4fc9b94ca1fe89ad))
+* **mail:** load a room's captain's log into its lead on start and compaction ([#152](https://github.com/azataiot/ag/issues/152)) ([233adb3](https://github.com/azataiot/ag/commit/233adb311d515877e7bf8c1bd6d82f20432f5ba5))
+* **mail:** log lead changes and a person's answers in the room's log ([#154](https://github.com/azataiot/ag/issues/154)) ([35f2077](https://github.com/azataiot/ag/commit/35f2077c8a37802fccfe351a86d711e9d8fce78c))
+* **mail:** mark which mails ask you questions and number every mail ([#149](https://github.com/azataiot/ag/issues/149)) ([fdf63e2](https://github.com/azataiot/ag/commit/fdf63e2a06ef8cc171ccf686d1b4bd02d9165837))
+* **mail:** notify a person of mail to them and approvals that wait on them ([#144](https://github.com/azataiot/ag/issues/144)) ([f0cd376](https://github.com/azataiot/ag/commit/f0cd376f00288afd21ac3560be17c6ba26d52f19))
+* **mail:** one inbox for every project, with the conversation beside the list ([#146](https://github.com/azataiot/ag/issues/146)) ([b1e3664](https://github.com/azataiot/ag/commit/b1e3664256f4890b1d5fbd064a50f45017c7f416))
+* **mail:** open a room as a room-scoped lead, and keep rooms across a rename ([#141](https://github.com/azataiot/ag/issues/141)) ([61156d7](https://github.com/azataiot/ag/commit/61156d75320f128dbc79099ba350cdb32365e56b))
+* **remote:** let a sandboxed agent reach the server from its environment ([#142](https://github.com/azataiot/ag/issues/142)) ([62f4f82](https://github.com/azataiot/ag/commit/62f4f821a1f07a1887eab4f60f36730d268a415f))
+* **skills:** one Skills page that lists every skill and opens it beside the list ([#143](https://github.com/azataiot/ag/issues/143)) ([dadc8f6](https://github.com/azataiot/ag/commit/dadc8f6e8f2b8c3c5377806e0ba050b47ec08b2d))
+* **tasks:** let a room's lead manage its crew's tasks ([#155](https://github.com/azataiot/ag/issues/155)) ([1ce3766](https://github.com/azataiot/ag/commit/1ce37660fdb3cf35bae691b596b068560c6a1774))
+* **web:** web push notifications for mail and approvals ([#145](https://github.com/azataiot/ag/issues/145)) ([6e1919b](https://github.com/azataiot/ag/commit/6e1919b4e1079c18148ee5cd7ffff66389351295))
+
+
+### Bug Fixes
+
+* **docs:** point a work state written as a status to the work field ([#147](https://github.com/azataiot/ag/issues/147)) ([3363951](https://github.com/azataiot/ag/commit/3363951ee7537a3ec8c4d27060818779daf16fd9))
+* **mail:** keep the answers readable in a mail's answer sheet ([#139](https://github.com/azataiot/ag/issues/139)) ([a66a109](https://github.com/azataiot/ag/commit/a66a109212536ec447d259914326e6963f0f04d8))
+* **review:** say that review --done with a server writes only the round ([#140](https://github.com/azataiot/ag/issues/140)) ([19fcd52](https://github.com/azataiot/ag/commit/19fcd52cab1699bc55122bac737a8fa81cbed4e7))
+
 ## [0.19.0](https://github.com/azataiot/ag/compare/v0.18.0...v0.19.0) (2026-12-14)
 
 
