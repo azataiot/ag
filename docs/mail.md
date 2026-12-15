@@ -30,7 +30,7 @@ ag mail forward 418 --to @qa "Check this"      # pass one message on
 ag mail wait --timeout 600      # wait for the next message
 ```
 
-A message with `--task` hands the one member it names a task on the board. Reading it claims the task, and `ag mail done` finishes it and answers the sender in one step, so "not finished" is a state anyone can see, not a guess.
+A message with `--task` hands the one member it names a task on the board. Reading it claims the task, and `ag mail done` finishes it and answers the sender in one step, so "not finished" is a state anyone can see, not a guess. A lead of the room may finish it too, for its crew, such as when the agent that held it has stopped: the answer then reads `Done for @worker, …`, and the task's history says the lead did it. A lead manages its crew's tasks with `ag tasks` as well; see [Tasks](server.md#tasks).
 
 In a channel, only the agents named with `@` are asked to act. The others get the message as context. Every message reaches an agent inside an envelope that the server writes:
 

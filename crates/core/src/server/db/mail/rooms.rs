@@ -7,7 +7,9 @@ use super::{
     Room, RoomMember, RoomState, Seat, Who, check_room_name, check_text,
 };
 use crate::server::Actor;
-use crate::server::db::{Approval, ApprovalKind, ApprovalState, Db, Level, NewApproval, now, sql};
+use crate::server::db::{
+    Approval, ApprovalKind, ApprovalState, Db, Level, NewApproval, Task, TaskState, now, sql,
+};
 use crate::{Error, Result};
 use rusqlite::{OptionalExtension, Row, params};
 
@@ -264,9 +266,14 @@ impl Db {
     // name for the whole project, in every room but those where the same
     // name was taken for that room alone by another session.
     pub(super) fn seat(&self, by: &Actor, project: &str) -> Result<Seat> {
-        let Some(session) = by.session_id() else {
-            return Ok(Seat::Everywhere);
-        };
+        match by.session_id() {
+            Some(session) => self.session_seat(project, session),
+            None => Ok(Seat::Everywhere),
+        }
+    }
+
+    // The rooms one agent session sits in, as `seat` works them out.
+    fn session_seat(&self, project: &str, session: &str) -> Result<Seat> {
         let held: Vec<(i64, String)> = {
             let mut stmt = self
                 .conn
@@ -844,7 +851,7 @@ impl Db {
     // Whether the actor steers a room: adds members and channels, hands
     // the lead on, closes and archives it. People who may write in the
     // project steer every room of it; an agent only rooms it leads.
-    pub(super) fn steers(&self, by: &Actor, room: &Room) -> Result<bool> {
+    pub(in crate::server::db) fn steers(&self, by: &Actor, room: &Room) -> Result<bool> {
         if by.agent.is_none() {
             return Ok(self
                 .reach(by)?
@@ -1119,8 +1126,45 @@ impl Db {
         self.room_by_id(room.id)
     }
 
+    // The open and closing rooms whose crew a task belongs to: the rooms a
+    // task message handed it out in, and the rooms where the agent session
+    // that holds it sits. Their leads manage the task for the crew.
+    pub(in crate::server::db) fn task_rooms(&self, task: &Task) -> Result<Vec<Room>> {
+        let handed: Vec<i64> = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT DISTINCT room_id FROM messages WHERE task_id = ?1 ORDER BY room_id",
+                )
+                .map_err(sql)?;
+            let rows = stmt.query_map([task.id], |row| row.get(0)).map_err(sql)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(sql)?
+        };
+        let mut found = Vec::new();
+        for id in handed {
+            let room = self.room_by_id(id)?;
+            if room.project == task.project
+                && matches!(room.state, RoomState::Open | RoomState::Closing)
+            {
+                found.push(room);
+            }
+        }
+        if task.state == TaskState::Claimed
+            && let Some(session) = task.holder_session.as_deref()
+            && let Some(name) = self.session_agent_name(session, &task.project)?
+        {
+            let seat = self.session_seat(&task.project, session)?;
+            for room in self.rooms_of(&task.project, &format!("@{}", name.name))? {
+                if seat.holds(room.id) && !found.iter().any(|r: &Room| r.id == room.id) {
+                    found.push(room);
+                }
+            }
+        }
+        Ok(found)
+    }
+
     // Archives a closing room once nothing in it is open.
-    pub(super) fn settle_room(&self, by: &Actor, id: i64) -> Result<()> {
+    pub(in crate::server::db) fn settle_room(&self, by: &Actor, id: i64) -> Result<()> {
         let room = self.room_by_id(id)?;
         if room.state == RoomState::Closing && room.open_tasks == 0 {
             self.archive(by, &room)?;

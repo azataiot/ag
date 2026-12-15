@@ -36,13 +36,15 @@ pub enum TasksAction {
         #[arg(long)]
         project: Option<String>,
     },
-    /// Take an open task, so the board shows you work on it
+    /// Take an open task, so the board shows you work on it. A room's lead
+    /// takes over its crew's task, even one another session holds
     Claim {
         id: i64,
         #[arg(long)]
         project: Option<String>,
     },
-    /// Let go of a task you hold, back to anyone
+    /// Let go of a task you hold, or that your room's crew holds, back to
+    /// anyone
     Release {
         id: i64,
         #[arg(long)]
@@ -61,7 +63,8 @@ pub enum TasksAction {
         #[arg(long)]
         project: Option<String>,
     },
-    /// Mark a task you hold done
+    /// Mark a task you hold done, or one your room's crew holds when you
+    /// lead the room
     Done {
         id: i64,
         #[arg(long)]

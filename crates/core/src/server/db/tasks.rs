@@ -132,6 +132,15 @@ fn text(value: &str, what: &str, max: usize, may_be_empty: bool) -> Result<()> {
     Ok(())
 }
 
+// A step's note when a lead acted for its crew, so the history says so.
+fn as_lead(room: Option<&str>, note: Option<&str>) -> Option<String> {
+    match (room, note) {
+        (Some(room), Some(note)) => Some(format!("as lead of {room}: {note}")),
+        (Some(room), None) => Some(format!("as lead of {room}")),
+        (None, note) => note.map(str::to_string),
+    }
+}
+
 fn check_note(note: Option<&str>) -> Result<()> {
     match note {
         Some(note) => text(note, "note", MAX_NOTE, true),
@@ -335,9 +344,64 @@ impl Db {
         )
     }
 
+    // The room an agent leads when it manages a task for its crew: a room
+    // the task was handed out in, or one where the agent session that holds
+    // it sits. A lead claims, takes over, releases, hands off and finishes
+    // its crew's tasks, even when the crew's sessions have stopped. Never a
+    // task a person claimed themselves: that stays theirs. The lead's person
+    // must write in the project, as for any change.
+    fn crew_lead(&self, by: &Actor, task: &Task) -> Result<Option<String>> {
+        if by.agent.is_none()
+            || (task.state == TaskState::Claimed && task.holder_session.is_none())
+            || self.check_access(by, &task.project, Level::Write).is_err()
+        {
+            return Ok(None);
+        }
+        for room in self.task_rooms(task)? {
+            if self.steers(by, &room).unwrap_or(false) {
+                return Ok(Some(room.name));
+            }
+        }
+        Ok(None)
+    }
+
+    // Who may act on a task, for a refusal: whoever holds it or was handed
+    // it, the person behind an agent that holds it, and the leads of its
+    // crew's rooms.
+    fn who_may(&self, task: &Task) -> Result<String> {
+        let mut who = Vec::new();
+        match (&task.holder, &task.handed_to) {
+            (Some(holder), _) if task.state == TaskState::Claimed => {
+                who.push(holder.clone());
+                if task.holder_session.is_some()
+                    && let Some(person) = &task.holder_person
+                {
+                    who.push(person.clone());
+                }
+            }
+            (_, Some(person)) => who.push(format!("{person} or their agents")),
+            _ => {}
+        }
+        if task.state != TaskState::Claimed || task.holder_session.is_some() {
+            for room in self.task_rooms(task)? {
+                for lead in room.leads() {
+                    who.push(format!("{lead} (lead of {})", room.name));
+                }
+            }
+        }
+        who.dedup();
+        Ok(match who.as_slice() {
+            [] => "someone else".to_string(),
+            [one] => one.clone(),
+            [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+        })
+    }
+
     // An actor takes an open task. Claiming one's own claim again is fine.
+    // A lead takes its crew's task even while another session holds it.
     pub fn claim_task(&self, by: &Actor, id: i64) -> Result<Task> {
         let (task, holding) = self.holding(id)?;
+        let mut lead = None;
         match task.state {
             TaskState::Done => {
                 return Err(Error::conflict(format!(
@@ -350,19 +414,33 @@ impl Db {
                 return Ok(task);
             }
             TaskState::Claimed => {
-                return Err(Error::conflict(format!(
-                    "task {id} is claimed by {}",
-                    task.holder.unwrap_or_default()
-                )));
+                lead = self.crew_lead(by, &task)?;
+                if lead.is_none() {
+                    return Err(Error::conflict(format!(
+                        "task {id} is claimed by {}: only {} may take it over",
+                        task.holder.clone().unwrap_or_default(),
+                        self.who_may(&task)?
+                    )));
+                }
             }
             TaskState::Open if !holding.open_to(by) => {
-                return Err(Error::conflict(format!(
-                    "task {id} was handed to {}",
-                    task.handed_to.unwrap_or_default()
-                )));
+                lead = self.crew_lead(by, &task)?;
+                if lead.is_none() {
+                    return Err(Error::conflict(format!(
+                        "task {id} was handed to {}: only {} may claim it",
+                        task.handed_to.clone().unwrap_or_default(),
+                        self.who_may(&task)?
+                    )));
+                }
             }
             TaskState::Open => {}
         }
+        let step_note = lead.as_deref().map(|room| match &task.holder {
+            Some(holder) if task.state == TaskState::Claimed => {
+                format!("from {holder}, as lead of {room}")
+            }
+            _ => format!("as lead of {room}"),
+        });
         let at = now();
         self.conn
             .execute(
@@ -372,7 +450,7 @@ impl Db {
                 params![id, by.to_string(), by.person_id, by.session_id(), at],
             )
             .map_err(sql)?;
-        self.task_step(by, id, "claim", None)?;
+        self.task_step(by, id, "claim", step_note.as_deref())?;
         self.task(id)
     }
 
@@ -403,6 +481,7 @@ impl Db {
     ) -> Result<Task> {
         check_note(note)?;
         let (task, holding) = self.holding(id)?;
+        let mut lead = None;
         match task.state {
             TaskState::Done => {
                 return Err(Error::conflict(format!(
@@ -410,10 +489,14 @@ impl Db {
                 )));
             }
             TaskState::Claimed if !holding.held_by(by) => {
-                return Err(Error::conflict(format!(
-                    "task {id} is claimed by {}: only they let it go",
-                    task.holder.unwrap_or_default()
-                )));
+                lead = self.crew_lead(by, &task)?;
+                if lead.is_none() {
+                    return Err(Error::conflict(format!(
+                        "task {id} is claimed by {}: only {} may let it go",
+                        task.holder.clone().unwrap_or_default(),
+                        self.who_may(&task)?
+                    )));
+                }
             }
             TaskState::Open if action == "release" => {
                 return Err(Error::conflict(format!("task {id} is not claimed")));
@@ -442,13 +525,31 @@ impl Db {
             (Some(name), None) => Some(format!("to {name}")),
             (None, note) => note.map(str::to_string),
         };
+        let step_note = as_lead(lead.as_deref(), step_note.as_deref());
         self.task_step(by, id, action, step_note.as_deref())?;
         self.task(id)
     }
 
     // The holder finishes a task. An open task that the actor could claim
-    // is claimed and finished at once.
+    // is claimed and finished at once. A lead finishes its crew's task,
+    // which keeps its holder, and the step says the lead did it.
     pub fn finish_task(&self, by: &Actor, id: i64, note: Option<&str>) -> Result<Task> {
+        let (task, rooms) = self.finish_unsettled(by, id, note)?;
+        // A closing room archives itself once its last task is done.
+        for room in rooms {
+            self.settle_room(by, room.id)?;
+        }
+        Ok(task)
+    }
+
+    // The same, leaving the task's closing rooms open, for a finish by mail
+    // that still answers in its room before the room settles.
+    pub(in crate::server::db) fn finish_unsettled(
+        &self,
+        by: &Actor,
+        id: i64,
+        note: Option<&str>,
+    ) -> Result<(Task, Vec<super::Room>)> {
         check_note(note)?;
         let (task, holding) = self.holding(id)?;
         let may = match task.state {
@@ -458,13 +559,18 @@ impl Db {
             TaskState::Claimed => holding.held_by(by),
             TaskState::Open => holding.open_to(by),
         };
-        if !may {
-            let who = task
-                .holder
-                .or(task.handed_to)
-                .unwrap_or_else(|| "someone else".to_string());
-            return Err(Error::conflict(format!("task {id} is {who}'s to finish")));
+        let lead = if may {
+            None
+        } else {
+            self.crew_lead(by, &task)?
+        };
+        if !may && lead.is_none() {
+            return Err(Error::conflict(format!(
+                "task {id} is not yours to finish: only {} may finish it",
+                self.who_may(&task)?
+            )));
         }
+        let rooms = self.task_rooms(&task)?;
         let at = now();
         self.conn
             .execute(
@@ -476,8 +582,8 @@ impl Db {
                 params![id, by.to_string(), by.person_id, by.session_id(), at, note],
             )
             .map_err(sql)?;
-        self.task_step(by, id, "done", note)?;
-        self.task(id)
+        self.task_step(by, id, "done", as_lead(lead.as_deref(), note).as_deref())?;
+        Ok((self.task(id)?, rooms))
     }
 
     // Anyone who may write in the project opens a finished task again.

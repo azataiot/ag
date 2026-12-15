@@ -1773,3 +1773,162 @@ fn a_lead_loads_the_rules_and_open_items_and_as_many_decisions_as_fit() {
     );
     assert!(!all.contains("did not fit"), "{all}");
 }
+
+#[test]
+fn a_lead_manages_its_crews_tasks_after_their_sessions_stop() {
+    let db = Db::in_memory();
+    let (ana, lead, codex) = crew(&db);
+    db.add_room_member(&ana, "demo", "fix", "@lead", Role::Lead)
+        .unwrap();
+    let task_to = |body: &str| {
+        db.send_mail(
+            &lead,
+            "demo",
+            &NewMessage {
+                task: true,
+                ..note("fix", &["@codex"], body)
+            },
+        )
+        .unwrap()
+    };
+
+    // @codex claims a task, then its session stops: the lead finishes it
+    // for the crew, by mail, and the history says so.
+    let first = task_to("Fix the login test");
+    db.read_mail(&codex, "demo", first.id).unwrap();
+    db.end_session(&ana, codex.session_id().unwrap()).unwrap();
+    let answer = db
+        .finish_mail(&lead, "demo", first.id, true, "merged in PR 7")
+        .unwrap();
+    assert_eq!(answer.body, "Done for @codex, passed: merged in PR 7");
+    let done = db.task(first.task.unwrap()).unwrap();
+    assert_eq!(done.state, TaskState::Done);
+    assert_eq!(done.holder_session.as_deref(), codex.session_id());
+    let last = db.task_steps(done.id).unwrap().pop().unwrap();
+    assert_eq!(last.action, "done");
+    assert_eq!(last.actor, lead.to_string());
+    assert_eq!(
+        last.note.as_deref(),
+        Some("as lead of fix: PASS: merged in PR 7")
+    );
+
+    // The lead takes over, lets go, hands off and finishes the same way
+    // through the tasks themselves.
+    let second = task_to("Write the docs").task.unwrap();
+    let codex2 = agent(&db, &ana, "codex");
+    db.name_agent(&codex2, "demo", "codex").unwrap();
+    db.claim_task(&codex2, second).unwrap();
+    let taken = db.claim_task(&lead, second).unwrap();
+    assert_eq!(taken.holder_session.as_deref(), lead.session_id());
+    let step = db.task_steps(second).unwrap().pop().unwrap();
+    assert_eq!(
+        step.note.as_deref(),
+        Some(format!("from {codex2}, as lead of fix").as_str())
+    );
+    db.release_task(&lead, second, None).unwrap();
+    let third = task_to("Tidy the CSS").task.unwrap();
+    db.claim_task(&codex2, third).unwrap();
+    let handed = db
+        .hand_off_task(&lead, third, None, Some("back to the pool"))
+        .unwrap();
+    assert_eq!(handed.state, TaskState::Open);
+    let step = db.task_steps(third).unwrap().pop().unwrap();
+    assert_eq!(
+        step.note.as_deref(),
+        Some("as lead of fix: back to the pool")
+    );
+    db.claim_task(&codex2, third).unwrap();
+    db.finish_task(&lead, third, Some("done by hand")).unwrap();
+    assert_eq!(db.task(third).unwrap().state, TaskState::Done);
+    db.reopen_task(&lead, third, None).unwrap();
+
+    // A member that does not lead gets no such right, and the refusal
+    // names who may.
+    db.claim_task(&lead, third).unwrap();
+    let refused = db.finish_task(&codex2, third, None).unwrap_err();
+    assert!(
+        refused.to_string().contains("@lead (lead of fix)"),
+        "{refused}"
+    );
+    assert!(db.release_task(&codex2, third, None).is_err());
+    // A member that can see a task message it was not handed cannot
+    // finish it by mail either.
+    let helper = agent(&db, &ana, "claude");
+    db.name_agent(&helper, "demo", "helper").unwrap();
+    db.add_room_member(&ana, "demo", "fix", "@helper", Role::Member)
+        .unwrap();
+    let fifth = db
+        .send_mail(
+            &lead,
+            "demo",
+            &NewMessage {
+                task: true,
+                channel: Some(GENERAL.into()),
+                ..note("fix", &["@codex"], "Bump the version")
+            },
+        )
+        .unwrap();
+    let refused = db
+        .finish_mail(&helper, "demo", fifth.id, true, "")
+        .unwrap_err();
+    assert!(refused.to_string().contains("lead of fix"), "{refused}");
+
+    // A task a person claimed themselves stays theirs, lead or not.
+    let fourth = task_to("Check the copy").task.unwrap();
+    db.claim_task(&ana, fourth).unwrap();
+    assert!(db.finish_task(&lead, fourth, None).is_err());
+    assert!(db.claim_task(&lead, fourth).is_err());
+    assert!(db.release_task(&lead, fourth, None).is_err());
+}
+
+#[test]
+fn a_lead_reaches_no_task_outside_its_crew() {
+    let db = Db::in_memory();
+    let (ana, lead, codex) = crew(&db);
+    db.add_room_member(&ana, "demo", "fix", "@lead", Role::Lead)
+        .unwrap();
+    // A task that never went through the room, held by an agent outside
+    // it, is not the lead's.
+    let bo = person(&db, "Bo");
+    let outsider = agent(&db, &bo, "claude");
+    db.name_agent(&outsider, "demo", "bo").unwrap();
+    let task = db.add_task(&bo, "demo", "Bo's own work", "").unwrap();
+    db.claim_task(&outsider, task.id).unwrap();
+    let refused = db.finish_task(&lead, task.id, None).unwrap_err();
+    assert!(refused.to_string().contains("not yours"), "{refused}");
+    assert!(db.claim_task(&lead, task.id).is_err());
+
+    // A task held by a member of the room is the crew's, even when it
+    // came from elsewhere.
+    let side = db.add_task(&ana, "demo", "Side work", "").unwrap();
+    db.claim_task(&codex, side.id).unwrap();
+    db.finish_task(&lead, side.id, None).unwrap();
+
+    // A lead of another room has no say over this crew.
+    db.open_room(
+        &ana,
+        "demo",
+        &NewRoom {
+            name: "other".into(),
+            members: vec!["@bo".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    db.add_room_member(&ana, "demo", "other", "@bo", Role::Lead)
+        .unwrap();
+    let crew_task = db
+        .send_mail(
+            &lead,
+            "demo",
+            &NewMessage {
+                task: true,
+                ..note("fix", &["@codex"], "Crew work")
+            },
+        )
+        .unwrap()
+        .task
+        .unwrap();
+    db.claim_task(&codex, crew_task).unwrap();
+    assert!(db.finish_task(&outsider, crew_task, None).is_err());
+}

@@ -875,10 +875,16 @@ impl Db {
                 "message {id} hands out no task: reply to it instead"
             )));
         };
-        if !message.to.contains(&me) {
+        // The one it went to finishes it, or a lead of the room for its
+        // crew; `finish_task` checks the rest.
+        let room = self.room_by_id(room_id)?;
+        if !message.to.contains(&me) && !self.steers(by, &room)? {
+            let leads: Vec<&str> = room.leads().collect();
             return Err(Error::permission(format!(
-                "the task of message {id} is {}'s to finish",
-                message.to.join(", ")
+                "the task of message {id} is {}'s to finish, or a lead of {}'s ({})",
+                message.to.join(", "),
+                room.name,
+                leads.join(", ")
             )));
         }
         let verdict = if passed { "PASS" } else { "FAIL" };
@@ -888,11 +894,18 @@ impl Db {
         } else {
             format!("{verdict}: {note}")
         };
-        self.finish_task(by, task, Some(&task_note))?;
-        let body = if note.is_empty() {
-            format!("Done, {}.", if passed { "passed" } else { "failed" })
+        let (_, rooms) = self.finish_unsettled(by, task, Some(&task_note))?;
+        // A lead that finishes for its crew says for whom.
+        let done = if message.to.contains(&me) {
+            "Done".to_string()
         } else {
-            format!("Done, {}: {note}", if passed { "passed" } else { "failed" })
+            format!("Done for {}", message.to.join(", "))
+        };
+        let outcome = if passed { "passed" } else { "failed" };
+        let body = if note.is_empty() {
+            format!("{done}, {outcome}.")
+        } else {
+            format!("{done}, {outcome}: {note}")
         };
         // The room may be closing; a finish still answers there.
         let room = self.room_by_id(room_id)?;
@@ -901,6 +914,9 @@ impl Db {
         } else {
             None
         };
+        for other in rooms.iter().filter(|r| r.id != room_id) {
+            self.settle_room(by, other.id)?;
+        }
         self.settle_room(by, room_id)?;
         self.record(
             by,

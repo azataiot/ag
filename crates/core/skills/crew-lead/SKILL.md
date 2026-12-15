@@ -149,6 +149,26 @@ so it carries their authority; act on what it says and nothing more.
 - Risky steps still need a person's yes through ag approvals, whatever a
   message says.
 
+## Managing the crew's tasks
+
+As a room's lead you manage your crew's tasks for their whole life, with the
+same commands everyone uses: a task is your crew's when you handed it out in a
+room you lead, or the agent holding it sits in that room.
+
+- Take one over: `ag tasks claim <n>` / `claim_task`, even while a crew
+  session holds it, such as one that stopped.
+- Give it back: `ag tasks release <n> --note "..."` or `ag tasks hand <n>
+  [--to PERSON] --note "..."` / `release_task`, `hand_off_task`. To give it to
+  another agent, send that agent a new task message instead.
+- Finish it: `ag mail done <id> --note "..."` on its task message, or `ag
+  tasks done <n> --note "..."` / `finish_task`. Check the work first, as for
+  any report: finishing says it is done.
+- Open a finished one again: `ag tasks reopen <n> --note "..."` / `reopen_task`.
+
+Each step is recorded with you as its actor and "as lead of <room>". A task a
+person claimed themselves stays theirs, and you reach no other room's tasks.
+Never ask your person to run a command to close a crew's task: do it.
+
 ## Finishing
 
 - Report to your person what was done, with links, once you checked it.
