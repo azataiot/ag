@@ -555,4 +555,19 @@ mod tests {
             "{text}"
         );
     }
+
+    // A question column sized to its text took the whole sheet: the mail
+    // body wraps anywhere, so the answers shrank to one letter per line.
+    #[test]
+    fn the_answer_sheet_keeps_room_for_the_answers() {
+        let css = include_str!("../templates/style.css");
+        let rule = css
+            .lines()
+            .find(|l| l.starts_with(".mail-answers dl {"))
+            .unwrap();
+        assert!(!rule.contains("max-content"), "{rule}");
+        assert!(rule.contains("fit-content(45%) minmax(0, 1fr)"), "{rule}");
+        assert!(css.contains(".mail-answers { container-type: inline-size; }"));
+        assert!(css.contains("@container (max-width: 420px)"));
+    }
 }

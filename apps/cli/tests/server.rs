@@ -6696,3 +6696,132 @@ fn an_agent_sends_feedback_on_ag_and_a_person_handles_it() {
             .contains("already handled")
     );
 }
+
+#[test]
+fn a_sandboxed_agent_reaches_the_server_with_an_agent_token_and_no_client_files() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let person = added.lines().nth(1).unwrap().to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+
+    let run = |args: &[&str], envs: &[(&str, &str)], input: &str| {
+        use std::io::Write;
+        let mut cmd = sb.command(env!("CARGO_BIN_EXE_ag"), "laptop", &sb.root, args);
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        let mut child = cmd
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let stderr = |out: &std::process::Output| String::from_utf8_lossy(&out.stderr).to_string();
+
+    // The person, in their own terminal, sets up the machine and hands the
+    // agent a token of its own.
+    text(&run(
+        &["remote", "set", &server.base, "--machine", "laptop"],
+        &[],
+        "",
+    ));
+    text(&run(&["remote", "login"], &[], &format!("{person}\n")));
+    let given = run(
+        &[
+            "remote",
+            "agent-token",
+            "agy",
+            "--project",
+            "demo",
+            "--for",
+            "2d",
+        ],
+        &[],
+        "",
+    );
+    let token = text(&given).trim().to_string();
+    assert!(token.starts_with("aga_"), "{token}");
+    assert_eq!(text(&given).lines().count(), 1, "the token prints alone");
+    assert!(
+        stderr(&given).contains("for agy on laptop"),
+        "{}",
+        stderr(&given)
+    );
+    assert!(
+        !run(&["remote", "agent-token", "agy", "--for", "8d"], &[], "")
+            .status
+            .success(),
+        "a token lives at most 7 days"
+    );
+
+    // The agent's sandbox keeps it out of ~/.ag: AG_CLIENT_HOME stands in
+    // for that folder, here a file, so nothing under it can be read or
+    // written.
+    let blocked = sb.root.join("blocked");
+    std::fs::write(&blocked, "").unwrap();
+    let blocked = blocked.to_str().unwrap();
+    let sandboxed = [
+        ("AG_CLIENT_HOME", blocked),
+        ("AG_SERVER_URL", server.base.as_str()),
+        ("AG_TOKEN", token.as_str()),
+        ("AG_MACHINE", "laptop"),
+        ("ANTIGRAVITY_CONVERSATION_ID", "a-1"),
+    ];
+    let status = text(&run(&["remote", "status"], &sandboxed, ""));
+    assert!(status.contains("machine: laptop"), "{status}");
+    assert!(
+        status.contains("this shell writes as: agy, started by Ana, on laptop"),
+        "{status}"
+    );
+    let put = text(&run(
+        &["docs", "put", "plan", "-", "--project", "demo"],
+        &sandboxed,
+        "# Plan\n",
+    ));
+    assert!(put.starts_with("created plan"), "{put}");
+    let log = text(&run(&["docs", "get", "plan", "--project", "demo"], &[], ""));
+    assert_eq!(log, "# Plan\n");
+
+    // An agent's token starts no other agent's session.
+    let again = run(&["remote", "agent-token", "codex"], &sandboxed, "");
+    assert!(!again.status.success());
+    assert!(
+        stderr(&again).contains("cannot start another"),
+        "{}",
+        stderr(&again)
+    );
+
+    // Without the variables, a client folder the system refuses says how a
+    // sandboxed agent gets in. Root reads any file, so this part needs a
+    // plain user.
+    if !is_root() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = sb.root.join("home/ag-laptop");
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = run(&["docs", "list", "--project", "demo"], &[], "");
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!refused.status.success());
+        let said = stderr(&refused);
+        assert!(
+            said.contains("AG_SERVER_URL") && said.contains("ag remote agent-token"),
+            "{said}"
+        );
+    }
+}

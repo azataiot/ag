@@ -33,6 +33,7 @@ fn crew(db: &Db) -> (Actor, Actor, Actor) {
             name: "fix".into(),
             purpose: "Fix the login bug".into(),
             members: vec!["@lead".into(), "@codex".into()],
+            ..Default::default()
         },
     )
     .unwrap();
@@ -725,6 +726,7 @@ fn two_crews_each_have_their_own_codex_in_their_own_room() {
             name: "beta".into(),
             purpose: "A second crew".into(),
             members: vec!["@codex".into()],
+            ..Default::default()
         },
     )
     .unwrap();
@@ -817,6 +819,7 @@ fn mail_wakes_the_codex_of_its_own_room() {
             name: "beta".into(),
             purpose: "A second crew".into(),
             members: vec!["@codex".into()],
+            ..Default::default()
         },
     )
     .unwrap();
@@ -1009,5 +1012,148 @@ fn a_reader_forwards_one_message_and_the_recipient_sees_only_that_copy() {
     assert!(
         db.send_mail(&lead, "demo", &note("fix", &["@qa"], ""))
             .is_err()
+    );
+}
+
+#[test]
+fn a_session_that_opened_a_room_keeps_it_under_its_room_name() {
+    let db = Db::in_memory();
+    let (ana, _, _) = crew(&db);
+    let sentry = agent(&db, &ana, "claude");
+    db.name_agent(&sentry, "demo", "captain-sentry").unwrap();
+    db.allow_agent_rooms(&ana, "demo", "captain-sentry", true)
+        .unwrap();
+    db.open_room(&sentry, "demo", &room("sentry", "Fix the Sentry errors"))
+        .unwrap();
+
+    // The session takes @captain for that room alone: the room is still
+    // its own, and @captain leads it, with the general channel.
+    let named = db
+        .name_agent_in(&sentry, "demo", "captain", Some("sentry"))
+        .unwrap();
+    assert!(named.may_open_rooms, "the session's right goes with it");
+    let shown = db.room(&sentry, "demo", "sentry").unwrap();
+    assert!(shown.is_lead("@captain"), "{:?}", shown.members);
+    let listed: Vec<_> = db
+        .rooms(&sentry, "demo", false)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
+    assert_eq!(listed, ["sentry"]);
+    let channels = db.channels(&sentry, "demo", "sentry").unwrap();
+    assert_eq!(channels.len(), 1);
+
+    // It still opens rooms without a throwaway name.
+    db.open_room(&sentry, "demo", &room("sentry-two", ""))
+        .unwrap();
+    assert!(open_approvals(&db).is_empty());
+}
+
+#[test]
+fn a_session_opens_a_room_as_its_own_captain_in_one_step() {
+    let db = Db::in_memory();
+    let ana = person(&db, "Ana");
+    let bo = person(&db, "Bo");
+    let first = agent(&db, &ana, "claude");
+    db.name_agent(&first, "demo", "captain").unwrap();
+
+    // A second crew's session, allowed under the name it holds, opens its
+    // room as @captain while the first @captain still runs.
+    let second = agent(&db, &ana, "claude");
+    db.name_agent(&second, "demo", "scout").unwrap();
+    db.allow_agent_rooms(&ana, "demo", "scout", true).unwrap();
+    let opened = db
+        .open_room(
+            &second,
+            "demo",
+            &NewRoom {
+                as_name: Some("@captain".into()),
+                ..room("sentry", "Fix the Sentry errors")
+            },
+        )
+        .unwrap();
+    assert_eq!(opened.leads().collect::<Vec<_>>(), ["@captain"]);
+    assert_eq!(db.mail_self(&second, "demo").unwrap(), "@captain");
+    assert!(db.room(&second, "demo", "sentry").is_ok());
+    let held = db.agent_name_in("demo", opened.id, "captain").unwrap();
+    let held = held.expect("taken for the room");
+    assert_eq!(held.session.as_deref(), second.session_id());
+    assert!(held.may_open_rooms);
+    // The first @captain does not see the second crew's room.
+    assert!(db.room(&first, "demo", "sentry").is_err());
+
+    // Another person's name is refused, and a person leads as themselves.
+    let theirs = agent(&db, &bo, "codex");
+    db.name_agent(&theirs, "demo", "bos").unwrap();
+    let err = db
+        .open_room(
+            &second,
+            "demo",
+            &NewRoom {
+                as_name: Some("bos".into()),
+                ..room("other", "")
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err.kind(), crate::ErrorKind::Conflict);
+    assert!(
+        db.open_room(
+            &ana,
+            "demo",
+            &NewRoom {
+                as_name: Some("captain".into()),
+                ..room("other", "")
+            },
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn opening_as_a_name_still_asks_the_person_and_one_yes_opens_one_room() {
+    let db = Db::in_memory();
+    let ana = person(&db, "Ana");
+    let crew2 = agent(&db, &ana, "claude");
+    let as_captain = |name: &str| NewRoom {
+        as_name: Some("captain".into()),
+        ..room(name, "Second crew")
+    };
+    let err = db
+        .open_room(&crew2, "demo", &as_captain("sentry"))
+        .unwrap_err();
+    assert_eq!(err.kind(), crate::ErrorKind::Permission);
+    let question = open_approvals(&db).remove(0);
+    assert_eq!(question.details, "@captain: Second crew");
+    db.decide_approval(&ana, question.id, true, None).unwrap();
+    let opened = db.open_room(&crew2, "demo", &as_captain("sentry")).unwrap();
+    assert_eq!(opened.leads().collect::<Vec<_>>(), ["@captain"]);
+    // The yes opened that room, and gave no right to open more.
+    let held = db
+        .agent_name_in("demo", opened.id, "captain")
+        .unwrap()
+        .unwrap();
+    assert!(!held.may_open_rooms);
+    assert!(db.open_room(&crew2, "demo", &room("more", "")).is_err());
+}
+
+#[test]
+fn an_agent_told_to_ask_its_person_hears_where_the_person_answers() {
+    let db = Db::in_memory();
+    let (_, lead, _) = crew(&db);
+    let err = db
+        .allow_agent_rooms(&lead, "demo", "lead", true)
+        .unwrap_err();
+    let why = err.to_string();
+    assert!(
+        why.contains("terminal outside the agent's session"),
+        "{why}"
+    );
+    assert!(why.contains("ag mail allow-rooms lead"), "{why}");
+    assert!(why.contains("Approvals page"), "{why}");
+    let refused = db.open_room(&lead, "demo", &room("plan", "")).unwrap_err();
+    assert!(
+        refused.to_string().contains("ag approvals approve"),
+        "{refused}"
     );
 }

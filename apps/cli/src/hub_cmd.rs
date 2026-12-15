@@ -587,7 +587,7 @@ fn push_one(hub: &Hub, cwd: &Path, dir: &Path, at: &Where) -> Result<Vec<String>
 }
 
 // A time as UTC, to the minute.
-fn utc(at: i64) -> String {
+pub(crate) fn utc(at: i64) -> String {
     let days = at.div_euclid(86_400);
     let secs = at.rem_euclid(86_400);
     // Days to a civil date, after Howard Hinnant's algorithm.

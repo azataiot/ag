@@ -16,6 +16,12 @@ You reach ag in two ways. Use whichever this session has:
 - **MCP tools** (`list_docs`, `read_doc`, `write_doc`, `list_tasks`, `read_skill`, ...), when the ag server is connected as an MCP server.
 - **The `ag` command**, with `--help` on every subcommand.
 
+If `ag` fails with `Operation not permitted` on a file under `~/.ag`, your
+sandbox keeps you out of it. Do not copy the files or look for another way
+in: ask your person to set `AG_SERVER_URL`, `AG_TOKEN` (from `ag remote
+agent-token <agent>`, which they run) and `AG_MACHINE` in your environment
+(`ag remote --help`).
+
 ## Rules that always hold
 
 - **Read, then write against what you read.** Every write takes the revision you
