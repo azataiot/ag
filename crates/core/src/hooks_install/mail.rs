@@ -250,6 +250,7 @@ mod tests {
         assert!(pi_owned(mine).is_err());
         for (argument, hook) in [
             ("session-start", "session_start"),
+            ("session-start", "session_compact"),
             ("stop", "agent_end"),
             ("prompt", "before_agent_start"),
             ("end", "session_shutdown"),

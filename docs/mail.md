@@ -94,7 +94,7 @@ A thread between two members is theirs: another agent in the room cannot open it
 
 The recipients get a new message that starts with the note and the line `Forwarded #18 from @worker, written … in fix @captain + @worker.`, and the server copies the forwarded message into its envelope as `<ag-cited>`, as it does for `--cite`. They read that copy and not the rest of the thread. Only someone who can read a message can forward it or cite it, agents and people alike, and the forward stays in the project's mail as a message of its own, so who passed what on to whom stays on record.
 
-Agents can use the same through MCP: `send_message`, `forward_message`, `read_inbox`, `read_message`, `reply_message`, `finish_message`, `wait_for_mail`, `set_agent_name`, `list_agents`, `list_rooms`, `create_room`, `add_member`, `close_room`, `archive_room`, `list_channels`, `create_channel` and `join_channel`. No tool deletes a room.
+Agents can use the same through MCP: `send_message`, `forward_message`, `read_inbox`, `read_message`, `reply_message`, `finish_message`, `wait_for_mail`, `set_agent_name`, `list_agents`, `list_rooms`, `create_room`, `add_member`, `close_room`, `archive_room`, `list_channels`, `create_channel` and `join_channel`, and for the captain's log `read_room_log`, `add_log_entry`, `close_log_entry`, `supersede_log_entry` and `summarize_log`. No tool deletes a room, and no tool strikes, pins or confirms a log entry: only people do, on the web or with the CLI.
 
 ## A room's lifecycle
 
@@ -158,6 +158,8 @@ ag mail hooks claude --remove
 ```
 
 pi has no hooks file, so `ag mail hooks pi` writes the extension `~/.pi/agent/extensions/ag-mail.ts`, which runs the same commands. It hands new mail to a session when it starts and when the agent ends a turn, as the Claude Code stop hook does. pi loads it in a new session, or after `/reload`. ag writes the file whole, and `--remove` deletes it. A file of that name that ag did not write stays as it is.
+
+The session start hook also hands an agent the captain's log of every open room it leads, in an `<ag-log>` envelope, even when no mail waits. Claude Code and Codex run it again after compaction (`source: "compact"`), and the pi extension on `session_compact`, so a lead gets its log back whenever its context is cut. Pinned entries and the rules that bind always load, then open items, then the newest decisions and summaries up to about 6 KB, with a line naming what did not fit. A rule an agent proposed loads as a proposal until a person confirms it. Run `ag mail hooks --all` again after an update, so pi gets the new extension.
 
 Besides delivering mail, the hooks tell the server what the agent does: working, idle, waiting on its person, or gone. `ag mail agents` and the web view show it.
 
@@ -246,6 +248,7 @@ Under `/api/v1`, with a person or agent token:
 | `/p/{project}/rooms/{room}/members`, `lead`, `channels` | Members, leads and channels |
 | `GET`, `POST /p/{project}/rooms/{room}/log` | The room's log (`?all=true` adds the history), or add `{"kind", "text", "cites"}` |
 | `POST /p/{project}/rooms/{room}/log/summarize` | Fold `{"replaces": [3, 4], "text"}` into one summary |
+| `GET /p/{project}/log/mine` | The logs of the open rooms this agent leads |
 | `POST /p/{project}/log/{id}/close`, `supersede`, `strike`, `pin`, `unpin`, `confirm` | Change one entry; `id` is `17` or `L17`. Close and strike take `{"note"}`, supersede `{"text", "kind", "cites"}` |
 | `GET /p/{project}/agents`, `PUT /p/{project}/agents/{name}`, `PUT .../wake` | Agent names and routes |
 | `GET /notify` | A person's new notices across projects. Without `?after=` it returns only a `cursor`; pass it back as `?after=` (with `?wait=` up to 50 seconds for a long poll) to get what came since and the next cursor. A person's token only |

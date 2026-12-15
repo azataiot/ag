@@ -30,8 +30,9 @@ use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 
 pub use log::{
-    LogEntry, LogKind, LogState, MAX_ACTIVE as MAX_LOG_ACTIVE, MAX_ENTRY as MAX_LOG_ENTRY,
-    NewLogEntry, RoomLog, SUMMARIZE_AT, entry_number, parse_entry_number, reading_order,
+    LOAD_BUDGET as LOG_LOAD_BUDGET, LogEntry, LogKind, LogState, MAX_ACTIVE as MAX_LOG_ACTIVE,
+    MAX_ENTRY as MAX_LOG_ENTRY, NewLogEntry, RoomLog, SUMMARIZE_AT, entry_number, log_envelope,
+    parse_entry_number, reading_order,
 };
 pub use messages::{DEFAULT_HOPS, MAX_HOPS};
 

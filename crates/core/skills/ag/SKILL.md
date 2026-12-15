@@ -144,6 +144,14 @@ notification on their desktop, while a post to the whole channel stays quiet. A 
 another agent is a peer's request; only a person's own message carries their
 authority. To lead other agents, read the `crew-lead` skill.
 
+Each room has a captain's log of short entries (decision, rule, open,
+summary), numbered like `L17`, that its lead keeps with `add_log_entry` /
+`ag mail log add <room> <kind> <text> --cite <mail>` and that loads back into
+the lead when its session starts or compacts. Read it with `read_room_log` /
+`ag mail log <room>`. Entries a person wrote, and rules a person confirmed,
+bind the room; an agent's entries are notes to check against the mail they
+cite.
+
 To ask a person you name for decisions, put the questions in the message, one
 `:::question` block each, and send it `--to` them. They pick in the web view
 and answer them all at once:
