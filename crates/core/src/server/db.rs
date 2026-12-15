@@ -28,7 +28,8 @@ pub use feedback::{
 pub use mail::{
     AgentName, Channel, ChannelKind, DEFAULT_HOPS, Envelope, InboxItem, MAX_HOPS, MailFilter,
     Message, MessageKind, NewMessage, NewRoom, PURGE_AFTER, Receipt, Role, Room, RoomMember,
-    RoomState, channel_label, check_room_name,
+    RoomState, channel_label, check_room_name, number as mail_number,
+    parse_number as parse_mail_number, question_state,
 };
 pub use notify::{MailNotify, Notice, NoticeCursor, Notices, NotifyChange, NotifyPrefs};
 pub use place::Place;
@@ -51,7 +52,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 15;
+const VERSION: i64 = 16;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -541,8 +542,25 @@ CREATE INDEX approvals_state ON approvals(state, project);
 CREATE INDEX approvals_session ON approvals(session_id, kind);
 ";
 
+// Version 16: every mail has a number, #412, that names it on the whole
+// server and is never given to another mail, even after a deleted room's
+// messages are purged. A message counts the questions it asks, and a
+// receipt says when its member answered them and with which reply. The
+// counts and answers of mail written before this step are filled in once,
+// from the bodies, by `Db::fill_questions`.
+const MAIL_NUMBERS: &str = "
+ALTER TABLE messages ADD COLUMN questions INTEGER NOT NULL DEFAULT -1;
+ALTER TABLE receipts ADD COLUMN answered_at INTEGER;
+ALTER TABLE receipts ADD COLUMN answer_id INTEGER;
+CREATE TABLE mail_numbers (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    last INTEGER NOT NULL
+);
+INSERT INTO mail_numbers (id, last) SELECT 1, COALESCE(MAX(id), 0) FROM messages;
+";
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 15] = [
+const STEPS: [&str; 16] = [
     SCHEMA,
     ACCESS,
     PLACE,
@@ -558,6 +576,7 @@ const STEPS: [&str; 15] = [
     FEEDBACK,
     EXPIRY,
     ROOM_APPROVALS,
+    MAIL_NUMBERS,
 ];
 
 pub struct Db {
@@ -718,7 +737,7 @@ impl Db {
             tx.pragma_update(None, "user_version", at).map_err(sql)?;
             tx.commit().map_err(sql)?;
         }
-        Ok(())
+        self.fill_questions()
     }
 
     pub fn add_person(&self, name: &str) -> Result<Person> {

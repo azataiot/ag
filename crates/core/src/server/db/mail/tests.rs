@@ -922,6 +922,100 @@ fn a_named_person_answers_an_agents_questions_in_one_reply() {
     assert_eq!(sheet.answers[1].prompt, "Ship today?");
 }
 
+// What Ana's inbox says of a message: its questions and whether she
+// answered them.
+fn asked_of(db: &Db, ana: &Actor, id: i64) -> (i64, Option<&'static str>, Option<i64>) {
+    let item = db
+        .inbox(ana, "demo", &MailFilter::default())
+        .unwrap()
+        .into_iter()
+        .find(|i| i.message.id == id)
+        .unwrap();
+    let answer = db
+        .receipts(id)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.member == "Ana")
+        .and_then(|r| r.answer);
+    (item.message.questions, item.question_state(), answer)
+}
+
+#[test]
+fn the_server_keeps_whether_a_person_answered_and_finds_it_again_after_an_upgrade() {
+    let db = Db::in_memory();
+    let (ana, lead, _) = crew(&db);
+    let ask = "Calls.\n\n:::question mode=single key=d3\nWhich store?\n- [ ] A (Recommended)\n- [ ] B\n:::\n\n:::question mode=boolean key=d5\nShip today?\n- [ ] Yes (Recommended)\n- [ ] No\n:::\n";
+    let sent = db
+        .send_mail(&lead, "demo", &note("fix", &["Ana"], ask))
+        .unwrap();
+    let plain = db
+        .send_mail(&lead, "demo", &note("fix", &["Ana"], "No questions here."))
+        .unwrap();
+    assert_eq!(sent.questions, 2);
+    assert_eq!(asked_of(&db, &ana, sent.id), (2, Some("open"), None));
+    assert_eq!(asked_of(&db, &ana, plain.id), (0, None, None));
+
+    let pick = |q: &str, c: &str| crate::docs::MailAnswer {
+        question: q.into(),
+        choices: vec![c.into()],
+        ..Default::default()
+    };
+    let reply = db
+        .answer_mail(&ana, "demo", sent.id, &[pick("d3", "B"), pick("d5", "Yes")])
+        .unwrap();
+    assert_eq!(
+        asked_of(&db, &ana, sent.id),
+        (2, Some("answered"), Some(reply.id))
+    );
+    // The envelope tells an agent how many questions a message asks.
+    assert!(
+        db.read_mail(&ana, "demo", sent.id)
+            .unwrap()
+            .render()
+            .contains(" questions=\"2\"")
+    );
+
+    // A server from before this knew neither: the upgrade counts the
+    // questions and finds the answers in the person's replies.
+    db.conn
+        .execute_batch(
+            "UPDATE messages SET questions = -1; \
+             UPDATE receipts SET answered_at = NULL, answer_id = NULL;",
+        )
+        .unwrap();
+    db.fill_questions().unwrap();
+    assert_eq!(
+        asked_of(&db, &ana, sent.id),
+        (2, Some("answered"), Some(reply.id))
+    );
+    assert_eq!(asked_of(&db, &ana, plain.id), (0, None, None));
+}
+
+#[test]
+fn a_mail_number_names_one_message_on_the_server_and_is_never_given_again() {
+    let db = Db::in_memory();
+    let (ana, lead, _) = crew(&db);
+    let first = db
+        .send_mail(&lead, "demo", &note("fix", &["Ana"], "one"))
+        .unwrap();
+    let second = db
+        .send_mail(&lead, "demo", &note("fix", &["Ana"], "two"))
+        .unwrap();
+    assert!(second.id > first.id);
+    assert_eq!(number(second.id), format!("#{}", second.id));
+    assert_eq!(parse_number("#412"), Some(412));
+    assert_eq!(parse_number(" 412 "), Some(412));
+    assert_eq!(parse_number("#0"), None);
+    assert_eq!(parse_number("#x"), None);
+
+    // Purged mail leaves its numbers taken.
+    db.conn.execute_batch("DELETE FROM messages").unwrap();
+    let after = db
+        .send_mail(&ana, "demo", &note("fix", &[], "three"))
+        .unwrap();
+    assert!(after.id > second.id, "{} reused", after.id);
+}
+
 #[test]
 fn a_reader_forwards_one_message_and_the_recipient_sees_only_that_copy() {
     let db = Db::in_memory();

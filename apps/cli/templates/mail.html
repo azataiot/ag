@@ -22,7 +22,7 @@
 <form method="get" action="{{ base_href }}" class="mail-sort">
 {%- if let Some(r) = room %}<input type="hidden" name="room" value="{{ r.name }}">{% endif %}
 {%- if let Some(c) = channel %}<input type="hidden" name="channel" value="{{ c }}">{% endif %}
-{%- if view == "unread" || view == "needs" %}<input type="hidden" name="show" value="{{ view }}">{% endif %}
+{%- if view == "unread" || view == "needs" || view == "questions" %}<input type="hidden" name="show" value="{{ view }}">{% endif %}
 <label><span class="sr-only">Order</span><select name="sort" data-auto-submit aria-label="Order the conversations">
 {%- for s in sorts %}<option value="{{ s.key }}"{% if s.on %} selected{% endif %}>{{ s.label }}</option>{% endfor %}
 </select></label><noscript><button type="submit" class="quiet">Order</button></noscript>
@@ -54,13 +54,13 @@
 
 <div class="mail-split">
 <section class="mail-pane mail-list-pane" aria-labelledby="messages">
-<h2 id="messages" class="sr-only">{% if view == "unread" %}Unread for you{% else if view == "needs" %}Needs you{% else if view == "channel" %}Mail in this channel{% else if view == "room" %}Mail in this room{% else %}Inbox{% endif %}</h2>
+<h2 id="messages" class="sr-only">{% if view == "unread" %}Unread for you{% else if view == "needs" %}Needs you{% else if view == "questions" %}Open questions{% else if view == "channel" %}Mail in this channel{% else if view == "room" %}Mail in this room{% else %}Inbox{% endif %}</h2>
 {%- if let Some(n) = note %}
 <p class="calm" role="status">{{ n }} <a href="{{ list_href }}">Back to the list</a></p>
 {%- endif %}
 {%- if threads == 0 %}
 <div class="mail-empty">
-<p class="calm">{% if view == "unread" %}Nothing waits unread for you.{% else if view == "needs" %}Nothing waits on you. Mail addressed to you and questions for you show here.{% else if scope.is_none() && projects.is_empty() %}No mail yet. Open a room in a project to start.{% else %}No mail here yet.{% endif %}</p>
+<p class="calm">{% if view == "unread" %}Nothing waits unread for you.{% else if view == "needs" %}Nothing waits on you. Mail addressed to you and questions for you show here.{% else if view == "questions" %}No questions wait on your answers.{% else if scope.is_none() && projects.is_empty() %}No mail yet. Open a room in a project to start.{% else %}No mail here yet.{% endif %}</p>
 </div>
 {%- else %}
 {%- for s in sections %}
@@ -72,7 +72,7 @@
 <span class="mail-who" dir="auto">{{ t.senders }}{% if t.count > 1 %} <span class="mail-n">{{ t.count }}</span>{% endif %}</span>
 <span class="mail-room" title="{{ t.room }} {{ t.label }}">{{ t.place }}</span>
 <time class="mail-when" title="{{ t.when.full }}">{{ t.when.short }}</time>
-<span class="mail-what">{% if t.needs %}<span class="badge attn">needs you</span>{% else if t.for_you %}<span class="badge attn">for you</span>{% endif %}{% if t.task %}<span class="badge draft">task</span>{% endif %}<span class="mail-subject" dir="auto">{{ t.subject }}</span></span>
+<span class="mail-what"><span class="mail-num" title="Mail #{{ t.root }}">#{{ t.root }}</span>{% if t.open_questions > 0 %}<span class="badge attn" title="Questions to you, in the mail or a doc it links, not answered yet">{% if t.open_questions == 1 %}1 question{% else %}{{ t.open_questions }} questions{% endif %}</span>{% else if t.answered %}<span class="badge ok" title="You answered its questions">answered</span>{% else if t.needs %}<span class="badge attn" title="Unread, and addressed to you">new for you</span>{% endif %}{% if t.task %}<span class="badge draft">task</span>{% endif %}<span class="mail-subject" dir="auto">{{ t.subject }}</span></span>
 {%- if !t.snippet.is_empty() %}<span class="mail-snip" dir="auto">{{ t.snippet }}</span>{% endif %}
 </a></li>
 {%- endfor %}
@@ -100,10 +100,13 @@
 <summary class="mail-msg-head">
 <span class="mail-avatar {{ m.tone }}" aria-hidden="true">{{ m.initial }}</span>
 <span class="mail-msg-who"><span class="mail-from" dir="auto">{{ m.author }}</span>{% if !m.to.is_empty() %} <span class="mail-muted">to {{ m.to }}</span>{% endif %}<span class="mail-msg-snip" dir="auto">{{ m.snippet }}</span></span>
-<span class="mail-msg-meta">{% if let Some(b) = m.badge %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}{% if m.for_you %}<span class="badge attn">for you</span>{% endif %}{% if m.unread %}<span class="badge ok" data-unread-badge>unread</span>{% endif %}<time title="{{ m.when.full }}">{{ m.when.short }}</time></span>
+<span class="mail-msg-meta"><span class="mail-num">#{{ m.id }}</span>{% if let Some(b) = m.badge %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}{% if m.questions > 0 %}{% if m.answered %}<span class="badge ok">answered</span>{% else if !m.closed %}<span class="badge attn">{% if m.questions == 1 %}1 question{% else %}{{ m.questions }} questions{% endif %} for you</span>{% endif %}{% endif %}{% for d in m.docs %}{% if m.closed %}{% else if d.open == 0 %}<span class="badge ok" title="You answered the questions in {{ d.title }}">answered in doc</span>{% else %}<span class="badge attn" title="Questions for you in {{ d.title }}">{% if d.open == 1 %}1 question{% else %}{{ d.open }} questions{% endif %} in doc</span>{% endif %}{% endfor %}{% if m.unread %}<span class="badge ok" data-unread-badge>unread</span>{% endif %}<time title="{{ m.when.full }}">{{ m.when.short }}</time></span>
 </summary>
 <div class="mail-msg-body">
 <div class="prose mail-prose" dir="auto">{{ m.html|safe }}</div>
+{%- for d in m.docs %}
+<p class="mail-doc-ask{% if d.open > 0 && !m.closed %} open{% endif %}">{% if d.open == 0 %}You answered the {% if d.asked == 1 %}question{% else %}{{ d.asked }} questions{% endif %} in{% else if d.open == d.asked %}{% if d.open == 1 %}1 question waits{% else %}{{ d.open }} questions wait{% endif %} on you in{% else %}{{ d.open }} of {{ d.asked }} questions wait on you in{% endif %} <a href="{{ d.href }}" dir="auto">{{ d.title }}</a>.</p>
+{%- endfor %}
 {%- for q in m.quoted %}
 <blockquote class="mail-quoted" data-cited="{{ q.id }}">
 <p class="mail-quoted-head">{% if q.forwarded %}Forwarded{% else %}Quoted{% endif %} #{{ q.id }} from <strong dir="auto">{{ q.author }}</strong> <span class="mail-muted">{{ q.room }} {{ q.label }}</span> <time class="mail-muted" title="{{ q.when.full }}">{{ q.when.short }}</time></p>
@@ -113,7 +116,7 @@
 {%- if m.asks && r.may_write %}
 <form method="post" action="/p/{{ r.project }}/mail/{{ m.id }}/answer" id="ag_answer-{{ m.id }}" class="mail-answer-form">{% call keep() %}{% endcall %}<button type="submit">{% if m.answered %}Send new answers{% else %}Send answers{% endif %}</button><span class="mail-muted">They go back to {{ m.author }} as one reply.</span></form>
 {%- endif %}
-<p class="mail-msg-foot">#{{ m.id }} <span class="dot-sep">{{ m.author_kind }}</span>{% if let Some(t) = m.task %}<span class="dot-sep">task #{{ t }}</span>{% endif %}{% if let Some(rt) = m.reply_to %}<span class="dot-sep"><a href="#m{{ rt }}">reply to #{{ rt }}</a></span>{% endif %}{% if !m.receipts.is_empty() %}<span class="dot-sep">{{ m.receipts }}</span>{% endif %}</p>
+<p class="mail-msg-foot">#{{ m.id }} <span class="dot-sep">{{ m.author_kind }}</span>{% if let Some(a) = m.answer %}<span class="dot-sep"><a href="#m{{ a }}">answered in #{{ a }}</a></span>{% endif %}{% if let Some(t) = m.task %}<span class="dot-sep">task #{{ t }}</span>{% endif %}{% if let Some(rt) = m.reply_to %}<span class="dot-sep"><a href="#m{{ rt }}">reply to #{{ rt }}</a></span>{% endif %}{% if !m.receipts.is_empty() %}<span class="dot-sep">{{ m.receipts }}</span>{% endif %}</p>
 <div class="mail-actions">
 {%- if r.may_write && !m.closed %}
 <button type="button" class="quiet" data-reply-to="{{ m.id }}" data-reply-author="{{ m.author }}" title="Reply (R)">Reply</button>

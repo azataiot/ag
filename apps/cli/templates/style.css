@@ -1950,6 +1950,7 @@ main .head .sub { order: 3; }
 .mail-when { grid-area: when; color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .mail-what { grid-area: what; display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 13.5px; }
 .mail-what .badge { flex: none; }
+.mail-num { flex: none; font: 500 12px/1 var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
 .mail-subject { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
 .mail-snip { grid-area: snip; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-size: 13px; }
 .mail-row.is-unread .mail-who, .mail-row.is-unread .mail-subject, .mail-row.is-unread .mail-when { font-weight: 650; color: var(--ink); }
@@ -2006,7 +2007,8 @@ h2.mail-subject { margin: 4px 0 0; font: 650 21px/1.3 var(--sans); max-width: no
 .mail-reply-to { margin: 0; font-size: 13px; color: var(--ink-2); }
 .mail-prose .mail-q { margin: 14px 0; }
 .mail-q[disabled] .q-opt { cursor: default; }
-.mail-q .q-opt input { flex: none; width: 16px; height: 16px; accent-color: var(--accent); }
+.mail-q .q-opt input:is([type="radio"], [type="checkbox"]) { flex: none; width: 16px; height: 16px; accent-color: var(--accent); }
+.mail-q .q-custom-text { width: auto; height: auto; }
 .mail-q .q-note { width: 100%; }
 .mail-answer-form { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 4px 0 12px; }
 /* The question column fits its text up to 45% of the width and the answer
@@ -2086,3 +2088,17 @@ button.danger:disabled { opacity: 0.45; cursor: not-allowed; }
 .memory-edit > summary { cursor: pointer; width: max-content; font-weight: 600; color: var(--accent-ink); }
 .memory-edit .compose textarea { min-height: 320px; font: 13.5px/1.55 var(--mono); }
 .row-meta-inline { font-size: 13px; font-weight: 400; color: var(--muted); }
+
+.mail-doc-ask {
+  margin: 10px 0 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.mail-doc-ask.open {
+  color: var(--attn);
+  background: var(--attn-bg);
+  border-color: transparent;
+}

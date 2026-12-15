@@ -290,7 +290,7 @@ pub(super) fn card(
         }
         out.push_str("<input class=\"q-custom-text\" type=\"text\" dir=\"auto\" name=\"own-");
         let _ = escape_html(&mut out, &q.key);
-        out.push_str("\" aria-label=\"Your own answer\"");
+        out.push_str("\" aria-label=\"Your own answer\" placeholder=\"Your own answer\"");
         attach(&mut out);
         out.push_str(" value=\"");
         let _ = escape_html(&mut out, own.unwrap_or_default());
@@ -326,10 +326,18 @@ pub fn answers_from_form(pairs: &[(String, String)]) -> Vec<MailAnswer> {
         }
     }
     let mut out: Vec<MailAnswer> = Vec::new();
+    // A question with choices posts an empty `q-KEY` when "Write my own
+    // answer" is picked; text left in the box after another choice was
+    // picked is not an answer.
+    let mut picked_own: Vec<&str> = Vec::new();
+    let mut has_choices: Vec<&str> = Vec::new();
     for (name, value) in pairs {
         if let Some(key) = name.strip_prefix("q-") {
             let i = entry(&mut out, key);
-            if !value.is_empty() {
+            has_choices.push(key);
+            if value.is_empty() {
+                picked_own.push(key);
+            } else {
                 out[i].choices.push(value.clone());
             }
         } else if let Some(key) = name.strip_prefix("own-") {
@@ -341,6 +349,12 @@ pub fn answers_from_form(pairs: &[(String, String)]) -> Vec<MailAnswer> {
         } else if let Some(key) = name.strip_prefix("note-") {
             let i = entry(&mut out, key);
             out[i].note = value.trim().to_string();
+        }
+    }
+    for a in &mut out {
+        let key = a.question.as_str();
+        if has_choices.contains(&key) && !picked_own.contains(&key) {
+            a.own = None;
         }
     }
     out
@@ -380,6 +394,31 @@ mod tests {
     }
 
     #[test]
+    fn an_own_answer_counts_only_when_it_is_picked() {
+        let (questions, _) = mail_questions(ASK);
+        // Text left in the box after picking a listed choice is ignored.
+        let given = answers_from_form(&[
+            ("q-d3".into(), "B".into()),
+            ("own-d3".into(), "left over".into()),
+            ("q-d5".into(), "".into()),
+            ("own-d5".into(), "my own host".into()),
+        ]);
+        let answers = check_answers(&questions, &given).unwrap();
+        assert_eq!(answers[0].choices, vec!["B".to_string()]);
+        assert_eq!(answers[0].own, None);
+        assert!(answers[1].choices.is_empty());
+        assert_eq!(answers[1].own.as_deref(), Some("my own host"));
+        // Picking it with nothing typed leaves the question open.
+        let given = answers_from_form(&[
+            ("q-d3".into(), "".into()),
+            ("own-d3".into(), " ".into()),
+            ("q-d5".into(), "A".into()),
+        ]);
+        let err = check_answers(&questions, &given).unwrap_err().to_string();
+        assert!(err.contains("d3"), "{err}");
+    }
+
+    #[test]
     fn every_question_needs_an_answer_from_its_own_choices() {
         let (questions, _) = mail_questions(ASK);
         let only = |pairs: &[(&str, &str)]| {
@@ -393,7 +432,10 @@ mod tests {
         };
         assert!(only(&[("q-d3", "A")]).contains("d5 still open"));
         assert!(only(&[("q-d3", "C"), ("q-d5", "A")]).contains("no choice C"));
-        assert!(only(&[("q-d3", "A"), ("own-d3", "x"), ("q-d5", "A")]).contains("one choice"));
+        assert!(
+            only(&[("q-d3", "A"), ("q-d3", ""), ("own-d3", "x"), ("q-d5", "A")])
+                .contains("one choice")
+        );
         assert!(only(&[("q-d9", "A")]).contains("no question d9"));
     }
 }

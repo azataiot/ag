@@ -7,6 +7,7 @@ use ag_core::remote::Remote;
 use ag_core::server::db::{
     AgentName, Channel, InboxItem, MailFilter, Message, NewMessage, NewRoom, Room, channel_label,
 };
+use ag_core::server::db::{mail_number as mail_number_of, parse_mail_number};
 use ag_core::{Error, Result};
 use clap::Subcommand;
 use std::io::Read;
@@ -24,7 +25,9 @@ pub enum MailAction {
     /// Send a message: direct to one member, or in a channel of a room
     Send {
         /// The message; `-` reads it from stdin. `:::question` blocks ask the
-        /// people named for decisions they answer at once in the web view
+        /// people named for decisions they answer at once in the web view.
+        /// More than 3 questions, or more than about 5 lines of context: put
+        /// them in an ag doc and send its link (`ag url <doc>`) instead
         body: Vec<String>,
         /// Who it is for: @agent or a person, repeat for more
         #[arg(long)]
@@ -42,7 +45,7 @@ pub enum MailAction {
         #[arg(long)]
         done_when: Option<String>,
         /// Messages to quote, copied by the server so the reader can check them
-        #[arg(long)]
+        #[arg(long, value_parser = mail_number)]
         cite: Vec<i64>,
         #[arg(long)]
         project: Option<String>,
@@ -50,6 +53,8 @@ pub enum MailAction {
     /// Forward a message you can read to members or a channel who cannot:
     /// they get it quoted, with who wrote it, but not the rest of its thread
     Forward {
+        /// The mail's number: 412, or #412 in quotes
+        #[arg(value_parser = mail_number)]
         id: i64,
         /// Your note above it; `-` reads it from stdin
         note: Vec<String>,
@@ -78,7 +83,7 @@ pub enum MailAction {
         #[arg(long)]
         channel: Option<String>,
         /// Only messages after this id
-        #[arg(long)]
+        #[arg(long, value_parser = mail_number)]
         after: Option<i64>,
         #[arg(long)]
         limit: Option<usize>,
@@ -87,12 +92,16 @@ pub enum MailAction {
     },
     /// Open a message: marks it read, and claims the task it hands you
     Read {
+        /// The mail's number: 412, or #412 in quotes
+        #[arg(value_parser = mail_number)]
         id: i64,
         #[arg(long)]
         project: Option<String>,
     },
     /// Answer a message in its thread, back to whoever wrote it
     Reply {
+        /// The mail's number: 412, or #412 in quotes
+        #[arg(value_parser = mail_number)]
         id: i64,
         /// The answer; `-` reads it from stdin
         body: Vec<String>,
@@ -104,6 +113,8 @@ pub enum MailAction {
     },
     /// Finish the task a message handed you, and answer its sender
     Done {
+        /// The mail's number: 412, or #412 in quotes
+        #[arg(value_parser = mail_number)]
         id: i64,
         /// What came of it
         #[arg(long, default_value = "")]
@@ -425,7 +436,7 @@ pub enum ChannelAction {
     History {
         room: String,
         channel: String,
-        #[arg(long)]
+        #[arg(long, value_parser = mail_number)]
         after: Option<i64>,
         #[arg(long, default_value_t = 50)]
         limit: usize,
@@ -944,19 +955,37 @@ fn first_line(body: &str) -> String {
 }
 
 fn sent_line(m: &Message) -> String {
-    let mut line = format!("sent {} in {} {}", m.id, m.room, channel_label(m));
+    let mut line = format!(
+        "sent {} in {} {}",
+        mail_number_of(m.id),
+        m.room,
+        channel_label(m)
+    );
     if let Some(task) = m.task {
         line.push_str(&format!(", task {task}"));
     }
     line
 }
 
-// "12  new  for you  fix #general  @lead  Fix the login test"
+// A mail's number from the command line: `412`, or `#412` quoted so the
+// shell does not take it for a comment.
+fn mail_number(text: &str) -> std::result::Result<i64, String> {
+    parse_mail_number(text)
+        .ok_or_else(|| format!("{text:?} is not a mail number: give it as 412 or '#412'"))
+}
+
+// "#12  new  for you  2 questions  fix #general  @lead  Fix the login test"
 fn inbox_line(item: &InboxItem) -> String {
     let m = &item.message;
+    let asks = match item.question_state() {
+        Some("open") if m.questions == 1 => "1 question\t".to_string(),
+        Some("open") => format!("{} questions\t", m.questions),
+        Some(state) => format!("{state}\t"),
+        None => String::new(),
+    };
     format!(
-        "{}\t{}\t{}\t{} {}\t{}\t{}{}",
-        m.id,
+        "{}\t{}\t{}\t{asks}{} {}\t{}\t{}{}",
+        mail_number_of(m.id),
         if item.read_at.is_some() {
             "read"
         } else {
@@ -974,7 +1003,7 @@ fn inbox_line(item: &InboxItem) -> String {
 fn message_line(m: &Message) -> String {
     format!(
         "{}\t{}\t{} {}\t{}\t{}{}",
-        m.id,
+        mail_number_of(m.id),
         ag_core::server::utc(m.created_at),
         m.room,
         channel_label(m),

@@ -358,6 +358,28 @@ pub struct Message {
     #[serde(default)]
     pub hops: i64,
     pub created_at: i64,
+    // How many `:::question` blocks it asks the members it names.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub questions: i64,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+// "#412": how people, agents and every page name a mail. The number is the
+// message's id, given once on the whole server.
+pub fn number(id: i64) -> String {
+    format!("#{id}")
+}
+
+// Reads a mail's number as people write it: `412` or `#412`.
+pub fn parse_number(text: &str) -> Option<i64> {
+    let digits = text.trim().trim_start_matches('#');
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|n| *n > 0)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -400,6 +422,12 @@ pub struct Receipt {
     pub via: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_at: Option<i64>,
+    // When this member answered the message's questions, and the number
+    // of the reply that holds the answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -410,6 +438,29 @@ pub struct InboxItem {
     pub delivered_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_at: Option<i64>,
+    // When the reader answered its questions, if it asks them any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<i64>,
+}
+
+impl InboxItem {
+    // What its questions wait on, for the reader: none, open or answered.
+    pub fn question_state(&self) -> Option<&'static str> {
+        if !self.addressed {
+            return None;
+        }
+        question_state(&self.message, self.answered_at)
+    }
+}
+
+// "open" while a message's questions wait on a member it names, "answered"
+// once they answered, and none for a message that asks nothing.
+pub fn question_state(m: &Message, answered_at: Option<i64>) -> Option<&'static str> {
+    (m.questions > 0).then_some(if answered_at.is_some() {
+        "answered"
+    } else {
+        "open"
+    })
 }
 
 // A message as its reader gets it: with the messages it cites, copied by
@@ -456,6 +507,9 @@ impl Envelope {
         if !m.cites.is_empty() {
             let cites: Vec<String> = m.cites.iter().map(|c| c.to_string()).collect();
             out.push_str(&format!(" cites=\"{}\"", cites.join(" ")));
+        }
+        if m.questions > 0 {
+            out.push_str(&format!(" questions=\"{}\"", m.questions));
         }
         out.push_str(&format!(
             " for_you=\"{}\" at=\"{}\">\n",
@@ -573,7 +627,82 @@ fn check_text(value: &str, what: &str, max: usize, may_be_empty: bool) -> Result
     Ok(())
 }
 
+// The next mail number. It is one more than any number given before, so a
+// number never names a second mail, even once a deleted room's messages
+// are purged.
+pub(super) fn next_number(conn: &rusqlite::Connection) -> Result<i64> {
+    conn.query_row(
+        "UPDATE mail_numbers SET last = MAX(last, (SELECT COALESCE(MAX(id), 0) FROM messages)) + 1
+         WHERE id = 1 RETURNING last",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(sql)
+}
+
 impl Db {
+    // Counts the questions of mail written before ag kept the count, and
+    // marks the answers people sent to them, once, after the step that
+    // added the columns.
+    pub(crate) fn fill_questions(&self) -> Result<()> {
+        let todo: Vec<(i64, String)> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, body FROM messages WHERE questions < 0")
+                .map_err(sql)?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(sql)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(sql)?
+        };
+        if todo.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction().map_err(sql)?;
+        for (id, body) in &todo {
+            let asked = crate::docs::mail_questions(body).0.len() as i64;
+            tx.execute(
+                "UPDATE messages SET questions = ?2 WHERE id = ?1",
+                rusqlite::params![id, asked],
+            )
+            .map_err(sql)?;
+        }
+        // An answer is a person's reply whose answers block names the
+        // message it answers; the newest one counts.
+        let answers: Vec<(i64, i64, String, i64, String)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id, reply_to, author, created_at, body FROM messages
+                     WHERE author_kind = 'person' AND reply_to IS NOT NULL
+                     AND body LIKE '%```ag-answers%' ORDER BY id",
+                )
+                .map_err(sql)?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                })
+                .map_err(sql)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(sql)?
+        };
+        for (id, parent, author, at, body) in answers {
+            if crate::docs::answers_in(&body).is_some_and(|sheet| sheet.message == parent) {
+                tx.execute(
+                    "UPDATE receipts SET answered_at = ?3, answer_id = ?4
+                     WHERE message_id = ?1 AND member = ?2",
+                    rusqlite::params![parent, author, at, id],
+                )
+                .map_err(sql)?;
+            }
+        }
+        tx.commit().map_err(sql)
+    }
+
     // Reads a member as written, checking that the person or the agent
     // name exists in the project.
     pub(super) fn who(&self, project: &str, text: &str) -> Result<Who> {

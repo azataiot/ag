@@ -26,11 +26,11 @@ const MAX_LIMIT: usize = 1_000;
 
 const MESSAGE_COLS: &str = "m.id, r.project, r.name, c.name, c.kind, m.reply_to, m.author,
     m.author_kind, p.name, m.actor, m.kind, m.to_names, m.cites, m.task_id, m.body, m.hops,
-    m.created_at, m.room_id, m.channel_id";
+    m.created_at, m.room_id, m.channel_id, m.questions";
 const MESSAGE_FROM: &str = "messages m JOIN rooms r ON r.id = m.room_id
     JOIN channels c ON c.id = m.channel_id LEFT JOIN people p ON p.id = m.person_id";
 // The columns after a message's own.
-const AFTER_MESSAGE: usize = 19;
+const AFTER_MESSAGE: usize = 20;
 
 fn message_row(row: &Row) -> rusqlite::Result<Message> {
     let channel_kind: String = row.get(4)?;
@@ -58,6 +58,9 @@ fn message_row(row: &Row) -> rusqlite::Result<Message> {
         body: row.get(14)?,
         hops: row.get(15)?,
         created_at: row.get(16)?,
+        // -1 until `Db::fill_questions` counted a message from before the
+        // count was kept.
+        questions: row.get::<_, i64>(19)?.max(0),
     })
 }
 
@@ -307,10 +310,12 @@ impl Db {
         let cites: Vec<String> = cites.iter().map(|c| c.to_string()).collect();
         let at = now();
         let tx = self.conn.unchecked_transaction().map_err(sql)?;
+        let id = super::next_number(&tx)?;
         tx.execute(
             "INSERT INTO messages (room_id, channel_id, reply_to, author, author_kind, person_id,
-             session_id, actor, kind, to_names, cites, task_id, body, hops, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+             session_id, actor, kind, to_names, cites, task_id, body, hops, created_at, id,
+             questions)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 room.id,
                 channel.id,
@@ -326,11 +331,12 @@ impl Db {
                 task,
                 body,
                 hops,
-                at
+                at,
+                id,
+                questions.len() as i64
             ],
         )
         .map_err(sql)?;
-        let id = tx.last_insert_rowid();
         let direct = channel.kind == ChannelKind::Direct;
         let listening: Vec<String> = {
             let mut stmt = tx
@@ -513,8 +519,8 @@ impl Db {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT member, addressed, delivered_at, via, read_at FROM receipts
-                 WHERE message_id = ?1 ORDER BY member",
+                "SELECT member, addressed, delivered_at, via, read_at, answered_at, answer_id
+                 FROM receipts WHERE message_id = ?1 ORDER BY member",
             )
             .map_err(sql)?;
         let rows = stmt
@@ -525,6 +531,8 @@ impl Db {
                     delivered_at: row.get(2)?,
                     via: row.get(3)?,
                     read_at: row.get(4)?,
+                    answered_at: row.get(5)?,
+                    answer: row.get(6)?,
                 })
             })
             .map_err(sql)?;
@@ -542,7 +550,8 @@ impl Db {
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "SELECT {MESSAGE_COLS}, rc.addressed, rc.delivered_at, rc.read_at FROM {MESSAGE_FROM}
+                "SELECT {MESSAGE_COLS}, rc.addressed, rc.delivered_at, rc.read_at, rc.answered_at
+                 FROM {MESSAGE_FROM}
                  JOIN receipts rc ON rc.message_id = m.id
                  WHERE rc.member = ?1 AND rc.project = ?2 AND r.state != 'deleted' AND {seat}
                  AND (r.state != 'archived' OR m.kind = 'system')
@@ -568,6 +577,7 @@ impl Db {
                         addressed: row.get::<_, i64>(AFTER_MESSAGE)? != 0,
                         delivered_at: row.get(AFTER_MESSAGE + 1)?,
                         read_at: row.get(AFTER_MESSAGE + 2)?,
+                        answered_at: row.get(AFTER_MESSAGE + 3)?,
                     })
                 },
             )
@@ -789,13 +799,35 @@ impl Db {
             )));
         }
         let answers = crate::docs::check_answers(&questions, answers)?;
-        self.reply_mail(
+        let reply = self.reply_mail(
             by,
             project,
             id,
             &crate::docs::answer_body(id, &answers),
             &[],
-        )
+        )?;
+        self.mark_answered(id, &me, reply.id, reply.created_at)?;
+        Ok(reply)
+    }
+
+    // Marks a message's questions answered by one member, with the reply
+    // that holds the answers. The newest answers count.
+    pub(super) fn mark_answered(
+        &self,
+        message: i64,
+        member: &str,
+        answer: i64,
+        at: i64,
+    ) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE receipts SET answered_at = ?3, answer_id = ?4,
+                 read_at = COALESCE(read_at, ?3)
+                 WHERE message_id = ?1 AND member = ?2",
+                params![message, member, at, answer],
+            )
+            .map_err(sql)?;
+        Ok(())
     }
 
     // The addressee of a task message finishes the task, passed or

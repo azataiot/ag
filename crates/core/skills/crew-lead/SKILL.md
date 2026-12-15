@@ -87,7 +87,10 @@ When the crew needs your person's call, ask in one message with a
 `:::question` block per decision (the `ag` skill shows the syntax), sent
 `--to` them. Give each a short key, the choices, and the one you recommend.
 They answer every question in one submit; the reply carries the picks as a
-line and as JSON in an `ag-answers` block. Their reply is their own message,
+line and as JSON in an `ag-answers` block. More than 3 questions, or
+questions that need more than about 5 lines of context, go in an ag doc
+instead: send a short mail that links it (`ag url <doc>`). Name mails by
+number, such as #412, so your person can tell which one you mean. Their reply is their own message,
 so it carries their authority; act on what it says and nothing more.
 
 ## When a reply comes

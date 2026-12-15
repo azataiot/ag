@@ -1540,10 +1540,12 @@ impl Db {
             .find_channel(room_id, GENERAL)?
             .ok_or_else(|| Error::new(format!("the room {} has no general channel", room.name)))?;
         let at = now();
+        let id = super::next_number(&self.conn)?;
         self.conn
             .execute(
-                "INSERT INTO messages (room_id, channel_id, author, author_kind, actor, kind, body, created_at)
-                 VALUES (?1, ?2, ?3, 'system', ?4, ?5, ?6, ?7)",
+                "INSERT INTO messages (id, room_id, channel_id, author, author_kind, actor, kind, body,
+                 questions, created_at)
+                 VALUES (?8, ?1, ?2, ?3, 'system', ?4, ?5, ?6, 0, ?7)",
                 params![
                     room_id,
                     general.id,
@@ -1551,11 +1553,11 @@ impl Db {
                     by.to_string(),
                     MessageKind::System.as_str(),
                     body,
-                    at
+                    at,
+                    id
                 ],
             )
             .map_err(sql)?;
-        let id = self.conn.last_insert_rowid();
         for member in reach {
             self.conn
                 .execute(
