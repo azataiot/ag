@@ -1910,8 +1910,24 @@ main .head .sub { order: 3; }
 .mail-channels .chip { font-family: var(--mono); font-size: 12px; }
 .chip-n { display: inline-block; min-width: 18px; margin-left: 2px; padding: 0 5px; border-radius: 999px; background: var(--sunk); color: var(--ink-2); font: 600 11px/17px var(--sans); text-align: center; font-variant-numeric: tabular-nums; }
 .chip.on .chip-n { background: color-mix(in srgb, var(--on-ink) 22%, transparent); color: var(--on-ink); }
-.mail-sort { margin: 0 0 0 auto; display: flex; align-items: center; gap: 6px; }
-.mail-sort select { min-height: 30px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: 13px/1.2 var(--sans); }
+/* One row of pickers: project, room, tag, order and grouping. On a phone
+   it scrolls sideways so the list keeps the screen. */
+.mail-view { flex: 1 1 100%; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; margin: 0; overflow-x: auto; scrollbar-width: none; padding: 2px 0; }
+.mail-view::-webkit-scrollbar { display: none; }
+.mail-picker { flex: none; display: block; }
+.mail-picker select { min-height: 30px; max-width: 220px; padding: 3px 26px 3px 9px; border: 1px solid var(--line); border-radius: 999px; background-color: var(--surface); color: var(--ink); font: 12.5px/1.2 var(--sans); }
+.mail-picker.on select { border-color: var(--ink-2); background-color: var(--sunk); font-weight: 600; }
+.mail-picker select:disabled { color: var(--muted); }
+.mail-clear { flex: none; margin-left: 2px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.mail-clear:hover { color: var(--ink); }
+.mail-group { border-top: 1px solid var(--line); }
+.mail-group:first-child { border-top: 0; }
+.mail-group > summary.mail-sec { cursor: pointer; list-style: none; border-top: 0; }
+.mail-group > summary.mail-sec::-webkit-details-marker { display: none; }
+.mail-group > summary.mail-sec::before { content: "\25BE"; color: var(--muted); font-size: 11px; }
+.mail-group:not([open]) > summary.mail-sec::before { content: "\25B8"; }
+.mail-group > summary h3 { text-transform: none; letter-spacing: 0; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail-group > summary .chip-n { margin-left: auto; }
 
 .mail-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-top: 14px; }
 .mail-pane { min-width: 0; }

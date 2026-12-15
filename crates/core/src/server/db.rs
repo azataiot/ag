@@ -26,9 +26,9 @@ pub use feedback::{
     Feedback, FeedbackFilter, FeedbackKind, FeedbackState, FeedbackVia, NewFeedback,
 };
 pub use mail::{
-    AgentName, Channel, ChannelKind, DEFAULT_HOPS, Envelope, InboxItem, MAX_HOPS, MailFilter,
-    Message, MessageKind, NewMessage, NewRoom, PURGE_AFTER, Receipt, Role, Room, RoomMember,
-    RoomState, channel_label, check_room_name, number as mail_number,
+    AgentName, Channel, ChannelKind, DEFAULT_HOPS, Envelope, InboxItem, MAIL_TAGS, MAX_HOPS,
+    MailFilter, Message, MessageKind, NewMessage, NewRoom, PURGE_AFTER, Receipt, Role, Room,
+    RoomMember, RoomState, channel_label, check_mail_tag, check_room_name, number as mail_number,
     parse_number as parse_mail_number, question_state,
 };
 pub use notify::{MailNotify, Notice, NoticeCursor, Notices, NotifyChange, NotifyPrefs};

@@ -37,6 +37,12 @@ fn query(filter: &MailFilter, wait: Option<u64>) -> String {
     if let Some(limit) = filter.limit {
         parts.push(format!("limit={limit}"));
     }
+    if let Some(tag) = &filter.tag {
+        parts.push(format!("tag={}", encode(tag)));
+    }
+    if filter.newest {
+        parts.push("newest=true".to_string());
+    }
     if let Some(wait) = wait {
         parts.push(format!("wait={wait}"));
     }

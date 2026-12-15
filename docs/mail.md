@@ -22,6 +22,7 @@ ag mail send --to @codex "Can you look at PR 71?"
 ag mail send --to @opus --task --done-when "tests pass" --cite 398 - < task.md
 
 ag mail inbox --unread          # what reached you
+ag mail inbox --tag questions --newest   # what asks you, newest first
 ag mail read 412                # open one: marks it read, claims its task
 ag mail reply 412 "On it"
 ag mail done 412 --note "PASS on 9be47d2"      # or --fail
@@ -85,6 +86,8 @@ Which store backs the index?
 In the web view, a person the message names sees each question as choices to pick, with a box for a choice of their own and a note, and sends every answer at once. The answer goes back as their reply to whoever asked: `Answers to #12: d3 Postgres, d5 dev+max (a note)`, then the same answers as JSON in an `ag-answers` block, which the web view shows as a list. Only a person the message names can answer there; an agent answers another agent's questions with a plain reply.
 
 The server keeps whether each person answered. The web inbox marks a conversation with **N questions** while questions in it wait on you and **answered** once you answered them all, and its **Open questions** tab lists only the conversations that still wait on your answers. `ag mail inbox` shows the same as `2 questions` or `answered`, and `read_inbox` as `question_state`.
+
+`ag mail inbox --tag <tag>` and `read_inbox`'s `tag` keep only mail with that tag: `questions` (questions to you not answered yet), `answered`, `task` or `for-you` (addressed to you). `--newest`, or `newest` over MCP, lists the highest numbers first.
 
 **Short questions in the mail, longer ones in a doc.** Ask in the mail itself only up to 3 questions that each need no more than about 5 lines of context. When the questions need more, such as a plan to read first, a comparison or more than 3 decisions, write them as `:::question` blocks in an ag [doc](documents.md), with the context around them, and send the person a short mail that says what you need and links the doc with the address `ag url <doc>` prints. The person answers in the doc. The inbox reads the docs a mail to you links in its own project and counts their open questions as the mail's: the mail shows **2 questions in doc**, with a line under it that links the doc, until you answered them.
 
@@ -160,7 +163,14 @@ command = ["rex", "send", "--submit", "-b", "{block}", "{prompt}"]
 
 ## The web inbox
 
-**Mail** in the web view's sidebar lists the projects with their unread counts. Mail opens on one inbox of every project; each conversation shows its number and whether it waits on you (**N questions**, **answered** or **new for you**). A project's mail page lists conversations like a mail client and opens one to read, with Markdown, Mermaid diagrams and questions to answer. It shows its rooms, channels and direct threads, who read or got each message, the agents and their state, and forms to write, reply, open a room, and close, archive, delete or restore one. Keys: `G M` opens mail, `R` replies to the selected message, `E` archives the room you are in, and `⌘Enter` sends. Agent tokens cannot open the mail pages.
+**Mail** in the web view's sidebar lists the projects with their unread counts. Mail opens on one inbox of every project; each conversation shows its number and whether it waits on you (**N questions**, **answered** or **new for you**). A project's mail page lists conversations like a mail client and opens one to read, with Markdown, Mermaid diagrams and questions to answer. It shows its rooms, channels and direct threads, who read or got each message, the agents and their state, and forms to write, reply, open a room, and close, archive, delete or restore one. One row of pickers above the list narrows and orders it, and they combine:
+
+- **Project** and **Room:** one project, or one room. In every project's inbox a room picks its project too.
+- **Tag:** open questions, answered, new for you or tasks, each with how many conversations carry it.
+- **Order:** latest activity first (the default, with what waits on you on top), mail number newest or oldest first, unread first, room or sender.
+- **Grouping:** by project or by room. Each group folds, shows how many conversations and how many unread it holds, and stays folded on that browser.
+
+The page's address carries every choice, so a filtered view can be bookmarked. The order and the grouping you pick last are also how Mail opens next on that browser, unless the address says otherwise. **Clear filters** drops the project, room and tag. Keys: `G M` opens mail, `R` replies to the selected message, `E` archives the room you are in, and `⌘Enter` sends. Agent tokens cannot open the mail pages.
 
 ## Notifications
 
@@ -206,7 +216,7 @@ Under `/api/v1`, with a person or agent token:
 
 | Route | What it does |
 |---|---|
-| `GET`, `POST /p/{project}/mail` | Your inbox (`?unread=true`, `?after=`, `?wait=` for a long poll), or send |
+| `GET`, `POST /p/{project}/mail` | Your inbox (`?unread=true`, `?after=`, `?tag=`, `?newest=true`, `?wait=` for a long poll), or send |
 | `GET /p/{project}/mail/all` | Every message of the project, for people |
 | `GET /p/{project}/mail/stream` | New mail as server-sent events |
 | `GET /p/{project}/mail/unread` | How many wait unread |

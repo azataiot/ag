@@ -1,0 +1,108 @@
+const { chromium } = require("playwright");
+const assert = require("node:assert/strict");
+const path = require("node:path");
+
+// Signs in and looks at Mail with its pickers: a tag, a project, a room,
+// the order by mail number and groups by project and by room, at a
+// desktop and a phone width, light and dark. With AG_SCREENSHOTS set, it
+// saves a picture of each.
+async function check() {
+  const [base, token] = process.argv.slice(2);
+  const shots = process.env.AG_SCREENSHOTS || "";
+  const launchOpts = process.env.CHROME_CHANNEL === "bundled"
+    ? {}
+    : { channel: process.env.CHROME_CHANNEL || "chrome" };
+  const browser = await chromium.launch(launchOpts);
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const failures = [];
+    page.on("pageerror", (e) => failures.push(e.message));
+    const shot = async (name) => {
+      if (shots) await page.screenshot({ path: path.join(shots, "mail-" + name + ".png") });
+    };
+
+    await page.goto(base + "/sign-in?next=/mail");
+    await page.locator("#ag_sign-in-token").fill(token);
+    await page.locator("form.sign-in-form").evaluate((f) => f.requestSubmit());
+    await page.waitForURL(base + "/mail");
+
+    const subjects = () => page.locator(".mail-row .mail-subject").allInnerTexts();
+    const numbers = async () =>
+      (await page.locator(".mail-row .mail-num").allInnerTexts()).map((n) => Number(n.slice(1)));
+    const pick = async (name, value) => {
+      await Promise.all([
+        page.waitForNavigation(),
+        page.locator(`form.mail-view select[name=${name}]`).selectOption(value),
+      ]);
+    };
+
+    // A tag keeps only what carries it.
+    await pick("tag", "task");
+    assert.equal(new URL(page.url()).search, "?tag=task");
+    for (const s of await subjects()) assert.ok(["Ship the search page", "Run the login test"].includes(s), s);
+    // A room across projects picks its project too, and keeps the tag.
+    await pick("room", "demo/fix");
+    assert.equal(new URL(page.url()).pathname, "/p/demo/mail");
+    assert.equal(new URL(page.url()).search, "?room=fix&tag=task");
+    assert.deepEqual(await subjects(), ["Run the login test"]);
+    await page.locator(".mail-clear").click();
+    await page.waitForURL(base + "/mail");
+
+    // The mail's numbers order the list, highest or lowest first, and the
+    // choice is kept for the next visit.
+    await pick("sort", "number");
+    const high = await numbers();
+    assert.deepEqual(high, [...high].sort((a, b) => b - a));
+    await pick("sort", "oldest");
+    const low = await numbers();
+    assert.deepEqual(low, [...low].sort((a, b) => a - b));
+    await page.goto(base + "/mail");
+    assert.equal(await page.locator("select[name=sort]").inputValue(), "oldest");
+    await pick("sort", "newest");
+
+    // Groups by project and by room, each folding and counting.
+    await pick("group", "project");
+    assert.deepEqual(await page.locator("details.mail-group > summary h3").allInnerTexts(), ["demo", "web"]);
+    await pick("group", "room");
+    const rooms = await page.locator("details.mail-group > summary h3").allInnerTexts();
+    assert.equal(rooms.length, 3, rooms.join());
+    const first = page.locator("details.mail-group").first();
+    await first.locator("summary").click();
+    assert.equal(await first.evaluate((d) => d.open), false);
+    await page.reload();
+    assert.equal(await page.locator("details.mail-group").first().evaluate((d) => d.open), false);
+    await page.locator("details.mail-group").first().locator("summary").click();
+    await pick("group", "");
+
+    const look = async (suffix) => {
+      await page.goto(base + "/mail?group=room");
+      await shot("grouped-" + suffix);
+      await page.goto(base + "/p/demo/mail?tag=questions&sort=number");
+      await shot("filtered-" + suffix);
+      await page.goto(base + "/mail");
+      await shot("inbox-" + suffix);
+      // The pickers stay on one row and the page no wider than the screen.
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+      assert.ok(overflow <= 0, suffix + ": the page is wider than the screen by " + overflow);
+      const tops = await page.locator("form.mail-view select").evaluateAll((all) =>
+        all.map((s) => Math.round(s.getBoundingClientRect().top)));
+      assert.equal(new Set(tops).size, 1, suffix + ": pickers on one row " + tops);
+    };
+    await look("desktop");
+    await page.evaluate(() => localStorage.setItem("ag.theme", "dark"));
+    await look("desktop-dark");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await look("phone-dark");
+    await page.evaluate(() => localStorage.removeItem("ag.theme"));
+    await look("phone");
+
+    assert.deepEqual(failures, []);
+  } finally {
+    await browser.close();
+  }
+}
+
+check().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

@@ -82,13 +82,15 @@ fn list() -> Vec<Tool> {
         ),
         (
             "read_inbox",
-            "The messages that reached you, oldest first, with whether each is for you or context and whether you read it. Each has its `number` (#412), and `question_state` open or answered when it asks you questions.",
+            "The messages that reached you, oldest first (newest first with `newest`), with whether each is for you or context and whether you read it. Each has its `number` (#412), and `question_state` open or answered when it asks you questions. `tag` keeps only questions that wait on you, questions you answered, tasks, or mail addressed to you.",
             true,
             json!({
                 "project": project(),
                 "unread": {"type": "boolean"},
                 "room": {"type": "string"},
                 "channel": {"type": "string"},
+                "tag": {"type": "string", "enum": ag_core::server::db::MAIL_TAGS},
+                "newest": {"type": "boolean", "description": "Newest first: the newest messages that match."},
                 "after": number_schema("Only messages after this number."),
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200}
             }),
@@ -240,6 +242,10 @@ struct Args {
     after: Option<i64>,
     #[serde(default)]
     limit: Option<usize>,
+    #[serde(default)]
+    tag: Option<String>,
+    #[serde(default)]
+    newest: bool,
     #[serde(default)]
     wait: Option<u64>,
     #[serde(default)]
@@ -405,6 +411,8 @@ fn run(db: &Db, by: &Actor, name: &str, a: Args) -> ag_core::Result<Value> {
                 unread: a.unread,
                 after: a.after,
                 limit: a.limit,
+                tag: a.tag,
+                newest: a.newest,
             },
         )?),
         "read_message" => {

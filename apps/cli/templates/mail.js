@@ -21,9 +21,36 @@
     if (field) field.focus();
   }
 
-  // The order applies when picked.
+  // A filter, the order or the grouping applies when picked. The order
+  // and the grouping are also kept, in a cookie, as how Mail opens next.
+  function remember(form) {
+    var sort = form.querySelector("select[data-remember=sort]");
+    var group = form.querySelector("select[data-remember=group]");
+    if (!sort || !group) return;
+    var value = (sort.value || "newest") + "." + (group.value || "none");
+    document.cookie = "ag_mail_view=" + value + "; path=/; max-age=31536000; samesite=lax";
+  }
   main.querySelectorAll("select[data-auto-submit]").forEach(function (sel) {
-    sel.addEventListener("change", function () { sel.form.requestSubmit(); });
+    sel.addEventListener("change", function () {
+      if (sel.hasAttribute("data-remember")) remember(sel.form);
+      sel.form.requestSubmit();
+    });
+  });
+
+  // Groups fold, and stay folded on this device. The one that holds the
+  // conversation open to read stays open.
+  var FOLDED = "ag.mail.folded";
+  function folded() {
+    try { return JSON.parse(localStorage.getItem(FOLDED) || "[]"); } catch (e) { return []; }
+  }
+  main.querySelectorAll("details.mail-group[data-group]").forEach(function (group) {
+    var id = group.getAttribute("data-group");
+    if (folded().indexOf(id) >= 0 && !group.querySelector(".mail-row.is-on")) group.open = false;
+    group.addEventListener("toggle", function () {
+      var list = folded().filter(function (g) { return g !== id; });
+      if (!group.open) list.push(id);
+      try { localStorage.setItem(FOLDED, JSON.stringify(list.slice(-200))); } catch (e) { /* private mode */ }
+    });
   });
 
   function replyTo(button) {

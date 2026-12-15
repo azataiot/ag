@@ -393,6 +393,13 @@ fn agents_and_a_person_use_ag_mail_from_the_command_line() {
     let all = text(&mail("home", &["inbox", "--all"]));
     assert!(all.contains("Fix the login test"), "{all}");
     assert!(failed(mail("dev", &["inbox", "--all"])).contains("people"));
+    // An inbox narrows to a tag, and lists newest first on ask.
+    let tasks = text(&mail("box", &["inbox", "--tag", "task", "--newest"]));
+    assert!(tasks.contains("Fix the login test"), "{tasks}");
+    let asked = text(&mail("box", &["inbox", "--tag", "questions"]));
+    assert!(asked.contains("no mail with that tag"), "{asked}");
+    assert!(failed(mail("box", &["inbox", "--tag", "urgent"])).contains("questions"));
+    assert!(failed(mail("home", &["inbox", "--all", "--tag", "task"])).contains("--all"));
 
     // A channel post and its history.
     text(&mail(
@@ -606,6 +613,17 @@ fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
         json!({"project": "demo", "id": id, "note": "looks good"}),
     );
     assert_eq!(done["isError"], false, "{done}");
+    // The inbox narrows to a tag over MCP too, and refuses one it lacks.
+    let tasks = call(
+        "read_inbox",
+        json!({"project": "demo", "tag": "task", "newest": true}),
+    );
+    assert_eq!(tasks["isError"], false, "{tasks}");
+    assert!(tasks.to_string().contains("Review my branch"), "{tasks}");
+    let asked = call("read_inbox", json!({"project": "demo", "tag": "questions"}));
+    assert!(!asked.to_string().contains("Review my branch"), "{asked}");
+    let odd = call("read_inbox", json!({"project": "demo", "tag": "urgent"}));
+    assert_eq!(odd["isError"], true, "{odd}");
     let passed = call(
         "forward_message",
         json!({"project": "demo", "id": id, "to": ["@codex"], "note": "for the record"}),
@@ -1105,8 +1123,11 @@ fn a_person_reads_and_writes_mail_and_steers_rooms_in_the_browser() {
     assert_eq!(nav["counts"]["mail"], 1, "{nav}");
     let (status, index) = page("/mail");
     assert_eq!(status, 200, "{index}");
-    assert!(index.contains(r#"href="/p/demo/mail""#), "{index}");
-    assert!(index.contains("1 unread"), "{index}");
+    assert!(
+        index.contains(r#"<option value="demo">demo (1 unread)</option>"#),
+        "{index}"
+    );
+    assert!(index.contains(r#"<optgroup label="demo">"#), "{index}");
 
     // The project's mail lists the conversation, escaped, with the
     // roster, and opens it to read with where it went.
@@ -1240,7 +1261,7 @@ fn a_person_reads_and_writes_mail_and_steers_rooms_in_the_browser() {
         "{oldest}"
     );
     assert!(
-        oldest.contains("/p/demo/mail?room=fix&#38;sort=oldest"),
+        oldest.contains("/p/demo/mail?show=needs&#38;sort=oldest"),
         "{oldest}"
     );
     let ids: Vec<usize> = ["Done &#60;b&#62;", "Run the login test"]
@@ -1254,6 +1275,72 @@ fn a_person_reads_and_writes_mail_and_steers_rooms_in_the_browser() {
         .map(|t| newest.find(t).unwrap())
         .collect();
     assert!(ids[0] > ids[1], "newest first");
+
+    // The pickers: a tag, the mail's numbers and groups. The tag keeps what
+    // carries it and says how many do.
+    let (_, tasks) = page("/p/demo/mail?tag=task");
+    assert!(tasks.contains("Run the login test"), "{tasks}");
+    assert!(!tasks.contains("Done &#60;b&#62;"), "{tasks}");
+    assert!(
+        tasks.contains(r#"<option value="task" selected>Tasks (1)</option>"#),
+        "{tasks}"
+    );
+    assert!(tasks.contains("Clear filters"), "{tasks}");
+    let (_, numbered) = page("/p/demo/mail?sort=number");
+    assert!(
+        numbered.contains(r#"<option value="number" selected>"#),
+        "{numbered}"
+    );
+    let (_, grouped) = page("/mail?group=room");
+    assert!(grouped.contains(r#"data-group="g-demo-fix""#), "{grouped}");
+    assert!(grouped.contains(">demo · fix</h3>"), "{grouped}");
+    // The filter form goes through every project's inbox to the page
+    // that shows what it picked: a room across projects picks its project
+    // too, and a new project drops the old room and channel.
+    let picked = |query: &str| {
+        let got = api
+            .http
+            .get(&url(&format!("/mail?{query}")))
+            .header("Cookie", &cookie)
+            .call()
+            .unwrap();
+        assert_eq!(got.status().as_u16(), 303, "{query}");
+        got.headers()["location"].to_str().unwrap().to_string()
+    };
+    assert_eq!(
+        picked("was_project=&was_room=&project=&room=demo%2Ffix&tag=&sort=number&group="),
+        "/p/demo/mail?room=fix&sort=number"
+    );
+    assert_eq!(
+        picked("was_project=demo&was_room=fix&channel=general&project=&room=fix&tag=task"),
+        "/mail?tag=task"
+    );
+    assert_eq!(
+        picked("was_project=demo&was_room=fix&channel=general&project=demo&room=fix&group=room"),
+        "/p/demo/mail?room=fix&channel=general&group=room"
+    );
+    // The order and the grouping a person picked last open Mail next, and
+    // the address still wins.
+    let remembered = |path: &str| {
+        let mut got = api
+            .http
+            .get(&url(path))
+            .header("Cookie", format!("{cookie}; ag_mail_view=number.project"))
+            .call()
+            .unwrap();
+        got.body_mut().read_to_string().unwrap()
+    };
+    let opened = remembered("/p/demo/mail");
+    assert!(
+        opened.contains(r#"<option value="number" selected>"#),
+        "{opened}"
+    );
+    assert!(opened.contains(r#"data-group="g-demo""#), "{opened}");
+    let opened = remembered("/p/demo/mail?sort=oldest");
+    assert!(
+        opened.contains(r#"<option value="oldest" selected>"#),
+        "{opened}"
+    );
     assert!(room.contains("Fix login"), "{room}");
     assert!(room.contains("/p/demo/mail/rooms/fix/archive"), "{room}");
 
@@ -2392,4 +2479,89 @@ fn a_person_turns_on_web_push_for_a_browser() {
         Some(json!({"endpoint": endpoint})),
     );
     assert!(known.contains(r#""subscribed":false"#), "{known}");
+}
+
+#[test]
+#[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
+fn the_mail_page_filters_orders_and_groups_its_list_in_a_browser() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let ana = text(&ag(&["person", "add", "Ana"]))
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    for project in ["demo", "web"] {
+        std::fs::create_dir_all(data_dir.join(format!("projects/{project}/docs"))).unwrap();
+    }
+    let server = start(&sb, data);
+    let api = api(&server.base);
+    let codex = session(&api, &ana, "codex");
+    for (project, room, purpose) in [
+        ("demo", "fix", "Fix login"),
+        ("demo", "plan", "Plan the store"),
+        ("web", "site", "The public site"),
+    ] {
+        api.ok(
+            "PUT",
+            &format!("/p/{project}/agents/codex"),
+            &codex,
+            json!({}),
+        );
+        api.ok(
+            "POST",
+            &format!("/p/{project}/rooms"),
+            &ana,
+            json!({"name": room, "purpose": purpose, "members": ["@codex"]}),
+        );
+    }
+    let send = |project: &str, token: &str, body: Value| {
+        api.ok("POST", &format!("/p/{project}/mail"), token, body)["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let started = send(
+        "demo",
+        &codex,
+        json!({"room": "fix", "to": ["Ana"], "body": "Login fails on Safari\n\nThe cookie is dropped after the redirect."}),
+    );
+    send(
+        "demo",
+        &ana,
+        json!({"room": "fix", "to": ["@codex"], "body": "Run the login test", "task": true}),
+    );
+    send(
+        "demo",
+        &ana,
+        json!({"room": "fix", "to": ["@codex"], "reply_to": started, "body": "Thanks, I see it too."}),
+    );
+    send(
+        "demo",
+        &codex,
+        json!({"room": "plan", "to": ["Ana"], "body": "Two calls on the store\n\n:::question mode=single key=d1\nWhich store?\n- [ ] SQLite (Recommended)\n- [ ] Postgres\n:::\n\n:::question mode=boolean key=d2\nShip today?\n- [ ] Yes (Recommended)\n- [ ] No\n:::\n"}),
+    );
+    send(
+        "web",
+        &codex,
+        json!({"room": "site", "to": ["Ana"], "body": "The new header is live\n\nIt follows the light and dark themes."}),
+    );
+    send(
+        "web",
+        &ana,
+        json!({"room": "site", "to": ["@codex"], "body": "Ship the search page", "task": true}),
+    );
+    let status = std::process::Command::new("node")
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/mail-page.cjs"))
+        .arg(&server.base)
+        .arg(&ana)
+        .status()
+        .unwrap();
+    assert!(status.success());
 }

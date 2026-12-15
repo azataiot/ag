@@ -9,7 +9,9 @@ use std::collections::HashMap;
 pub(super) enum Sort {
     // The conversation with the newest message first.
     Newest,
-    // The conversation that started first, first.
+    // By the number of the mail that started it, the highest first.
+    Number,
+    // By the number of the mail that started it, the lowest first.
     Oldest,
     // Conversations with mail unread for the viewer first, then newest.
     Unread,
@@ -20,8 +22,9 @@ pub(super) enum Sort {
 }
 
 impl Sort {
-    pub(super) const ALL: [Sort; 5] = [
+    pub(super) const ALL: [Sort; 6] = [
         Sort::Newest,
+        Sort::Number,
         Sort::Oldest,
         Sort::Unread,
         Sort::Room,
@@ -31,6 +34,7 @@ impl Sort {
     // A value from the address; anything else is the default.
     pub(super) fn parse(value: Option<&str>) -> Sort {
         match value.map(str::trim) {
+            Some("number") => Sort::Number,
             Some("oldest") => Sort::Oldest,
             Some("unread") => Sort::Unread,
             Some("room") => Sort::Room,
@@ -42,6 +46,7 @@ impl Sort {
     pub(super) fn key(self) -> &'static str {
         match self {
             Sort::Newest => "newest",
+            Sort::Number => "number",
             Sort::Oldest => "oldest",
             Sort::Unread => "unread",
             Sort::Room => "room",
@@ -51,8 +56,9 @@ impl Sort {
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            Sort::Newest => "Newest first",
-            Sort::Oldest => "Oldest first",
+            Sort::Newest => "Latest activity first",
+            Sort::Number => "Mail number, newest first",
+            Sort::Oldest => "Mail number, oldest first",
             Sort::Unread => "Unread first",
             Sort::Room => "Room, A to Z",
             Sort::Sender => "Sender, A to Z",
@@ -127,6 +133,7 @@ pub(super) fn sort(threads: &mut [Thread], items: &[Item], by: Sort) {
     let newest = |t: &Thread| std::cmp::Reverse(items[t.latest()].id);
     match by {
         Sort::Newest => threads.sort_by_key(|t| newest(t)),
+        Sort::Number => threads.sort_by_key(|t| std::cmp::Reverse(items[t.root()].id)),
         Sort::Oldest => threads.sort_by_key(|t| items[t.root()].id),
         Sort::Unread => {
             threads.sort_by_key(|t| (!t.members.iter().any(|&i| items[i].unread), newest(t)))
@@ -310,12 +317,14 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(order(Sort::Newest), vec![4, 1, 2]);
+        assert_eq!(order(Sort::Number), vec![4, 2, 1]);
         assert_eq!(order(Sort::Oldest), vec![1, 2, 4]);
         assert_eq!(order(Sort::Unread), vec![2, 4, 1]);
         assert_eq!(order(Sort::Room), vec![2, 4, 1]);
         assert_eq!(order(Sort::Sender), vec![2, 4, 1]);
         assert_eq!(Sort::parse(Some("nonsense")), Sort::Newest);
         assert_eq!(Sort::parse(Some("oldest")), Sort::Oldest);
+        assert_eq!(Sort::parse(Some("number")), Sort::Number);
     }
 
     #[test]
