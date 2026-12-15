@@ -89,6 +89,163 @@ fn agents_take_names_and_a_later_session_takes_one_over() {
     assert_eq!(db.mail_self(&ana, "demo").unwrap(), "Ana");
 }
 
+fn room(name: &str, purpose: &str) -> NewRoom {
+    NewRoom {
+        name: name.into(),
+        purpose: purpose.into(),
+        ..Default::default()
+    }
+}
+
+fn open_approvals(db: &Db) -> Vec<crate::server::db::Approval> {
+    db.approvals(None, crate::server::db::ApprovalFilter::Open)
+        .unwrap()
+}
+
+#[test]
+fn a_refused_room_waits_for_its_persons_yes_and_opens_after_it() {
+    use crate::server::db::{ApprovalKind, ApprovalState};
+    let db = Db::in_memory();
+    let (ana, lead, _) = crew(&db);
+    let bo = person(&db, "Bo");
+
+    // The refusal files a question for Ana and names it.
+    let err = db
+        .open_room(&lead, "demo", &room("plan", "Plan the release"))
+        .unwrap_err();
+    assert_eq!(err.kind(), crate::ErrorKind::Permission);
+    let asked = open_approvals(&db);
+    assert_eq!(asked.len(), 1);
+    let question = &asked[0];
+    assert_eq!(question.kind, ApprovalKind::Room);
+    assert_eq!(question.state, ApprovalState::Pending);
+    assert_eq!(question.subject, "plan");
+    assert_eq!(question.person, "Ana");
+    assert_eq!(question.what(), "open the room plan");
+    assert_eq!(question.details, "@lead: Plan the release");
+    let message = err.to_string();
+    assert!(
+        message.contains(&format!("approval {}", question.id)),
+        "{message}"
+    );
+    assert!(message.contains("Approvals page"), "{message}");
+    assert!(
+        message.contains(&format!("ag approvals wait {}", question.id)),
+        "{message}"
+    );
+    assert!(!message.contains("allow-rooms"), "{message}");
+
+    // Trying again before an answer asks nothing new.
+    assert!(
+        db.open_room(&lead, "demo", &room("plan", "Plan the release"))
+            .is_err()
+    );
+    assert_eq!(open_approvals(&db).len(), 1);
+
+    // Neither the agent itself nor another person answers it.
+    assert!(!db.may_decide_approval(&lead, question));
+    assert!(db.decide_approval(&lead, question.id, true, None).is_err());
+    assert!(db.approve_room_always(&lead, question.id, None).is_err());
+    assert!(!db.may_decide_approval(&bo, question));
+    let err = db
+        .decide_approval(&bo, question.id, true, None)
+        .unwrap_err();
+    assert!(err.to_string().contains("only Ana"), "{err}");
+    assert!(db.approve_room_always(&bo, question.id, None).is_err());
+    assert!(db.room(&ana, "demo", "plan").is_err());
+
+    // Ana says yes: the next try opens the room, and uses the yes.
+    assert!(db.may_decide_approval(&ana, question));
+    db.decide_approval(&ana, question.id, true, None).unwrap();
+    let plan = db
+        .open_room(&lead, "demo", &room("plan", "Plan the release"))
+        .unwrap();
+    assert_eq!(plan.leads().collect::<Vec<_>>(), ["@lead"]);
+    assert_eq!(db.approval(question.id).unwrap().state, ApprovalState::Used);
+
+    // The yes was for that room alone: the next room asks again.
+    assert!(db.open_room(&lead, "demo", &room("next", "")).is_err());
+    let again = open_approvals(&db);
+    assert_eq!(again.len(), 1);
+    assert_ne!(again[0].id, question.id);
+    assert_eq!(
+        again[0].details,
+        "@lead asks to open it, and gave no purpose."
+    );
+}
+
+#[test]
+fn a_denied_room_stays_shut_and_a_room_that_cannot_open_asks_nothing() {
+    use crate::server::db::ApprovalState;
+    let db = Db::in_memory();
+    let (ana, lead, _) = crew(&db);
+
+    // A room that exists is refused as such, and Ana is not asked.
+    let err = db.open_room(&lead, "demo", &room("fix", "")).unwrap_err();
+    assert_eq!(err.kind(), crate::ErrorKind::Conflict);
+    assert!(open_approvals(&db).is_empty());
+
+    assert!(db.open_room(&lead, "demo", &room("plan", "")).is_err());
+    let question = open_approvals(&db).remove(0);
+    let no = db
+        .decide_approval(&ana, question.id, false, Some("not now"))
+        .unwrap();
+    assert_eq!(no.state, ApprovalState::Denied);
+    let err = db.open_room(&lead, "demo", &room("plan", "")).unwrap_err();
+    assert_eq!(err.kind(), crate::ErrorKind::Permission);
+    assert!(db.room(&ana, "demo", "plan").is_err());
+    assert_eq!(
+        db.approval(question.id).unwrap().state,
+        ApprovalState::Denied
+    );
+    assert!(db.approve_room_always(&ana, question.id, None).is_err());
+}
+
+#[test]
+fn always_allow_answers_the_question_and_lets_the_agent_open_rooms() {
+    use crate::server::db::{ApprovalKind, ApprovalState, NewApproval};
+    let db = Db::in_memory();
+    let (ana, lead, codex) = crew(&db);
+
+    assert!(db.open_room(&lead, "demo", &room("plan", "")).is_err());
+    let question = open_approvals(&db).remove(0);
+    let yes = db
+        .approve_room_always(&ana, question.id, Some("go ahead"))
+        .unwrap();
+    assert_eq!(yes.state, ApprovalState::Approved);
+    assert_eq!(yes.note.as_deref(), Some("go ahead"));
+    let held = db.agent_rows("demo", "lead").unwrap();
+    assert!(held.iter().all(|a| a.may_open_rooms));
+
+    // @lead now opens rooms with no question; @codex still asks.
+    db.open_room(&lead, "demo", &room("plan", "")).unwrap();
+    db.open_room(&lead, "demo", &room("more", "")).unwrap();
+    assert!(db.open_room(&codex, "demo", &room("other", "")).is_err());
+    assert_eq!(
+        open_approvals(&db)
+            .iter()
+            .filter(|a| a.state == ApprovalState::Pending)
+            .count(),
+        1
+    );
+
+    // Always allow is for room questions only.
+    let merge = db
+        .ask_approval(
+            &codex,
+            "demo",
+            &NewApproval {
+                kind: Some(ApprovalKind::Merge),
+                subject: "git push origin main".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let err = db.approve_room_always(&ana, merge.id, None).unwrap_err();
+    assert_eq!(err.kind(), crate::ErrorKind::Invalid);
+    assert_eq!(db.approval(merge.id).unwrap().state, ApprovalState::Pending);
+}
+
 #[test]
 fn rooms_are_kept_apart_and_an_agent_opens_one_only_when_allowed() {
     let db = Db::in_memory();

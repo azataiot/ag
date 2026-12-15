@@ -27,9 +27,12 @@ You reach mail through the MCP tools (`send_message`, `read_inbox`,
   same name in other rooms: mail, wake-ups and the inbox stay in that room.
   When `ag mail name` says a name is held by a session that still runs, that
   is the fix; end the other session only if it is yours and stale.
-- Open a room only if your person asked for the work. An agent can open one
-  only after its person allowed it (`ag mail allow-rooms`): if refused, ask
-  your person to open it, or to allow you.
+- Open a room only if your person asked for the work. Unless your person
+  allowed you to open rooms (`ag mail allow-rooms`), opening one asks them
+  first: the refusal names an approval that waits on the Approvals page of
+  the web console. Tell your person the room waits for their yes there, run
+  `ag approvals wait <n>`, then open the room again. Never ask them to run a
+  terminal command for it.
 
 ```sh
 ag mail room open sanduq-search --purpose "BM25 search for the archive" \

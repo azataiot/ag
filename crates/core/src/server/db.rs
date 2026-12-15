@@ -49,7 +49,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 14;
+const VERSION: i64 = 15;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -510,10 +510,52 @@ const EXPIRY: &str = "
 ALTER TABLE secret_versions ADD COLUMN expires_at INTEGER;
 ";
 
+// Version 15: an agent that may not open rooms asks its person for a yes to
+// open one, in the approvals queue. SQLite cannot widen a CHECK, so the
+// table is made again with its rows.
+const ROOM_APPROVALS: &str = "
+CREATE TABLE approvals_next (
+    id INTEGER PRIMARY KEY,
+    project TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('secret', 'merge', 'step', 'skill', 'room')),
+    subject TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    asked_by TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'denied', 'used')),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    decided_by TEXT,
+    decider_id INTEGER REFERENCES people(id),
+    decided_at INTEGER,
+    note TEXT,
+    used_at INTEGER
+);
+INSERT INTO approvals_next SELECT * FROM approvals;
+DROP TABLE approvals;
+ALTER TABLE approvals_next RENAME TO approvals;
+CREATE INDEX approvals_state ON approvals(state, project);
+CREATE INDEX approvals_session ON approvals(session_id, kind);
+";
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 14] = [
-    SCHEMA, ACCESS, PLACE, TASKS, RUNS, APPROVALS, SKILLS, MAIL, WAKE, HOPS, ROOM_NAMES, VAULT,
-    FEEDBACK, EXPIRY,
+const STEPS: [&str; 15] = [
+    SCHEMA,
+    ACCESS,
+    PLACE,
+    TASKS,
+    RUNS,
+    APPROVALS,
+    SKILLS,
+    MAIL,
+    WAKE,
+    HOPS,
+    ROOM_NAMES,
+    VAULT,
+    FEEDBACK,
+    EXPIRY,
+    ROOM_APPROVALS,
 ];
 
 pub struct Db {
@@ -1397,6 +1439,55 @@ mod tests {
             })
             .unwrap();
         assert_eq!(kept, ("merge".to_string(), "git merge x".to_string()));
+    }
+
+    #[test]
+    fn the_room_approvals_step_keeps_the_questions_and_takes_room_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("ag.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for (step, at) in STEPS.iter().zip(1..).take(14) {
+                conn.execute_batch(step).unwrap();
+                conn.pragma_update(None, "user_version", at).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO people (id, name, created_at) VALUES (1, 'Ana', 0);
+                 INSERT INTO sessions (id, person_id, agent, machine, started_at, last_seen_at)
+                 VALUES ('s1', 1, 'claude', 'dev', 0, 0);
+                 INSERT INTO approvals (project, kind, subject, person_id, session_id, asked_by,
+                 state, created_at, expires_at) VALUES ('demo', 'skill', 'add a skill', 1, 's1',
+                 'claude', 'denied', 0, 10);",
+            )
+            .unwrap();
+            assert!(
+                conn.execute(
+                    "INSERT INTO approvals (project, kind, subject, person_id, session_id,
+                     asked_by, state, created_at, expires_at)
+                     VALUES ('demo', 'room', 'plan', 1, 's1', 'claude', 'pending', 0, 10)",
+                    [],
+                )
+                .is_err()
+            );
+        }
+        let db = Db::open(&path).unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO approvals (project, kind, subject, person_id, session_id, asked_by,
+                 state, created_at, expires_at)
+                 VALUES ('demo', 'room', 'plan', 1, 's1', 'claude', 'pending', 0, 10)",
+                [],
+            )
+            .unwrap();
+        let kinds: Vec<String> = db
+            .conn
+            .prepare("SELECT kind FROM approvals ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(kinds, ["skill", "room"]);
     }
 
     #[test]

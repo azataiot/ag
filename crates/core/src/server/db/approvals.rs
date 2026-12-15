@@ -1,12 +1,14 @@
 // Approvals: an agent session asks a person for a yes before it does
-// something risky, merges into a protected branch, or uses guarded secrets.
+// something risky, merges into a protected branch, uses guarded secrets, or
+// opens a mail room that its person has not let it open on its own.
 // The agent asks, a person approves or denies it in the web view or the CLI,
 // and the agent's next try of the same thing uses the yes, once.
 //
 // Only agent sessions ask, since a person acts for themselves. Only a person
 // decides, never an agent. A merge or a step is for anyone who may write in
 // the project to decide; secrets are for the person who started the session
-// that asks, since the vault is theirs.
+// that asks, since the vault is theirs, and so is a room, since only the
+// person behind an agent decides what it may do.
 
 use super::{Db, Level, now, sql};
 use crate::server::Actor;
@@ -36,6 +38,9 @@ pub enum ApprovalKind {
     // An agent's change to a global skill, the hub's lists or the global
     // rules, which every agent of every project reads.
     Skill,
+    // Opening a mail room, for an agent that its person has not let open
+    // rooms on its own. The subject is the room's name.
+    Room,
 }
 
 impl ApprovalKind {
@@ -45,6 +50,7 @@ impl ApprovalKind {
             ApprovalKind::Merge => "merge",
             ApprovalKind::Step => "step",
             ApprovalKind::Skill => "skill",
+            ApprovalKind::Room => "room",
         }
     }
 
@@ -54,8 +60,9 @@ impl ApprovalKind {
             "merge" => Ok(ApprovalKind::Merge),
             "step" => Ok(ApprovalKind::Step),
             "skill" => Ok(ApprovalKind::Skill),
+            "room" => Ok(ApprovalKind::Room),
             other => Err(Error::invalid(format!(
-                "{other:?} is not a kind of approval: use secret, merge, step or skill"
+                "{other:?} is not a kind of approval: use secret, merge, step, skill or room"
             ))),
         }
     }
@@ -128,6 +135,7 @@ impl Approval {
             ApprovalKind::Secret => format!("use the {first} secrets"),
             ApprovalKind::Merge | ApprovalKind::Step => format!("run {first}"),
             ApprovalKind::Skill => first.to_string(),
+            ApprovalKind::Room => format!("open the room {first}"),
         }
     }
 }
@@ -260,7 +268,7 @@ impl Db {
         crate::docs::check_part(project)?;
         let Some(kind) = ask.kind else {
             return Err(Error::invalid(
-                "an approval needs a kind: secret, merge, step or skill",
+                "an approval needs a kind: secret, merge, step, skill or room",
             ));
         };
         text(&ask.subject, "subject", MAX_SUBJECT, false)?;
@@ -453,6 +461,13 @@ impl Db {
                 )))
             }
             ApprovalKind::Skill => Ok(()),
+            ApprovalKind::Room if by.person_id != self.approval_person_id(approval.id)? => {
+                Err(Error::permission(format!(
+                    "only {}, whose agent asked, lets it open a room",
+                    approval.person
+                )))
+            }
+            ApprovalKind::Room => Ok(()),
             ApprovalKind::Merge | ApprovalKind::Step => {
                 self.check_access(by, &approval.project, Level::Write)
             }

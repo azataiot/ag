@@ -52,6 +52,10 @@ pub enum ApprovalsAction {
         id: i64,
         #[arg(long)]
         note: Option<String>,
+        /// For a question to open a room: also let the agent open rooms on
+        /// its own from now on, as `ag mail allow-rooms` does
+        #[arg(long)]
+        always: bool,
         #[arg(long)]
         project: Option<String>,
     },
@@ -212,13 +216,19 @@ pub fn run(cwd: &Path, action: ApprovalsAction) -> Result<Vec<String>> {
             let project = project_of(&remote, id, project)?;
             answered(wait(&remote, &project, id, timeout)?)?
         }
-        ApprovalsAction::Approve { id, note, project } => {
+        ApprovalsAction::Approve {
+            id,
+            note,
+            always,
+            project,
+        } => {
             check_person(&remote)?;
             let project = project_of(&remote, id, project)?;
+            let action = if always { "always" } else { "approve" };
             vec![line(&remote.approval_action(
                 &project,
                 id,
-                "approve",
+                action,
                 note.as_deref(),
             )?)]
         }
