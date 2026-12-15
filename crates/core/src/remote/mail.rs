@@ -4,7 +4,8 @@
 use super::{Remote, encode, scope_path};
 use crate::Result;
 use crate::server::db::{
-    AgentName, Channel, Envelope, InboxItem, MailFilter, Message, NewMessage, NewRoom, Room,
+    AgentName, Channel, Envelope, InboxItem, LogEntry, MailFilter, Message, NewLogEntry,
+    NewMessage, NewRoom, Room, RoomLog,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -321,5 +322,65 @@ impl Remote {
             &json!({"state": state, "note": note, "folder": folder}),
         )?;
         Ok(())
+    }
+    // A room's captain's log; `all` adds the closed, superseded and struck
+    // entries.
+    pub fn room_log(&self, project: &str, room: &str, all: bool) -> Result<RoomLog> {
+        let all = if all { "?all=true" } else { "" };
+        self.get(&format!("{}/log{all}", room_path(project, room)?))
+    }
+
+    pub fn add_log_entry(
+        &self,
+        project: &str,
+        room: &str,
+        entry: &NewLogEntry,
+    ) -> Result<LogEntry> {
+        self.send("POST", &format!("{}/log", room_path(project, room)?), entry)
+    }
+
+    // One summary folds the named entries of the room.
+    pub fn summarize_log(
+        &self,
+        project: &str,
+        room: &str,
+        replaces: &[i64],
+        text: &str,
+    ) -> Result<LogEntry> {
+        self.send(
+            "POST",
+            &format!("{}/log/summarize", room_path(project, room)?),
+            &json!({"replaces": replaces, "text": text}),
+        )
+    }
+
+    // close, strike, pin, unpin or confirm one entry; `note` is how an open
+    // item ended or why an entry is struck.
+    pub fn log_entry_action(
+        &self,
+        project: &str,
+        id: i64,
+        action: &str,
+        note: &str,
+    ) -> Result<LogEntry> {
+        self.send(
+            "POST",
+            &format!("{}/log/{id}/{action}", scope_path(Some(project))?),
+            &json!({ "note": note }),
+        )
+    }
+
+    // A new entry replaces the old one.
+    pub fn supersede_log_entry(
+        &self,
+        project: &str,
+        id: i64,
+        entry: &NewLogEntry,
+    ) -> Result<LogEntry> {
+        self.send(
+            "POST",
+            &format!("{}/log/{id}/supersede", scope_path(Some(project))?),
+            entry,
+        )
     }
 }

@@ -215,6 +215,21 @@ pub enum MailAction {
         #[command(subcommand)]
         action: RoomAction,
     },
+    /// A room's captain's log: decisions, rules, open items and summaries
+    /// that load back into its lead. `ag mail log <room>` reads it; the
+    /// subcommands write it
+    #[command(args_conflicts_with_subcommands = true)]
+    Log {
+        /// The room to read
+        room: Option<String>,
+        /// The closed, superseded and struck entries too
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        project: Option<String>,
+        #[command(subcommand)]
+        action: Option<crate::mail_log::LogAction>,
+    },
     /// Channels of a room
     Channel {
         #[command(subcommand)]
@@ -445,19 +460,19 @@ pub enum ChannelAction {
     },
 }
 
-fn server() -> Result<Remote> {
+pub(crate) fn server() -> Result<Remote> {
     Remote::configured()?.ok_or_else(|| {
         Error::invalid("mail lives on an ag server: set one with `ag remote set <url>`")
     })
 }
 
-fn project(cwd: &Path, named: Option<String>) -> Result<String> {
+pub(crate) fn project(cwd: &Path, named: Option<String>) -> Result<String> {
     named
         .or_else(|| here(cwd))
         .ok_or_else(|| Error::invalid("this folder is in no project: name one with --project"))
 }
 
-fn body_of(words: Vec<String>) -> Result<String> {
+pub(crate) fn body_of(words: Vec<String>) -> Result<String> {
     if words.len() == 1 && words[0] == "-" {
         let mut text = String::new();
         std::io::stdin()
@@ -732,6 +747,20 @@ pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
             )]
         }
         MailAction::Room { action } => room(cwd, &remote, action)?,
+        MailAction::Log {
+            room,
+            all,
+            project: named,
+            action,
+        } => match (action, room) {
+            (Some(action), _) => crate::mail_log::run(cwd, action)?,
+            (None, Some(room)) => crate::mail_log::show(cwd, &room, all, named)?,
+            (None, None) => {
+                return Err(Error::invalid(
+                    "name the room: `ag mail log <room>`, or a subcommand such as `ag mail log add`",
+                ));
+            }
+        },
         MailAction::Channel { action } => channel(cwd, &remote, action)?,
         MailAction::Hook { .. }
         | MailAction::Hooks { .. }
@@ -969,7 +998,7 @@ fn sent_line(m: &Message) -> String {
 
 // A mail's number from the command line: `412`, or `#412` quoted so the
 // shell does not take it for a comment.
-fn mail_number(text: &str) -> std::result::Result<i64, String> {
+pub(crate) fn mail_number(text: &str) -> std::result::Result<i64, String> {
     parse_mail_number(text)
         .ok_or_else(|| format!("{text:?} is not a mail number: give it as 412 or '#412'"))
 }
