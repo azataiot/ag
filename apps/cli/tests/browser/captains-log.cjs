@@ -58,7 +58,13 @@ async function check() {
     await page.waitForURL(base + log + "?cite=" + mail + "#ag_log-add");
     assert.equal(await page.locator(".log-add input[name=cites]").inputValue(), "#" + mail);
     await page.locator("#ag_log-text").fill("Search stays in one SQLite file per archive");
-    await page.locator(".log-add button[type=submit]").click();
+    const [added] = await Promise.all([
+      page.waitForResponse((r) => r.request().method() === "POST"),
+      page.locator(".log-add button[type=submit]").click(),
+    ]);
+    if (added.status() !== 303) {
+      throw new Error("adding an entry answered " + added.status() + ": " + (await added.text()).slice(0, 3000));
+    }
     await page.waitForURL(new RegExp(log.replace(/\//g, "\\/") + "#L\\d+$"));
     assert.ok(await page.locator(".log-entry:target", { hasText: "one SQLite file" }).isVisible());
 
