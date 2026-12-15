@@ -1804,7 +1804,7 @@ main .calm { background: var(--sunk); color: var(--muted); }
 /* Mail: one inbox for every project. Projects, rooms and channels are
    filters over it, the list sits beside the conversation on a wide
    screen, and on a narrow one the conversation takes the screen. */
-main.mail-page { max-width: max(var(--page), 1600px); }
+main.mail-page { container: mail / inline-size; }
 .mail-muted { color: var(--muted); font-weight: 400; }
 .mail-from { font-weight: 600; }
 .mail-head-actions { display: flex; gap: 8px; order: 2; margin-left: auto; }
@@ -1837,8 +1837,8 @@ main .head .sub { order: 3; }
 .mail-page:not(.is-reading) .mail-read-pane { display: none; }
 .mail-page.is-reading .mail-list-pane { display: none; }
 .mail-back-short { display: none; }
-@media (min-width: 1100px) {
-  .mail-split { grid-template-columns: minmax(340px, 2fr) minmax(0, 3fr); align-items: start; }
+@container mail (min-width: 900px) {
+  .mail-split { grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr); align-items: start; }
   .mail-page:not(.is-reading) .mail-read-pane, .mail-page.is-reading .mail-list-pane { display: block; }
   .mail-list-pane, .mail-read-pane { position: sticky; top: 64px; max-height: calc(100dvh - 80px); overflow-y: auto; overscroll-behavior: contain; }
   .mail-read-pane { padding-right: 4px; }

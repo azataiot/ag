@@ -6293,7 +6293,48 @@ fn every_page_shares_one_shell_and_a_doc_keeps_its_comments_beside_it_in_a_brows
         format!("---\ntitle: Zebra plan\ntype: plan\nstatus: draft\n---\n\n# Zebra plan\n\nStripes.\n\n{body}"),
     )
     .unwrap();
+    std::fs::create_dir_all(data_dir.join("projects/ops/docs")).unwrap();
     let server = start(&sb, data);
+    // Mail in two projects, for the inbox's pictures.
+    let post = |path: &str, body: serde_json::Value| {
+        let sent = client()
+            .post(format!("{}/api/v1{path}", server.base))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .send(body.to_string())
+            .unwrap();
+        assert!(sent.status().is_success(), "{path}: {}", sent.status());
+    };
+    post(
+        "/p/demo/rooms",
+        serde_json::json!({"name": "fix", "purpose": "Fix the zebra crossing"}),
+    );
+    post(
+        "/p/ops/rooms",
+        serde_json::json!({"name": "deploy", "purpose": "Ship the paint"}),
+    );
+    for (project, room, body) in [
+        (
+            "demo",
+            "fix",
+            "The zebra crossing needs paint\n\nThe stripes by the school faded over the winter.",
+        ),
+        (
+            "ops",
+            "deploy",
+            "Paint truck booked for Friday\n\nIt comes at eight and needs the road closed.",
+        ),
+        (
+            "demo",
+            "fix",
+            "Which white do we use?\n\nThe council lists two road paints.",
+        ),
+    ] {
+        post(
+            &format!("/p/{project}/mail"),
+            serde_json::json!({"room": room, "body": body}),
+        );
+    }
     let mut node = std::process::Command::new("node");
     node.arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/layout.cjs"))
         .arg(&server.base)
