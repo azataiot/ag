@@ -5,7 +5,11 @@
 // server and this machine, `token` holds the person's token, and
 // `sessions/` keeps one file per agent session. The token files are 0600
 // and never enter a store. AG_SERVER_URL and AG_TOKEN override the files,
-// for a machine that keeps no token on disk.
+// for a machine that keeps no token on disk, and AG_MACHINE names the
+// machine. An agent in a sandbox that keeps it out of ~/.ag reaches the
+// server with those three alone: with AG_SERVER_URL set, an unreadable
+// client.toml only loses the machine name, and an agent token in AG_TOKEN
+// needs no file at all.
 
 use crate::agent::Detected;
 use crate::comments::{QuestionAnswer, Round, Thread};
@@ -28,6 +32,11 @@ pub use vault::{Rotated, Stale};
 pub const HOME_ENV: &str = "AG_CLIENT_HOME";
 pub const URL_ENV: &str = "AG_SERVER_URL";
 pub const TOKEN_ENV: &str = "AG_TOKEN";
+pub const MACHINE_ENV: &str = "AG_MACHINE";
+// Where the setup for a sandboxed agent is written up, named in the errors
+// of a client file the agent may not read or write.
+const SANDBOX_DOC: &str =
+    "https://github.com/azataiot/ag/blob/main/docs/server.md#sandboxed-agents";
 const CONFIG: &str = "client.toml";
 const TOKEN: &str = "token";
 const SESSIONS: &str = "sessions";
@@ -87,8 +96,23 @@ pub fn read_config(dir: &Path) -> Result<Option<Config>> {
             .map(Some)
             .map_err(|e| Error::new(format!("{} is not valid: {e}", path.display()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(Error::io(&path, e)),
+        Err(e) => Err(client_file_error(&path, e)),
     }
+}
+
+// A client file that cannot be read or written. When the system refused it,
+// as a sandbox refuses an agent the files of ~/.ag, the error says how such
+// an agent reaches the server without them.
+fn client_file_error(path: &Path, e: std::io::Error) -> Error {
+    let refused = e.kind() == std::io::ErrorKind::PermissionDenied
+        || e.kind() == std::io::ErrorKind::ReadOnlyFilesystem;
+    let error = Error::io(path, e);
+    if !refused {
+        return error;
+    }
+    Error::permission(format!(
+        "{error}. A sandboxed agent reaches the ag server without the client files: set {URL_ENV}, {TOKEN_ENV} (an agent token from `ag remote agent-token`) and {MACHINE_ENV} in its environment, or {HOME_ENV} to a folder it may read and write. See {SANDBOX_DOC}"
+    ))
 }
 
 pub fn write_config(dir: &Path, config: &Config) -> Result<()> {
@@ -152,8 +176,20 @@ fn read_token(dir: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(&path) {
         Ok(text) => Ok(Some(text.trim().to_string()).filter(|t| !t.is_empty())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(Error::io(&path, e)),
+        Err(e) => Err(client_file_error(&path, e)),
     }
+}
+
+// The machine's name: AG_MACHINE, else client.toml's, else "unknown".
+fn machine_name(config: Option<&Config>) -> Result<String> {
+    if let Some(machine) = std::env::var(MACHINE_ENV).ok().filter(|m| !m.is_empty()) {
+        crate::server::actor::check_machine_name(&machine)
+            .map_err(|e| Error::invalid(format!("{MACHINE_ENV}: {e}")))?;
+        return Ok(machine);
+    }
+    Ok(config
+        .map(|c| c.machine.clone())
+        .unwrap_or_else(|| "unknown".into()))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -172,6 +208,14 @@ pub struct GuardRules {
     // False when the server could not be read and no copy was at hand, so
     // the rules are a guess.
     pub known: bool,
+}
+
+// An agent session's token that a person hands to an agent.
+#[derive(Debug, Clone)]
+pub struct AgentToken {
+    pub session: String,
+    pub token: String,
+    pub expires_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -197,18 +241,20 @@ impl Remote {
     // The configured server, if this machine has one.
     pub fn configured() -> Result<Option<Remote>> {
         let dir = dir()?;
-        let config = read_config(&dir)?;
         let env_url = std::env::var(URL_ENV).ok().filter(|u| !u.is_empty());
-        let (url, machine) = match (env_url, config) {
-            (Some(url), config) => {
-                let machine = config
-                    .map(|c| c.machine)
-                    .unwrap_or_else(|| "unknown".into());
-                (url, machine)
-            }
-            (None, Some(config)) => (config.url, config.machine),
+        // With the server named in the environment, client.toml gives only
+        // the machine's name, so a file the agent may not read, as in a
+        // sandbox, is passed over.
+        let config = match &env_url {
+            Some(_) => read_config(&dir).ok().flatten(),
+            None => read_config(&dir)?,
+        };
+        let url = match (env_url, &config) {
+            (Some(url), _) => url,
+            (None, Some(config)) => config.url.clone(),
             (None, None) => return Ok(None),
         };
+        let machine = machine_name(config.as_ref())?;
         let url = check_url(&url)?;
         let person_token = read_token(&dir)?.ok_or_else(|| {
             Error::new(format!(
@@ -809,10 +855,12 @@ impl Remote {
         {
             return Ok(cached.token);
         }
-        let started = self.start_session(&agent, &harness)?;
+        // A folder this shell may not write, as in a sandbox, is found
+        // before a session is started that could not be kept.
+        let sessions = self.dir.join(SESSIONS);
+        std::fs::create_dir_all(&sessions).map_err(|e| client_file_error(&sessions, e))?;
+        let started = self.start_session(&agent, &harness, None, None)?;
         let text = serde_json::to_string(&started).map_err(|e| Error::new(e.to_string()))?;
-        std::fs::create_dir_all(self.dir.join(SESSIONS))
-            .map_err(|e| Error::io(&self.dir.join(SESSIONS), e))?;
         crate::fs_util::write_atomic(&path, text.as_bytes(), Some(0o600), true)?;
         Ok(started.token)
     }
@@ -845,17 +893,30 @@ impl Remote {
         }
     }
 
-    fn start_session(&self, agent: &str, harness: &str) -> Result<CachedSession> {
+    fn start_session(
+        &self,
+        agent: &str,
+        harness: &str,
+        project: Option<&str>,
+        ttl: Option<i64>,
+    ) -> Result<CachedSession> {
         #[derive(Serialize)]
         struct Body<'a> {
             agent: &'a str,
             machine: &'a str,
+            #[serde(skip_serializing_if = "str::is_empty")]
             harness_session: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            project: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            ttl: Option<i64>,
         }
         let body = serde_json::to_string(&Body {
             agent,
             machine: &self.machine,
             harness_session: harness,
+            project,
+            ttl,
         })
         .map_err(|e| Error::new(e.to_string()))?;
         let (status, text) = self.raw("POST", "/sessions", &self.person_token, Some(body))?;
@@ -863,6 +924,28 @@ impl Remote {
             return Err(answer_error(status, &text, &self.url));
         }
         serde_json::from_str(&text).map_err(|e| Error::new(e.to_string()))
+    }
+
+    // A person starts an agent session for an agent that cannot keep its
+    // own, such as one in a sandbox, and gets the session's token to hand to
+    // it in AG_TOKEN. The token lives for `ttl` seconds and acts as that
+    // agent alone, never as the person.
+    pub fn agent_token(&self, agent: &str, project: Option<&str>, ttl: i64) -> Result<AgentToken> {
+        if self.has_session_token() {
+            return Err(Error::permission(
+                "an agent token cannot start another agent's session: run this with your own token, in your own terminal",
+            ));
+        }
+        crate::server::actor::check_agent_name(agent)?;
+        if let Some(project) = project {
+            crate::docs::check_part(project)?;
+        }
+        let started = self.start_session(agent, "", project, Some(ttl))?;
+        Ok(AgentToken {
+            session: started.session,
+            token: started.token,
+            expires_at: started.expires_at,
+        })
     }
 
     // Starts this agent's session now, so the server lists it from the
@@ -1487,6 +1570,32 @@ pub enum Review {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_client_file_the_system_refuses_says_how_a_sandboxed_agent_gets_in() {
+        let path = Path::new("/home/u/.ag/client.toml");
+        for kind in [
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::ReadOnlyFilesystem,
+        ] {
+            let e = client_file_error(path, std::io::Error::from(kind));
+            let text = e.to_string();
+            assert_eq!(e.kind(), crate::ErrorKind::Permission);
+            for named in [
+                "/home/u/.ag/client.toml",
+                URL_ENV,
+                TOKEN_ENV,
+                MACHINE_ENV,
+                HOME_ENV,
+                "ag remote agent-token",
+                "#sandboxed-agents",
+            ] {
+                assert!(text.contains(named), "{named} missing from: {text}");
+            }
+        }
+        let other = client_file_error(path, std::io::Error::other("disk on fire")).to_string();
+        assert!(!other.contains(URL_ENV), "{other}");
+    }
 
     #[test]
     fn a_token_goes_only_over_https_or_to_this_machine() {

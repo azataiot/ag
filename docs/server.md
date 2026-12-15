@@ -123,7 +123,32 @@ Agents ask people for a yes before risky steps, merges into protected branches a
 
 A task is reached by its number from any folder. An agent holds only what its own session claimed. A person holds what they claimed and what their agents claimed, so they can take a task back from an agent that stopped.
 
-`ag remote logout` forgets this machine's tokens, and `ag remote unset` points the commands back at the store. `AG_SERVER_URL` and `AG_TOKEN` set the server and the token for one shell, and `AG_CLIENT_HOME` moves `~/.ag`. The client sends a token only over https, or over plain http to this machine.
+`ag remote logout` forgets this machine's tokens, and `ag remote unset` points the commands back at the store. `AG_SERVER_URL` and `AG_TOKEN` set the server and the token for one shell, `AG_MACHINE` names the machine, and `AG_CLIENT_HOME` moves `~/.ag`. An agent in a sandbox uses them in place of `~/.ag`: see [Sandboxed agents](#sandboxed-agents). The client sends a token only over https, or over plain http to this machine.
+
+## Sandboxed agents
+
+Some agent apps run each agent in a sandbox that keeps it out of your home folder. There `ag` cannot read `~/.ag/client.toml` or `~/.ag/token`, and fails with `Operation not permitted` (or `Permission denied`), so each `ag` command needs your approval by hand. Give such an agent the server in its environment instead, with a token of its own:
+
+```bash
+# In your own terminal, not in the agent's session:
+ag remote agent-token agy --project myapp --for 3d
+```
+
+This starts an agent session named `agy` (use the agent's name: `agy`, `codex`, `claude`, `pi`, or your own) and prints its token alone on stdout; the session and when it ends go to stderr. `--for` takes `24h` (the default), `3d` or `1w`, at most 7 days. Then set three variables where the app takes the environment for its agents:
+
+| Variable | Value |
+|---|---|
+| `AG_SERVER_URL` | the server's address, such as `https://ag.example` |
+| `AG_TOKEN` | the token that `ag remote agent-token` printed |
+| `AG_MACHINE` | this machine's name, such as `laptop` |
+
+With `AG_SERVER_URL` set, `ag` passes over a `client.toml` it cannot read, and an agent token needs no file under `~/.ag`. Check from inside the sandbox with `ag remote status`: it should say `this shell writes as: agy, started by <you>, on laptop`.
+
+- **Why an agent token, not yours.** The agent's token acts as that agent only: its writes are recorded as the agent, it cannot start other sessions, and the steps that only a person may take, such as letting an agent open rooms, stay refused. It stops working when it ends, when you end the session in the web view's Agents page, or when your own access ends. Give each agent its own.
+- **Keep it out of the repo.** Put the token in the app's environment settings or in your shell before you start the app, never in a file in the project. A workspace file is easy to commit, and `ag` never reads a `client.toml` from the project: a cloned repo could otherwise send your token to a server of its choosing.
+- **`AG_CLIENT_HOME`** moves `~/.ag` as a whole to a folder the sandbox may read and write, for agents that start their own sessions with your token. That folder then holds your token, so prefer the three variables above; if you use it, keep the folder outside the repo or list it in `.gitignore`.
+
+How an app sets environment variables for its agents is the app's own; look for an environment or shell setting in its preferences. When the variables are missing, the error names them.
 
 ## Mail
 

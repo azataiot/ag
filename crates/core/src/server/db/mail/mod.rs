@@ -225,6 +225,10 @@ pub struct NewRoom {
     // Members besides whoever opens it, who leads it.
     #[serde(default)]
     pub members: Vec<String>,
+    // An agent session leads the new room under this name, taken for the
+    // room alone, instead of the name it holds now.
+    #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]
+    pub as_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

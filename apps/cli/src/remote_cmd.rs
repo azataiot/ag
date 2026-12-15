@@ -31,7 +31,40 @@ pub enum RemoteAction {
     Logout,
     /// Stop using the server: the doc commands use the store again
     Unset,
+    /// Print a token for an agent that cannot read ~/.ag, such as one in a
+    /// sandbox: it goes in the agent's AG_TOKEN and acts as that agent alone
+    #[command(after_help = AGENT_TOKEN_HELP)]
+    AgentToken {
+        /// The agent's name on the server, such as `agy`, `codex` or `claude`
+        agent: String,
+        /// Tie the agent's session to this project
+        #[arg(long)]
+        project: Option<String>,
+        /// How long the token works: 24h, 3d or 1w, at most 7 days
+        #[arg(long = "for", value_name = "TIME", default_value = "24h")]
+        lasts: String,
+    },
 }
+
+// The environment of an agent that may not read ~/.ag, shown by
+// `ag remote --help` and `ag remote agent-token --help`.
+pub const SANDBOX_HELP: &str = "\
+Environment (for a shell or a sandboxed agent that may not read ~/.ag):
+  AG_SERVER_URL   the server's address, in place of client.toml
+  AG_TOKEN        the token: a person's, or an agent's from `ag remote agent-token`
+  AG_MACHINE      this machine's name in the server's history
+  AG_CLIENT_HOME  a folder in place of ~/.ag
+With AG_SERVER_URL set, a client.toml that cannot be read is passed over.
+See docs/server.md#sandboxed-agents.";
+
+const AGENT_TOKEN_HELP: &str = "\
+Run it yourself, in your own terminal, and hand the token to the agent in its
+environment, never in a file inside the repo:
+  AG_SERVER_URL=https://ag.example
+  AG_TOKEN=$(ag remote agent-token agy --project myapp --for 3d)
+  AG_MACHINE=laptop
+The token prints alone on stdout; its session and expiry go to stderr. End
+the session early with `ag sessions` and the web view's Agents page.";
 
 pub fn run(action: RemoteAction) -> Result<Vec<String>> {
     let dir = remote::dir()?;
@@ -86,17 +119,17 @@ pub fn run(action: RemoteAction) -> Result<Vec<String>> {
             }
         }
         RemoteAction::Status => {
-            let Some(config) = remote::read_config(&dir)? else {
+            // The server may come from AG_SERVER_URL alone, as in a sandbox
+            // that keeps the shell out of client.toml.
+            let Some(remote) = Remote::configured()? else {
                 return Ok(vec![
                     "no ag server: the doc commands use the store".to_string(),
                 ]);
             };
-            let remote =
-                Remote::configured()?.ok_or_else(|| Error::new("no ag server is configured"))?;
             let me = remote.whoami()?;
             Ok(vec![
                 format!("server: {}", remote.url),
-                format!("machine: {}", config.machine),
+                format!("machine: {}", remote.machine),
                 format!("you: {}", me.person),
                 format!("this shell writes as: {}", me.actor),
             ])
@@ -106,6 +139,22 @@ pub fn run(action: RemoteAction) -> Result<Vec<String>> {
         } else {
             "this machine had no token for the ag server".to_string()
         }]),
+        RemoteAction::AgentToken {
+            agent,
+            project,
+            lasts,
+        } => {
+            let ttl = ag_core::secrets::expiry::parse_in(&lasts, 0)?;
+            let remote = configured()?;
+            let given = remote.agent_token(&agent, project.as_deref(), ttl)?;
+            eprintln!(
+                "agent session {} for {agent} on {}, until {}: put the token in the agent's AG_TOKEN",
+                given.session,
+                remote.machine,
+                crate::hub_cmd::utc(given.expires_at)
+            );
+            Ok(vec![given.token])
+        }
         RemoteAction::Unset => {
             remote::forget_tokens(&dir)?;
             Ok(vec![if remote::remove_config(&dir)? {
