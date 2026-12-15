@@ -939,3 +939,146 @@ impl Db {
         Ok(self.log_entry(id)?.expect("still there").0)
     }
 }
+
+// How much of a log loads into a lead when its session starts or compacts:
+// pinned entries and the rules that bind always load, then open items,
+// then the newest decisions until about this many bytes.
+pub const LOAD_BUDGET: usize = 6_000;
+
+impl Db {
+    // The logs of the open and closing rooms this agent leads, for its
+    // session start. A person, or an agent that leads nothing, gets none.
+    pub fn led_room_logs(&self, by: &Actor, project: &str) -> Result<Vec<RoomLog>> {
+        if by.agent.is_none() {
+            return Ok(Vec::new());
+        }
+        let mut logs = Vec::new();
+        for room in self.rooms(by, project, false)? {
+            if !matches!(room.state, RoomState::Open | RoomState::Closing) {
+                continue;
+            }
+            if self.steers(by, &room)? {
+                logs.push(self.room_log(by, project, &room.name, false)?);
+            }
+        }
+        Ok(logs)
+    }
+}
+
+// Who wrote an entry, as the lead reads it: a person, an agent and the
+// person who started it, or the server.
+fn author_line(entry: &LogEntry) -> String {
+    match (entry.author_kind.as_str(), &entry.person) {
+        ("person", _) => format!("{} (person)", entry.author),
+        ("agent", Some(person)) => format!("{} (agent, started by {person})", entry.author),
+        ("agent", None) => format!("{} (agent)", entry.author),
+        _ => format!("{} (server)", entry.author),
+    }
+}
+
+fn entry_text(entry: &LogEntry) -> String {
+    let mut line = format!(
+        "{} {}{} by {} at {}: {}",
+        entry_number(entry.id),
+        entry.kind.as_str(),
+        if entry.pinned { ", pinned" } else { "" },
+        author_line(entry),
+        crate::server::utc(entry.created_at),
+        super::body_text(entry.text.trim()).replace('\n', "\n  ")
+    );
+    if !entry.cites.is_empty() {
+        let cites: Vec<String> = entry.cites.iter().map(|n| format!("#{n}")).collect();
+        line.push_str(&format!(" (cites {})", cites.join(" ")));
+    }
+    if !entry.supersedes.is_empty() {
+        let old: Vec<String> = entry.supersedes.iter().map(|n| entry_number(*n)).collect();
+        line.push_str(&format!(" (replaces {})", old.join(" ")));
+    }
+    line.push('\n');
+    line
+}
+
+// The log as an agent reads it, in an <ag-log> envelope the server wrote.
+// Pinned entries and the rules that bind always load; then open items;
+// then the newest decisions, summaries and handovers while they fit in
+// `budget` bytes; a line names what did not fit. A rule an agent wrote
+// that no person confirmed is named, not loaded as a rule.
+pub fn log_envelope(log: &RoomLog, budget: usize) -> String {
+    let mut entries: Vec<&LogEntry> = log.entries.iter().filter(|e| e.active()).collect();
+    entries.sort_by_key(|e| (e.rank(), std::cmp::Reverse(e.id)));
+    let mut fixed = String::new();
+    let mut waiting = Vec::new();
+    let mut rest = Vec::new();
+    for entry in entries {
+        if entry.kind == LogKind::Rule && !entry.binds() {
+            waiting.push(entry_number(entry.id));
+        } else if entry.pinned || entry.kind == LogKind::Rule {
+            fixed.push_str(&entry_text(entry));
+        } else {
+            rest.push(entry);
+        }
+    }
+    let mut out = format!(
+        "<ag-log project=\"{}\" room=\"{}\" active=\"{}\"{}>\n",
+        super::attr(&log.project),
+        super::attr(&log.room),
+        log.active,
+        if log.partial { " view=\"crew\"" } else { "" }
+    );
+    if !fixed.is_empty() {
+        out.push_str("Pinned entries and rules that bind the room:\n");
+        out.push_str(&fixed);
+    }
+    let mut used = out.len();
+    let mut left: Vec<String> = Vec::new();
+    let mut heading = None;
+    for entry in rest {
+        let title = if entry.kind == LogKind::Open {
+            "Open items:\n"
+        } else {
+            "Decisions and summaries, newest first:\n"
+        };
+        let text = entry_text(entry);
+        let extra = if heading != Some(title) {
+            title.len()
+        } else {
+            0
+        };
+        if used + extra + text.len() > budget && entry.kind != LogKind::Open {
+            left.push(entry_number(entry.id));
+            continue;
+        }
+        if heading != Some(title) {
+            out.push_str(title);
+            heading = Some(title);
+        }
+        used += extra + text.len();
+        out.push_str(&text);
+    }
+    if log.entries.iter().all(|e| !e.active()) {
+        out.push_str("No entries yet.\n");
+    }
+    if !waiting.is_empty() {
+        out.push_str(&format!(
+            "{} {} a lead proposed as rules; they wait for a person's Confirm and do not bind yet.\n",
+            waiting.join(", "),
+            if waiting.len() == 1 { "is a rule" } else { "are rules" }
+        ));
+    }
+    if !left.is_empty() {
+        out.push_str(&format!(
+            "{} older entries did not fit ({}): read them with `ag mail log {}` or read_room_log.\n",
+            left.len(),
+            left.join(", "),
+            log.room
+        ));
+    }
+    if log.may_write && log.active >= SUMMARIZE_AT {
+        out.push_str(&format!(
+            "The room holds {} active entries, and takes at most {MAX_ACTIVE}: fold old decisions into a summary with `ag mail log summarize {} --replaces <from>-<to> <summary>`.\n",
+            log.active, log.room
+        ));
+    }
+    out.push_str("</ag-log>\n");
+    out
+}

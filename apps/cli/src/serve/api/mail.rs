@@ -65,6 +65,7 @@ pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Ro
             &at("/p/{project}/rooms/{room}/log/summarize"),
             post(summarize_log),
         )
+        .route(&at("/p/{project}/log/mine"), get(led_logs))
         .route(&at("/p/{project}/log/{id}/{action}"), post(on_log_entry))
         .route(&at("/p/{project}/rooms/{room}/{action}"), post(on_room))
         .route(&at("/p/{project}/agents"), get(agents))
@@ -508,6 +509,13 @@ async fn room_log(
         db.room_log(by, &project, &room, query.all)
     })
     .await
+}
+
+// The logs of the rooms this agent leads, which load into it when its
+// session starts or compacts.
+async fn led_logs(State(app): Shared, viewer: Viewer, Path(project): Path<String>) -> Response {
+    let actor = actor!(read viewer);
+    read(app, actor, move |db, by| db.led_room_logs(by, &project)).await
 }
 
 async fn add_log_entry(

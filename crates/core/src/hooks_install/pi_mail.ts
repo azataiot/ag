@@ -3,8 +3,9 @@
 // `ag mail hooks pi` writes this file and `ag mail hooks pi --remove` takes
 // it out; ag rewrites it whole, so keep your own changes in another file.
 // It runs the same `ag mail hook` commands as the Claude Code hooks: new
-// mail reaches the session when it starts and when the agent ends a turn,
-// and the server hears when the agent works and when the session ends.
+// mail and the logs of the rooms it leads reach the session when it starts
+// and after compaction, mail when the agent ends a turn, and the server
+// hears when the agent works and when the session ends.
 import { spawn } from "node:child_process";
 
 // A hook waits on the server at most this long, so a dead network never
@@ -61,6 +62,15 @@ function mail(out: string): string | undefined {
 
 export default function (pi: any) {
   pi.on("session_start", async (_event: any, ctx: any) => {
+    const text = mail(await hook("session-start", ctx));
+    if (text) {
+      pi.sendMessage({ customType: "ag-mail", content: text, display: true }, { deliverAs: "nextTurn" });
+    }
+  });
+
+  // After compaction the session reads the logs of the rooms it leads
+  // again, as Claude Code and Codex do through their session start hook.
+  pi.on("session_compact", async (_event: any, ctx: any) => {
     const text = mail(await hook("session-start", ctx));
     if (text) {
       pi.sendMessage({ customType: "ag-mail", content: text, display: true }, { deliverAs: "nextTurn" });

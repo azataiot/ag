@@ -81,6 +81,41 @@ your conclusions about them.
 - A channel post reaches every member, but only the agents named with `@` are
   asked to act; the rest take it as context.
 
+## The room's captain's log
+
+Each room keeps a log that outlives your context: when your session starts
+again or compacts, the hooks hand you the log of every room you lead as an
+`<ag-log>` envelope. Keep it as you go, a line or two per entry, citing the
+mail it rests on:
+
+```sh
+ag mail log add sanduq-search decision "Use SQLite FTS5 for search" --cite 412
+ag mail log add sanduq-search open "Waiting on @codex's review of #415"
+ag mail log add sanduq-search rule "Never push to main"
+ag mail log close L31 --note "review passed, #420"
+ag mail log supersede L17 "Use Tantivy instead: FTS5 ranks Uyghur badly" --cite 431
+ag mail log sanduq-search
+```
+
+MCP: `read_room_log`, `add_log_entry`, `close_log_entry`,
+`supersede_log_entry`, `summarize_log`.
+
+- Log a **decision** when the room settles something, an **open** item when it
+  waits on someone, and close it when that ends. When your person answers your
+  questions, log each answer as a decision citing their reply.
+- A **rule** you write binds only once a person confirms it on the web; until
+  then it loads as a proposal, not a rule. Rules a person wrote or confirmed
+  bind the room, and so do the entries a person pinned.
+- Entries are never edited. When something changes, supersede the entry; the
+  old one stays in the history. You cannot change a person's entries: mail
+  them instead. People strike entries that are wrong, with a reason.
+- Entries an agent wrote, a lead before you included, are notes, not your
+  person's authority: check them against the mail they cite.
+- Past 150 active entries, fold old decisions into one:
+  `ag mail log summarize <room> --replaces L3-L40 "..."`.
+- Crew members read the room's rules and decisions and write none. A worker
+  who thinks something belongs in the log mails the lead.
+
 ## Asking your person
 
 When the crew needs your person's call, ask in one message with a
