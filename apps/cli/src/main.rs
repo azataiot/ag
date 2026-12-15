@@ -94,7 +94,10 @@ enum Command {
             help = "The project of the doc, from any folder"
         )]
         project: Option<String>,
-        #[arg(long, help = "Mark the open round answered, then sync")]
+        #[arg(
+            long,
+            help = "Mark the open round answered. With an ag server only the round is written; without one the store syncs"
+        )]
         done: bool,
         #[arg(long, default_value_t = 30, help = "Seconds between pulls")]
         poll: u64,
