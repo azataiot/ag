@@ -173,10 +173,16 @@ fn entry_row(now: i64, project: &str, room: &str, entry: &LogEntry) -> EntryRow 
     }
 }
 
+// A path segment keeps the characters names use, so a room's log reads
+// /rooms/sanduq-search/log and not sanduq%2Dsearch.
+const SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
 fn log_path(project: &str, room: &str) -> String {
-    let enc = |s: &str| {
-        percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
-    };
+    let enc = |s: &str| percent_encoding::utf8_percent_encode(s, SEGMENT).to_string();
     format!("/p/{}/mail/rooms/{}/log", enc(project), enc(room))
 }
 
@@ -438,6 +444,15 @@ pub(in crate::serve) async fn on_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_log_path_keeps_the_dashes_in_a_rooms_name() {
+        assert_eq!(
+            log_path("demo", "sanduq-search"),
+            "/p/demo/mail/rooms/sanduq-search/log"
+        );
+        assert_eq!(log_path("demo", "a b"), "/p/demo/mail/rooms/a%20b/log");
+    }
 
     #[test]
     fn cites_read_as_mail_numbers_with_or_without_their_mark() {
