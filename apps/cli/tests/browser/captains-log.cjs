@@ -65,7 +65,8 @@ async function check() {
     if (added.status() !== 303) {
       throw new Error("adding an entry answered " + added.status() + ": " + (await added.text()).slice(0, 3000));
     }
-    await page.waitForURL(new RegExp(log.replace(/\//g, "\\/") + "#L\\d+$"));
+    await page.waitForLoadState("load");
+    assert.match(page.url(), new RegExp(log.replace(/\//g, "\\/") + "#L\\d+$"), "landed on " + page.url() + " after " + added.headers()["location"]);
     assert.ok(await page.locator(".log-entry:target", { hasText: "one SQLite file" }).isVisible());
 
     await look("desktop", true);
