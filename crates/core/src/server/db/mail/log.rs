@@ -413,6 +413,46 @@ impl Db {
             .map_err(sql)
     }
 
+    // The room an entry of the project is in, for a reader who may see the
+    // room: where a page goes back to after a change to the entry.
+    pub fn log_entry_room(&self, by: &Actor, project: &str, id: i64) -> Result<String> {
+        let missing =
+            || Error::not_found(format!("no log entry {} in {project}", entry_number(id)));
+        let (entry, room_id) = self.log_entry(id)?.ok_or_else(missing)?;
+        if entry.project != project {
+            return Err(missing());
+        }
+        let room = self.room_by_id(room_id)?;
+        if room.state == RoomState::Deleted {
+            return Err(missing());
+        }
+        Ok(self.room(by, project, &room.name)?.name)
+    }
+
+    // The rooms the cited mails of a project sit in, by mail number, so a
+    // cite links to its own room. Mail that is gone or in a deleted room
+    // is left out.
+    pub fn cited_rooms(
+        &self,
+        project: &str,
+        ids: &[i64],
+    ) -> Result<std::collections::HashMap<i64, String>> {
+        let mut rooms = std::collections::HashMap::new();
+        for &id in ids {
+            if rooms.contains_key(&id) {
+                continue;
+            }
+            let Some((message, room_id, _)) = self.message_by_id(id)? else {
+                continue;
+            };
+            if message.project != project || self.room_by_id(room_id)?.state == RoomState::Deleted {
+                continue;
+            }
+            rooms.insert(id, message.room);
+        }
+        Ok(rooms)
+    }
+
     // A room whose log the actor may write in, and how they stand.
     fn writable_log(&self, by: &Actor, project: &str, room: &str) -> Result<(Room, Standing)> {
         let room = self.room(by, project, room)?;

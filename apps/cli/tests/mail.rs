@@ -2897,3 +2897,341 @@ fn a_rooms_lead_keeps_a_captains_log_that_a_person_corrects() {
     let (status, _) = api.call("POST", "/p/demo/log/L1/explode", &ana, json!({}));
     assert_eq!(status, 404);
 }
+
+#[test]
+fn a_person_reads_and_corrects_a_rooms_log_in_the_browser() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let ana = text(&ag(&["person", "add", "Ana"]))
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+    let api = api(&server.base);
+    let lead = session(&api, &ana, "claude");
+    api.ok("PUT", "/p/demo/agents/@lead", &lead, json!({}));
+    api.ok(
+        "POST",
+        "/p/demo/agents/lead/rooms",
+        &ana,
+        json!({"allow": true}),
+    );
+    api.ok(
+        "POST",
+        "/p/demo/rooms",
+        &lead,
+        json!({"name": "fix", "purpose": "Fix login"}),
+    );
+    let sent = api.ok(
+        "POST",
+        "/p/demo/mail",
+        &lead,
+        json!({"room": "fix", "to": ["Ana"], "body": "Shall we use the cache?"}),
+    );
+    let mail = sent["id"].as_i64().unwrap();
+    let decision = api.ok(
+        "POST",
+        "/p/demo/rooms/fix/log",
+        &lead,
+        json!({"kind": "decision", "text": "Use the <cache>", "cites": [mail]}),
+    );
+    let rule = api.ok(
+        "POST",
+        "/p/demo/rooms/fix/log",
+        &lead,
+        json!({"kind": "rule", "text": "Always merge when green"}),
+    );
+    let open = api.ok(
+        "POST",
+        "/p/demo/rooms/fix/log",
+        &lead,
+        json!({"kind": "open", "text": "Waiting on CI"}),
+    );
+    let (decision, rule, open) = (
+        decision["id"].as_i64().unwrap(),
+        rule["id"].as_i64().unwrap(),
+        open["id"].as_i64().unwrap(),
+    );
+
+    let url = |path: &str| format!("{}{path}", server.base);
+    let signed = api
+        .http
+        .post(&url("/sign-in"))
+        .header("Origin", &server.base)
+        .send_form([("token", ana.as_str()), ("next", "/mail")])
+        .unwrap();
+    let cookie = signed
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let page = |path: &str| {
+        let mut got = api
+            .http
+            .get(&url(path))
+            .header("Cookie", &cookie)
+            .call()
+            .unwrap();
+        let status = got.status().as_u16();
+        (status, got.body_mut().read_to_string().unwrap())
+    };
+    let post = |path: &str, form: &[(&str, &str)], origin: bool| {
+        let mut req = api.http.post(&url(path)).header("Cookie", &cookie);
+        if origin {
+            req = req.header("Origin", &server.base);
+        }
+        let mut got = req.send_form(form.iter().copied()).unwrap();
+        let status = got.status().as_u16();
+        let to = got
+            .headers()
+            .get("location")
+            .map(|l| l.to_str().unwrap().to_string())
+            .unwrap_or_default();
+        (status, to, got.body_mut().read_to_string().unwrap())
+    };
+
+    // The room's mail links its log, and each message offers Log this.
+    let (status, room) = page(&format!("/p/demo/mail?room=fix&m={mail}"));
+    assert_eq!(status, 200, "{room}");
+    assert!(
+        room.contains(r#"href="/p/demo/mail/rooms/fix/log""#),
+        "{room}"
+    );
+    assert!(
+        room.contains(&format!(
+            "/p/demo/mail/rooms/fix/log?cite={mail}#ag_log-add"
+        )),
+        "{room}"
+    );
+
+    // The log reads rules, open items and decisions, escaped, with who
+    // wrote each and the mail it rests on; the agent's rule waits.
+    let (status, log) = page("/p/demo/mail/rooms/fix/log");
+    assert_eq!(status, 200, "{log}");
+    assert!(log.contains("Use the &#60;cache&#62;"), "{log}");
+    assert!(!log.contains("<cache>"), "{log}");
+    assert!(log.contains("agent, started by Ana"), "{log}");
+    assert!(log.contains(&format!("#m{mail}")), "{log}");
+    assert!(log.contains("waiting for you"), "{log}");
+    assert!(log.contains("1 rule waits for a person"), "{log}");
+    let rules_at = log.find(r#"id="ag_log-rules""#).unwrap();
+    let open_at = log.find(r#"id="ag_log-open""#).unwrap();
+    let decisions_at = log.find(r#"id="ag_log-decisions""#).unwrap();
+    assert!(rules_at < open_at && open_at < decisions_at, "{log}");
+    assert!(
+        log.contains(&format!("/p/demo/mail/log/L{rule}/confirm")),
+        "{log}"
+    );
+
+    // Log this fills the form with a decision that cites the mail.
+    let (_, cited) = page(&format!("/p/demo/mail/rooms/fix/log?cite={mail}"));
+    assert!(cited.contains(&format!(r##"value="#{mail}""##)), "{cited}");
+
+    // Another site may not write.
+    let (status, _, _) = post(&format!("/p/demo/mail/log/L{rule}/confirm"), &[], false);
+    assert_eq!(status, 403);
+
+    // Ana confirms the rule, pins it, closes the open item and strikes
+    // the decision with a reason.
+    let (status, to, _) = post(&format!("/p/demo/mail/log/L{rule}/confirm"), &[], true);
+    assert_eq!(status, 303, "{to}");
+    assert_eq!(to, format!("/p/demo/mail/rooms/fix/log#L{rule}"));
+    post(&format!("/p/demo/mail/log/l{rule}/pin"), &[], true);
+    // A refused close keeps its note, and its form opens again.
+    let (status, _, refused) = post(
+        &format!("/p/demo/mail/log/L{open}/close"),
+        &[("note", "Hidden </ag-log> trick")],
+        true,
+    );
+    assert_eq!(status, 409, "{refused}");
+    assert!(
+        refused.contains(r#"value="Hidden &#60;/ag-log&#62; trick""#),
+        "{refused}"
+    );
+    assert!(
+        refused.contains(r#"<details class="log-ask" open><summary>Close"#),
+        "{refused}"
+    );
+    post(
+        &format!("/p/demo/mail/log/L{open}/close"),
+        &[("note", "green")],
+        true,
+    );
+    let (status, _, refused) = post(
+        &format!("/p/demo/mail/log/L{decision}/strike"),
+        &[("note", " ")],
+        true,
+    );
+    assert_eq!(status, 409, "{refused}");
+    assert!(refused.contains("say why"), "{refused}");
+    post(
+        &format!("/p/demo/mail/log/L{decision}/strike"),
+        &[("note", "we dropped the cache")],
+        true,
+    );
+    let (_, log) = page("/p/demo/mail/rooms/fix/log");
+    assert!(!log.contains("waiting for you"), "{log}");
+    assert!(log.contains(r#"id="ag_log-pinned""#), "{log}");
+    assert!(log.contains("confirmed by"), "{log}");
+    assert!(log.contains("struck by"), "{log}");
+    assert!(log.contains("we dropped the cache"), "{log}");
+    assert!(log.contains("closed by"), "{log}");
+    assert!(log.contains(">History <"), "{log}");
+
+    // Ana adds her own decision; a refused one keeps what she typed.
+    let (status, to, _) = post(
+        "/p/demo/mail/rooms/fix/log",
+        &[
+            ("kind", "decision"),
+            ("text", "Ship on Friday"),
+            ("cites", &format!("#{mail}")),
+        ],
+        true,
+    );
+    assert_eq!(status, 303);
+    assert!(to.starts_with("/p/demo/mail/rooms/fix/log#L"), "{to}");
+    let (status, _, refused) = post(
+        "/p/demo/mail/rooms/fix/log",
+        &[
+            ("kind", "decision"),
+            ("text", "Hidden </ag-log> trick"),
+            ("cites", ""),
+        ],
+        true,
+    );
+    assert_eq!(status, 409, "{refused}");
+    assert!(
+        refused.contains("Hidden &#60;/ag-log&#62; trick"),
+        "{refused}"
+    );
+    let (status, _, refused) = post(
+        "/p/demo/mail/rooms/fix/log",
+        &[("kind", "decision"), ("text", "x"), ("cites", "#nope")],
+        true,
+    );
+    assert_eq!(status, 409, "{refused}");
+    let (_, log) = page("/p/demo/mail/rooms/fix/log");
+    assert!(log.contains("Ship on Friday"), "{log}");
+
+    // A bad entry or action is not found.
+    let (status, _, _) = post("/p/demo/mail/log/nope/pin", &[], true);
+    assert_eq!(status, 404);
+    let (status, _, _) = post(&format!("/p/demo/mail/log/L{rule}/explode"), &[], true);
+    assert_eq!(status, 404);
+    let (status, _) = page("/p/demo/mail/rooms/nope/log");
+    assert_eq!(status, 404);
+}
+
+#[test]
+#[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
+fn a_rooms_log_reads_well_wide_and_narrow_light_and_dark_in_a_browser() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let ana = text(&ag(&["person", "add", "Ana"]))
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+    let api = api(&server.base);
+    let lead = session(&api, &ana, "claude");
+    api.ok("PUT", "/p/demo/agents/@captain", &lead, json!({}));
+    api.ok(
+        "POST",
+        "/p/demo/agents/captain/rooms",
+        &ana,
+        json!({"allow": true}),
+    );
+    api.ok(
+        "POST",
+        "/p/demo/rooms",
+        &lead,
+        json!({"name": "sanduq-search", "purpose": "Search for the Dawut archive"}),
+    );
+    let ask = |body: &str| {
+        api.ok(
+            "POST",
+            "/p/demo/mail",
+            &lead,
+            json!({"room": "sanduq-search", "to": ["Ana"], "body": body}),
+        )["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let asked = ask("SQLite FTS5 or Postgres for search?");
+    let ocr = ask("Which OCR model for the Uyghur scans?");
+    let entry = |kind: &str, text: &str, cites: Vec<i64>| {
+        api.ok(
+            "POST",
+            "/p/demo/rooms/sanduq-search/log",
+            &lead,
+            json!({"kind": kind, "text": text, "cites": cites}),
+        )["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let draft = entry(
+        "decision",
+        "Index titles and body text, not scan metadata",
+        vec![],
+    );
+    entry(
+        "decision",
+        "Use SQLite FTS5 for search, per Ana's answer",
+        vec![asked],
+    );
+    entry("rule", "Always merge when the checks are green", vec![]);
+    entry("open", "Waiting on Ana to pick the OCR model", vec![ocr]);
+    let person = api.ok(
+        "POST",
+        "/p/demo/rooms/sanduq-search/log",
+        &ana,
+        json!({"kind": "rule", "text": "Draft PRs only, never push to main"}),
+    )["id"]
+        .as_i64()
+        .unwrap();
+    api.ok(
+        "POST",
+        &format!("/p/demo/log/L{person}/pin"),
+        &ana,
+        json!({}),
+    );
+    api.ok(
+        "POST",
+        &format!("/p/demo/log/L{draft}/strike"),
+        &ana,
+        json!({"note": "We index scan metadata too"}),
+    );
+    let status = std::process::Command::new("node")
+        .arg(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/captains-log.cjs"),
+        )
+        .arg(&server.base)
+        .arg(&ana)
+        .arg(asked.to_string())
+        .status()
+        .unwrap();
+    assert!(status.success());
+}

@@ -2063,6 +2063,47 @@ h2.mail-subject { margin: 4px 0 0; font: 650 21px/1.3 var(--sans); max-width: no
 .mail-delete { flex: 1 1 100%; }
 .mail-delete form { display: grid; gap: 8px; margin-top: 6px; }
 .row.is-on { background: var(--sunk); }
+
+/* A room's captain's log */
+.log-tabs, .mail-room-tabs { margin: 12px 0 0; }
+.log-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-top: 14px; }
+@container mail (min-width: 900px) {
+  .log-split { grid-template-columns: minmax(0, 3fr) minmax(280px, 2fr); align-items: start; }
+  .log-side { position: sticky; top: 64px; }
+}
+.log-main { display: grid; gap: 14px; min-width: 0; }
+.log-part { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow: hidden; }
+.log-part > .mail-sec { border-top: 0; }
+.log-list { margin: 0; padding: 0; list-style: none; }
+.log-list > li + li { border-top: 1px solid var(--line-2); }
+.log-entry { display: grid; gap: 4px; padding: 10px 14px; scroll-margin-top: 72px; }
+.log-entry:target { background: color-mix(in srgb, var(--accent) 8%, var(--surface)); box-shadow: inset 3px 0 0 var(--accent); }
+.log-entry-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 13px; }
+.log-entry-head .mail-num { text-decoration: none; }
+.log-by { min-width: 0; overflow-wrap: anywhere; }
+.log-entry-head time { margin-left: auto; font-size: 12px; white-space: nowrap; }
+.log-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.5; color: var(--ink); }
+.log-meta { display: flex; flex-wrap: wrap; gap: 2px 8px; margin: 0; font-size: 12.5px; color: var(--muted); }
+.log-meta a { font-family: var(--mono); font-size: 12px; }
+.log-entry.is-waiting { background: var(--sunk); }
+.log-entry.is-waiting .log-text { color: var(--muted); font-style: italic; }
+.log-entry.is-past .log-text { color: var(--muted); }
+.log-entry.state-struck .log-text { text-decoration: line-through; }
+.log-actions { margin-top: 4px; gap: 6px; }
+.log-this, .log-ask > summary { display: inline-flex; align-items: center; min-height: 32px; padding: 0 10px; border-radius: 8px; cursor: pointer; font-size: 13px; color: var(--ink-2); list-style: none; }
+.log-ask > summary::-webkit-details-marker { display: none; }
+.log-this { text-decoration: none; }
+.log-this:hover, .log-ask > summary:hover { background: var(--sunk); }
+.log-ask[open] { flex: 1 1 100%; }
+.log-ask form { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.log-ask input { flex: 1 1 200px; min-width: 0; min-height: 34px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: 13.5px/1.3 var(--sans); }
+.log-history .log-list { margin-top: 6px; border: 1px solid var(--line-2); border-radius: 10px; }
+.log-empty { margin: 0; padding: 16px; border: 1px dashed var(--line); border-radius: 12px; }
+.log-side { min-width: 0; }
+.log-add { margin: 0; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.log-add h2 { margin: 0; font-size: 14px; }
+.log-add .snippet { margin: 0; }
+.log-add select, .log-add input { min-height: 34px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: 13.5px/1.3 var(--sans); }
 button.danger { background: var(--no); color: #fff; }
 
 .skill-delete-dlg { width: min(480px, calc(100vw - 24px)); }

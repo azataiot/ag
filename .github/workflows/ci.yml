@@ -86,6 +86,8 @@ jobs:
           grep -q '1 passed;' "$log"
           AG_SCREENSHOTS="$RUNNER_TEMP/screenshots" cargo test -p ag-cli --test server -- --ignored --exact the_skills_page_lists_every_skill_and_opens_one_beside_the_list_in_a_browser | tee "$log"
           grep -q '1 passed;' "$log"
+          AG_SCREENSHOTS="$RUNNER_TEMP/screenshots" cargo test -p ag-cli --test mail -- --ignored --exact a_rooms_log_reads_well_wide_and_narrow_light_and_dark_in_a_browser | tee "$log"
+          grep -q '1 passed;' "$log"
           AG_SCREENSHOTS="$RUNNER_TEMP/screenshots" cargo test -p ag-cli --test mail -- --ignored --exact the_mail_page_filters_orders_and_groups_its_list_in_a_browser | tee "$log"
           grep -q '1 passed;' "$log"
       - name: Keep the layout screenshots

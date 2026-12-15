@@ -85,7 +85,7 @@ fn task_title(body: &str) -> String {
 
 impl Db {
     // A message with the ids of its room and channel.
-    fn message_by_id(&self, id: i64) -> Result<Option<(Message, i64, i64)>> {
+    pub(super) fn message_by_id(&self, id: i64) -> Result<Option<(Message, i64, i64)>> {
         self.conn
             .query_row(
                 &format!("SELECT {MESSAGE_COLS} FROM {MESSAGE_FROM} WHERE m.id = ?1"),

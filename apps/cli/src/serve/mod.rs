@@ -154,7 +154,15 @@ pub(crate) fn serve(
             .route("/mail", get(mail::index).post(mail::send_any))
             .route("/p/{project}/mail", get(mail::page).post(mail::send))
             .route("/p/{project}/mail/rooms", post(mail::open_room))
+            .route(
+                "/p/{project}/mail/rooms/{room}/log",
+                get(mail::log::page).post(mail::log::add),
+            )
             .route("/p/{project}/mail/rooms/{room}/{action}", post(mail::on_room))
+            .route(
+                "/p/{project}/mail/log/{id}/{action}",
+                post(mail::log::on_entry),
+            )
             .route("/p/{project}/mail/{id}/{action}", post(mail::on_message))
             .route("/memory", get(memory::index))
             .route("/u/memory/{*path}", get(memory::note).post(memory::save))
