@@ -1741,7 +1741,7 @@ fn a_lead_loads_the_rules_and_open_items_and_as_many_decisions_as_fit() {
 
     let text = log_envelope(&led[0], 1_500);
     assert!(
-        text.starts_with("<ag-log project=\"demo\" room=\"fix\" active=\"44\">"),
+        text.starts_with("<ag-log project=\"demo\" room=\"fix\" active=\"45\">"),
         "{text}"
     );
     assert!(text.ends_with("</ag-log>\n"), "{text}");
@@ -1766,5 +1766,10 @@ fn a_lead_loads_the_rules_and_open_items_and_as_many_decisions_as_fit() {
     // With room for it all, nothing is left out.
     let all = log_envelope(&led[0], usize::MAX);
     assert!(all.contains("Decision number 0 "), "{all}");
+    // The handover that made @lead the lead loads as the server's.
+    assert!(
+        all.contains("handover by ag (server)") && all.contains("Ana made @lead a lead of fix"),
+        "{all}"
+    );
     assert!(!all.contains("did not fit"), "{all}");
 }

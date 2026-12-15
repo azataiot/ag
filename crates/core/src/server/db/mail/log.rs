@@ -1036,7 +1036,7 @@ pub fn log_envelope(log: &RoomLog, budget: usize) -> String {
         let title = if entry.kind == LogKind::Open {
             "Open items:\n"
         } else {
-            "Decisions and summaries, newest first:\n"
+            "Decisions, summaries and handovers, newest first:\n"
         };
         let text = entry_text(entry);
         let extra = if heading != Some(title) {
