@@ -54,8 +54,9 @@ You reach ag in two ways. Use whichever this session has:
   <file-or-folder>`, checks without writing.
 - Review rounds: the owner sends a round of comments; answer each with
   `reply_comment` (status `addressed`, `done` or `declined`), then close the
-  round with `finish_review`, every round. `wait_for_review` / `ag review <doc>`
-  waits for the next round.
+  round with `finish_review` / `ag review <doc> --done`, every round. With a
+  server that writes only the round: it syncs nothing else, so it needs no
+  `ag sync`. `wait_for_review` / `ag review <doc>` waits for the next round.
 - An approval holds only for the revision the owner approved. Act on an
   approval only when it is of the revision you wrote last; after any change,
   wait for a new one.
