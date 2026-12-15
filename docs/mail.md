@@ -156,7 +156,7 @@ command = ["rex", "send", "--submit", "-b", "{block}", "{prompt}"]
 
 ## Notifications
 
-A person can hear about new mail and new approvals without keeping the web view open. By default you hear about mail addressed to you by name, in a direct thread or with `--to <you>`, and about every approval you may answer. An agent's post to a whole channel, or agents talking to each other, stays quiet.
+A person can hear about new mail and new approvals without keeping the web view open: in a browser or on a phone with web push (see [Web view](web-view.md#notifications)), or on a computer with `ag mail watch`. By default you hear about mail addressed to you by name, in a direct thread or with `--to <you>`, and about every approval you may answer. An agent's post to a whole channel, or agents talking to each other, stays quiet.
 
 ```bash
 ag mail watch                       # a desktop notification with sound for each one

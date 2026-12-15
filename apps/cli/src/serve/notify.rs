@@ -50,9 +50,31 @@ pub(super) fn since(
             prefs,
         });
     };
+    let notices = between(app, viewer, &by, prefs, after, now)?;
+    Ok(Notices {
+        cursor: NoticeCursor {
+            mail: now.mail.max(after.mail),
+            approval: now.approval.max(after.approval),
+        }
+        .to_string(),
+        notices,
+        prefs,
+    })
+}
+
+// What came for `by` after `after` and up to `upto`, by their settings.
+pub(super) fn between(
+    app: &App,
+    viewer: &Viewer,
+    by: &Actor,
+    prefs: NotifyPrefs,
+    after: NoticeCursor,
+    upto: NoticeCursor,
+) -> ag_core::Result<Vec<Notice>> {
+    let now = upto;
     let mut notices = Vec::new();
     if prefs.mail != MailNotify::Off && now.mail > after.mail {
-        notices.extend(mail(app, viewer, &by, prefs, after.mail, now.mail)?);
+        notices.extend(mail(app, viewer, by, prefs, after.mail, now.mail)?);
     }
     if prefs.approvals && now.approval > after.approval {
         let (open, _) = super::approvals::rows(app, viewer, None)?;
@@ -72,15 +94,7 @@ pub(super) fn since(
         }
     }
     notices.sort_by_key(|n| n.at);
-    Ok(Notices {
-        cursor: NoticeCursor {
-            mail: now.mail.max(after.mail),
-            approval: now.approval.max(after.approval),
-        }
-        .to_string(),
-        notices,
-        prefs,
-    })
+    Ok(notices)
 }
 
 fn mail(

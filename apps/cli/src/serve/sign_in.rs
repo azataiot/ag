@@ -48,7 +48,8 @@ impl Form {
 // The bundled scripts, styles and fonts hold no data of the store, and the
 // sign-in page needs them before a browser holds a token.
 pub(super) fn is_public(method: &Method, path: &str) -> bool {
-    matches!(*method, Method::GET | Method::HEAD) && path.starts_with("/assets/")
+    matches!(*method, Method::GET | Method::HEAD)
+        && (path.starts_with("/assets/") || super::notifications::is_public(path))
 }
 
 // A browser names text/html in Accept with a weight above zero. A wildcard

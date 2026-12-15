@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block main_class %} class="console notifications-page"{% endblock %}
+{% block content %}
+<div class="head">
+<h1>Notifications</h1>
+<p class="sub">Hear about mail addressed to you and questions that wait for your yes as they come, in this browser or on your phone, with no page of ag open.</p>
+</div>
+{%- if let Some(error) = error %}
+<p class="sign-in-error" role="alert">{{ error }}</p>
+{%- endif %}
+{%- if saved %}
+<p class="calm" role="status">Saved.</p>
+{%- endif %}
+
+<section aria-labelledby="ag_what">
+<div class="sec"><h2 id="ag_what">What you hear about</h2></div>
+<form method="post" action="/notifications/settings" class="compose">
+<div class="field"><label class="check"><input type="radio" name="mail" value="addressed"{% if mail == "addressed" %} checked{% endif %}> Mail addressed to me: a direct thread, or a message sent <code>--to</code> me</label></div>
+<div class="field"><label class="check"><input type="radio" name="mail" value="all"{% if mail == "all" %} checked{% endif %}> All mail in my rooms, agents talking to each other included</label></div>
+<div class="field"><label class="check"><input type="radio" name="mail" value="off"{% if mail == "off" %} checked{% endif %}> No mail</label></div>
+<div class="field"><label class="check"><input type="checkbox" name="approvals" value="on"{% if approvals %} checked{% endif %}> Questions that wait for my yes on the approvals page</label></div>
+<div class="actions"><button type="submit">Save</button></div>
+</form>
+<p class="snippet">These settings count for every browser below and for <code>ag mail watch</code>.</p>
+</section>
+
+<section aria-labelledby="ag_here" id="ag_push">
+<div class="sec"><h2 id="ag_here">This browser</h2></div>
+<p id="ag_push-state" role="status">Checking this browser…</p>
+<div class="actions">
+<button type="button" id="ag_push-on" hidden>Turn on notifications</button>
+<button type="button" id="ag_push-test" hidden>Send a test</button>
+<button type="button" id="ag_push-off" class="quiet" hidden>Turn off</button>
+</div>
+<noscript><p>Turning notifications on needs JavaScript.</p></noscript>
+<p class="snippet">On an iPhone or iPad (iOS 16.4 or later), open this page in Safari, choose Share and then Add to Home Screen, open ag from the Home Screen, and turn notifications on there. Browsers allow notifications only on an https address, or on localhost.</p>
+</section>
+
+<section aria-labelledby="ag_browsers">
+<div class="sec"><h2 id="ag_browsers">Your browsers</h2>{% if !browsers.is_empty() %}<span class="count">{{ browsers.len() }}</span>{% endif %}</div>
+{% if browsers.is_empty() %}
+<p class="calm">No browser of yours has notifications on.</p>
+{% else %}
+<ul class="list">{% for b in browsers %}
+<li><div class="row">
+<span class="row-main">
+<span class="row-title">{{ b.name }}</span>
+<span class="row-meta"><span>{{ b.service }}</span><span class="dot-sep" title="{{ b.when.full }}">turned on {{ b.when.short }}</span></span>
+<form method="post" action="/notifications/push/forget" class="decide">
+<input type="hidden" name="id" value="{{ b.id }}">
+<button type="submit" class="quiet">Remove</button>
+</form>
+</span>
+</div></li>
+{% endfor %}</ul>
+{% endif %}
+</section>
+
+<section aria-labelledby="ag_desk">
+<div class="sec"><h2 id="ag_desk">On your computer</h2></div>
+<p class="snippet"><code>ag mail watch</code> shows the same notices as desktop notifications with sound, from a terminal or as a launch agent on a Mac. See <code>ag mail watch --help</code>.</p>
+</section>
+<script src="{{ script_href }}"></script>
+{% endblock %}

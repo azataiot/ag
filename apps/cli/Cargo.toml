@@ -13,6 +13,7 @@ path = "src/main.rs"
 ag-core.workspace = true
 anyhow = "1"
 askama = "0.16.1"
+base64 = "0.23.1"
 axum = "0.8.9"
 bytes = "1.12.2"
 clap.workspace = true
@@ -24,6 +25,7 @@ nucleo-matcher = "0.3"
 nix = { version = "0.32.0", default-features = false, features = ["signal"] }
 percent-encoding = "2.3.2"
 regex = "1"
+ring = "0.17.14"
 rpassword = "7.5.5"
 rquickjs = "0.11"
 serde.workspace = true
@@ -32,10 +34,10 @@ sha2 = "0.11.3"
 toml.workspace = true
 tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tower = { version = "0.5.3", features = ["util"] }
+ureq = "3.5.2"
 url = "2.5.9"
 
 [dev-dependencies]
 age = "0.13.0"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 tempfile = "3"
-ureq = "3.5.2"
