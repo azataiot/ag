@@ -1853,3 +1853,206 @@ fn a_person_lets_an_agent_open_a_room_from_the_approvals_page() {
     // Always is for room questions only: an unknown answer is refused.
     assert_eq!(answer("/approvals/2/sometimes"), 404);
 }
+
+#[test]
+fn a_person_hears_of_mail_to_them_and_questions_that_wait_on_them() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let ana = text(&ag(&["person", "add", "Ana"]))
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+    let api = api(&server.base);
+    let lead = session(&api, &ana, "claude");
+    let codex = session(&api, &ana, "codex");
+    api.ok("PUT", "/p/demo/agents/lead", &lead, json!({}));
+    api.ok("PUT", "/p/demo/agents/codex", &codex, json!({}));
+    api.ok(
+        "POST",
+        "/p/demo/rooms",
+        &ana,
+        json!({"name": "fix", "purpose": "Fix login", "members": ["@lead", "@codex"]}),
+    );
+
+    // Notifications are the person's: an agent session reads none.
+    assert_eq!(api.call("GET", "/notify", &lead, json!({})).0, 403);
+    assert_eq!(api.call("GET", "/notify/settings", &lead, json!({})).0, 403);
+    let start = api.ok("GET", "/notify", &ana, json!({}));
+    assert!(start["notices"].as_array().unwrap().is_empty());
+    assert_eq!(start["prefs"]["mail"], "addressed");
+    let cursor = start["cursor"].as_str().unwrap().to_string();
+
+    // A wait answers as soon as mail to the person comes.
+    let waiting = {
+        let api = Api {
+            http: api.http.clone(),
+            base: api.base.clone(),
+        };
+        let (ana, cursor) = (ana.clone(), cursor.clone());
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let found = api.ok(
+                "GET",
+                &format!("/notify?after={cursor}&wait=20"),
+                &ana,
+                json!({}),
+            );
+            (found, started.elapsed())
+        })
+    };
+    std::thread::sleep(Duration::from_millis(700));
+    let sent = api.ok(
+        "POST",
+        "/p/demo/mail",
+        &lead,
+        json!({"to": ["Ana"], "room": "fix", "body": "Can you\n look at PR 71?"}),
+    );
+    let (found, took) = waiting.join().unwrap();
+    assert!(took < Duration::from_secs(10), "waited {took:?}");
+    let notices = found["notices"].as_array().unwrap();
+    assert_eq!(notices.len(), 1, "{found}");
+    assert_eq!(notices[0]["kind"], "mail");
+    assert_eq!(notices[0]["id"], sent["id"]);
+    assert_eq!(notices[0]["body"], "Can you look at PR 71?");
+    assert_eq!(notices[0]["path"], format!("/p/demo/mail?m={}", sent["id"]));
+    assert!(
+        notices[0]["title"].as_str().unwrap().contains("@lead"),
+        "{found}"
+    );
+    let cursor = found["cursor"].as_str().unwrap().to_string();
+
+    // Mail between agents in the person's room stays quiet by default.
+    api.ok(
+        "POST",
+        "/p/demo/mail",
+        &lead,
+        json!({"room": "fix", "channel": "general", "body": "@codex take the tests"}),
+    );
+    let quiet = api.ok("GET", &format!("/notify?after={cursor}"), &ana, json!({}));
+    assert!(quiet["notices"].as_array().unwrap().is_empty(), "{quiet}");
+
+    // With every message turned on, the same mail is told.
+    let prefs = api.ok("PUT", "/notify/settings", &ana, json!({"mail": "all"}));
+    assert_eq!(prefs["mail"], "all");
+    assert_eq!(prefs["approvals"], true);
+    let loud = api.ok("GET", &format!("/notify?after={cursor}"), &ana, json!({}));
+    assert_eq!(loud["notices"].as_array().unwrap().len(), 1, "{loud}");
+    let cursor = loud["cursor"].as_str().unwrap().to_string();
+
+    // A question an agent asks reaches the person who may answer it.
+    let asked = api.ok(
+        "POST",
+        "/p/demo/approvals",
+        &lead,
+        json!({"kind": "step", "subject": "Run the migration"}),
+    );
+    let told = api.ok("GET", &format!("/notify?after={cursor}"), &ana, json!({}));
+    let notices = told["notices"].as_array().unwrap();
+    assert_eq!(notices.len(), 1, "{told}");
+    assert_eq!(notices[0]["kind"], "approval");
+    assert_eq!(notices[0]["id"], asked["id"]);
+    assert!(
+        notices[0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("Run the migration"),
+        "{told}"
+    );
+    assert_eq!(notices[0]["path"], format!("/approvals#a{}", asked["id"]));
+    let cursor = told["cursor"].as_str().unwrap().to_string();
+
+    // Turned off, nothing is told.
+    api.ok(
+        "PUT",
+        "/notify/settings",
+        &ana,
+        json!({"mail": "off", "approvals": false}),
+    );
+    api.ok(
+        "POST",
+        "/p/demo/mail",
+        &lead,
+        json!({"to": ["Ana"], "room": "fix", "body": "Another"}),
+    );
+    api.ok(
+        "POST",
+        "/p/demo/approvals",
+        &lead,
+        json!({"kind": "step", "subject": "Deploy"}),
+    );
+    let off = api.ok("GET", &format!("/notify?after={cursor}"), &ana, json!({}));
+    assert!(off["notices"].as_array().unwrap().is_empty(), "{off}");
+    assert_eq!(
+        api.call("GET", "/notify?after=nonsense", &ana, json!({})).0,
+        400
+    );
+
+    // `ag mail watch` runs a program of one's own for each notice.
+    let cli = |args: &[&str], input: &str| sb.az_input("dev", &sb.root, args, input);
+    text(&cli(
+        &["remote", "set", &server.base, "--machine", "dev"],
+        "",
+    ));
+    text(&cli(&["remote", "login"], &format!("{ana}\n")));
+    let settings = text(&cli(
+        &["mail", "notify", "--mail", "addressed", "--approvals", "on"],
+        "",
+    ));
+    assert!(settings.contains("mail: addressed"), "{settings}");
+    assert!(settings.contains("approvals: on"), "{settings}");
+    let seen = sb.root.join("seen.txt");
+    let script = sb.root.join("notify.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$1\" \"$2\" \"$3\" >> '{}'\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let watch = sb
+        .command(
+            env!("CARGO_BIN_EXE_ag"),
+            "dev",
+            &sb.root,
+            &["mail", "watch", "--seconds", "8"],
+        )
+        .env("AG_NOTIFY_COMMAND", &script)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    let later = api.ok(
+        "POST",
+        "/p/demo/mail",
+        &codex,
+        json!({"to": ["Ana"], "room": "fix", "body": "Tests are green"}),
+    );
+    let out = watch.wait_with_output().unwrap();
+    let stdout = text(&out);
+    assert!(stdout.contains("Watching"), "{stdout}");
+    let seen = std::fs::read_to_string(&seen).unwrap_or_default();
+    assert!(seen.contains("@codex"), "{seen}\n{stdout}");
+    assert!(seen.contains("|Tests are green|"), "{seen}");
+    assert!(
+        seen.contains(&format!("{}/p/demo/mail?m={}", server.base, later["id"])),
+        "{seen}"
+    );
+    let plist = text(&cli(&["mail", "watch", "--launchd"], ""));
+    assert!(plist.contains("<string>ag.mail-watch</string>"), "{plist}");
+}

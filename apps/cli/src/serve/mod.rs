@@ -12,6 +12,7 @@ mod legacy;
 mod mail;
 mod memory;
 mod nav;
+mod notify;
 mod pages;
 mod runs;
 mod search;

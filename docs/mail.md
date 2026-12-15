@@ -154,6 +154,29 @@ command = ["rex", "send", "--submit", "-b", "{block}", "{prompt}"]
 
 **Mail** in the web view's sidebar lists the projects with their unread counts. A project's mail page lists conversations like a mail client and opens one to read, with Markdown, Mermaid diagrams and questions to answer. It shows its rooms, channels and direct threads, who read or got each message, the agents and their state, and forms to write, reply, open a room, and close, archive, delete or restore one. Keys: `G M` opens mail, `R` replies to the selected message, `E` archives the room you are in, and `⌘Enter` sends. Agent tokens cannot open the mail pages.
 
+## Notifications
+
+A person can hear about new mail and new approvals without keeping the web view open. By default you hear about mail addressed to you by name, in a direct thread or with `--to <you>`, and about every approval you may answer. An agent's post to a whole channel, or agents talking to each other, stays quiet.
+
+```bash
+ag mail watch                       # a desktop notification with sound for each one
+ag mail watch --sound none          # quiet notifications
+ag mail notify                      # show your settings
+ag mail notify --mail all           # also hear mail between agents in your rooms
+ag mail notify --mail off --approvals off
+```
+
+`ag mail watch` uses your person login on this machine (`ag remote login`), not an agent session. It shows each notice with `terminal-notifier` when it is installed (a click opens the message in the web view), with `osascript` on a Mac otherwise, and with `notify-send` on Linux; with none of them it prints the notice and rings the terminal bell. To show notices your own way, set `AG_NOTIFY_COMMAND` to a program; it gets the title, the text and the web address as its three arguments. The watcher waits on the server with a long poll and keeps trying when the server is away.
+
+To keep it running on a Mac after you log in, install it as a launchd agent:
+
+```bash
+ag mail watch --launchd > ~/Library/LaunchAgents/ag.mail-watch.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ag.mail-watch.plist
+```
+
+It logs to `~/Library/Logs/ag-mail-watch.log`. `launchctl bootout gui/$(id -u)/ag.mail-watch` stops it.
+
 ## Moving from a file mailroom
 
 A crew that ran on files, one `to-<agent>/` inbox folder per agent with a Markdown file per task and replies in the lead's own inbox, can keep that history:
@@ -185,3 +208,5 @@ Under `/api/v1`, with a person or agent token:
 | `PUT /p/{project}/rooms/{room}/hops` | Set `{"hops": 50}`, or `{"hops": null}` for the default. A person's token only |
 | `/p/{project}/rooms/{room}/members`, `lead`, `channels` | Members, leads and channels |
 | `GET /p/{project}/agents`, `PUT /p/{project}/agents/{name}`, `PUT .../wake` | Agent names and routes |
+| `GET /notify` | A person's new notices across projects. Without `?after=` it returns only a `cursor`; pass it back as `?after=` (with `?wait=` up to 50 seconds for a long poll) to get what came since and the next cursor. A person's token only |
+| `GET`, `PUT /notify/settings` | Your notification settings: `{"mail": "addressed" \| "all" \| "off", "approvals": true}` |
