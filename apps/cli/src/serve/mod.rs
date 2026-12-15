@@ -135,7 +135,7 @@ pub(crate) fn serve(
             .route("/approvals", get(approvals::page))
             .route("/approvals/rules/{project}", post(approvals::set_rules))
             .route("/approvals/{id}/{action}", post(approvals::decide))
-            .route("/mail", get(mail::index))
+            .route("/mail", get(mail::index).post(mail::send_any))
             .route("/p/{project}/mail", get(mail::page).post(mail::send))
             .route("/p/{project}/mail/rooms", post(mail::open_room))
             .route("/p/{project}/mail/rooms/{room}/{action}", post(mail::on_room))

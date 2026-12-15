@@ -26,18 +26,13 @@ use threads::{Item, Sort};
 // How many messages a view shows, newest last.
 const SHOWN: usize = 100;
 
-pub(super) struct ProjectRow {
+// A project in the filter row: its name, how much waits unread in it, and
+// the view of its mail.
+pub(super) struct ProjectChip {
     name: String,
     unread: i64,
-    rooms: usize,
-    open: usize,
-}
-
-#[derive(Template)]
-#[template(path = "mail-index.html")]
-struct IndexPage {
-    layout: Layout,
-    projects: Vec<ProjectRow>,
+    href: String,
+    on: bool,
 }
 
 pub(super) struct RoomRow {
@@ -84,6 +79,8 @@ pub(super) struct AgentRow {
 
 pub(super) struct MessageRow {
     id: i64,
+    // The project the message is in: the inbox shows every project's mail.
+    project: String,
     // The body as HTML, for the reading view.
     html: String,
     // Its plain text, for a message shown folded.
@@ -102,6 +99,9 @@ pub(super) struct MessageRow {
     asks: bool,
     // The viewer answered them before.
     answered: bool,
+    // It waits on the viewer: unread and for them, or questions to them
+    // not answered yet.
+    needs: bool,
     room: String,
     label: String,
     author: String,
@@ -140,6 +140,9 @@ pub(super) struct ThreadRow {
     // Who wrote in it, first writer first.
     senders: String,
     count: usize,
+    // Where it is: "room", or "project · room" when the list shows every
+    // project.
+    place: String,
     room: String,
     label: String,
     subject: String,
@@ -148,6 +151,17 @@ pub(super) struct ThreadRow {
     unread: bool,
     for_you: bool,
     task: bool,
+    // It waits on the viewer.
+    needs: bool,
+    // It is the conversation open to read.
+    on: bool,
+}
+
+// A heading in the list and the conversations under it.
+pub(super) struct Section {
+    title: &'static str,
+    id: &'static str,
+    threads: Vec<ThreadRow>,
 }
 
 pub(super) struct SortChoice {
@@ -156,10 +170,27 @@ pub(super) struct SortChoice {
     on: bool,
 }
 
+// A view chip: Inbox, Needs you, Unread.
+pub(super) struct Tab {
+    label: &'static str,
+    n: usize,
+    href: String,
+    on: bool,
+}
+
+// A room the viewer may write in, for the compose form.
+pub(super) struct Writable {
+    project: String,
+    room: String,
+    on: bool,
+}
+
 // One conversation, open to read.
 pub(super) struct Reading {
     // The message the address names.
     focus: i64,
+    project: String,
+    project_href: String,
     subject: String,
     room: String,
     room_href: String,
@@ -174,39 +205,50 @@ pub(super) struct Reading {
     reply_to: i64,
     reply_author: String,
     closed: bool,
+    // The viewer may write in its project.
+    may_write: bool,
+    // Rooms of its project a message may be forwarded to.
+    forward_rooms: Vec<String>,
 }
 
 #[derive(Template)]
 #[template(path = "mail.html")]
-struct ProjectPage {
+struct MailPage {
     layout: Layout,
-    project: String,
+    // The project the page is about, or none for every project's mail.
+    scope: Option<String>,
     me: String,
     unread: i64,
+    // Conversations that wait on the viewer.
+    needs: usize,
     view: &'static str,
+    tabs: Vec<Tab>,
+    projects: Vec<ProjectChip>,
+    all_projects_href: String,
     // The room and channel the page shows, if any.
     room: Option<RoomRow>,
     channel: Option<String>,
     rooms: Vec<RoomRow>,
+    all_rooms_href: String,
     deleted: Vec<RoomRow>,
     channels: Vec<ChannelRow>,
     agents: Vec<AgentRow>,
-    threads: Vec<ThreadRow>,
-    // How many messages the conversations hold.
-    shown: usize,
+    sections: Vec<Section>,
+    threads: usize,
     reading: Option<Reading>,
     // Why the conversation the address names is not shown.
     note: Option<String>,
     sort: &'static str,
     sorts: Vec<SortChoice>,
-    all_href: String,
-    unread_href: String,
     list_href: String,
+    // Where the order form posts: the page's own address.
+    base_href: String,
     has_mermaid: bool,
     mermaid: &'static str,
     mail_script_href: &'static str,
     // Rooms that take mail, for the compose form.
-    writable: Vec<String>,
+    writable: Vec<Writable>,
+    // The viewer may steer the project's rooms.
     may_write: bool,
     // A message after a write the server refused.
     error: Option<String>,
@@ -214,11 +256,16 @@ struct ProjectPage {
 
 #[derive(Deserialize, Default, Clone)]
 pub(super) struct View {
+    // The project the page is about: set from the address's path, never
+    // from its query.
+    #[serde(skip)]
+    scope: Option<String>,
     #[serde(default)]
     room: Option<String>,
     #[serde(default)]
     channel: Option<String>,
-    // "unread" for the viewer's own unread mail.
+    // "unread" for the viewer's own unread mail, "needs" for what waits
+    // on them.
     #[serde(default)]
     show: Option<String>,
     // The list's order: newest, oldest, unread, room or sender.
@@ -234,12 +281,33 @@ impl View {
         Sort::parse(self.sort.as_deref())
     }
 
-    // Another view in the same order.
+    fn showing(&self) -> Option<&'static str> {
+        match self.show.as_deref() {
+            Some("unread") => Some("unread"),
+            Some("needs") => Some("needs"),
+            _ => None,
+        }
+    }
+
+    // Another view in the same project and order.
     fn to(&self, room: Option<&str>, channel: Option<&str>, show: Option<&str>) -> View {
         View {
+            scope: self.scope.clone(),
             room: room.map(str::to_string),
             channel: channel.map(str::to_string),
             show: show.map(str::to_string),
+            sort: self.sort.clone(),
+            m: None,
+        }
+    }
+
+    // The same filters and order in another project, or in every project.
+    fn within(&self, scope: Option<&str>) -> View {
+        View {
+            scope: scope.map(str::to_string),
+            room: None,
+            channel: None,
+            show: self.show.clone(),
             sort: self.sort.clone(),
             m: None,
         }
@@ -251,8 +319,11 @@ impl View {
     }
 
     // The page's own address for this view, from names the server checked.
-    fn href(&self, project: &str) -> String {
-        let mut out = format!("/p/{project}/mail");
+    fn href(&self) -> String {
+        let mut out = match &self.scope {
+            Some(project) => format!("/p/{project}/mail"),
+            None => "/mail".to_string(),
+        };
         let mut sep = '?';
         let mut add = |key: &str, value: &str| {
             out.push(sep);
@@ -264,14 +335,16 @@ impl View {
             );
             sep = '&';
         };
-        if let Some(room) = &self.room {
-            add("room", room);
+        if self.scope.is_some() {
+            if let Some(room) = &self.room {
+                add("room", room);
+            }
+            if let Some(channel) = &self.channel {
+                add("channel", channel);
+            }
         }
-        if let Some(channel) = &self.channel {
-            add("channel", channel);
-        }
-        if self.show.as_deref() == Some("unread") {
-            add("show", "unread");
+        if let Some(show) = self.showing() {
+            add("show", show);
         }
         let order = self.order();
         if order != Sort::Newest {
@@ -414,6 +487,7 @@ fn message_row(
     let mine = receipts.iter().find(|r| r.member == me);
     Ok(MessageRow {
         id: m.id,
+        project: m.project.clone(),
         html: String::new(),
         snippet: String::new(),
         open: false,
@@ -423,6 +497,7 @@ fn message_row(
         quoted: Vec::new(),
         asks: false,
         answered: false,
+        needs: false,
         room: m.room.clone(),
         label: channel_label(m),
         author: m.author.clone(),
@@ -475,45 +550,19 @@ pub(super) fn unread_total(app: &App, viewer: &Viewer) -> ag_core::Result<i64> {
     Ok(total)
 }
 
-pub(super) async fn index(State(app): Shared, viewer: Viewer) -> Response {
-    blocking(move || {
-        let Some(mode) = &app.server else {
-            return no_server(&app);
-        };
-        let by = match person(&viewer) {
-            Ok(by) => by.clone(),
-            Err((status, why)) => return app.fail(status, why),
-        };
-        let found = (|| -> ag_core::Result<Vec<ProjectRow>> {
-            let reach = app.reach(&viewer)?;
-            let projects = reach.readable(docs::projects(&app.home)?);
-            let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
-            let mut rows = Vec::new();
-            for name in projects {
-                let rooms = db.rooms(&by, &name, false)?;
-                rows.push(ProjectRow {
-                    unread: db.unread_mail(&by, &name)?,
-                    open: rooms
-                        .iter()
-                        .filter(|r| matches!(r.state, RoomState::Open | RoomState::Closing))
-                        .count(),
-                    rooms: rooms.len(),
-                    name,
-                });
-            }
-            Ok(rows)
-        })();
-        let projects = match found {
-            Ok(rows) => rows,
-            Err(e) => return app.fail_error(&e),
-        };
-        let unread: i64 = projects.iter().map(|p| p.unread).sum();
-        let layout = Layout::new("Mail", vec![home_crumb(), Crumb::here("Mail")])
-            .with_badge(unread as usize)
-            .with_section("mail");
-        render(IndexPage { layout, projects })
-    })
-    .await
+// The most messages the inbox of every project reads, newest kept.
+const SHOWN_ALL: usize = 300;
+
+// Mail opens on one inbox: every project's conversations, newest first,
+// with what waits on the viewer above the rest. Projects and rooms filter
+// it; none is a door to go through first.
+pub(super) async fn index(
+    State(app): Shared,
+    viewer: Viewer,
+    Query(mut shown): Query<View>,
+) -> Response {
+    shown.scope = None;
+    blocking(move || render_page(&app, &viewer, &shown, None)).await
 }
 
 fn no_server(app: &App) -> Response {
@@ -523,22 +572,52 @@ fn no_server(app: &App) -> Response {
     )
 }
 
+// The same inbox, filtered to one project, where its rooms are steered.
 pub(super) async fn page(
     State(app): Shared,
     viewer: Viewer,
     Path(project): Path<String>,
-    Query(shown): Query<View>,
+    Query(mut shown): Query<View>,
 ) -> Response {
-    blocking(move || render_page(&app, &viewer, &project, &shown, None)).await
+    shown.scope = Some(project);
+    blocking(move || render_page(&app, &viewer, &shown, None)).await
 }
 
-fn render_page(
-    app: &App,
-    viewer: &Viewer,
-    project: &str,
-    shown: &View,
-    error: Option<String>,
-) -> Response {
+// What the page reads of one project.
+struct Source {
+    name: String,
+    me: String,
+    live: Vec<Room>,
+    unread: i64,
+    may_write: bool,
+}
+
+fn me_in<'a>(sources: &'a [Source], project: &str, fallback: &'a str) -> &'a str {
+    sources
+        .iter()
+        .find(|s| s.name == project)
+        .map_or(fallback, |s| s.me.as_str())
+}
+
+// Which messages wait on the viewer: unread mail for them, and questions
+// to them not answered yet, in a room that still takes mail.
+fn mark_needs<'a>(rows: &mut [MessageRow], found: &[Message], me_of: impl Fn(&str) -> &'a str) {
+    for (row, m) in rows.iter_mut().zip(found) {
+        let me = me_of(&row.project);
+        row.asks = !row.closed
+            && m.to.iter().any(|t| t == me)
+            && !docs::mail_questions(&m.body).0.is_empty();
+        row.answered = row.asks
+            && found.iter().any(|r| {
+                r.reply_to == Some(m.id)
+                    && r.author == me
+                    && docs::answers_in(&r.body).is_some_and(|sheet| sheet.message == m.id)
+            });
+        row.needs = !row.closed && ((row.for_you && row.unread) || (row.asks && !row.answered));
+    }
+}
+
+fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) -> Response {
     let Some(mode) = &app.server else {
         return no_server(app);
     };
@@ -546,37 +625,62 @@ fn render_page(
         Ok(by) => by.clone(),
         Err((status, why)) => return app.fail(status, why),
     };
-    let built = (|| -> ag_core::Result<ProjectPage> {
-        docs::check_part(project)?;
+    let scope = shown.scope.clone();
+    let built = (|| -> ag_core::Result<MailPage> {
         let reach = app.reach(viewer)?;
-        if !reach.can(project, Level::Read) {
-            return Err(ag_core::Error::not_found(format!("no project {project}")));
+        if let Some(project) = &scope {
+            docs::check_part(project)?;
+            if !reach.can(project, Level::Read) {
+                return Err(ag_core::Error::not_found(format!("no project {project}")));
+            }
         }
-        let may_write = reach.can(project, Level::Write);
+        let mut readable = reach.readable(docs::projects(&app.home)?);
+        if let Some(project) = &scope
+            && !readable.contains(project)
+        {
+            readable.push(project.clone());
+        }
         let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
         let now = view::now();
-        let me = db.mail_self(&by, project)?;
-        let live = db.rooms(&by, project, false)?;
-        let gone = db.rooms(&by, project, true)?;
-        let picked = shown
-            .room
+        let mut sources = Vec::new();
+        for name in readable {
+            sources.push(Source {
+                me: db.mail_self(&by, &name)?,
+                live: db.rooms(&by, &name, false)?,
+                unread: db.unread_mail(&by, &name)?,
+                may_write: reach.can(&name, Level::Write),
+                name,
+            });
+        }
+        let here = scope
             .as_deref()
-            .and_then(|name| live.iter().chain(gone.iter()).find(|r| r.name == name));
-        if shown.room.is_some() && picked.is_none() {
+            .and_then(|p| sources.iter().find(|s| s.name == p));
+        let gone = match &scope {
+            Some(project) => db.rooms(&by, project, true)?,
+            None => Vec::new(),
+        };
+        let me = here.map_or_else(|| by.person.clone(), |s| s.me.clone());
+        let picked = here.and_then(|src| {
+            shown
+                .room
+                .as_deref()
+                .and_then(|name| src.live.iter().chain(gone.iter()).find(|r| r.name == name))
+        });
+        if here.is_some() && shown.room.is_some() && picked.is_none() {
             return Err(ag_core::Error::not_found(format!(
-                "no room {} in {project}",
-                shown.room.as_deref().unwrap_or_default()
+                "no room {} in {}",
+                shown.room.as_deref().unwrap_or_default(),
+                scope.as_deref().unwrap_or_default()
             )));
         }
-        let channels = match picked {
-            Some(room) if room.state != RoomState::Deleted => {
-                db.channels(&by, project, &room.name)?
+        let channels = match (here, picked) {
+            (Some(src), Some(room)) if room.state != RoomState::Deleted => {
+                db.channels(&by, &src.name, &room.name)?
             }
             _ => Vec::new(),
         };
-        let channel = shown
-            .channel
-            .as_deref()
+        let channel = here
+            .and(shown.channel.as_deref())
             .map(|c| c.trim_start_matches('#').to_string());
         if let Some(name) = &channel
             && !channels.iter().any(|c| &c.name == name)
@@ -590,51 +694,72 @@ fn render_page(
             limit: Some(SHOWN),
             ..MailFilter::default()
         };
-        let closed_room = |name: &str| {
-            live.iter()
-                .chain(gone.iter())
+        let closed_room = |project: &str, name: &str| {
+            let deleted = gone.iter().filter(|_| scope.as_deref() == Some(project));
+            sources
+                .iter()
+                .filter(|s| s.name == project)
+                .flat_map(|s| s.live.iter())
+                .chain(deleted)
                 .find(|r| r.name == name)
                 .is_none_or(|r| matches!(r.state, RoomState::Archived | RoomState::Deleted))
         };
-        let (view, found): (&'static str, Vec<Message>) = if shown.show.as_deref() == Some("unread")
-        {
-            let items = db.inbox(
-                &by,
-                project,
-                &MailFilter {
-                    unread: true,
-                    ..limit.clone()
-                },
-            )?;
-            ("unread", items.into_iter().map(|i| i.message).collect())
-        } else if let (Some(room), Some(channel)) = (picked, &channel) {
-            (
-                "channel",
-                db.channel_mail(&by, project, &room.name, channel, &limit)?,
-            )
-        } else if let Some(room) = picked {
-            let filter = MailFilter {
-                room: Some(room.name.clone()),
-                ..limit.clone()
-            };
-            if room.state == RoomState::Deleted {
-                ("room", Vec::new())
-            } else {
-                ("room", db.all_mail(&by, project, &filter)?)
+        let (place, found): (&'static str, Vec<Message>) = match here {
+            Some(src) => {
+                let project = src.name.as_str();
+                if let (Some(room), Some(channel)) = (picked, &channel) {
+                    (
+                        "channel",
+                        db.channel_mail(&by, project, &room.name, channel, &limit)?,
+                    )
+                } else if let Some(room) = picked {
+                    let filter = MailFilter {
+                        room: Some(room.name.clone()),
+                        ..limit.clone()
+                    };
+                    if room.state == RoomState::Deleted {
+                        ("room", Vec::new())
+                    } else {
+                        ("room", db.all_mail(&by, project, &filter)?)
+                    }
+                } else {
+                    ("all", db.all_mail(&by, project, &limit)?)
+                }
             }
-        } else {
-            ("all", db.all_mail(&by, project, &limit)?)
+            None => {
+                let mut all = Vec::new();
+                for src in sources.iter().filter(|s| !s.live.is_empty()) {
+                    all.extend(db.all_mail(&by, &src.name, &limit)?);
+                }
+                all.sort_by_key(|m| m.id);
+                let extra = all.len().saturating_sub(SHOWN_ALL);
+                all.drain(..extra);
+                ("all", all)
+            }
         };
+        let view = shown.showing().unwrap_or(place);
         let mut rows = Vec::new();
         for m in &found {
-            rows.push(message_row(&db, now, &me, m, closed_room(&m.room))?);
+            let at = me_in(&sources, &m.project, &me);
+            rows.push(message_row(
+                &db,
+                now,
+                at,
+                m,
+                closed_room(&m.project, &m.room),
+            )?);
         }
+        mark_needs(&mut rows, &found, |p| me_in(&sources, p, &me));
         let items: Vec<Item> = rows
             .iter()
             .map(|r| Item {
                 id: r.id,
                 reply_to: r.reply_to,
-                room: r.room.clone(),
+                room: if scope.is_some() {
+                    r.room.clone()
+                } else {
+                    format!("{}/{}", r.project, r.room)
+                },
                 author: r.author.clone(),
                 unread: r.unread,
             })
@@ -642,86 +767,190 @@ fn render_page(
         let order = shown.order();
         let mut convs = threads::group(&items);
         threads::sort(&mut convs, &items, order);
-        let thread_rows: Vec<ThreadRow> = convs
-            .iter()
-            .map(|t| thread_row(project, shown, &rows, t))
+        let needs_of = |t: &threads::Thread| t.members.iter().any(|&i| rows[i].needs);
+        let unread_of = |t: &threads::Thread| t.members.iter().any(|&i| rows[i].unread);
+        let mut display: Vec<usize> = (0..convs.len())
+            .filter(|&i| match shown.showing() {
+                Some("unread") => unread_of(&convs[i]),
+                Some("needs") => needs_of(&convs[i]),
+                _ => true,
+            })
             .collect();
-        let count = rows.len();
-        let (reading, note) = match shown.m {
-            None => (None, None),
-            Some(id) => match convs
+        // In the default order what waits on the viewer comes first; the
+        // sort is stable, so each part stays newest first.
+        let pin = shown.showing().is_none() && order == Sort::Newest;
+        if pin {
+            display.sort_by_key(|&i| !needs_of(&convs[i]));
+        }
+        let pinned = if pin {
+            display.iter().filter(|&&i| needs_of(&convs[i])).count()
+        } else {
+            0
+        };
+        let needs = convs.iter().filter(|t| needs_of(t)).count();
+        let unread_threads = convs.iter().filter(|t| unread_of(t)).count();
+        let open_at = shown.m.and_then(|id| {
+            convs
                 .iter()
                 .position(|t| t.members.iter().any(|&i| rows[i].id == id))
-            {
-                Some(at) => {
-                    let mut reading =
-                        read_conversation(project, shown, at, &convs, rows, &found, &me);
-                    for m in reading.messages.iter_mut().filter(|m| m.open) {
-                        m.quoted = quoted(&db, &by, project, now, m)?;
-                    }
-                    (Some(reading), None)
+        });
+        let every = scope.is_none();
+        let row_of = |ci: usize| thread_row(shown, &rows, &convs[ci], every, open_at == Some(ci));
+        let title = match view {
+            "unread" => "Unread",
+            "needs" => "Needs you",
+            "room" => "Mail in this room",
+            "channel" => "Mail in this channel",
+            _ => "All mail",
+        };
+        let sections = if pinned > 0 && pinned < display.len() {
+            vec![
+                Section {
+                    title: "Needs you",
+                    id: "needs-you",
+                    threads: display[..pinned].iter().map(|&i| row_of(i)).collect(),
+                },
+                Section {
+                    title: "Everything else",
+                    id: "everything-else",
+                    threads: display[pinned..].iter().map(|&i| row_of(i)).collect(),
+                },
+            ]
+        } else {
+            vec![Section {
+                title: if pinned > 0 { "Needs you" } else { title },
+                id: "conversations",
+                threads: display.iter().map(|&i| row_of(i)).collect(),
+            }]
+        };
+        let (reading, note) = match (shown.m, open_at) {
+            (None, _) => (None, None),
+            (Some(_), Some(ci)) => {
+                let at = display.iter().position(|&i| i == ci);
+                let project = rows[convs[ci].root()].project.clone();
+                let src = sources.iter().find(|s| s.name == project);
+                let mut reading =
+                    read_conversation(shown, at, &display, ci, &convs, rows, &found, &me);
+                reading.may_write = src.is_some_and(|s| s.may_write);
+                reading.forward_rooms = src
+                    .map(|s| {
+                        s.live
+                            .iter()
+                            .filter(|r| matches!(r.state, RoomState::Open | RoomState::Closing))
+                            .map(|r| r.name.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for m in reading.messages.iter_mut().filter(|m| m.open) {
+                    m.quoted = quoted(&db, &by, &project, now, m)?;
                 }
-                None => (
-                    None,
-                    Some(format!(
-                        "Message #{id} is not among the newest {SHOWN} messages here."
-                    )),
-                ),
-            },
+                (Some(reading), None)
+            }
+            (Some(id), None) => (
+                None,
+                Some(format!(
+                    "Message #{id} is not among the newest {} messages here.",
+                    if every { SHOWN_ALL } else { SHOWN }
+                )),
+            ),
         };
         let has_mermaid = reading.as_ref().is_some_and(|r| {
             r.messages
                 .iter()
                 .any(|m| m.html.contains("language-mermaid"))
         });
-        let agents = db
-            .agent_names(&by, project)?
+        let agents = match &scope {
+            Some(project) => db
+                .agent_names(&by, project)?
+                .iter()
+                .map(|a| agent_row(now, a))
+                .collect(),
+            None => Vec::new(),
+        };
+        let picked_name = picked.map(|r| r.name.as_str());
+        let tab = |label, n, show: Option<&str>| Tab {
+            label,
+            n,
+            href: shown.to(picked_name, channel.as_deref(), show).href(),
+            on: shown.showing() == show,
+        };
+        let tabs = vec![
+            tab("Inbox", 0, None),
+            tab("Needs you", needs, Some("needs")),
+            tab("Unread", unread_threads, Some("unread")),
+        ];
+        let open_room = |r: &&Room| matches!(r.state, RoomState::Open | RoomState::Closing);
+        let writable = sources
             .iter()
-            .map(|a| agent_row(now, a))
+            .filter(|s| s.may_write && scope.as_deref().is_none_or(|p| p == s.name))
+            .flat_map(|s| {
+                s.live.iter().filter(open_room).map(|r| Writable {
+                    project: s.name.clone(),
+                    room: r.name.clone(),
+                    on: picked_name == Some(r.name.as_str()),
+                })
+            })
             .collect();
-        Ok(ProjectPage {
-            layout: Layout::new(
+        let projects = sources
+            .iter()
+            .filter(|s| !s.live.is_empty() || s.unread > 0 || scope.as_deref() == Some(&s.name))
+            .map(|s| ProjectChip {
+                name: s.name.clone(),
+                unread: s.unread,
+                href: shown.within(Some(&s.name)).href(),
+                on: scope.as_deref() == Some(&s.name),
+            })
+            .collect();
+        let room_href = |name: &str| shown.to(Some(name), None, shown.showing()).href();
+        let unread = match here {
+            Some(src) => src.unread,
+            None => sources.iter().map(|s| s.unread).sum(),
+        };
+        let layout = match &scope {
+            Some(project) => Layout::new(
                 &format!("Mail in {project}"),
                 vec![home_crumb(), project_crumb(project), Crumb::here("Mail")],
-            )
-            .with_section("mail"),
-            project: project.to_string(),
-            unread: db.unread_mail(&by, project)?,
+            ),
+            None => Layout::new("Mail", vec![home_crumb(), Crumb::here("Mail")]),
+        }
+        .with_section("mail");
+        Ok(MailPage {
+            layout,
+            unread,
+            needs,
             me,
             view,
-            room: picked.map(|r| {
-                room_row(
-                    now,
-                    r,
-                    true,
-                    shown.to(Some(&r.name), None, None).href(project),
-                )
-            }),
+            tabs,
+            projects,
+            all_projects_href: shown.within(None).href(),
+            room: picked
+                .map(|r| room_row(now, r, true, shown.to(Some(&r.name), None, None).href())),
             channel: channel.clone(),
-            writable: live
-                .iter()
-                .filter(|r| matches!(r.state, RoomState::Open | RoomState::Closing))
-                .map(|r| r.name.clone())
-                .collect(),
-            rooms: live
-                .iter()
-                .map(|r| {
-                    room_row(
-                        now,
-                        r,
-                        picked.is_some_and(|p| p.id == r.id),
-                        shown.to(Some(&r.name), None, None).href(project),
-                    )
+            writable,
+            rooms: here
+                .map(|src| {
+                    src.live
+                        .iter()
+                        .map(|r| {
+                            room_row(
+                                now,
+                                r,
+                                picked_name == Some(r.name.as_str()),
+                                room_href(&r.name),
+                            )
+                        })
+                        .collect()
                 })
-                .collect(),
+                .unwrap_or_default(),
+            all_rooms_href: shown.to(None, None, shown.showing()).href(),
             deleted: gone
                 .iter()
                 .map(|r| {
                     room_row(
                         now,
                         r,
-                        picked.is_some_and(|p| p.id == r.id),
-                        shown.to(Some(&r.name), None, None).href(project),
+                        picked_name == Some(r.name.as_str()),
+                        room_href(&r.name),
                     )
                 })
                 .collect(),
@@ -733,7 +962,9 @@ fn render_page(
                         ChannelKind::Direct => c.name.replace('+', " + "),
                     },
                     name: c.name.clone(),
-                    href: shown.to(Some(&c.room), Some(&c.name), None).href(project),
+                    href: shown
+                        .to(Some(&c.room), Some(&c.name), shown.showing())
+                        .href(),
                     topic: c.topic.clone(),
                     direct: c.kind == ChannelKind::Direct,
                     people_only: c.people_only,
@@ -741,8 +972,8 @@ fn render_page(
                 })
                 .collect(),
             agents,
-            threads: thread_rows,
-            shown: count,
+            threads: display.len(),
+            sections,
             reading,
             note,
             sort: order.key(),
@@ -754,13 +985,17 @@ fn render_page(
                     on: s == order,
                 })
                 .collect(),
-            all_href: shown.to(None, None, None).href(project),
-            unread_href: shown.to(None, None, Some("unread")).href(project),
-            list_href: shown.reading(None).href(project),
+            list_href: shown.reading(None).href(),
+            base_href: View {
+                scope: scope.clone(),
+                ..View::default()
+            }
+            .href(),
             has_mermaid,
             mermaid: super::pages::MERMAID,
             mail_script_href: &crate::assets::MAIL_JS.href,
-            may_write,
+            may_write: here.is_some_and(|s| s.may_write),
+            scope: scope.clone(),
             error: error.clone(),
         })
     })();
@@ -778,7 +1013,13 @@ fn render_page(
 }
 
 // A conversation's row in the list.
-fn thread_row(project: &str, shown: &View, rows: &[MessageRow], t: &threads::Thread) -> ThreadRow {
+fn thread_row(
+    shown: &View,
+    rows: &[MessageRow],
+    t: &threads::Thread,
+    every: bool,
+    on: bool,
+) -> ThreadRow {
     let root = &rows[t.root()];
     let latest = &rows[t.latest()];
     let mut senders: Vec<&str> = Vec::new();
@@ -800,9 +1041,14 @@ fn thread_row(project: &str, shown: &View, rows: &[MessageRow], t: &threads::Thr
     let members = || t.members.iter().map(|&i| &rows[i]);
     ThreadRow {
         root: root.id,
-        href: shown.reading(Some(root.id)).href(project),
+        href: shown.reading(Some(root.id)).href(),
         senders: who,
         count: t.members.len(),
+        place: if every {
+            format!("{} · {}", root.project, root.room)
+        } else {
+            root.room.clone()
+        },
         room: root.room.clone(),
         label: root.label.clone(),
         subject: threads::subject(&root.body),
@@ -818,6 +1064,8 @@ fn thread_row(project: &str, shown: &View, rows: &[MessageRow], t: &threads::Thr
         unread: members().any(|m| m.unread),
         for_you: members().any(|m| m.for_you),
         task: members().any(|m| m.task.is_some()),
+        needs: members().any(|m| m.needs),
+        on,
     }
 }
 
@@ -844,12 +1092,23 @@ fn quoted(
         .collect())
 }
 
-// The conversation at `at` in the list, open to read, with the message
-// the address names open and the rest folded unless unread or newest.
+// A project's own view, with nothing picked.
+fn in_project(project: &str) -> View {
+    View {
+        scope: Some(project.to_string()),
+        ..View::default()
+    }
+}
+
+// The conversation `ci` open to read, at `at` in the list's order when the
+// list shows it, with the message the address names open and the rest
+// folded unless unread or newest.
+#[allow(clippy::too_many_arguments)]
 fn read_conversation(
-    project: &str,
     shown: &View,
-    at: usize,
+    at: Option<usize>,
+    order: &[usize],
+    ci: usize,
     convs: &[threads::Thread],
     rows: Vec<MessageRow>,
     found: &[Message],
@@ -857,22 +1116,21 @@ fn read_conversation(
 ) -> Reading {
     // The message asked for: it is in this conversation.
     let focus = shown.m.unwrap_or_default();
-    let t = &convs[at];
+    let t = &convs[ci];
     let first = &found[t.root()];
     let latest = &rows[t.latest()];
-    let open_at = |n: usize| shown.reading(Some(rows[convs[n].root()].id)).href(project);
-    let prev = at.checked_sub(1).map(open_at);
-    let next = (at + 1 < convs.len()).then(|| open_at(at + 1));
+    let open_at = |n: usize| shown.reading(Some(rows[convs[order[n]].root()].id)).href();
+    let prev = at.and_then(|a| a.checked_sub(1)).map(open_at);
+    let next = at.and_then(|a| (a + 1 < order.len()).then(|| open_at(a + 1)));
     let subject = threads::subject(&rows[t.root()].body);
     let label = rows[t.root()].label.clone();
     let (reply_to, reply_author, closed) = (latest.id, latest.author.clone(), latest.closed);
+    let project = first.project.clone();
     let room = first.room.clone();
-    let room_href = shown.to(Some(&room), None, None).href(project);
-    let label_href = (!first.channel.is_empty()).then(|| {
-        shown
-            .to(Some(&room), Some(&first.channel), None)
-            .href(project)
-    });
+    let home = in_project(&project);
+    let room_href = home.to(Some(&room), None, None).href();
+    let label_href = (!first.channel.is_empty())
+        .then(|| home.to(Some(&room), Some(&first.channel), None).href());
     let last = t.members.len() - 1;
     let mut slots: Vec<Option<MessageRow>> = rows.into_iter().map(Some).collect();
     let messages = t
@@ -910,19 +1168,23 @@ fn read_conversation(
         .collect();
     Reading {
         focus,
+        project_href: home.href(),
+        project,
         subject,
         room,
         room_href,
         label,
         label_href,
-        pos: at + 1,
-        total: convs.len(),
+        pos: at.map_or(0, |a| a + 1),
+        total: order.len(),
         prev,
         next,
         messages,
         reply_to,
         reply_author,
         closed,
+        may_write: false,
+        forward_rooms: Vec::new(),
     }
 }
 
@@ -938,6 +1200,9 @@ pub(super) struct SendForm {
     body: String,
     #[serde(default)]
     task: Option<String>,
+    // From the inbox of every project: "project/room".
+    #[serde(default, rename = "where")]
+    where_: String,
     // The view to come back to.
     #[serde(default)]
     back_room: String,
@@ -949,6 +1214,9 @@ pub(super) struct SendForm {
     back_sort: String,
     #[serde(default)]
     back_m: String,
+    // Back to the inbox of every project, not the project's own view.
+    #[serde(default)]
+    back_all: String,
 }
 
 #[derive(Deserialize)]
@@ -976,9 +1244,10 @@ fn names(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn back(form: &SendForm) -> View {
+fn back(form: &SendForm, project: &str) -> View {
     let some = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_string());
     View {
+        scope: form.back_all.trim().is_empty().then(|| project.to_string()),
         room: some(&form.back_room),
         channel: some(&form.back_channel),
         show: some(&form.back_show),
@@ -990,7 +1259,7 @@ fn back(form: &SendForm) -> View {
 // Runs one write as the signed-in person, wakes whoever waits on mail,
 // and goes back to the page; a write the server refuses shows the page
 // again with why.
-fn write<F>(app: &App, viewer: &Viewer, project: &str, shown: View, anchor: F) -> Response
+fn write<F>(app: &App, viewer: &Viewer, shown: View, anchor: F) -> Response
 where
     F: FnOnce(&Db, &Actor) -> ag_core::Result<Option<String>>,
 {
@@ -1008,7 +1277,7 @@ where
     match done {
         Ok((at, latest)) => {
             mode.mail.send_replace(latest);
-            let mut href = shown.href(project);
+            let mut href = shown.href();
             match at {
                 // A whole address to go to instead.
                 Some(at) if at.starts_with('@') => href = at[1..].to_string(),
@@ -1029,7 +1298,6 @@ where
             render_page(
                 app,
                 viewer,
-                project,
                 &shown,
                 Some(super::shown(&app.home, &e.to_string())),
             )
@@ -1057,8 +1325,8 @@ pub(super) async fn send(
         return foreign();
     }
     blocking(move || {
-        let shown = back(&form);
-        write(&app, &viewer, &project, shown, |db, by| {
+        let shown = back(&form, &project);
+        write(&app, &viewer, shown, |db, by| {
             let some = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_string());
             let sent = db.send_mail(
                 by,
@@ -1073,6 +1341,41 @@ pub(super) async fn send(
                 },
             )?;
             Ok(Some(format!("m{}", sent.id)))
+        })
+    })
+    .await
+}
+
+// A message written from the inbox of every project: its room names the
+// project too, as "project/room".
+pub(super) async fn send_any(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Form(form): Form<SendForm>,
+) -> Response {
+    if !same_origin(&headers, &app.listen) {
+        return foreign();
+    }
+    blocking(move || {
+        let Some((project, room)) = form.where_.trim().split_once('/') else {
+            return app.fail(StatusCode::BAD_REQUEST, "pick a room to write in");
+        };
+        let (project, room) = (project.trim().to_string(), room.trim().to_string());
+        let shown = View::default();
+        write(&app, &viewer, shown, |db, by| {
+            let sent = db.send_mail(
+                by,
+                &project,
+                &NewMessage {
+                    room: (!room.is_empty()).then(|| room.clone()),
+                    to: names(&form.to),
+                    body: form.body.trim_end().to_string(),
+                    task: form.task.is_some(),
+                    ..NewMessage::default()
+                },
+            )?;
+            Ok(Some(format!("@/mail?m={}#m{}", sent.id, sent.id)))
         })
     })
     .await
@@ -1093,6 +1396,7 @@ fn send_form(pairs: &[(String, String)]) -> SendForm {
             "back_show" => &mut form.back_show,
             "back_sort" => &mut form.back_sort,
             "back_m" => &mut form.back_m,
+            "back_all" => &mut form.back_all,
             "task" => {
                 form.task = Some(value.clone());
                 continue;
@@ -1116,18 +1420,18 @@ pub(super) async fn on_message(
     }
     let form = send_form(&pairs);
     blocking(move || {
-        let shown = back(&form);
+        let shown = back(&form, &project);
         match action.as_str() {
-            "reply" => write(&app, &viewer, &project, shown, |db, by| {
+            "reply" => write(&app, &viewer, shown, |db, by| {
                 let sent =
                     db.reply_mail(by, &project, id, form.body.trim_end(), &names(&form.to))?;
                 Ok(Some(format!("m{}", sent.id)))
             }),
-            "read" => write(&app, &viewer, &project, shown, |db, by| {
+            "read" => write(&app, &viewer, shown, |db, by| {
                 db.read_mail(by, &project, id)?;
                 Ok(Some(format!("m{id}")))
             }),
-            "forward" => write(&app, &viewer, &project, shown.clone(), |db, by| {
+            "forward" => write(&app, &viewer, shown.clone(), |db, by| {
                 let sent = db.send_mail(
                     by,
                     &project,
@@ -1146,9 +1450,9 @@ pub(super) async fn on_message(
                     m: Some(sent.id),
                     ..shown
                 };
-                Ok(Some(format!("@{}#m{}", at.href(&project), sent.id)))
+                Ok(Some(format!("@{}#m{}", at.href(), sent.id)))
             }),
-            "answer" => write(&app, &viewer, &project, shown, |db, by| {
+            "answer" => write(&app, &viewer, shown, |db, by| {
                 let answers = docs::answers_from_form(&pairs);
                 let sent = db.answer_mail(by, &project, id, &answers)?;
                 Ok(Some(format!("m{}", sent.id)))
@@ -1175,10 +1479,11 @@ pub(super) async fn open_room(
     blocking(move || {
         let name = form.name.trim().to_string();
         let shown = View {
+            scope: Some(project.clone()),
             room: Some(name.clone()),
             ..View::default()
         };
-        write(&app, &viewer, &project, shown, |db, by| {
+        write(&app, &viewer, shown, |db, by| {
             db.open_room(
                 by,
                 &project,
@@ -1207,6 +1512,7 @@ pub(super) async fn on_room(
     }
     blocking(move || {
         let shown = View {
+            scope: Some(project.clone()),
             room: Some(room.clone()),
             ..View::default()
         };
@@ -1216,17 +1522,17 @@ pub(super) async fn on_room(
             move |db: &Db, by: &Actor| f(db, by, &project, &room).map(|_| None)
         };
         match action.as_str() {
-            "close" => write(&app, &viewer, &project, shown, act(Db::close_room)),
-            "archive" => write(&app, &viewer, &project, shown, act(Db::archive_room)),
-            "reopen" => write(&app, &viewer, &project, shown, act(Db::reopen_room)),
-            "restore" => write(&app, &viewer, &project, shown, act(Db::restore_room)),
+            "close" => write(&app, &viewer, shown, act(Db::close_room)),
+            "archive" => write(&app, &viewer, shown, act(Db::archive_room)),
+            "reopen" => write(&app, &viewer, shown, act(Db::reopen_room)),
+            "restore" => write(&app, &viewer, shown, act(Db::restore_room)),
             // A deleted room's page shows when its mail goes for good,
             // with its restore.
-            "delete" => write(&app, &viewer, &project, shown, |db, by| {
+            "delete" => write(&app, &viewer, shown, |db, by| {
                 db.delete_room(by, &project, &room, form.confirm.trim())?;
                 Ok(None)
             }),
-            "hops" => write(&app, &viewer, &project, shown, |db, by| {
+            "hops" => write(&app, &viewer, shown, |db, by| {
                 let hops = match form.hops.trim() {
                     "" => None,
                     n => Some(n.parse::<i64>().map_err(|_| {
@@ -1305,14 +1611,17 @@ mod tests {
     #[test]
     fn a_view_names_its_room_and_channel_in_its_address() {
         let view = View {
+            scope: Some("demo".to_string()),
             room: Some("fix".to_string()),
             channel: Some("@a+@b".to_string()),
             ..View::default()
         };
-        assert_eq!(
-            view.href("demo"),
-            "/p/demo/mail?room=fix&channel=%40a%2B%40b"
-        );
-        assert_eq!(View::default().href("demo"), "/p/demo/mail");
+        assert_eq!(view.href(), "/p/demo/mail?room=fix&channel=%40a%2B%40b");
+        let home = View {
+            scope: Some("demo".to_string()),
+            ..View::default()
+        };
+        assert_eq!(home.href(), "/p/demo/mail");
+        assert_eq!(View::default().href(), "/mail");
     }
 }
