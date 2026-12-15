@@ -103,14 +103,7 @@ pub fn check(name: &str, text: &str, before: Option<&str>) -> Result<()> {
         {
             continue;
         }
-        let hint = match migrated(&value) {
-            Some((to_field, to)) if to_field == field => format!("; `{to}` is the closest one"),
-            Some((to_field, to)) => format!(
-                "; it reads like `{}: {to}`, the state of the doc's work",
-                to_field.key()
-            ),
-            None => String::new(),
-        };
+        let hint = closest(field, &value);
         let keep = match field {
             Field::Status => format!(". Keep free text under `{OLD_STATUS}:` instead"),
             Field::Work => String::new(),
@@ -122,6 +115,26 @@ pub fn check(name: &str, text: &str, before: Option<&str>) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// What a refused value most likely means, said after the refusal so a
+/// writer can fix it in one step. A state of the work that was written as a
+/// status, such as `implementing` from a project's own chain of states,
+/// names the `work` value to set and says that the status stays where the
+/// doc stands: an approved doc being built is `approved` with
+/// `work: in_progress`, not a `draft`.
+pub fn closest(field: Field, value: &str) -> String {
+    match migrated(value) {
+        Some((to_field, to)) if to_field == field => format!("; `{to}` is the closest one"),
+        Some((Field::Work, to)) => format!(
+            "; it reads like `work: {to}`, the state of the doc's work. Set `work: {to}` and keep `status` where the doc stands: an approved doc being built stays `approved`"
+        ),
+        Some((to_field, to)) => format!(
+            "; it reads like `{}: {to}`, where the doc itself stands",
+            to_field.key()
+        ),
+        None => String::new(),
+    }
 }
 
 fn normalize(value: &str) -> String {
@@ -152,9 +165,12 @@ pub fn migrated(value: &str) -> Option<(Field, &'static str)> {
     }
     let work = match value.as_str() {
         "done" | "final" | "complete" | "completed" | "implemented" | "landed" | "shipped"
-        | "merged" | "closed" | "finished" | "released" => "done",
-        "active" | "implementing" | "in_progress" | "in_work" | "wip" | "doing" | "started"
-        | "ongoing" => "in_progress",
+        | "merged" | "closed" | "finished" | "released" | "deployed" | "delivered" | "live" => {
+            "done"
+        }
+        "active" | "implementing" | "implementation" | "in_implementation" | "in_progress"
+        | "in_work" | "wip" | "doing" | "started" | "ongoing" | "building" | "in_development"
+        | "under_development" | "executing" => "in_progress",
         "in_review" | "under_review" | "pr_open" => "in_review",
         "todo" | "to_do" | "planned" | "ready" | "backlog" | "not_started" => "todo",
         "cancelled" | "canceled" | "abandoned" | "dropped" | "paused" | "shelved" => "dropped",
@@ -343,9 +359,10 @@ pub fn with_state(text: &str, status: Option<&str>, work: Option<&str>) -> Resul
         let Some(value) = value else { continue };
         if !field.takes(value) {
             return Err(Error::invalid(format!(
-                "`{value}` is not a {}: use one of {}",
+                "`{value}` is not a {}: use one of {}{}",
                 field.key(),
-                field.list()
+                field.list(),
+                closest(field, value)
             )));
         }
         text = set_field(&text, field.key(), Some(value));
@@ -391,6 +408,39 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(work.contains("`done` is the closest"), "{work}");
+    }
+
+    #[test]
+    fn a_work_state_written_as_a_status_names_the_work_to_set() {
+        // A project's chain rule says `implementing` for an accepted doc
+        // being built: the refusal says to set the work and keep the status.
+        let text = "---\ntitle: P\nstatus: approved\n---\nx\n";
+        let err = with_state(text, Some("implementing"), None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`work: in_progress`"), "{err}");
+        assert!(err.contains("stays `approved`"), "{err}");
+        let err = check("p", "---\nstatus: implementing\n---\n", None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`work: in_progress`"), "{err}");
+        let err = with_state(text, Some("deployed"), None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`work: done`"), "{err}");
+        let err = with_state(text, Some("accepted"), None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`approved` is the closest"), "{err}");
+        let err = with_state(text, None, Some("approved"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`status: approved`"), "{err}");
+        let ok = with_state(text, None, Some("in_progress")).unwrap();
+        assert_eq!(
+            ok,
+            "---\ntitle: P\nstatus: approved\nwork: in_progress\n---\nx\n"
+        );
     }
 
     #[test]
