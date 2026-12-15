@@ -70,6 +70,8 @@ async function check() {
     const first = page.locator("details.mail-group").first();
     await first.locator("summary").click();
     assert.equal(await first.evaluate((d) => d.open), false);
+    // The fold is kept when its toggle event runs, a moment after the click.
+    await page.waitForFunction(() => (localStorage.getItem("ag.mail.folded") || "").includes("g-"));
     await page.reload();
     assert.equal(await page.locator("details.mail-group").first().evaluate((d) => d.open), false);
     await page.locator("details.mail-group").first().locator("summary").click();
