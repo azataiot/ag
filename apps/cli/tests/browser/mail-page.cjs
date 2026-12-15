@@ -62,7 +62,8 @@ async function check() {
 
     // Groups by project and by room, each folding and counting.
     await pick("group", "project");
-    assert.deepEqual(await page.locator("details.mail-group > summary h3").allInnerTexts(), ["demo", "web"]);
+    // Groups come in the order of their newest conversation.
+    assert.deepEqual(await page.locator("details.mail-group > summary h3").allInnerTexts(), ["web", "demo"]);
     await pick("group", "room");
     const rooms = await page.locator("details.mail-group > summary h3").allInnerTexts();
     assert.equal(rooms.length, 3, rooms.join());

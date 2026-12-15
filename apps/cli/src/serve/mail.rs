@@ -1033,13 +1033,13 @@ fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) 
             .filter(|&i| tag.is_none_or(|tag| tagged(&convs[i], tag)))
             .collect();
         let grouping = shown.grouping();
-        // In the default orders what waits on the viewer comes first; the
-        // sort is stable, so each part keeps its order. Groups keep their
-        // own order instead.
+        // In the default order what waits on the viewer comes first; the
+        // sort is stable, so each part stays newest first. An order the
+        // viewer picks, a tag and groups keep their own order instead.
         let pin = shown.showing().is_none()
             && tag.is_none()
             && grouping.is_none()
-            && matches!(order, Sort::Newest | Sort::Number);
+            && order == Sort::Newest;
         if pin {
             display.sort_by_key(|&i| !needs_of(&convs[i]));
         }
