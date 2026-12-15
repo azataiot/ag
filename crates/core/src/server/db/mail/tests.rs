@@ -1254,7 +1254,8 @@ fn an_agent_told_to_ask_its_person_hears_where_the_person_answers() {
 
 // ---- the captain's log -----------------------------------------------
 
-// Ana's crew with @lead leading `fix` and @codex as crew.
+// Ana's crew with @lead leading `fix` and @codex as crew. Making @lead
+// a lead writes the log's first entry, a handover.
 fn led_crew(db: &Db) -> (Actor, Actor, Actor) {
     let (ana, lead, codex) = crew(db);
     db.hand_room_lead(&ana, "demo", "fix", "@lead", true)
@@ -1274,6 +1275,8 @@ fn entry(kind: &str, text: &str) -> NewLogEntry {
 fn the_lead_logs_entries_and_its_rules_wait_for_a_person() {
     let db = Db::in_memory();
     let (ana, lead, codex) = led_crew(&db);
+    let handover = db.room_log(&ana, "demo", "fix", false).unwrap().entries[0].clone();
+    assert_eq!(handover.kind, LogKind::Handover);
     let asked = db
         .send_mail(&ana, "demo", &note("fix", &["@lead"], "Use FTS5"))
         .unwrap();
@@ -1330,8 +1333,8 @@ fn the_lead_logs_entries_and_its_rules_wait_for_a_person() {
     // The full log reads rules, then open items, then decisions.
     let full = db.room_log(&lead, "demo", "fix", false).unwrap();
     let order: Vec<i64> = full.entries.iter().map(|e| e.id).collect();
-    assert_eq!(order, vec![rule.id, open.id, decided.id]);
-    assert_eq!(full.active, 3);
+    assert_eq!(order, vec![rule.id, open.id, decided.id, handover.id]);
+    assert_eq!(full.active, 4);
 
     // The open item closes with a note, and leaves the active log.
     let closed = db
@@ -1339,13 +1342,13 @@ fn the_lead_logs_entries_and_its_rules_wait_for_a_person() {
         .unwrap();
     assert_eq!(closed.state, LogState::Closed);
     assert_eq!(closed.state_by.as_deref(), Some("@lead"));
-    assert_eq!(db.room_log(&ana, "demo", "fix", false).unwrap().active, 2);
+    assert_eq!(db.room_log(&ana, "demo", "fix", false).unwrap().active, 3);
     assert_eq!(
         db.room_log(&ana, "demo", "fix", true)
             .unwrap()
             .entries
             .len(),
-        3
+        4
     );
     assert!(db.close_log_entry(&lead, "demo", decided.id, "").is_err());
 
@@ -1451,7 +1454,10 @@ fn a_summary_folds_decisions_and_the_log_refuses_bad_text() {
     assert_eq!(summary.kind, LogKind::Summary);
     assert_eq!(summary.supersedes, ids);
     let active = db.room_log(&ana, "demo", "fix", false).unwrap();
-    assert_eq!(active.active, 2);
+    assert_eq!(
+        active.active, 3,
+        "the decision, the person's and the handover"
+    );
 
     // Bad text: too long, ag's own tags, credentials, a handover.
     let long = "x".repeat(MAX_LOG_ENTRY + 1);
@@ -1511,7 +1517,7 @@ fn an_archived_rooms_log_is_read_only_and_agents_outside_see_nothing() {
     );
     db.archive_room(&ana, "demo", "fix").unwrap();
     let log = db.room_log(&ana, "demo", "fix", false).unwrap();
-    assert_eq!(log.entries.len(), 1);
+    assert_eq!(log.entries.len(), 2, "the decision and the handover");
     assert!(!log.may_write && !log.may_judge);
     assert_eq!(
         db.add_log_entry(&ana, "demo", "fix", &entry("decision", "More"))
@@ -1525,7 +1531,8 @@ fn an_archived_rooms_log_is_read_only_and_agents_outside_see_nothing() {
 fn a_room_holds_at_most_its_limit_of_active_entries() {
     let db = Db::in_memory();
     let (_, lead, _) = led_crew(&db);
-    for n in 0..MAX_LOG_ACTIVE {
+    // The handover that made @lead the lead is one of them.
+    for n in 1..MAX_LOG_ACTIVE {
         db.add_log_entry(&lead, "demo", "fix", &entry("decision", &format!("d{n}")))
             .unwrap();
     }
@@ -1534,6 +1541,161 @@ fn a_room_holds_at_most_its_limit_of_active_entries() {
         .unwrap_err();
     assert_eq!(err.kind(), crate::ErrorKind::Conflict);
     assert!(err.to_string().contains("summarize"));
+}
+
+#[test]
+fn the_server_logs_each_change_of_lead() {
+    let db = Db::in_memory();
+    let (ana, lead, codex) = led_crew(&db);
+    let handovers = |db: &Db| -> Vec<String> {
+        let mut texts: Vec<String> = db
+            .room_log(&ana, "demo", "fix", true)
+            .unwrap()
+            .entries
+            .into_iter()
+            .filter(|e| e.kind == LogKind::Handover)
+            .map(|e| {
+                assert_eq!(e.author, "ag");
+                assert_eq!(e.author_kind, "system");
+                e.text
+            })
+            .collect();
+        texts.reverse();
+        texts
+    };
+    assert_eq!(handovers(&db), ["Ana made @lead a lead of fix"]);
+
+    // Naming a lead again changes nothing, so the log says nothing.
+    db.hand_room_lead(&ana, "demo", "fix", "@lead", true)
+        .unwrap();
+    db.add_room_member(&ana, "demo", "fix", "@lead", Role::Lead)
+        .unwrap();
+    assert_eq!(handovers(&db).len(), 1);
+
+    // The lead hands on and is crew again.
+    db.hand_room_lead(&lead, "demo", "fix", "@codex", false)
+        .unwrap();
+    assert_eq!(handovers(&db)[1], "@lead handed the lead of fix to @codex");
+    // The new lead reads the whole log, the handover included; crew
+    // read only rules and decisions.
+    let theirs = db.room_log(&codex, "demo", "fix", false).unwrap();
+    assert!(!theirs.partial);
+    assert!(theirs.entries.iter().any(|e| e.kind == LogKind::Handover));
+    assert!(
+        db.room_log(&lead, "demo", "fix", false)
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+
+    // A person takes the role away, or takes the lead out of the room.
+    db.add_room_member(&ana, "demo", "fix", "@lead", Role::Lead)
+        .unwrap();
+    db.add_room_member(&ana, "demo", "fix", "@lead", Role::Member)
+        .unwrap();
+    db.remove_room_member(&ana, "demo", "fix", "@codex")
+        .unwrap();
+    assert_eq!(
+        handovers(&db)[2..],
+        [
+            "Ana made @lead a lead of fix",
+            "Ana made @lead a member of fix again, no longer a lead",
+            "Ana took @codex out of fix, so it no longer leads it",
+        ]
+    );
+    let actions: Vec<String> = db
+        .events(50)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.action)
+        .collect();
+    assert!(actions.contains(&"log.handover".to_string()));
+}
+
+#[test]
+fn a_persons_answers_become_their_decision_in_the_log() {
+    let db = Db::in_memory();
+    let (ana, lead, _) = led_crew(&db);
+    let ask = "Two calls.\n\n:::question mode=single key=d3\nWhich store?\n- [ ] SQLite (Recommended)\n- [ ] Postgres\n:::\n\n:::question mode=boolean key=d5\nShip today?\n- [ ] Yes (Recommended)\n- [ ] No\n:::\n";
+    let sent = db
+        .send_mail(&lead, "demo", &note("fix", &["Ana"], ask))
+        .unwrap();
+    let pick = |q: &str, c: &str| crate::docs::MailAnswer {
+        question: q.into(),
+        choices: vec![c.into()],
+        ..Default::default()
+    };
+    let decisions = |db: &Db| -> Vec<LogEntry> {
+        db.room_log(&ana, "demo", "fix", true)
+            .unwrap()
+            .entries
+            .into_iter()
+            .filter(|e| e.kind == LogKind::Decision)
+            .collect()
+    };
+
+    let reply = db
+        .answer_mail(
+            &ana,
+            "demo",
+            sent.id,
+            &[
+                crate::docs::MailAnswer {
+                    note: "for now".into(),
+                    ..pick("d3", "Postgres")
+                },
+                pick("d5", "Yes"),
+            ],
+        )
+        .unwrap();
+    let logged = decisions(&db);
+    assert_eq!(logged.len(), 1);
+    let first = &logged[0];
+    assert_eq!(first.author, "Ana");
+    assert_eq!(first.author_kind, "person");
+    assert_eq!(
+        first.text,
+        "Which store? Postgres (for now)\nShip today? Yes"
+    );
+    assert_eq!(first.cites, vec![reply.id, sent.id]);
+    // It is the person's, so the lead cannot strike or supersede it.
+    assert!(
+        db.supersede_log_entry(&lead, "demo", first.id, &entry("", "Use SQLite"))
+            .is_err()
+    );
+
+    // A newer answer replaces the entry the older one wrote.
+    let again = db
+        .answer_mail(
+            &ana,
+            "demo",
+            sent.id,
+            &[pick("d3", "SQLite"), pick("d5", "No")],
+        )
+        .unwrap();
+    let logged = decisions(&db);
+    assert_eq!(logged.len(), 2);
+    let newer = logged.iter().find(|e| e.active()).unwrap();
+    assert_eq!(newer.text, "Which store? SQLite\nShip today? No");
+    assert_eq!(newer.cites, vec![again.id, sent.id]);
+    assert_eq!(newer.supersedes, vec![first.id]);
+    let older = logged.iter().find(|e| e.id == first.id).unwrap();
+    assert_eq!(older.state, LogState::Superseded);
+    assert_eq!(older.superseded_by, Some(newer.id));
+    assert_eq!(older.state_note.as_deref(), Some("answered again"));
+
+    // An archived room's log takes nothing, and the answer still goes.
+    let later = db
+        .send_mail(&lead, "demo", &note("fix", &["Ana"], ask))
+        .unwrap();
+    db.archive_room(&ana, "demo", "fix").unwrap();
+    let _ = db.answer_mail(
+        &ana,
+        "demo",
+        later.id,
+        &[pick("d3", "SQLite"), pick("d5", "No")],
+    );
+    assert_eq!(decisions(&db).len(), 2);
 }
 
 #[test]
@@ -1579,7 +1741,7 @@ fn a_lead_loads_the_rules_and_open_items_and_as_many_decisions_as_fit() {
 
     let text = log_envelope(&led[0], 1_500);
     assert!(
-        text.starts_with("<ag-log project=\"demo\" room=\"fix\" active=\"44\">"),
+        text.starts_with("<ag-log project=\"demo\" room=\"fix\" active=\"45\">"),
         "{text}"
     );
     assert!(text.ends_with("</ag-log>\n"), "{text}");
@@ -1604,5 +1766,10 @@ fn a_lead_loads_the_rules_and_open_items_and_as_many_decisions_as_fit() {
     // With room for it all, nothing is left out.
     let all = log_envelope(&led[0], usize::MAX);
     assert!(all.contains("Decision number 0 "), "{all}");
+    // The handover that made @lead the lead loads as the server's.
+    assert!(
+        all.contains("handover by ag (server)") && all.contains("Ana made @lead a lead of fix"),
+        "{all}"
+    );
     assert!(!all.contains("did not fit"), "{all}");
 }

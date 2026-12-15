@@ -871,7 +871,8 @@ impl Db {
         self.check_access(&person, project, Level::Read)
     }
 
-    // A lead or a person adds a member, or changes a member's role.
+    // A lead or a person adds a member, or changes a member's role. A
+    // change of lead goes into the room's log.
     pub fn add_room_member(
         &self,
         by: &Actor,
@@ -880,6 +881,37 @@ impl Db {
         member: &str,
         role: Role,
     ) -> Result<Room> {
+        let (after, member, was_lead) = self.set_room_member(by, project, room, member, role)?;
+        let me = self.mail_self(by, project)?;
+        if role == Role::Lead && !was_lead {
+            self.log_handover(
+                by,
+                &after,
+                &format!("{me} made {member} a lead of {}", after.name),
+            )?;
+        } else if role != Role::Lead && was_lead {
+            self.log_handover(
+                by,
+                &after,
+                &format!(
+                    "{me} made {member} a member of {} again, no longer a lead",
+                    after.name
+                ),
+            )?;
+        }
+        Ok(after)
+    }
+
+    // Adds a member or sets its role, and says who it was and whether it
+    // led the room before.
+    fn set_room_member(
+        &self,
+        by: &Actor,
+        project: &str,
+        room: &str,
+        member: &str,
+        role: Role,
+    ) -> Result<(Room, String, bool)> {
         let room = self.room(by, project, room)?;
         self.must_steer(by, &room)?;
         if room.state == RoomState::Archived {
@@ -912,7 +944,8 @@ impl Db {
             &format!("{project}/{}:{member}", room.name),
             None,
         )?;
-        self.room_by_id(room.id)
+        let was_lead = room.is_lead(&member);
+        Ok((self.room_by_id(room.id)?, member, was_lead))
     }
 
     // A lead hands the role on: the member named leads, and an agent that
@@ -926,19 +959,33 @@ impl Db {
         member: &str,
         keep: bool,
     ) -> Result<Room> {
-        let after = self.add_room_member(by, project, room, member, Role::Lead)?;
-        if by.agent.is_some() && !keep {
-            let me = self.mail_self(by, project)?;
-            if me != self.who(project, member)?.member() {
-                self.conn
-                    .execute(
-                        "UPDATE room_members SET role = 'member' WHERE room_id = ?1 AND member = ?2",
-                        params![after.id, me],
-                    )
-                    .map_err(sql)?;
-            }
+        let (after, member, was_lead) =
+            self.set_room_member(by, project, room, member, Role::Lead)?;
+        let me = self.mail_self(by, project)?;
+        let handed = by.agent.is_some() && !keep && me != member;
+        if handed {
+            self.conn
+                .execute(
+                    "UPDATE room_members SET role = 'member' WHERE room_id = ?1 AND member = ?2",
+                    params![after.id, me],
+                )
+                .map_err(sql)?;
         }
-        self.room_by_id(after.id)
+        let after = self.room_by_id(after.id)?;
+        if handed {
+            self.log_handover(
+                by,
+                &after,
+                &format!("{me} handed the lead of {} to {member}", after.name),
+            )?;
+        } else if !was_lead {
+            self.log_handover(
+                by,
+                &after,
+                &format!("{me} made {member} a lead of {}", after.name),
+            )?;
+        }
+        Ok(after)
     }
 
     // A lead or a person takes a member out of a room and its channels.
@@ -977,7 +1024,19 @@ impl Db {
             &format!("{project}/{}:{who}", room.name),
             None,
         )?;
-        self.room_by_id(room.id)
+        let after = self.room_by_id(room.id)?;
+        if room.is_lead(&who) {
+            let text = if who == me {
+                format!("{who} left {} and no longer leads it", room.name)
+            } else {
+                format!(
+                    "{me} took {who} out of {}, so it no longer leads it",
+                    room.name
+                )
+            };
+            self.log_handover(by, &after, &text)?;
+        }
+        Ok(after)
     }
 
     // A person sets how many agent replies in a row the room takes before

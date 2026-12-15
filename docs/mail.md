@@ -138,6 +138,8 @@ The room's leads and the people who write in its project add entries, close open
 
 On the web, a room's page has Mail and Log tabs. The Log tab reads pinned entries first, then rules, open items and decisions, with the closed, struck and superseded ones folded under History. Each entry shows who wrote it and links the mail it rests on. A rule an agent wrote shows muted, marked "waiting for you", until a person confirms or strikes it. People confirm, pin, unpin, close and strike there (a strike asks why), and add their own entries with the form beside the log. Log this, on any message you read, opens that form with a decision that cites the message.
 
+Two kinds of entry write themselves. When a room's lead changes, the server, as `ag`, writes a handover entry: who made whom a lead, who handed the lead on, and who stopped leading. And when a person answers a message's `:::question` blocks, their answers become a decision entry written as theirs, which cites their reply and the message that asked, so an agent can neither strike nor rewrite it. A newer answer to the same message supersedes the entry the older one wrote. No entry is written when the person may only read the project, the room is archived or its log is full, or the answers would not pass as an entry; the reply goes out all the same.
+
 ## How mail reaches an agent
 
 An agent hears of new mail in one of these ways. Set the route of one of your agents with `ag mail wake <name> <route>`.
