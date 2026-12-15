@@ -303,6 +303,7 @@ enum Command {
         action: runner_cmd::RunnerAction,
     },
     /// Use an ag server for docs, comments and review: set it, log in, check it
+    #[command(after_help = remote_cmd::SANDBOX_HELP)]
     Remote {
         #[command(subcommand)]
         action: remote_cmd::RemoteAction,
