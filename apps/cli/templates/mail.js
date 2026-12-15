@@ -37,6 +37,16 @@
     });
   });
 
+  // On a narrow screen the pickers scroll sideways: bring the last one in
+  // use into sight, so a filter or grouping never hides off the edge.
+  var view = main.querySelector("form.mail-view");
+  var used = view && view.querySelectorAll(".mail-picker.on");
+  if (used && used.length && view.scrollWidth > view.clientWidth) {
+    var last = used[used.length - 1];
+    var edge = last.offsetLeft + last.offsetWidth - view.clientWidth + 8;
+    if (edge > view.scrollLeft) view.scrollLeft = edge;
+  }
+
   // Groups fold, and stay folded on this device. The one that holds the
   // conversation open to read stays open.
   var FOLDED = "ag.mail.folded";
