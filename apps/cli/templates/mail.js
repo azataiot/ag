@@ -8,6 +8,10 @@
   var ag = window.agConsole || {};
   var reading = main.querySelector("[data-reading]");
 
+  // The conversation open beside the list stays in sight in the list.
+  var picked = main.querySelector(".mail-row.is-on");
+  if (picked) picked.scrollIntoView({ block: "nearest" });
+
   function openDialog(id) {
     var dlg = document.getElementById(id);
     if (!dlg || dlg.open) return;

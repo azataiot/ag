@@ -1144,6 +1144,39 @@ fn a_person_reads_and_writes_mail_and_steers_rooms_in_the_browser() {
     assert_eq!(status, 200, "{missing}");
     assert!(missing.contains("is not among the newest"), "{missing}");
 
+    // The inbox shows every project's mail at once, with no project to
+    // pick first: what waits on Ana comes first, with where it is, and it
+    // opens beside the list. Writes from there come back to the inbox.
+    assert!(
+        index.contains("Done &#60;b&#62;half&#60;/b&#62; of it"),
+        "{index}"
+    );
+    assert!(
+        index.contains(&format!(r#"href="/mail?m={first}""#)),
+        "{index}"
+    );
+    assert!(index.contains("needs you"), "{index}");
+    assert!(index.contains("demo · "), "{index}");
+    assert!(index.contains("Pick a conversation"), "{index}");
+    let (status, needs) = page("/mail?show=needs");
+    assert_eq!(status, 200, "{needs}");
+    assert!(needs.contains(&format!(r#"id="t{first}""#)), "{needs}");
+    let (status, beside) = page(&format!("/mail?m={first}"));
+    assert_eq!(status, 200, "{beside}");
+    assert!(beside.contains("is-reading"), "{beside}");
+    assert!(
+        beside.contains(r#"class="row mail-row is-unread is-on""#),
+        "{beside}"
+    );
+    assert!(
+        beside.contains(&format!(r#"data-auto-read="/p/demo/mail/{first}/read""#)),
+        "{beside}"
+    );
+    assert!(
+        beside.contains(r#"<input type="hidden" name="back_all" value="1">"#),
+        "{beside}"
+    );
+
     // Ana marks it read, then answers; the agent gets the reply.
     let (status, to, _) = post(&format!("/p/demo/mail/{first}/read"), &[]);
     assert_eq!(status, 303);
@@ -1156,6 +1189,14 @@ fn a_person_reads_and_writes_mail_and_steers_rooms_in_the_browser() {
     );
     assert_eq!(status, 303);
     assert_eq!(to, format!("/p/demo/mail?sort=oldest&m={first}#m{first}"));
+    let (status, to, _) = post(
+        &format!("/p/demo/mail/{first}/read"),
+        &[("back_m", &first.to_string()), ("back_all", "1")],
+    );
+    assert_eq!(status, 303);
+    assert_eq!(to, format!("/mail?m={first}#m{first}"));
+    let (_, needs) = page("/mail?show=needs");
+    assert!(!needs.contains(&format!(r#"id="t{first}""#)), "{needs}");
     let (status, to, _) = post(
         &format!("/p/demo/mail/{first}/reply"),
         &[
@@ -1311,6 +1352,22 @@ fn a_person_reads_and_writes_mail_and_steers_rooms_in_the_browser() {
     let (_, list) = page("/p/demo/mail");
     assert!(!list.contains("/assets/mermaid-"), "{list}");
     assert!(list.contains(">Plan</span>"), "{list}");
+
+    // From the inbox she writes in any project's room.
+    let (status, to, _) = post(
+        "/mail",
+        &[
+            ("where", "demo/fix"),
+            ("to", "@codex"),
+            ("body", "From the inbox"),
+        ],
+    );
+    assert_eq!(status, 303);
+    assert!(to.starts_with("/mail?m="), "{to}");
+    let (_, inbox) = page("/mail");
+    assert!(inbox.contains("From the inbox"), "{inbox}");
+    let (status, _, _) = post("/mail", &[("where", "fix"), ("body", "No project")]);
+    assert_eq!(status, 400);
 
     // An agent's token never opens the page.
     let agent_page = api
