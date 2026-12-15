@@ -109,7 +109,7 @@ Each project has tasks that people and their agents claim, hand off and finish, 
 | `ag tasks hand <n> [--to PERSON] [--note N]` | Hand a task to a person, who must be able to write in the project, or to anyone without `--to`. The task is open again, and only that person or their agents may claim it |
 | `ag tasks done <n> [--note N]`, `ag tasks reopen <n> [--note N]` | Finish a task you hold, or open a finished one again |
 
-The web view's Skills page, at `/skills`, lists the hub skills and each project's skills and opens each in an editor. See [Rules and skills](rules-and-skills.md#in-the-browser).
+The web view's Skills page, at `/skills`, lists the hub skills and each project's skills in one list, with a search and a filter for each project, and opens each beside the list in an editor. See [Rules and skills](rules-and-skills.md#in-the-browser).
 
 The web view's Memory page, at `/memory`, lists the memory notes of the person and of each project they read, and opens each with its history and an edit form; its Agents page, at `/agents`, shows the agent sessions that work now and lately. See [Web view](web-view.md#console-and-keyboard).
 

@@ -357,6 +357,17 @@ pub(crate) static SKILLCHECK_WASM: LazyLock<StaticAsset> = LazyLock::new(|| {
     )
 });
 
+// The Skills page's list: a search and filters that narrow it as you type,
+// and arrow keys between its rows.
+pub(crate) static SKILLS_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
+    StaticAsset::new(
+        "skills",
+        "js",
+        JS_TYPE,
+        include_str!("../templates/skills.js"),
+    )
+});
+
 pub(crate) static SKILL_EDITOR_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
     StaticAsset::js_module(
         "skill-editor",
@@ -365,7 +376,7 @@ pub(crate) static SKILL_EDITOR_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
     )
 });
 
-pub(crate) fn all() -> [&'static StaticAsset; 21] {
+pub(crate) fn all() -> [&'static StaticAsset; 22] {
     [
         &NOTO_NASKH_ARABIC,
         &NOTO_SANS_ARABIC,
@@ -388,6 +399,7 @@ pub(crate) fn all() -> [&'static StaticAsset; 21] {
         &CODEMIRROR_JS,
         &SKILLCHECK_WASM,
         &SKILL_EDITOR_JS,
+        &SKILLS_JS,
     ]
 }
 
