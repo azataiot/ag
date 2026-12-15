@@ -450,6 +450,40 @@ fn agents_and_a_person_use_ag_mail_from_the_command_line() {
     assert_eq!(back.trim(), "fix is open");
     let archived = text(&mail("home", &["room", "archive", "fix"]));
     assert_eq!(archived.trim(), "fix is archived");
+
+    // An agent's own shell cannot let it open rooms, and hears where its
+    // person does.
+    let refused = failed(mail("dev", &["allow-rooms", "lead"]));
+    assert!(
+        refused.contains("terminal outside the agent's session"),
+        "{refused}"
+    );
+
+    // A second crew's lead opens its room as its own @captain in one step,
+    // and still sees and leads it.
+    let crew = text(&mail(
+        "dev",
+        &[
+            "room",
+            "open",
+            "crew2",
+            "--as",
+            "captain",
+            "--purpose",
+            "Second crew",
+        ],
+    ));
+    assert!(crew.contains("@captain\tlead"), "{crew}");
+    let shown = text(&mail("dev", &["room", "show", "crew2"]));
+    assert!(shown.starts_with("crew2 (open)"), "{shown}");
+
+    // With a second @captain in the project, adding one says which.
+    text(&mail("box", &["name", "captain"]));
+    let added = text(&mail("home", &["room", "add", "crew2", "@captain"]));
+    assert!(
+        added.contains("@captain in crew2 is the one taken for crew2 alone"),
+        "{added}"
+    );
 }
 
 #[test]

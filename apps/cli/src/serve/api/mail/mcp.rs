@@ -131,9 +131,9 @@ fn list() -> Vec<Tool> {
         ),
         (
             "create_room",
-            "Open a room that you lead, for one piece of work, with the members it needs. Unless your person allowed you to open rooms, this asks them for a yes on the web console's Approvals page and fails with the approval's number: tell your person, wait with read_approval, then call create_room again.",
+            "Open a room that you lead, for one piece of work, with the members it needs. Unless your person allowed you to open rooms, this asks them for a yes on the web console's Approvals page and fails with the approval's number: tell your person, wait with read_approval, then call create_room again. Give `as` to lead the room under that name, taken for the room alone, such as a second crew's own captain.",
             false,
-            json!({"project": project(), "name": room, "purpose": {"type": "string"}, "members": members}),
+            json!({"project": project(), "name": room, "purpose": {"type": "string"}, "members": members, "as": {"type": "string"}}),
             &["project", "name"],
         ),
         (
@@ -246,6 +246,8 @@ struct Args {
     purpose: Option<String>,
     #[serde(default)]
     members: Vec<String>,
+    #[serde(default, rename = "as")]
+    as_name: Option<String>,
     #[serde(default)]
     member: Option<String>,
     #[serde(default)]
@@ -369,6 +371,7 @@ fn run(db: &Db, by: &Actor, name: &str, a: Args) -> ag_core::Result<Value> {
                 name: need(a.name, "name")?,
                 purpose: a.purpose.unwrap_or_default(),
                 members: a.members,
+                as_name: a.as_name.map(|n| n.trim_start_matches('@').to_string()),
             },
         )?),
         "add_member" => to_value(db.add_room_member(
