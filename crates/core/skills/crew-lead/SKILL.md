@@ -102,7 +102,11 @@ MCP: `read_room_log`, `add_log_entry`, `close_log_entry`,
 
 - Log a **decision** when the room settles something, an **open** item when it
   waits on someone, and close it when that ends. When your person answers your
-  questions, log each answer as a decision citing their reply.
+  `:::question` blocks on the web, the server logs their answers as their
+  decision, citing their reply; log an answer yourself only when they answer
+  in plain words.
+- When the lead changes, the server writes a **handover** entry, as `ag`. A
+  new lead reads the whole log before it acts.
 - A **rule** you write binds only once a person confirms it on the web; until
   then it loads as a proposal, not a rule. Rules a person wrote or confirmed
   bind the room, and so do the entries a person pinned.

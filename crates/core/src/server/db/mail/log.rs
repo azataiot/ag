@@ -292,6 +292,44 @@ fn check_entry_text(text: &str, what: &str) -> Result<()> {
     Ok(())
 }
 
+// The decision a person's answers make: one line a question, its prompt
+// then the picks, cut to fit one entry.
+fn answers_text(answers: &[crate::docs::MailAnswer]) -> String {
+    let one_line = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lines: Vec<String> = answers
+        .iter()
+        .map(|a| {
+            let mut picks = a.choices.clone();
+            if let Some(own) = &a.own {
+                picks.push(format!("\"{}\"", one_line(own)));
+            }
+            let prompt = one_line(&a.prompt);
+            let prompt = if prompt.is_empty() {
+                a.question.clone()
+            } else {
+                prompt
+            };
+            let sep = if prompt.ends_with(['?', ':']) {
+                " "
+            } else {
+                ": "
+            };
+            let mut line = format!("{prompt}{sep}{}", picks.join(", "));
+            if !a.note.is_empty() {
+                line.push_str(&format!(" ({})", one_line(&a.note)));
+            }
+            line
+        })
+        .collect();
+    let text = lines.join("\n");
+    if text.chars().count() <= MAX_ENTRY {
+        return text;
+    }
+    let mut cut: String = text.chars().take(MAX_ENTRY - 30).collect();
+    cut.push_str(" ... (the rest is in the reply)");
+    cut
+}
+
 // What the actor may do in a room's log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Standing {
@@ -472,6 +510,113 @@ impl Db {
             )));
         }
         Ok(())
+    }
+
+    // The server notes a change of lead in the room's log, for the next
+    // lead to read. It is never refused, not even in a full log, since a
+    // new lead needs it most; an archived room changes no lead.
+    pub(super) fn log_handover(&self, by: &Actor, room: &Room, text: &str) -> Result<()> {
+        if room.state == RoomState::Archived || room.state == RoomState::Deleted {
+            return Ok(());
+        }
+        let id = self.insert_entry(by, room, LogKind::Handover, text, &[], &[], true)?;
+        self.record(
+            by,
+            "log.handover",
+            &format!("{}/{}:L{id}", room.project, room.name),
+            None,
+        )?;
+        Ok(())
+    }
+
+    // A person's answers to a message's questions become their decision in
+    // the room's log, citing the reply that holds them and the message that
+    // asked. A newer answer to the same message replaces the entry the
+    // older one wrote. It never fails the answer: a log the person cannot
+    // write in, a full one, or answers the log refuses (too long, or shaped
+    // like a credential) write no entry, and the reply still stands.
+    pub(super) fn log_answers(
+        &self,
+        by: &Actor,
+        room_id: i64,
+        asked: i64,
+        reply: i64,
+        earlier: Option<i64>,
+        answers: &[crate::docs::MailAnswer],
+    ) -> Result<Option<i64>> {
+        if by.agent.is_some() {
+            return Ok(None);
+        }
+        let room = self.room_by_id(room_id)?;
+        if !matches!(room.state, RoomState::Open | RoomState::Closing)
+            || self.standing(by, &room)? != Standing::Person
+        {
+            return Ok(None);
+        }
+        let text = answers_text(answers);
+        if text.is_empty() || check_entry_text(&text, "log entry").is_err() {
+            return Ok(None);
+        }
+        let old = match earlier {
+            Some(earlier) => self.answer_entry(&room, &by.person, earlier)?,
+            None => None,
+        };
+        if self
+            .room_full(&room, 1, usize::from(old.is_some()))
+            .is_err()
+        {
+            return Ok(None);
+        }
+        let replaces: Vec<i64> = old.iter().map(|e| e.id).collect();
+        let tx = self.conn.unchecked_transaction().map_err(sql)?;
+        let id = self.insert_entry(
+            by,
+            &room,
+            LogKind::Decision,
+            &text,
+            &[reply, asked],
+            &replaces,
+            false,
+        )?;
+        if let Some(old) = &old {
+            self.set_entry_state(
+                by,
+                old,
+                LogState::Superseded,
+                Some("answered again"),
+                Some(id),
+            )?;
+        }
+        tx.commit().map_err(sql)?;
+        self.record(
+            by,
+            "log.answer",
+            &format!("{}/{}:L{id}", room.project, room.name),
+            None,
+        )?;
+        Ok(Some(id))
+    }
+
+    // The active decision an earlier answer wrote: the person's, citing
+    // that answer first.
+    fn answer_entry(&self, room: &Room, person: &str, answer: i64) -> Result<Option<LogEntry>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "{LOG_SELECT} WHERE l.room_id = ?1 AND l.state = 'active' AND l.kind = 'decision'
+                 AND l.author_kind = 'person' AND l.author = ?2 ORDER BY l.id DESC"
+            ))
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map(params![room.id, person], entry_row)
+            .map_err(sql)?;
+        for entry in rows {
+            let entry = entry.map_err(sql)?;
+            if entry.cites.first() == Some(&answer) {
+                return Ok(Some(entry));
+            }
+        }
+        Ok(None)
     }
 
     // The lead or a person adds an entry: a decision, a rule, an open item
@@ -891,7 +1036,7 @@ pub fn log_envelope(log: &RoomLog, budget: usize) -> String {
         let title = if entry.kind == LogKind::Open {
             "Open items:\n"
         } else {
-            "Decisions and summaries, newest first:\n"
+            "Decisions, summaries and handovers, newest first:\n"
         };
         let text = entry_text(entry);
         let extra = if heading != Some(title) {
