@@ -64,7 +64,9 @@ pub enum DocsAction {
     ///
     /// Only the status line changes. in_discussion is for a doc that agents
     /// still shape together; awaiting_approval asks the owner to decide.
-    /// Only the owner's Approve in the web view makes a doc approved.
+    /// Only the owner's Approve in the web view makes a doc approved. Work
+    /// under way on an approved doc, or finished, is not a status: keep it
+    /// approved and set `ag docs work <doc> in_progress` or `done`.
     Status {
         doc: String,
         status: String,

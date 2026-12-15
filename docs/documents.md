@@ -53,6 +53,22 @@ A doc has two fields of fixed sets in its frontmatter:
 
 Every write checks both: `ag docs put`, the `write_doc` tool, the API and the web view refuse any other value and name the closest one. A doc may have neither field. A doc that kept a value from before the sets can still be edited, as long as the value stays the same. Free text about where a doc stands goes under `_status:`. `ag sync` pushes a doc written as a file with any value, and prints a warning.
 
+Work under way after approval, and finished work, are states of the work, not of the doc. A doc being built stays `approved` and has `work: in_progress`; once the work lands it has `work: done`. A project with its own chain of states, such as a rule in its AGENTS.md, maps them onto the two fields:
+
+| Chain state | `status` | `work` |
+| --- | --- | --- |
+| drafting | `draft` | `todo` |
+| discussed, RFC | `in_discussion` | `todo` |
+| proposed, ready for sign-off | `awaiting_approval` | `todo` |
+| accepted (the owner's Approve) | `approved` | `todo` |
+| implementing | `approved` | `in_progress` |
+| pull request open | `approved` | `in_review` |
+| done, shipped | `approved` | `done` |
+| rejected | `declined` | `dropped` |
+| replaced | `superseded` | as it was |
+
+A value outside a set is refused with the field and value it most likely means. `ag docs status plan implementing` is refused and says to set `work: in_progress` and keep the status, so an approved doc is never set back to `draft` to show progress. The web view shows the work beside the status on every list and on the doc's page.
+
 ```bash
 ag docs status plan in_discussion    # only the status line changes
 ag docs work plan in_review          # only the work line changes
