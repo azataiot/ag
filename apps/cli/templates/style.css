@@ -1930,7 +1930,7 @@ main .head .sub { order: 3; }
 .mail-group > summary .chip-n { margin-left: auto; }
 
 .mail-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-top: 14px; }
-.mail-pane { min-width: 0; }
+.mail-pane { min-width: 0; margin: 0; }
 .mail-list-pane { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow: hidden; }
 .mail-list-pane > .calm, .mail-empty .calm { margin: 12px; }
 .mail-list-pane .key-hint { margin: 0; padding: 8px 12px; border-top: 1px solid var(--line); }
