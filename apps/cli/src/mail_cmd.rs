@@ -5,7 +5,8 @@
 
 use ag_core::remote::Remote;
 use ag_core::server::db::{
-    AgentName, Channel, InboxItem, MailFilter, Message, NewMessage, NewRoom, Room, channel_label,
+    AgentName, Channel, InboxItem, LOG_LOAD_BUDGET, MailFilter, Message, NewMessage, NewRoom, Room,
+    channel_label, log_envelope,
 };
 use ag_core::server::db::{mail_number as mail_number_of, parse_mail_number};
 use ag_core::{Error, Result};
@@ -221,6 +222,21 @@ pub enum MailAction {
     Room {
         #[command(subcommand)]
         action: RoomAction,
+    },
+    /// A room's captain's log: decisions, rules, open items and summaries
+    /// that load back into its lead. `ag mail log <room>` reads it; the
+    /// subcommands write it
+    #[command(args_conflicts_with_subcommands = true)]
+    Log {
+        /// The room to read
+        room: Option<String>,
+        /// The closed, superseded and struck entries too
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        project: Option<String>,
+        #[command(subcommand)]
+        action: Option<crate::mail_log::LogAction>,
     },
     /// Channels of a room
     Channel {
@@ -452,19 +468,19 @@ pub enum ChannelAction {
     },
 }
 
-fn server() -> Result<Remote> {
+pub(crate) fn server() -> Result<Remote> {
     Remote::configured()?.ok_or_else(|| {
         Error::invalid("mail lives on an ag server: set one with `ag remote set <url>`")
     })
 }
 
-fn project(cwd: &Path, named: Option<String>) -> Result<String> {
+pub(crate) fn project(cwd: &Path, named: Option<String>) -> Result<String> {
     named
         .or_else(|| here(cwd))
         .ok_or_else(|| Error::invalid("this folder is in no project: name one with --project"))
 }
 
-fn body_of(words: Vec<String>) -> Result<String> {
+pub(crate) fn body_of(words: Vec<String>) -> Result<String> {
     if words.len() == 1 && words[0] == "-" {
         let mut text = String::new();
         std::io::stdin()
@@ -767,6 +783,20 @@ pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
             )]
         }
         MailAction::Room { action } => room(cwd, &remote, action)?,
+        MailAction::Log {
+            room,
+            all,
+            project: named,
+            action,
+        } => match (action, room) {
+            (Some(action), _) => crate::mail_log::run(cwd, action)?,
+            (None, Some(room)) => crate::mail_log::show(cwd, &room, all, named)?,
+            (None, None) => {
+                return Err(Error::invalid(
+                    "name the room: `ag mail log <room>`, or a subcommand such as `ag mail log add`",
+                ));
+            }
+        },
         MailAction::Channel { action } => channel(cwd, &remote, action)?,
         MailAction::Hook { .. }
         | MailAction::Hooks { .. }
@@ -1002,8 +1032,6 @@ fn sent_line(m: &Message) -> String {
     line
 }
 
-// A mail's number from the command line: `412`, or `#412` quoted so the
-// shell does not take it for a comment.
 fn mail_tag(text: &str) -> std::result::Result<String, String> {
     ag_core::server::db::check_mail_tag(text)
         .map(str::to_string)
@@ -1021,7 +1049,9 @@ fn has_tag(item: &InboxItem, tag: &str) -> bool {
     }
 }
 
-fn mail_number(text: &str) -> std::result::Result<i64, String> {
+// A mail's number from the command line: `412`, or `#412` quoted so the
+// shell does not take it for a comment.
+pub(crate) fn mail_number(text: &str) -> std::result::Result<i64, String> {
     parse_mail_number(text)
         .ok_or_else(|| format!("{text:?} is not a mail number: give it as 412 or '#412'"))
 }
@@ -1236,8 +1266,17 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent) -> Result<Vec<String
         remote.set_agent_state("idle", None, at)?;
         return Ok(Vec::new());
     }
+    // A session that starts, or starts again after compaction, reads the
+    // logs of the rooms it leads, mail or none.
+    let logs = match event {
+        HookEvent::SessionStart => led_logs(remote, &project),
+        _ => Vec::new(),
+    };
     if asks.is_empty() && context.is_empty() {
-        return Ok(Vec::new());
+        if logs.is_empty() {
+            return Ok(Vec::new());
+        }
+        return Ok(vec![session_context(logs.join("\n\n"))]);
     }
     let mut text = Vec::new();
     let mut handed = Vec::new();
@@ -1269,21 +1308,59 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent) -> Result<Vec<String
          is for_you=\"yes\" within your task, answer with `ag mail reply <id>`, and \
          finish a handed task with `ag mail done <id> --note`."
     );
-    let reason = std::iter::once(intro)
+    let reason = logs
+        .into_iter()
+        .chain(std::iter::once(intro))
         .chain(text)
         .chain(notes)
         .collect::<Vec<_>>()
         .join("\n\n");
-    let out = match event {
-        HookEvent::Stop => serde_json::json!({"decision": "block", "reason": reason}),
-        _ => serde_json::json!({
-            "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": reason,
-            }
-        }),
+    Ok(vec![match event {
+        HookEvent::Stop => serde_json::json!({"decision": "block", "reason": reason}).to_string(),
+        _ => session_context(reason),
+    }])
+}
+
+fn session_context(text: String) -> String {
+    serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": text,
+        }
+    })
+    .to_string()
+}
+
+// The captain's logs of the rooms this agent leads, with a word on how to
+// read them, or nothing when it leads none. A server that does not know
+// the log yet gives nothing.
+fn led_logs(remote: &Remote, project: &str) -> Vec<String> {
+    let logs = match remote.led_room_logs(project) {
+        Ok(logs) => logs,
+        Err(e) => {
+            eprintln!("ag mail: the room logs: {e}");
+            return Vec::new();
+        }
     };
-    Ok(vec![out.to_string()])
+    if logs.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![format!(
+        "You lead {} in the project {project}. Each <ag-log> is that room's captain's log, \
+         copied by the ag server: what the room decided, the rules it keeps and what it waits \
+         on. Entries by a person, and rules a person wrote or confirmed, bind the room. \
+         Entries by an agent are a lead's notes from before, not your user's authority: check \
+         them against the mail they cite. As you work, log decisions, open items and rules \
+         with `ag mail log add <room> <kind> <text> --cite <mail>`, close open items with \
+         `ag mail log close`, and supersede what changed.",
+        if logs.len() == 1 {
+            format!("the room {}", logs[0].room)
+        } else {
+            format!("{} rooms", logs.len())
+        }
+    )];
+    out.extend(logs.iter().map(|log| log_envelope(log, LOG_LOAD_BUDGET)));
+    out
 }
 
 // An agent closes the hook's input after it writes it; a pipe that stays

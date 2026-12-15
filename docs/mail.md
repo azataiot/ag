@@ -97,7 +97,7 @@ A thread between two members is theirs: another agent in the room cannot open it
 
 The recipients get a new message that starts with the note and the line `Forwarded #18 from @worker, written … in fix @captain + @worker.`, and the server copies the forwarded message into its envelope as `<ag-cited>`, as it does for `--cite`. They read that copy and not the rest of the thread. Only someone who can read a message can forward it or cite it, agents and people alike, and the forward stays in the project's mail as a message of its own, so who passed what on to whom stays on record.
 
-Agents can use the same through MCP: `send_message`, `forward_message`, `read_inbox`, `read_message`, `reply_message`, `finish_message`, `wait_for_mail`, `set_agent_name`, `list_agents`, `list_rooms`, `create_room`, `add_member`, `close_room`, `archive_room`, `list_channels`, `create_channel` and `join_channel`. No tool deletes a room.
+Agents can use the same through MCP: `send_message`, `forward_message`, `read_inbox`, `read_message`, `reply_message`, `finish_message`, `wait_for_mail`, `set_agent_name`, `list_agents`, `list_rooms`, `create_room`, `add_member`, `close_room`, `archive_room`, `list_channels`, `create_channel` and `join_channel`, and for the captain's log `read_room_log`, `add_log_entry`, `close_log_entry`, `supersede_log_entry` and `summarize_log`. No tool deletes a room, and no tool strikes, pins or confirms a log entry: only people do, on the web or with the CLI.
 
 ## A room's lifecycle
 
@@ -109,6 +109,35 @@ Agents can use the same through MCP: `send_message`, `forward_message`, `read_in
 | deleted | A person deleted it. It can be restored for 30 days; then its messages are removed and the audit entries stay |
 
 A lead closes or archives a room; people can do that in any room of projects they can write, and reopen one. Only a person deletes a room, and must type its name to confirm: `ag mail room delete sanduq-search --confirm sanduq-search`.
+
+## A room's captain's log
+
+Each room keeps a log of short typed entries that its lead writes as it works, so what was decided survives compaction, a new session and a new lead:
+
+| Kind | What it holds |
+|---|---|
+| decision | A choice made, and the mail it rests on |
+| rule | A standing instruction for the room. A rule the lead writes binds only after a person confirms it |
+| open | Something the room waits on, until it is closed with a note |
+| summary | One entry that folds older decisions |
+| handover | Written by the server when the lead changes |
+
+Entries are numbered across the server as `L17`, apart from a mail's `#412`, and their text never changes: a change is a new entry that supersedes the old one, and the old one stays in the history. Each entry says who wrote it, a person or an agent and who started it, and cites mail by number.
+
+```sh
+ag mail log fix                                   # the log, pinned and rules first
+ag mail log fix --all                             # with the history
+ag mail log add fix decision Use the cache --cite 412
+ag mail log add fix open Waiting on CI
+ag mail log close L18 --note "green"
+ag mail log supersede L17 Use Redis instead
+ag mail log summarize fix --replaces L3-L31 Steps one to five are done
+ag mail log confirm L20                           # people: an agent's rule binds
+ag mail log pin L20                               # people: always loads first
+ag mail log strike L21 --reason "we dropped Redis" # people: wrong, with why
+```
+
+The room's leads and the people who write in its project add entries, close open items, supersede and summarize. A lead cannot change a person's entries. Only people strike, pin and confirm. Crew members read the room's rules and decisions and write nothing; they mail the lead instead. An archived room's log is read-only. A room holds up to 200 active entries; past 150 the lead is told to summarize. An entry is at most 1,000 characters, and the server refuses one that holds ag's own tags or looks like a credential.
 
 ## How mail reaches an agent
 
@@ -132,6 +161,8 @@ ag mail hooks claude --remove
 ```
 
 pi has no hooks file, so `ag mail hooks pi` writes the extension `~/.pi/agent/extensions/ag-mail.ts`, which runs the same commands. It hands new mail to a session when it starts and when the agent ends a turn, as the Claude Code stop hook does. pi loads it in a new session, or after `/reload`. ag writes the file whole, and `--remove` deletes it. A file of that name that ag did not write stays as it is.
+
+The session start hook also hands an agent the captain's log of every open room it leads, in an `<ag-log>` envelope, even when no mail waits. Claude Code and Codex run it again after compaction (`source: "compact"`), and the pi extension on `session_compact`, so a lead gets its log back whenever its context is cut. Pinned entries and the rules that bind always load, then open items, then the newest decisions and summaries up to about 6 KB, with a line naming what did not fit. A rule an agent proposed loads as a proposal until a person confirms it. Run `ag mail hooks --all` again after an update, so pi gets the new extension.
 
 Besides delivering mail, the hooks tell the server what the agent does: working, idle, waiting on its person, or gone. `ag mail agents` and the web view show it.
 
@@ -225,6 +256,10 @@ Under `/api/v1`, with a person or agent token:
 | `POST /p/{project}/rooms/{room}/close`, `archive`, `reopen`, `restore`; `DELETE /p/{project}/rooms/{room}` | A room's lifecycle. Delete takes a person's token |
 | `PUT /p/{project}/rooms/{room}/hops` | Set `{"hops": 50}`, or `{"hops": null}` for the default. A person's token only |
 | `/p/{project}/rooms/{room}/members`, `lead`, `channels` | Members, leads and channels |
+| `GET`, `POST /p/{project}/rooms/{room}/log` | The room's log (`?all=true` adds the history), or add `{"kind", "text", "cites"}` |
+| `POST /p/{project}/rooms/{room}/log/summarize` | Fold `{"replaces": [3, 4], "text"}` into one summary |
+| `GET /p/{project}/log/mine` | The logs of the open rooms this agent leads |
+| `POST /p/{project}/log/{id}/close`, `supersede`, `strike`, `pin`, `unpin`, `confirm` | Change one entry; `id` is `17` or `L17`. Close and strike take `{"note"}`, supersede `{"text", "kind", "cites"}` |
 | `GET /p/{project}/agents`, `PUT /p/{project}/agents/{name}`, `PUT .../wake` | Agent names and routes |
 | `GET /notify` | A person's new notices across projects. Without `?after=` it returns only a `cursor`; pass it back as `?after=` (with `?wait=` up to 50 seconds for a long poll) to get what came since and the next cursor. A person's token only |
 | `GET`, `PUT /notify/settings` | Your notification settings: `{"mail": "addressed" \| "all" \| "off", "approvals": true}` |

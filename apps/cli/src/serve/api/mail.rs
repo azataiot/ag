@@ -9,7 +9,9 @@ use super::approvals::{MAX_WAIT, with_db};
 use super::{blocking, failed, problem, reader, writer};
 use crate::serve::{App, Shared, Viewer};
 use ag_core::server::Actor;
-use ag_core::server::db::{Db, InboxItem, MailFilter, NewMessage, NewRoom, Role};
+use ag_core::server::db::{
+    Db, InboxItem, MailFilter, NewLogEntry, NewMessage, NewRoom, Role, parse_log_entry_number,
+};
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
@@ -55,6 +57,16 @@ pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Ro
             &at("/p/{project}/rooms/{room}/channels/{channel}/{action}"),
             post(on_channel),
         )
+        .route(
+            &at("/p/{project}/rooms/{room}/log"),
+            get(room_log).post(add_log_entry),
+        )
+        .route(
+            &at("/p/{project}/rooms/{room}/log/summarize"),
+            post(summarize_log),
+        )
+        .route(&at("/p/{project}/log/mine"), get(led_logs))
+        .route(&at("/p/{project}/log/{id}/{action}"), post(on_log_entry))
         .route(&at("/p/{project}/rooms/{room}/{action}"), post(on_room))
         .route(&at("/p/{project}/agents"), get(agents))
         .route(&at("/p/{project}/agents/{name}"), put(name_agent))
@@ -485,6 +497,132 @@ async fn on_room(
             "reopen" => db.reopen_room(by, &project, &room),
             _ => db.restore_room(by, &project, &room),
         }
+    })
+    .await
+}
+
+#[derive(Deserialize, Default)]
+struct LogQuery {
+    // With history: closed, superseded and struck entries too.
+    #[serde(default)]
+    all: bool,
+}
+
+// A room's captain's log, as the reader may see it.
+async fn room_log(
+    State(app): Shared,
+    viewer: Viewer,
+    Path((project, room)): Path<(String, String)>,
+    Query(query): Query<LogQuery>,
+) -> Response {
+    let actor = actor!(read viewer);
+    read(app, actor, move |db, by| {
+        db.room_log(by, &project, &room, query.all)
+    })
+    .await
+}
+
+// The logs of the rooms this agent leads, which load into it when its
+// session starts or compacts.
+async fn led_logs(State(app): Shared, viewer: Viewer, Path(project): Path<String>) -> Response {
+    let actor = actor!(read viewer);
+    read(app, actor, move |db, by| db.led_room_logs(by, &project)).await
+}
+
+async fn add_log_entry(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path((project, room)): Path<(String, String)>,
+    Json(input): Json<NewLogEntry>,
+) -> Response {
+    let actor = actor!(write viewer, headers);
+    write(app, actor, StatusCode::CREATED, move |db, by| {
+        db.add_log_entry(by, &project, &room, &input)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct Summary {
+    // The entries it folds.
+    replaces: Vec<i64>,
+    text: String,
+}
+
+async fn summarize_log(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path((project, room)): Path<(String, String)>,
+    Json(input): Json<Summary>,
+) -> Response {
+    let actor = actor!(write viewer, headers);
+    write(app, actor, StatusCode::CREATED, move |db, by| {
+        db.summarize_log(by, &project, &room, &input.replaces, &input.text)
+    })
+    .await
+}
+
+#[derive(Deserialize, Default)]
+struct LogChange {
+    // close: how it ended; strike: why it is wrong.
+    #[serde(default)]
+    note: String,
+    // supersede: the entry that replaces it.
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    cites: Vec<i64>,
+}
+
+// Changes one entry: close, supersede, strike, pin, unpin or confirm. The
+// entry's number may be written 17 or L17.
+async fn on_log_entry(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path((project, id, action)): Path<(String, String, String)>,
+    body: Option<Json<LogChange>>,
+) -> Response {
+    let actor = actor!(write viewer, headers);
+    let Some(id) = parse_log_entry_number(&id) else {
+        return problem(
+            StatusCode::NOT_FOUND,
+            format!("{id:?} is not a log entry: name one like L17"),
+        );
+    };
+    const ACTIONS: [&str; 6] = ["close", "supersede", "strike", "pin", "unpin", "confirm"];
+    if !ACTIONS.contains(&action.as_str()) {
+        return problem(
+            StatusCode::NOT_FOUND,
+            format!("no log action {action}: use close, supersede, strike, pin, unpin or confirm"),
+        );
+    }
+    let change = body.map(|Json(change)| change).unwrap_or_default();
+    let status = if action == "supersede" {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    write(app, actor, status, move |db, by| match action.as_str() {
+        "close" => db.close_log_entry(by, &project, id, &change.note),
+        "supersede" => db.supersede_log_entry(
+            by,
+            &project,
+            id,
+            &NewLogEntry {
+                kind: change.kind,
+                text: change.text,
+                cites: change.cites,
+            },
+        ),
+        "strike" => db.strike_log_entry(by, &project, id, &change.note),
+        "pin" => db.pin_log_entry(by, &project, id, true),
+        "unpin" => db.pin_log_entry(by, &project, id, false),
+        _ => db.confirm_log_entry(by, &project, id),
     })
     .await
 }

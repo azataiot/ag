@@ -19,6 +19,7 @@
 // session that took the name for that room, or else the one that holds it
 // for the whole project. Each session sees and hears only its own rooms.
 
+mod log;
 mod messages;
 mod rooms;
 mod wake;
@@ -28,6 +29,11 @@ use crate::server::Actor;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 
+pub use log::{
+    LOAD_BUDGET as LOG_LOAD_BUDGET, LogEntry, LogKind, LogState, MAX_ACTIVE as MAX_LOG_ACTIVE,
+    MAX_ENTRY as MAX_LOG_ENTRY, NewLogEntry, RoomLog, SUMMARIZE_AT, entry_number, log_envelope,
+    parse_entry_number, reading_order,
+};
 pub use messages::{DEFAULT_HOPS, MAX_HOPS};
 
 // How long a deleted room can be restored before its messages are gone.

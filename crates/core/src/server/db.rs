@@ -26,10 +26,13 @@ pub use feedback::{
     Feedback, FeedbackFilter, FeedbackKind, FeedbackState, FeedbackVia, NewFeedback,
 };
 pub use mail::{
-    AgentName, Channel, ChannelKind, DEFAULT_HOPS, Envelope, InboxItem, MAIL_TAGS, MAX_HOPS,
-    MailFilter, Message, MessageKind, NewMessage, NewRoom, PURGE_AFTER, Receipt, Role, Room,
-    RoomMember, RoomState, channel_label, check_mail_tag, check_room_name, number as mail_number,
-    parse_number as parse_mail_number, question_state,
+    AgentName, Channel, ChannelKind, DEFAULT_HOPS, Envelope, InboxItem, LOG_LOAD_BUDGET, LogEntry,
+    LogKind, LogState, MAIL_TAGS, MAX_HOPS, MAX_LOG_ACTIVE, MAX_LOG_ENTRY, MailFilter, Message,
+    MessageKind, NewLogEntry, NewMessage, NewRoom, PURGE_AFTER, Receipt, Role, Room, RoomLog,
+    RoomMember, RoomState, SUMMARIZE_AT, channel_label, check_mail_tag, check_room_name,
+    entry_number as log_entry_number, log_envelope, number as mail_number,
+    parse_entry_number as parse_log_entry_number, parse_number as parse_mail_number,
+    question_state, reading_order as log_reading_order,
 };
 pub use notify::{MailNotify, Notice, NoticeCursor, Notices, NotifyChange, NotifyPrefs};
 pub use place::Place;
@@ -52,7 +55,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 16;
+const VERSION: i64 = 17;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -559,8 +562,37 @@ CREATE TABLE mail_numbers (
 INSERT INTO mail_numbers (id, last) SELECT 1, COALESCE(MAX(id), 0) FROM messages;
 ";
 
+// Version 17: each room keeps a captain's log, typed entries that its lead
+// writes and people correct. An entry's text never changes: closing,
+// superseding, striking, pinning and confirming change only the state
+// columns, and the events say who did each. The log goes with its room.
+const ROOM_LOG: &str = "
+CREATE TABLE room_log (
+    id INTEGER PRIMARY KEY,
+    room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('decision', 'rule', 'open', 'summary', 'handover')),
+    text TEXT NOT NULL,
+    author TEXT NOT NULL,
+    author_kind TEXT NOT NULL CHECK (author_kind IN ('person', 'agent', 'system')),
+    person_id INTEGER REFERENCES people(id),
+    session_id TEXT REFERENCES sessions(id),
+    cites TEXT NOT NULL DEFAULT '',
+    supersedes TEXT NOT NULL DEFAULT '',
+    superseded_by INTEGER,
+    state TEXT NOT NULL CHECK (state IN ('active', 'closed', 'superseded', 'struck')),
+    pinned INTEGER NOT NULL DEFAULT 0,
+    confirmed_by TEXT,
+    confirmed_at INTEGER,
+    state_by TEXT,
+    state_note TEXT,
+    state_at INTEGER,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX room_log_room ON room_log(room_id, state, id);
+";
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 16] = [
+const STEPS: [&str; 17] = [
     SCHEMA,
     ACCESS,
     PLACE,
@@ -577,6 +609,7 @@ const STEPS: [&str; 16] = [
     EXPIRY,
     ROOM_APPROVALS,
     MAIL_NUMBERS,
+    ROOM_LOG,
 ];
 
 pub struct Db {

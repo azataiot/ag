@@ -409,7 +409,7 @@ impl Db {
     // A message the actor may read, with its room and channel ids. People
     // read every message of a project they read; an agent reads the
     // messages that reached it and those of its channels.
-    fn visible_message(
+    pub(super) fn visible_message(
         &self,
         by: &Actor,
         project: &str,
