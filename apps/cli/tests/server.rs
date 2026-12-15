@@ -4241,6 +4241,35 @@ fn the_skill_editor_checks_and_saves_in_a_browser() {
 }
 
 #[test]
+#[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
+fn the_skills_page_lists_every_skill_and_opens_one_beside_the_list_in_a_browser() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    for project in ["archive", "demo", "web"] {
+        std::fs::create_dir_all(data_dir.join(format!("projects/{project}/docs"))).unwrap();
+    }
+    let server = start(&sb, data);
+    let status = std::process::Command::new("node")
+        .arg(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/skills-page.cjs"),
+        )
+        .arg(&server.base)
+        .arg(&token)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
 fn a_person_writes_skills_in_the_web_view() {
     let sb = Sandbox::new();
     let data_dir = sb.root.join("server-data");

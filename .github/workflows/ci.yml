@@ -84,6 +84,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/screenshots"
           AG_SCREENSHOTS="$RUNNER_TEMP/screenshots" cargo test -p ag-cli --test server -- --ignored --exact every_page_shares_one_shell_and_a_doc_keeps_its_comments_beside_it_in_a_browser | tee "$log"
           grep -q '1 passed;' "$log"
+          AG_SCREENSHOTS="$RUNNER_TEMP/screenshots" cargo test -p ag-cli --test server -- --ignored --exact the_skills_page_lists_every_skill_and_opens_one_beside_the_list_in_a_browser | tee "$log"
+          grep -q '1 passed;' "$log"
       - name: Keep the layout screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
