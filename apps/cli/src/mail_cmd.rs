@@ -145,6 +145,11 @@ pub enum MailAction {
         project: Option<String>,
     },
     /// Let one of your agents open rooms, or stop it (people only)
+    ///
+    /// Run it in a terminal outside the agent's session: a command the agent
+    /// runs, or a `!` command typed into Claude Code, counts as the agent and
+    /// is refused. Or say Always allow to the agent's room question on the
+    /// Approvals page of the web console, which does the same.
     AllowRooms {
         name: String,
         /// Stop it from opening rooms
@@ -250,6 +255,10 @@ pub enum RoomAction {
         project: Option<String>,
     },
     /// Open a room; you lead it
+    ///
+    /// An agent that may not open rooms asks its person first, on the
+    /// Approvals page of the web console, and opens the room again after the
+    /// yes.
     Open {
         name: String,
         /// What the room is for
@@ -258,6 +267,11 @@ pub enum RoomAction {
         /// Members besides you: @agent or a person, repeat for more
         #[arg(long)]
         member: Vec<String>,
+        /// Agents: lead the new room under this name, taken for the room
+        /// alone, as `ag mail name <name> --room <room>` would. Lets a second
+        /// crew of a project have its own @captain in one step
+        #[arg(long = "as", value_name = "NAME")]
+        as_name: Option<String>,
         #[arg(long)]
         project: Option<String>,
     },
@@ -684,6 +698,7 @@ fn room(cwd: &Path, remote: &Remote, action: RoomAction) -> Result<Vec<String>> 
             name,
             purpose,
             member,
+            as_name,
             project: named,
         } => {
             let project = project(cwd, named)?;
@@ -693,6 +708,7 @@ fn room(cwd: &Path, remote: &Remote, action: RoomAction) -> Result<Vec<String>> 
                     name,
                     purpose,
                     members: member,
+                    as_name: as_name.map(|n| n.trim_start_matches('@').to_string()),
                 },
             )?;
             room_shown(&opened, &[])
@@ -714,10 +730,12 @@ fn room(cwd: &Path, remote: &Remote, action: RoomAction) -> Result<Vec<String>> 
         } => {
             let project = project(cwd, named)?;
             let role = if lead { "lead" } else { "member" };
-            room_shown(
+            let mut lines = room_shown(
                 &remote.add_room_member(&project, &room, &member, role)?,
                 &[],
-            )
+            );
+            lines.extend(holding_note(remote, &project, &room, &member));
+            lines
         }
         RoomAction::Remove {
             room,
@@ -734,7 +752,10 @@ fn room(cwd: &Path, remote: &Remote, action: RoomAction) -> Result<Vec<String>> 
             project: named,
         } => {
             let project = project(cwd, named)?;
-            room_shown(&remote.hand_room_lead(&project, &room, &member, keep)?, &[])
+            let mut lines =
+                room_shown(&remote.hand_room_lead(&project, &room, &member, keep)?, &[]);
+            lines.extend(holding_note(remote, &project, &room, &member));
+            lines
         }
         RoomAction::Close { room, project: n } => state(remote, cwd, n, &room, "close")?,
         RoomAction::Archive { room, project: n } => state(remote, cwd, n, &room, "archive")?,
@@ -962,6 +983,49 @@ fn channel_line(c: &Channel) -> String {
         c.members.join(" "),
         if c.people_only { "\tpeople only" } else { "" }
     )
+}
+
+// When a project has more than one holding of an agent name, which one a
+// member of a room is: the one taken for that room alone, or else the one
+// for the whole project. Nothing when the name is held once, or the member
+// is a person.
+fn holding_note(remote: &Remote, project: &str, room: &str, member: &str) -> Option<String> {
+    let name = member.trim().strip_prefix('@')?;
+    let found = remote.agent_names(project).ok()?;
+    which_holding(&found, room, name)
+}
+
+fn which_holding(found: &[AgentName], room: &str, name: &str) -> Option<String> {
+    let held: Vec<&AgentName> = found.iter().filter(|a| a.name == name).collect();
+    if held.len() < 2 {
+        return None;
+    }
+    let answers = held
+        .iter()
+        .find(|a| a.room.as_deref() == Some(room))
+        .or_else(|| held.iter().find(|a| a.room.is_none()))?;
+    let what = |a: &AgentName| match &a.room {
+        Some(r) => format!("the one taken for {r} alone"),
+        None => "the one for the whole project".to_string(),
+    };
+    let others: Vec<String> = held
+        .iter()
+        .filter(|a| a.room != answers.room)
+        .map(|a| match &a.room {
+            Some(r) => format!("one in {r}"),
+            None => "one for the whole project".to_string(),
+        })
+        .collect();
+    Some(format!(
+        "@{name} in {room} is {} ({}); the project also has @{name} as {}",
+        what(answers),
+        if answers.live {
+            "held by a live session"
+        } else {
+            "away"
+        },
+        others.join(", ")
+    ))
 }
 
 fn agent_line(a: &AgentName) -> String {
