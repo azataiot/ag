@@ -5390,7 +5390,9 @@ fn a_person_follows_tasks_and_runs_in_the_web_view() {
     let refused = form("/p/demo/tasks/2/done", &ana, &server.base, &[("note", "")]);
     assert_eq!(refused.0, 409, "{}", refused.2);
     assert!(
-        refused.2.contains("task 2 is Sam&#39;s to finish"),
+        refused
+            .2
+            .contains("task 2 is not yours to finish: only Sam may finish it"),
         "{}",
         refused.2
     );

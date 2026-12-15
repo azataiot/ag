@@ -764,11 +764,12 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
                 body: args.body.unwrap_or_default(),
             },
         )?),
-        "claim_task" | "release_task" | "hand_off_task" | "finish_task" => {
+        "claim_task" | "release_task" | "hand_off_task" | "finish_task" | "reopen_task" => {
             let action = match name {
                 "claim_task" => "claim",
                 "release_task" => "release",
                 "hand_off_task" => "hand",
+                "reopen_task" => "reopen",
                 _ => "done",
             };
             to_value(tasks::act(
@@ -1020,7 +1021,7 @@ type Tool = (
 const PROJECT: &str = r#""project": {"type": "string", "description": "The project's name. Leave it out for the person's own docs or memory."}"#;
 const DOC: &str = r#""doc": {"type": "string", "description": "The doc's name, as list_docs or search gives it."}"#;
 
-const TOOLS: [Tool; 39] = [
+const TOOLS: [Tool; 40] = [
     (
         "whoami",
         "Who this connection acts as: the person, and the agent and machine when it is an agent session.",
@@ -1149,28 +1150,35 @@ const TOOLS: [Tool; 39] = [
     ),
     (
         "claim_task",
-        "Claim an open task, so the board shows you work on it. A task handed to someone else, or claimed by another session, is refused.",
+        "Claim an open task, so the board shows you work on it. A task handed to someone else, or claimed by another session, is refused, unless you lead a mail room whose crew the task belongs to: then you take it over, and its history says so.",
         false,
         "TASK_PROJECT, TASK",
         &["project", "task"],
     ),
     (
         "release_task",
-        "Let go of a task you claimed, back to anyone, with a note on where it stands.",
+        "Let go of a task you claimed, back to anyone, with a note on where it stands. A room's lead may let go of its crew's tasks too.",
         false,
         r#"TASK_PROJECT, TASK, NOTE"#,
         &["project", "task"],
     ),
     (
         "hand_off_task",
-        "Hand a task you hold to a person, who then claims it themselves or through an agent. Leave `to` out to hand it to anyone. The note says where it stands and what is left.",
+        "Hand a task you hold to a person, who then claims it themselves or through an agent. Leave `to` out to hand it to anyone. The note says where it stands and what is left. A room's lead may hand off its crew's tasks too.",
         false,
         r#"TASK_PROJECT, TASK, "to": {"type": "string", "description": "The person's name on the server."}, NOTE"#,
         &["project", "task"],
     ),
     (
         "finish_task",
-        "Mark a task you hold done, with a note on what came of it.",
+        "Mark a task you hold done, with a note on what came of it. A mail room's lead may finish its crew's tasks too, such as those of an agent that stopped.",
+        false,
+        r#"TASK_PROJECT, TASK, NOTE"#,
+        &["project", "task"],
+    ),
+    (
+        "reopen_task",
+        "Open a finished task again, with a note on why. Anyone who may write in the project may.",
         false,
         r#"TASK_PROJECT, TASK, NOTE"#,
         &["project", "task"],

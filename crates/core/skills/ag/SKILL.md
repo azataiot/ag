@@ -109,8 +109,11 @@ where the work stands, what was ruled out. No secrets.
 ## Tasks
 
 `list_tasks`, `claim_task` before you start, `release_task` or `hand_off_task`
-with a note on where it stands, `finish_task` with what came of it. The same
-under `ag tasks`. A task handed to someone else is theirs to claim.
+with a note on where it stands, `finish_task` with what came of it, and
+`reopen_task`. The same under `ag tasks`. A task handed to someone else is
+theirs to claim. The lead of a mail room also claims, takes over, releases,
+hands off and finishes its crew's tasks, even those of a session that stopped;
+see the `crew-lead` skill. A refusal names who may act on a task.
 
 ## Skills
 
