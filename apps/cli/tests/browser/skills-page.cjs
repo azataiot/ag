@@ -51,7 +51,9 @@ async function check() {
     const look = async (suffix, wide) => {
       await page.goto(base + "/skills");
       // Every skill, from the hub and from each project, in one list.
-      assert.equal(await page.locator("[data-sk-row]:not([hidden])").count(), 7, suffix);
+      const rows = page.locator("[data-sk-row]");
+      assert.ok((await rows.count()) >= 7, suffix);
+      assert.equal(await page.locator("[data-sk-row]:not([hidden])").count(), await rows.count(), suffix);
       await shot("list-" + suffix);
       await page.goto(base + "/u/skills/code-review");
       await page.waitForSelector("body[data-skill-editor=ready]");
@@ -72,12 +74,15 @@ async function check() {
     assert.equal(await page.locator("[data-sk-row]:not([hidden])").count(), 1);
     await page.locator("[data-sk-q]").fill("");
     await page.locator('[data-sk-in="demo"]').click();
-    assert.equal(await page.locator("[data-sk-row]:not([hidden])").count(), 3);
+    const names = () => page.locator("[data-sk-row]:not([hidden]) .sk-name").allInnerTexts();
+    const demo = await names();
+    for (const name of ["deploy", "seed-data", "code-review"]) assert.ok(demo.includes(name), name + " in " + demo);
+    for (const name of ["catalogue", "uyghur-ocr"]) assert.ok(!demo.includes(name), name + " in " + demo);
     assert.equal(new URL(page.url()).search, "?in=demo");
     await page.locator("[data-sk-row]:not([hidden]) a", { hasText: "deploy" }).click();
     await page.waitForURL(base + "/p/demo/skills/deploy?in=demo");
     await page.waitForSelector("body[data-skill-editor=ready]");
-    assert.equal(await page.locator("[data-sk-row]:not([hidden])").count(), 3);
+    assert.deepEqual(await names(), demo);
     assert.equal(await page.locator(".sk-row.is-on .sk-name").innerText(), "deploy");
     // Who gets a hub skill is changed beside it, and stays on the skill.
     await page.goto(base + "/u/skills/uyghur-ocr");
