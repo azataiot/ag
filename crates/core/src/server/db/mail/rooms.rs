@@ -7,7 +7,7 @@ use super::{
     Room, RoomMember, RoomState, Seat, Who, check_room_name, check_text,
 };
 use crate::server::Actor;
-use crate::server::db::{Db, Level, now, sql};
+use crate::server::db::{Approval, ApprovalKind, ApprovalState, Db, Level, NewApproval, now, sql};
 use crate::{Error, Result};
 use rusqlite::{OptionalExtension, Row, params};
 
@@ -383,6 +383,52 @@ impl Db {
             .expect("still there"))
     }
 
+    // A person says yes to their agent's question to open a room, and lets
+    // that agent open rooms on its own from now on, as `ag mail allow-rooms`
+    // does. Both happen, or neither.
+    pub fn approve_room_always(&self, by: &Actor, id: i64, note: Option<&str>) -> Result<Approval> {
+        let approval = self.approval(id)?;
+        if approval.kind != ApprovalKind::Room {
+            return Err(Error::invalid(format!(
+                "approval {id} is not a question to open a room: approve it as usual"
+            )));
+        }
+        let name: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT name FROM agent_names WHERE project = ?1 AND session_id = ?2
+                 ORDER BY room_id LIMIT 1",
+                params![approval.project, approval.session],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        let tx = self.conn.unchecked_transaction().map_err(sql)?;
+        let decided = self.decide_approval(by, id, true, note)?;
+        let Some(name) = name else {
+            return Err(Error::conflict(format!(
+                "the agent that asked no longer holds a name in {}: approve it once instead",
+                approval.project
+            )));
+        };
+        self.allow_agent_rooms(by, &approval.project, &name, true)?;
+        tx.commit().map_err(sql)?;
+        Ok(decided)
+    }
+
+    // Whether the agent session holds a name in the project that its person
+    // let open rooms.
+    fn may_open_rooms(&self, project: &str, session: &str) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM agent_names WHERE project = ?1 AND session_id = ?2
+                 AND may_open_rooms = 1)",
+                params![project, session],
+                |row| row.get(0),
+            )
+            .map_err(sql)
+    }
+
     // A session's hooks say what it is doing, for every name it holds.
     pub fn set_agent_state(
         &self,
@@ -472,8 +518,10 @@ impl Db {
     // ---- rooms -------------------------------------------------------
 
     // A person who may write in the project opens a room, or an agent that
-    // its person allowed to. Whoever opens it leads it, and every member
-    // is in its general channel.
+    // its person allowed to. Any other agent asks its person for a yes to
+    // open this one room, in the approvals queue, and opens it when it tries
+    // again after the yes. Whoever opens it leads it, and every member is in
+    // its general channel.
     pub fn open_room(&self, by: &Actor, project: &str, new: &NewRoom) -> Result<Room> {
         crate::docs::check_part(project)?;
         check_room_name(&new.name, "room")?;
@@ -481,23 +529,6 @@ impl Db {
         self.check_access(by, project, Level::Write)?;
         let me = self.mail_self(by, project)?;
         let seat = self.seat(by, project)?;
-        if let Some(session) = by.session_id() {
-            let name = me.trim_start_matches('@');
-            let allowed: bool = self
-                .conn
-                .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM agent_names WHERE project = ?1 AND session_id = ?2
-                     AND may_open_rooms = 1)",
-                    params![project, session],
-                    |row| row.get(0),
-                )
-                .map_err(sql)?;
-            if !allowed {
-                return Err(Error::permission(format!(
-                    "{me} may not open rooms: its person allows it with `ag agent allow-rooms {name}`"
-                )));
-            }
-        }
         self.purge_rooms()?;
         if self.find_room(project, &new.name)?.is_some() {
             return Err(Error::conflict(format!(
@@ -512,6 +543,37 @@ impl Db {
             let member = who.member();
             if member != me && !members.contains(&member) {
                 members.push(member);
+            }
+        }
+        // Checked last, so a person is never asked to approve a room that
+        // could not be opened, and a yes is not spent on one.
+        if let Some(session) = by.session_id()
+            && !self.may_open_rooms(project, session)?
+        {
+            let purpose = new.purpose.trim();
+            let details = if purpose.is_empty() {
+                format!("{me} asks to open it, and gave no purpose.")
+            } else {
+                format!("{me}: {purpose}")
+            };
+            let asked = self.ask_approval(
+                by,
+                project,
+                &NewApproval {
+                    kind: Some(ApprovalKind::Room),
+                    subject: new.name.clone(),
+                    details,
+                    consume: true,
+                    ..Default::default()
+                },
+            )?;
+            if asked.state != ApprovalState::Used {
+                return Err(Error::permission(format!(
+                    "{me} may not open rooms on its own, so it asked {person} to approve opening {room}: approval {id}, on the Approvals page of the web console. Wait for the answer with `ag approvals wait {id}`, then open the room again",
+                    person = asked.person,
+                    room = new.name,
+                    id = asked.id,
+                )));
             }
         }
         let at = now();

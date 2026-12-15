@@ -1709,3 +1709,147 @@ fn a_reader_forwards_one_message_to_a_member_who_cannot_read_its_thread() {
     assert!(sent.contains(&format!("Forwarded #{done} from")), "{sent}");
     assert!(sent.contains("<strong>login test</strong>"), "{sent}");
 }
+
+// An agent that may not open rooms asks its person on the approvals page;
+// a yes there opens the room on its next try, and Always allow lets it open
+// rooms from then on, with no terminal command.
+#[test]
+fn a_person_lets_an_agent_open_a_room_from_the_approvals_page() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let ana = text(&ag(&["person", "add", "Ana"]))
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+    let api = api(&server.base);
+    let captain = session(&api, &ana, "claude");
+    api.ok("PUT", "/p/demo/agents/captain", &captain, json!({}));
+
+    let open = |name: &str| {
+        api.call(
+            "POST",
+            "/p/demo/rooms",
+            &captain,
+            json!({"name": name, "purpose": "Fix the Sentry errors"}),
+        )
+    };
+    let (status, why) = open("sentry-fixes");
+    assert_eq!(status, 403, "{why}");
+    let why = why.to_string();
+    assert!(why.contains("approval 1"), "{why}");
+    assert!(why.contains("ag approvals wait 1"), "{why}");
+    assert!(!why.contains("allow-rooms"), "{why}");
+
+    let url = |path: &str| format!("{}{path}", server.base);
+    let signed = api
+        .http
+        .post(&url("/sign-in"))
+        .header("Origin", &server.base)
+        .send_form([("token", ana.as_str()), ("next", "/approvals")])
+        .unwrap();
+    let cookie = signed
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let page = || {
+        let mut got = api
+            .http
+            .get(&url("/approvals"))
+            .header("Cookie", &cookie)
+            .call()
+            .unwrap();
+        got.body_mut().read_to_string().unwrap()
+    };
+    let answer = |path: &str| {
+        api.http
+            .post(&url(path))
+            .header("Cookie", &cookie)
+            .header("Origin", &server.base)
+            .send_form([("note", "")])
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+
+    // The question shows the room, the agent and its purpose, with a yes,
+    // an always and a no.
+    let approvals = page();
+    assert!(
+        approvals.contains("#1 open the room sentry-fixes"),
+        "{approvals}"
+    );
+    assert!(
+        approvals.contains("@captain: Fix the Sentry errors"),
+        "{approvals}"
+    );
+    assert!(
+        approvals.contains(r#"action="/approvals/1/approve""#),
+        "{approvals}"
+    );
+    assert!(
+        approvals.contains(r#"formaction="/approvals/1/always""#),
+        "{approvals}"
+    );
+    assert!(
+        approvals.contains(r#"formaction="/approvals/1/deny""#),
+        "{approvals}"
+    );
+
+    // The agent's own token answers nothing, from the page or the API.
+    let by_agent = api
+        .http
+        .post(&url("/approvals/1/always"))
+        .header("Authorization", format!("Bearer {captain}"))
+        .header("Origin", &server.base)
+        .send_form([("note", "")])
+        .unwrap();
+    assert_eq!(by_agent.status().as_u16(), 403);
+    let (status, _) = api.call("POST", "/p/demo/approvals/1/approve", &captain, json!({}));
+    assert_eq!(status, 403);
+
+    // A yes opens that room on the agent's next try, once.
+    assert_eq!(answer("/approvals/1/approve"), 303);
+    let opened = api.ok(
+        "POST",
+        "/p/demo/rooms",
+        &captain,
+        json!({"name": "sentry-fixes", "purpose": "Fix the Sentry errors"}),
+    );
+    assert_eq!(opened["name"], "sentry-fixes", "{opened}");
+    let (status, why) = open("sentry-more");
+    assert_eq!(status, 403, "{why}");
+    assert!(why.to_string().contains("approval 2"), "{why}");
+
+    // Always allow opens it too, and every room after it.
+    assert_eq!(answer("/approvals/2/always"), 303);
+    api.ok(
+        "POST",
+        "/p/demo/rooms",
+        &captain,
+        json!({"name": "sentry-more", "purpose": "Fix the Sentry errors"}),
+    );
+    api.ok("POST", "/p/demo/rooms", &captain, json!({"name": "later"}));
+    let approvals = page();
+    assert!(
+        approvals.contains("No agent waits for a yes."),
+        "{approvals}"
+    );
+    // Always is for room questions only: an unknown answer is refused.
+    assert_eq!(answer("/approvals/2/sometimes"), 404);
+}

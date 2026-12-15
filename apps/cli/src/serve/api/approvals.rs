@@ -33,7 +33,7 @@ pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Ro
         )
 }
 
-pub(super) const ACTIONS: [&str; 3] = ["approve", "deny", "use"];
+pub(super) const ACTIONS: [&str; 4] = ["approve", "always", "deny", "use"];
 
 #[derive(Deserialize, Default)]
 pub(super) struct ListQuery {
@@ -109,6 +109,7 @@ pub(super) fn act(
         of_project(db, project, id)?;
         match action {
             "approve" => db.decide_approval(actor, id, true, note),
+            "always" => db.approve_room_always(actor, id, note),
             "deny" => db.decide_approval(actor, id, false, note),
             "use" => db.use_approval(actor, id),
             other => Err(ag_core::Error::not_found(format!(

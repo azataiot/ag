@@ -1,12 +1,12 @@
 # Approvals
 
-An agent asks a person for a yes before a risky step, a merge into a protected branch, or the use of guarded secrets. The person answers in the web view or in their own shell, and the agent goes ahead only after a yes. Approvals live on the [ag server](server.md), so the person can answer from any machine, and each question and answer is recorded as who asked and who decided, such as "claude, started by Ana, on dev".
+An agent asks a person for a yes before a risky step, a merge into a protected branch, the use of guarded secrets, or opening a mail room that its person has not let it open on its own. The person answers in the web view or in their own shell, and the agent goes ahead only after a yes. Approvals live on the [ag server](server.md), so the person can answer from any machine, and each question and answer is recorded as who asked and who decided, such as "claude, started by Ana, on dev".
 
 Approvals need an ag server, and are new in this release: their commands and API may change before 1.0.
 
 ## What asks
 
-Four things ask, each from an agent's session. A person never asks: they just go ahead.
+Five things ask, each from an agent's session. A person never asks: they just go ahead.
 
 | Kind | Asked by | Who may answer |
 |---|---|---|
@@ -14,6 +14,7 @@ Four things ask, each from an agent's session. A person never asks: they just go
 | `step` | The guard hook, before an agent runs a command that matches a listed pattern, or the agent itself with `ag approvals ask` | Anyone who can write in the project |
 | `secret` | `ag secrets run --env E`, when `E` is a guarded environment | Only the person who started the agent |
 | `skill` | The server, when an agent changes a hub skill, the hub's global list or the global rules. The question shows the change. See [Rules and skills](rules-and-skills.md#with-an-ag-server) | Only the person who started the agent |
+| `room` | The server, when an agent opens a [mail room](mail.md) and its person has not let it open rooms with `ag mail allow-rooms`. The question names the room, the agent and the room's purpose | Only the person who started the agent |
 
 ## The rules
 
@@ -98,7 +99,7 @@ When the server cannot be reached, or the machine has no server set, the command
 
 ## Answer a question
 
-In the web view, `/approvals` lists the questions that wait for a person, with Approve and Deny and a note, then the ones answered lately, led by any yes the agent has not used yet, then each project's approval rules. A person who writes in a project changes its rules there, one entry a line; an agent's session gets no form, and the server refuses its post. The inbox counts the questions that wait for you, and the board shows them for each project.
+In the web view, `/approvals` lists the questions that wait for a person, with Approve and Deny and a note, then the ones answered lately, led by any yes the agent has not used yet, then each project's approval rules. A question to open a room also has **Always allow**, which says yes and lets that agent open rooms on its own from now on. A person who writes in a project changes its rules there, one entry a line; an agent's session gets no form, and the server refuses its post. The inbox counts the questions that wait for you, and the board shows them for each project.
 
 In a shell of your own:
 
@@ -106,7 +107,7 @@ In a shell of your own:
 |---|---|
 | `ag approvals list [--state S] [--project P \| --everywhere]` | The questions of this folder's project, or of every project you read. `--state` is `open` (pending and approved, the default), `pending`, `approved`, `denied`, `used`, `expired` or `all` |
 | `ag approvals show <n>` | One question and its answer |
-| `ag approvals approve <n> [--note N]`, `ag approvals deny <n> [--note N]` | Answer a question. Refused in an agent's session |
+| `ag approvals approve <n> [--note N] [--always]`, `ag approvals deny <n> [--note N]` | Answer a question. Refused in an agent's session. `--always` answers a `room` question with a yes and lets that agent open rooms on its own from now on, as `ag mail allow-rooms` does |
 | `ag approvals wait <n> [--timeout S]` | Wait for an answer, up to 600 seconds by default. Fails when the answer is no or the question lapses |
 | `ag approvals ask <subject> [--kind K] [--details D] [--wait S]` | From an agent's session, ask a person for a yes. `--kind` is `step` (the default), `merge` or `secret` |
 

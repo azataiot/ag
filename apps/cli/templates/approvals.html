@@ -3,7 +3,7 @@
 {% block content %}
 <div class="head">
 <h1>Approvals</h1>
-<p class="sub">{% if open.is_empty() %}No agent waits for a yes.{% else if open.len() == 1 %}1 question is open.{% else %}{{ open.len() }} questions are open.{% endif %} Agents ask before a risky step, a merge into a protected branch, or the use of guarded secrets. A yes is good once, for 30 minutes.</p>
+<p class="sub">{% if open.is_empty() %}No agent waits for a yes.{% else if open.len() == 1 %}1 question is open.{% else %}{{ open.len() }} questions are open.{% endif %} Agents ask before a risky step, a merge into a protected branch, the use of guarded secrets, or opening a mail room they may not open on their own. A yes is good once, for 30 minutes.</p>
 </div>
 {%- if let Some(error) = error %}
 <p class="sign-in-error" role="alert">{{ error }}</p>
@@ -89,6 +89,9 @@
 <label class="sr-only" for="ag_note-{{ a.id }}">Note</label>
 <input id="ag_note-{{ a.id }}" name="note" maxlength="1000" placeholder="Note (optional)" autocomplete="off">
 <button type="submit" title="Approve (A, then Enter)">Approve</button>
+{%- if a.kind == "room" %}
+<button type="submit" class="quiet" formaction="/approvals/{{ a.id }}/always" title="Approve, and let this agent open rooms on its own from now on">Always allow</button>
+{%- endif %}
 <button type="submit" class="quiet" formaction="/approvals/{{ a.id }}/deny" data-deny title="Deny (D, then Enter)">Deny</button>
 </form>
 {%- else if a.badge.label == "pending" %}

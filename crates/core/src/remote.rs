@@ -934,7 +934,8 @@ impl Remote {
         ))
     }
 
-    // approve, deny or use.
+    // approve, deny or use; or always, for a question to open a room: a yes
+    // that also lets the agent open rooms from now on.
     pub fn approval_action(
         &self,
         project: &str,

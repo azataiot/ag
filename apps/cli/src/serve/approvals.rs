@@ -134,7 +134,8 @@ pub(super) fn row(db: &Db, viewer: &Viewer, now: i64, a: &Approval) -> ApprovalR
             .is_some_and(|by| db.may_decide_approval(by, a)),
         decider: match a.kind {
             ag_core::server::db::ApprovalKind::Secret
-            | ag_core::server::db::ApprovalKind::Skill => a.person.clone(),
+            | ag_core::server::db::ApprovalKind::Skill
+            | ag_core::server::db::ApprovalKind::Room => a.person.clone(),
             _ => format!("anyone who writes in {}", a.project),
         },
     }
@@ -258,10 +259,18 @@ pub(super) async fn decide(
         )
             .into_response();
     }
-    let yes = match action.as_str() {
-        "approve" => true,
-        "deny" => false,
-        _ => return app.fail(StatusCode::NOT_FOUND, "no such answer: approve or deny"),
+    // "always" says yes to a room question and lets the agent open rooms
+    // on its own from now on.
+    let (yes, always) = match action.as_str() {
+        "approve" => (true, false),
+        "always" => (true, true),
+        "deny" => (false, false),
+        _ => {
+            return app.fail(
+                StatusCode::NOT_FOUND,
+                "no such answer: approve, always or deny",
+            );
+        }
     };
     blocking(move || {
         let Some(mode) = &app.server else {
@@ -276,7 +285,12 @@ pub(super) async fn decide(
         let note = input.note.trim();
         let decided = {
             let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
-            db.decide_approval(&actor, id, yes, (!note.is_empty()).then_some(note))
+            let note = (!note.is_empty()).then_some(note);
+            if always {
+                db.approve_room_always(&actor, id, note)
+            } else {
+                db.decide_approval(&actor, id, yes, note)
+            }
         };
         match decided {
             Ok(_) => Redirect::to(&format!("/approvals#a{id}")).into_response(),

@@ -131,7 +131,7 @@ fn list() -> Vec<Tool> {
         ),
         (
             "create_room",
-            "Open a room that you lead, for one piece of work, with the members it needs. Your person must allow you to open rooms.",
+            "Open a room that you lead, for one piece of work, with the members it needs. Unless your person allowed you to open rooms, this asks them for a yes on the web console's Approvals page and fails with the approval's number: tell your person, wait with read_approval, then call create_room again.",
             false,
             json!({"project": project(), "name": room, "purpose": {"type": "string"}, "members": members}),
             &["project", "name"],
