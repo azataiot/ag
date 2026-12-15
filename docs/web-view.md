@@ -84,3 +84,14 @@ Press `?` for the list of keys. Keys do nothing while a text field has focus, ex
 | `Esc` | Closes a dialog, leaves a field or drops the row cursor |
 
 A doc page keeps its own keys, listed under `?` on that page. So does the skill editor: `⌘S` saves, `⌘B` shows or hides the files, `⌘E` switches a Markdown file between edit and preview, and `⌘\` puts the Markdown and its preview side by side (`Ctrl` in place of `⌘` off a Mac).
+
+## Notifications
+
+On an ag server, **Notifications** in the sidebar picks what you hear about (mail addressed to you, all mail in your rooms, or none, and questions that wait for your yes) and turns web push on in the browser you are using. With push on, each new notice shows as a system notification even when no page of ag is open, and a click opens the message or the approvals page.
+
+- **On a computer:** open Notifications, choose **Turn on notifications**, and allow them when the browser asks. **Send a test** checks that they arrive.
+- **On an iPhone or iPad** (iOS 16.4 or later): open the web view in Safari, choose Share and then **Add to Home Screen**, open ag from the Home Screen, and turn notifications on there. Safari in a tab cannot.
+- Browsers allow push only on an https address, or on localhost. A server behind its TLS proxy works as it is.
+
+Each browser shows in the list on the page, where **Remove** forgets it. The server signs pushes with a key of its own, made the first time a browser turns push on and kept in its database, and drops a browser its push service no longer knows. A browser belongs to the last person who turned push on in it. The server sends only to push services on the public internet and follows no redirect. The same settings count for `ag mail watch` (see [Mail](mail.md#notifications)).
+

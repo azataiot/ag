@@ -2147,3 +2147,176 @@ fn a_person_hears_of_mail_to_them_and_questions_that_wait_on_them() {
     let plist = text(&cli(&["mail", "watch", "--launchd"], ""));
     assert!(plist.contains("<string>ag.mail-watch</string>"), "{plist}");
 }
+
+#[test]
+fn a_person_turns_on_web_push_for_a_browser() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let ana = text(&ag(&["person", "add", "Ana"]))
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    let server = start(&sb, data);
+    let api = api(&server.base);
+    let lead = session(&api, &ana, "claude");
+    // A page's call, as the browser sends it: the person's sign-in and the
+    // server's own origin.
+    let web = |method: &str, path: &str, token: &str, origin: &str, body: Option<Value>| {
+        let mut request = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("{}{path}", server.base))
+            .header("Authorization", format!("Bearer {token}"));
+        if !origin.is_empty() {
+            request = request.header("Origin", origin);
+        }
+        let request = match body {
+            Some(body) => request
+                .header("Content-Type", "application/json")
+                .body(body.to_string()),
+            None => request.body(String::new()),
+        }
+        .unwrap();
+        let mut response = api.http.run(request).unwrap();
+        let status = response.status().as_u16();
+        let text = response.body_mut().read_to_string().unwrap();
+        (status, text)
+    };
+    let base = server.base.as_str();
+    let endpoint = "https://push.ag.invalid/send/abc";
+    let browser = json!({
+        "endpoint": endpoint,
+        "keys": {
+            "p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+            "auth": "BTBZMqHH6r4Tts7J_aSIgg"
+        }
+    });
+
+    // The worker, the manifest and the icon need no sign-in.
+    let plain = api.http.get(&format!("{base}/sw.js")).call().unwrap();
+    assert_eq!(plain.status().as_u16(), 200);
+    let manifest = api
+        .http
+        .get(&format!("{base}/manifest.webmanifest"))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_to_string()
+        .unwrap();
+    assert!(manifest.contains(r#""display":"standalone""#), "{manifest}");
+
+    let (status, page) = web("GET", "/notifications", &ana, "", None);
+    assert_eq!(status, 200);
+    assert!(
+        page.contains("No browser of yours has notifications on."),
+        "{page}"
+    );
+    assert!(page.contains(r#"value="addressed" checked"#), "{page}");
+    assert!(page.contains(r#"<link rel="manifest""#), "{page}");
+    // The page is a person's; an agent's token gets no settings.
+    assert_eq!(web("GET", "/notifications", &lead, "", None).0, 403);
+
+    let (status, key) = web("GET", "/notifications/push/key", &ana, "", None);
+    assert_eq!(status, 200);
+    let key: Value = serde_json::from_str(&key).unwrap();
+    assert_eq!(key["key"].as_str().unwrap().len(), 87, "{key}");
+    // The key stays the same.
+    let again: Value =
+        serde_json::from_str(&web("GET", "/notifications/push/key", &ana, "", None).1).unwrap();
+    assert_eq!(again, key);
+
+    // Writes come only from the server's own pages.
+    let foreign = "https://elsewhere.example";
+    let (status, _) = web(
+        "POST",
+        "/notifications/push",
+        &ana,
+        foreign,
+        Some(browser.clone()),
+    );
+    assert_eq!(status, 403);
+    let bad = json!({"endpoint": "http://127.0.0.1:9/x", "keys": browser["keys"]});
+    assert_eq!(
+        web("POST", "/notifications/push", &ana, base, Some(bad)).0,
+        400
+    );
+    assert_eq!(
+        web(
+            "POST",
+            "/notifications/push",
+            &lead,
+            base,
+            Some(browser.clone())
+        )
+        .0,
+        403
+    );
+    let (status, added) = web(
+        "POST",
+        "/notifications/push",
+        &ana,
+        base,
+        Some(browser.clone()),
+    );
+    assert_eq!(status, 200, "{added}");
+    let (_, known) = web(
+        "POST",
+        "/notifications/push/state",
+        &ana,
+        base,
+        Some(json!({"endpoint": endpoint})),
+    );
+    assert!(known.contains(r#""subscribed":true"#), "{known}");
+    let (_, page) = web("GET", "/notifications", &ana, "", None);
+    assert!(page.contains("push.ag.invalid"), "{page}");
+
+    // A push service that cannot be reached says so.
+    let (status, tested) = web(
+        "POST",
+        "/notifications/push/test",
+        &ana,
+        base,
+        Some(json!({})),
+    );
+    assert_eq!(status, 502, "{tested}");
+    assert!(tested.contains("error"), "{tested}");
+
+    // The settings form saves, then shows the page again.
+    let saved = ureq::http::Request::builder()
+        .method("POST")
+        .uri(format!("{base}/notifications/settings"))
+        .header("Authorization", format!("Bearer {ana}"))
+        .header("Origin", base)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body("mail=all".to_string())
+        .unwrap();
+    let saved = api.http.run(saved).unwrap();
+    assert_eq!(saved.status().as_u16(), 303);
+    let prefs = api.ok("GET", "/notify/settings", &ana, json!({}));
+    assert_eq!(prefs["mail"], "all");
+    assert_eq!(prefs["approvals"], false);
+
+    let (status, _) = web(
+        "POST",
+        "/notifications/push/remove",
+        &ana,
+        base,
+        Some(json!({"endpoint": endpoint})),
+    );
+    assert_eq!(status, 200);
+    let (_, known) = web(
+        "POST",
+        "/notifications/push/state",
+        &ana,
+        base,
+        Some(json!({"endpoint": endpoint})),
+    );
+    assert!(known.contains(r#""subscribed":false"#), "{known}");
+}

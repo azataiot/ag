@@ -12,8 +12,10 @@ mod legacy;
 mod mail;
 mod memory;
 mod nav;
+mod notifications;
 mod notify;
 mod pages;
+mod push;
 mod runs;
 mod search;
 mod sign_in;
@@ -112,6 +114,8 @@ pub(crate) fn serve(
         // The server is the source of truth: nothing to sync with.
         if server.is_none() {
             tokio::spawn(app.sync.clone().run());
+        } else {
+            push::spawn(app.clone());
         }
         let routes = Router::new()
             .route("/", get(docs::index))
@@ -136,6 +140,17 @@ pub(crate) fn serve(
             .route("/approvals", get(approvals::page))
             .route("/approvals/rules/{project}", post(approvals::set_rules))
             .route("/approvals/{id}/{action}", post(approvals::decide))
+            .route("/notifications", get(notifications::page))
+            .route("/notifications/settings", post(notifications::save))
+            .route("/notifications/push", post(notifications::add))
+            .route("/notifications/push/key", get(notifications::key))
+            .route("/notifications/push/state", post(notifications::state))
+            .route("/notifications/push/remove", post(notifications::remove))
+            .route("/notifications/push/forget", post(notifications::forget))
+            .route("/notifications/push/test", post(notifications::test))
+            .route("/sw.js", get(notifications::service_worker))
+            .route("/manifest.webmanifest", get(notifications::manifest))
+            .route("/icon.svg", get(notifications::icon))
             .route("/mail", get(mail::index).post(mail::send_any))
             .route("/p/{project}/mail", get(mail::page).post(mail::send))
             .route("/p/{project}/mail/rooms", post(mail::open_room))
