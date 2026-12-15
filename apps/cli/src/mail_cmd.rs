@@ -129,6 +129,36 @@ pub enum MailAction {
         #[arg(long)]
         project: Option<String>,
     },
+    /// Show mail sent to you and questions that wait on you as desktop
+    /// notifications with a sound, as they come, in every project (people)
+    Watch {
+        /// The sound of each notification, such as Glass or Ping on macOS,
+        /// or `none`
+        #[arg(long, default_value = "Glass")]
+        sound: String,
+        /// Print each notice here only, with no desktop notification
+        #[arg(long)]
+        print: bool,
+        /// Print a launchd agent that keeps the watch running from login,
+        /// and exit
+        #[arg(long)]
+        launchd: bool,
+        /// Stop after this many seconds
+        #[arg(long, hide = true)]
+        seconds: Option<u64>,
+    },
+    /// What notifies you, in `ag mail watch` and the web console's push:
+    /// mail addressed to you, all of it or none, and questions that wait on
+    /// you (people). With no option, prints the settings
+    Notify {
+        /// addressed (the default: mail to you or naming you), all (agent
+        /// mail in your rooms too) or off
+        #[arg(long)]
+        mail: Option<String>,
+        /// on or off
+        #[arg(long)]
+        approvals: Option<String>,
+    },
     /// Take a name in the project, such as `ag mail name opus` (agents)
     Name {
         name: String,
@@ -476,6 +506,26 @@ pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
             },
         );
     }
+    if let MailAction::Watch {
+        sound,
+        print,
+        launchd,
+        seconds,
+    } = action
+    {
+        if launchd {
+            return Ok(vec![crate::mail_watch::launchd_plist(&sound)?]);
+        }
+        let watch = crate::mail_watch::Watch {
+            sound,
+            print_only: print,
+            stop_after: seconds.map(Duration::from_secs),
+        };
+        return crate::mail_watch::run(&server()?, &watch);
+    }
+    if let MailAction::Notify { mail, approvals } = action {
+        return crate::mail_watch::settings(&server()?, mail, approvals);
+    }
     let remote = server()?;
     let lines = match action {
         MailAction::Send {
@@ -675,6 +725,8 @@ pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
         MailAction::Hook { .. }
         | MailAction::Hooks { .. }
         | MailAction::Bridge { .. }
+        | MailAction::Watch { .. }
+        | MailAction::Notify { .. }
         | MailAction::Import { .. } => Vec::new(),
     };
     Ok(lines)

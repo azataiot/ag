@@ -8,6 +8,7 @@ mod approvals;
 mod devices;
 mod feedback;
 mod mail;
+mod notify;
 mod place;
 mod runs;
 mod secrets;
@@ -29,6 +30,7 @@ pub use mail::{
     Message, MessageKind, NewMessage, NewRoom, PURGE_AFTER, Receipt, Role, Room, RoomMember,
     RoomState, channel_label, check_room_name,
 };
+pub use notify::{MailNotify, Notice, NoticeCursor, Notices, NotifyChange, NotifyPrefs};
 pub use place::Place;
 pub use runs::{
     BROWSER, Claimed, MAX_CHUNK, MAX_OUTPUT, NewRun, NewRunner, Run, RunEnd, RunFilter, RunLog,

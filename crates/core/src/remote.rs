@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod mail;
+mod notify;
 mod vault;
 pub use mail::OpenedMail;
 pub use vault::{Rotated, Stale};

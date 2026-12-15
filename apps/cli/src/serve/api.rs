@@ -27,6 +27,7 @@ mod kit;
 mod mail;
 mod mcp;
 pub(super) mod memory;
+mod notify;
 mod review;
 pub(super) mod runs;
 pub(super) mod tasks;
@@ -70,6 +71,7 @@ pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
     let router = vault::mount(router, &at);
     let router = feedback::mount(router, &at);
     let router = mail::mount(router, &at);
+    let router = notify::mount(router, &at);
     let router = mcp::mount(router);
     let router = review::mount(router, &at("/p/{project}/docs/{doc}"));
     review::mount(router, &at("/u/docs/{doc}"))
