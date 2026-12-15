@@ -1544,3 +1544,65 @@ fn entry_numbers_read_with_or_without_their_letter() {
     assert_eq!(parse_entry_number("L0"), None);
     assert_eq!(entry_number(4), "L4");
 }
+
+#[test]
+fn a_lead_loads_the_rules_and_open_items_and_as_many_decisions_as_fit() {
+    let db = Db::in_memory();
+    let (ana, lead, codex) = led_crew(&db);
+    let pinned = db
+        .add_log_entry(&ana, "demo", "fix", &entry("decision", "Ship on Monday"))
+        .unwrap();
+    db.pin_log_entry(&ana, "demo", pinned.id, true).unwrap();
+    db.add_log_entry(&ana, "demo", "fix", &entry("rule", "Never touch prod"))
+        .unwrap();
+    let proposed = db
+        .add_log_entry(&lead, "demo", "fix", &entry("rule", "Merge when green"))
+        .unwrap();
+    db.add_log_entry(&lead, "demo", "fix", &entry("open", "Waiting on CI"))
+        .unwrap();
+    for n in 0..40 {
+        db.add_log_entry(
+            &lead,
+            "demo",
+            "fix",
+            &entry(
+                "decision",
+                &format!("Decision number {n} with some words to fill it"),
+            ),
+        )
+        .unwrap();
+    }
+    let led = db.led_room_logs(&lead, "demo").unwrap();
+    assert_eq!(led.len(), 1);
+    assert!(db.led_room_logs(&ana, "demo").unwrap().is_empty());
+    assert!(db.led_room_logs(&codex, "demo").unwrap().is_empty());
+
+    let text = log_envelope(&led[0], 1_500);
+    assert!(
+        text.starts_with("<ag-log project=\"demo\" room=\"fix\" active=\"44\">"),
+        "{text}"
+    );
+    assert!(text.ends_with("</ag-log>\n"), "{text}");
+    let rules = text.find("Never touch prod").unwrap();
+    assert!(text.find("Ship on Monday").unwrap() < rules, "{text}");
+    assert!(rules < text.find("Waiting on CI").unwrap(), "{text}");
+    assert!(text.contains("by Ana (person)"), "{text}");
+    assert!(text.contains("by @lead (agent, started by Ana)"), "{text}");
+    // The newest decisions load; older ones are named.
+    assert!(text.contains("Decision number 39"), "{text}");
+    assert!(!text.contains("Decision number 0 "), "{text}");
+    assert!(text.contains("older entries did not fit"), "{text}");
+    // The rule no person confirmed is named, not loaded as a rule.
+    assert!(!text.contains("Merge when green"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "{} is a rule a lead proposed",
+            entry_number(proposed.id)
+        )),
+        "{text}"
+    );
+    // With room for it all, nothing is left out.
+    let all = log_envelope(&led[0], usize::MAX);
+    assert!(all.contains("Decision number 0 "), "{all}");
+    assert!(!all.contains("did not fit"), "{all}");
+}
