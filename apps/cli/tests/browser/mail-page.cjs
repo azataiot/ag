@@ -84,7 +84,13 @@ async function check() {
       await shot("inbox-" + suffix);
       // The pickers stay on one row and the page no wider than the screen.
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
-      assert.ok(overflow <= 0, suffix + ": the page is wider than the screen by " + overflow);
+      const wide = overflow <= 0 ? "" : await page.evaluate(() =>
+        [...document.querySelectorAll("body *")]
+          .filter((e) => e.getBoundingClientRect().right > innerWidth + 1 && e.offsetParent)
+          .slice(0, 8)
+          .map((e) => e.tagName + "." + e.className + " " + Math.round(e.getBoundingClientRect().right))
+          .join(", "));
+      assert.ok(overflow <= 0, suffix + ": the page is wider than the screen by " + overflow + ": " + wide);
       const tops = await page.locator("form.mail-view select").evaluateAll((all) =>
         all.map((s) => Math.round(s.getBoundingClientRect().top)));
       assert.equal(new Set(tops).size, 1, suffix + ": pickers on one row " + tops);
