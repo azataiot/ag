@@ -47,20 +47,56 @@ async function check() {
     await form("/u/installs/uyghur-ocr", { on: "no" });
     await form("/p/archive/installs", { name: "uyghur-ocr", on: "yes" });
 
-    const look = async (suffix) => {
+    const visible = (selector) => page.locator(selector).first().isVisible();
+    const look = async (suffix, wide) => {
       await page.goto(base + "/skills");
+      // Every skill, from the hub and from each project, in one list.
+      assert.equal(await page.locator("[data-sk-row]:not([hidden])").count(), 7, suffix);
       await shot("list-" + suffix);
       await page.goto(base + "/u/skills/code-review");
       await page.waitForSelector("body[data-skill-editor=ready]");
+      // A wide page keeps the list beside the open skill; a phone shows the
+      // skill alone, with a way back to the list.
+      assert.equal(await visible("[data-sk-list]"), wide, suffix + ": list beside the skill");
+      assert.equal(await visible(".sk-back"), !wide, suffix + ": the way back");
+      assert.equal(await visible("[data-skill-editor]"), true, suffix + ": editor");
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+      assert.ok(overflow <= 0, suffix + ": the page is wider than the screen by " + overflow);
       await shot("open-" + suffix);
     };
-    await look("desktop");
+
+    // The search and the filters narrow the list as you type, and keep it
+    // when a skill opens from it.
+    await page.goto(base + "/skills");
+    await page.locator("[data-sk-q]").fill("ocr");
+    assert.equal(await page.locator("[data-sk-row]:not([hidden])").count(), 1);
+    await page.locator("[data-sk-q]").fill("");
+    await page.locator('[data-sk-in="demo"]').click();
+    assert.equal(await page.locator("[data-sk-row]:not([hidden])").count(), 3);
+    assert.equal(new URL(page.url()).search, "?in=demo");
+    await page.locator("[data-sk-row]:not([hidden]) a", { hasText: "deploy" }).click();
+    await page.waitForURL(base + "/p/demo/skills/deploy?in=demo");
+    await page.waitForSelector("body[data-skill-editor=ready]");
+    assert.equal(await page.locator("[data-sk-row]:not([hidden])").count(), 3);
+    assert.equal(await page.locator(".sk-row.is-on .sk-name").innerText(), "deploy");
+    // Who gets a hub skill is changed beside it, and stays on the skill.
+    await page.goto(base + "/u/skills/uyghur-ocr");
+    await page.waitForSelector("body[data-skill-editor=ready]");
+    await page.locator("[data-skill-reach] > summary").click();
+    await page.locator('form[action="/p/demo/installs"] button.switch').click();
+    await page.waitForURL(base + "/u/skills/uyghur-ocr#reach");
+    assert.equal(await page.locator("[data-skill-reach]").evaluate((d) => d.open), true);
+    assert.equal(
+      await page.locator('form[action="/p/demo/installs/uyghur-ocr"] button.switch').getAttribute("aria-checked"),
+      "true",
+    );
+    await look("desktop", true);
     await page.evaluate(() => localStorage.setItem("ag.theme", "dark"));
-    await look("desktop-dark");
+    await look("desktop-dark", true);
     await page.setViewportSize({ width: 390, height: 844 });
-    await look("phone-dark");
+    await look("phone-dark", false);
     await page.evaluate(() => localStorage.removeItem("ag.theme"));
-    await look("phone");
+    await look("phone", false);
 
     assert.deepEqual(failures, []);
   } finally {

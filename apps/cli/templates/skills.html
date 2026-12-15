@@ -1,96 +1,37 @@
 {% extends "base.html" %}
 {% block main_class %} class="console skills-page"{% endblock %}
 {% block content %}
-<div class="head">
-<h1>Skills</h1>
-<p class="sub">This server is where skills are written. Each machine keeps a read-only copy and fetches only what changed when an agent's session starts. {% if all_global %}Every hub skill goes to every agent.{% else %}The hub skills marked global go to every agent; a project can install others.{% endif %}</p>
-</div>
+{%- let heading = true %}
+{%- let open_new = error.is_some() %}
+<div class="skills-wrap"><div class="skills-ws">
+{% include "skills-list.html" %}
+<section class="sk-pane sk-overview" aria-labelledby="ag_sk-about">
 {%- if let Some(error) = error %}
 <p class="sign-in-error" role="alert">{{ error }}</p>
 {%- endif %}
-{%- if !unread.is_empty() %}
-<p class="calm">Left out, since it could not be read: {% for u in unread %}{% if !loop.first %}; {% endif %}{{ u }}{% endfor %}.</p>
+{%- if !list.unread.is_empty() %}
+<p class="calm">Left out, since it could not be read: {% for u in list.unread %}{% if !loop.first %}; {% endif %}{{ u }}{% endfor %}.</p>
 {%- endif %}
-
-<form class="skill-new" method="get" action="/skills/new">
-<label for="ag_skill-name">New skill</label>
-<input id="ag_skill-name" name="name" required maxlength="64" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="code-review" autocomplete="off" spellcheck="false" title="Lowercase letters, digits and single hyphens">
-<label class="sr-only" for="ag_skill-where">Where</label>
-<select id="ag_skill-where" name="where">
-{%- for w in writable %}
-<option value="{{ w }}">{% if w.is_empty() %}In the hub{% else %}In {{ w }}{% endif %}</option>
-{%- endfor %}
-</select>
-<button type="submit">Start</button>
-</form>
-
-<section aria-labelledby="hub">
-<div class="sec"><h2 id="hub">The hub</h2>{% if !hub.is_empty() %}<span class="count">{{ hub.len() }}</span>{% endif %}</div>
-{% if hub.is_empty() %}
-<p class="calm">No hub skills yet. Start one above, or push a folder with <code>ag skills push --global</code>.</p>
-{% else %}
-<ul class="list">{% for s in hub %}
-<li id="s-{{ s.row.name }}"><div class="row">
-<span class="row-main">
-<a class="row-title" href="{{ s.row.href }}">{{ s.row.name }}</a>
-<span class="row-meta">{% if s.global %}<span class="badge ok">every agent</span>{% else if s.installed_in.is_empty() %}<span class="badge draft">not installed</span>{% else %}<span class="badge linked">{{ s.installed_in.len() }} project{% if s.installed_in.len() != 1 %}s{% endif %}</span><span class="dot-sep">{% for p in s.installed_in %}{% if !loop.first %}, {% endif %}{{ p }}{% endfor %}</span>{% endif %}
-{%- if s.machines > 0 %}<span class="dot-sep">on {{ s.machines }} machine{% if s.machines != 1 %}s{% endif %}{% if s.behind > 0 %}, {{ s.behind }} with an older version{% endif %}</span>{% endif %}</span>
-{%- if !s.row.description.is_empty() %}
-<span class="snippet" dir="auto">{{ s.row.description }}</span>
-{%- endif %}
-</span>
-<form method="post" action="/u/installs/{{ s.row.name }}" class="row-side">
-{%- if s.global %}
-<input type="hidden" name="on" value="no"><button type="submit" class="quiet" title="Every agent gets it now: take it back, so only projects that install it get it">Not for everyone</button>
-{%- else %}
-<input type="hidden" name="on" value="yes"><button type="submit" class="quiet" title="Give it to every agent of every project">For everyone</button>
-{%- endif %}
-</form>
-</div></li>{% endfor %}</ul>
-{% endif %}
-</section>
-
-{% for p in projects %}
-<section aria-labelledby="p-{{ p.name }}" id="p-{{ p.name }}">
-<div class="sec"><h2 id="h-{{ p.name }}"><a href="/p/{{ p.name }}">{{ p.name }}</a></h2></div>
-{% if p.own.is_empty() && p.installed.is_empty() %}
-<p class="calm">No skills of its own{% if !all_global %}, and no hub skills installed{% endif %}.</p>
-{% else %}
-<ul class="list">
-{%- for s in p.own %}
-<li><div class="row"><span class="row-main"><a class="row-title" href="{{ s.href }}">{{ s.name }}</a><span class="row-meta"><span class="badge draft">its own</span></span>
-{%- if !s.description.is_empty() %}<span class="snippet" dir="auto">{{ s.description }}</span>{% endif %}</span></div></li>
-{%- endfor %}
-{%- for s in p.installed %}
-<li><div class="row"><span class="row-main"><a class="row-title" href="{{ s.href }}">{{ s.name }}</a><span class="row-meta"><span class="badge linked">from the hub</span></span>
-{%- if !s.description.is_empty() %}<span class="snippet" dir="auto">{{ s.description }}</span>{% endif %}</span>
-{%- if p.may_write %}
-<form method="post" action="/p/{{ p.name }}/installs/{{ s.name }}" class="row-side"><input type="hidden" name="on" value="no"><button type="submit" class="quiet">Uninstall</button></form>
-{%- endif %}</div></li>
-{%- endfor %}
-</ul>
-{% endif %}
-{%- if p.may_write && !p.more.is_empty() %}
-<form class="skill-install" method="post" action="/p/{{ p.name }}/installs">
-<label for="ag_install-{{ p.name }}">Install a hub skill</label>
-<select id="ag_install-{{ p.name }}" name="name">
-{%- for n in p.more %}<option value="{{ n }}">{{ n }}</option>{% endfor %}
-</select>
-<input type="hidden" name="on" value="yes">
-<button type="submit" class="quiet">Install</button>
-</form>
-{%- endif %}
-</section>
-{% endfor %}
-
-{% if !machines.is_empty() %}
-<section aria-labelledby="machines">
-<div class="sec"><h2 id="machines">Machines</h2></div>
-<ul class="list">{% for m in machines %}
+<div class="sk-hint">
+<svg viewBox="0 0 20 20" width="28" height="28" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M4 3.5h9l3 3v10H4z"/><path d="M7 9h6M7 12h6M7 6h3"/></svg>
+<h2 id="ag_sk-about">Pick a skill to read and edit it here</h2>
+<p>Skills are written on this server. Each machine keeps a read-only copy and fetches only what changed when an agent's session starts.</p>
+<p>{% if list.all_global %}Every hub skill goes to every agent.{% else %}A hub skill goes to every agent, or only to the projects you choose on its page.{% endif %} A project's own skill goes to its agents alone.</p>
+</div>
+{%- if !list.machines.is_empty() %}
+<section aria-labelledby="ag_sk-machines">
+<div class="sec"><h2 id="ag_sk-machines">Machines</h2><span class="count">{{ list.machines.len() }}</span></div>
+<ul class="list">{% for m in list.machines %}
 <li><div class="row"><span class="row-main">
 <span class="row-title">{{ m.machine }}</span>
 <span class="row-meta"><span>{{ m.person }}</span><span class="dot-sep">{{ m.scope }}</span><span class="dot-sep">{{ m.skills }} skill{% if m.skills != 1 %}s{% endif %}</span>{% if m.behind > 0 %}<span class="badge attn">{{ m.behind }} older</span>{% else %}<span class="badge ok">up to date</span>{% endif %}<span class="dot-sep" title="{{ m.when.full }}">{{ m.when.short }}</span></span>
 </span></div></li>{% endfor %}</ul>
 </section>
-{% endif %}
+{%- endif %}
+</section>
+</div></div>
+{% endblock %}
+
+{% block scripts %}
+<script type="module" src="{{ list_script }}"></script>
 {% endblock %}

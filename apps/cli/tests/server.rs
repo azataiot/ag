@@ -4259,9 +4259,7 @@ fn the_skills_page_lists_every_skill_and_opens_one_beside_the_list_in_a_browser(
     }
     let server = start(&sb, data);
     let status = std::process::Command::new("node")
-        .arg(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/skills-page.cjs"),
-        )
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/skills-page.cjs"))
         .arg(&server.base)
         .arg(&token)
         .status()
@@ -4354,7 +4352,10 @@ fn a_person_writes_skills_in_the_web_view() {
     let (status, page, _) = get("/skills");
     assert_eq!(status, 200, "{page}");
     assert!(page.contains(r#"href="/u/skills/ag""#), "{page}");
-    assert!(page.contains("every agent"), "{page}");
+    assert!(page.contains("Every agent"), "{page}");
+    // One list for every skill, with a search and a filter for each place.
+    assert!(page.contains(r#"name="q""#), "{page}");
+    assert!(page.contains(r#"href="/skills?in=hub""#), "{page}");
 
     // A new skill opens in the editor with a SKILL.md to fill in.
     let (status, _, location) = get("/skills/new?name=review&where=");
@@ -4445,20 +4446,28 @@ fn a_person_writes_skills_in_the_web_view() {
 
     // A hub skill goes to every agent until it is taken back; then a
     // project installs it.
-    let (status, location) = form("/u/installs/review", &[("on", "no")]);
+    // Either change comes back to the skill, with the list's filter kept.
+    let (status, location) = form("/u/installs/review", &[("on", "no"), ("in", "hub")]);
     assert_eq!(status, 303);
-    assert_eq!(location.as_deref(), Some("/skills#s-review"));
+    assert_eq!(location.as_deref(), Some("/u/skills/review?in=hub#reach"));
     let (_, page, _) = get("/skills");
-    assert!(page.contains("not installed"), "{page}");
+    assert!(page.contains("No project yet"), "{page}");
     let (status, location) = form("/p/demo/installs", &[("name", "review"), ("on", "yes")]);
     assert_eq!(status, 303);
-    assert_eq!(location.as_deref(), Some("/skills#p-demo"));
-    let (_, page, _) = get("/skills");
-    assert!(page.contains("from the hub"), "{page}");
+    assert_eq!(location.as_deref(), Some("/u/skills/review#reach"));
+    let (_, page, _) = get("/skills?in=demo");
     assert!(
-        page.contains(r#"action="/p/demo/installs/review""#),
+        page.contains(r#"href="/u/skills/review?in=demo""#),
         "{page}"
     );
+    let (_, editor, _) = get("/u/skills/review");
+    assert!(
+        editor.contains(r#"action="/p/demo/installs/review""#),
+        "{editor}"
+    );
+    // The open skill sits beside the same list.
+    assert!(editor.contains("data-sk-rows"), "{editor}");
+    assert!(editor.contains(r#"aria-current="page""#), "{editor}");
 
     // A project's own skill, written from its page.
     let (status, _, location) = get("/skills/new?name=deploy&where=demo");

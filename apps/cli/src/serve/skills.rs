@@ -1,8 +1,10 @@
-// The skills hub in the browser. The Skills page lists the hub's skills,
-// which of them every agent gets, each project's own skills and the hub
-// skills it installs, and which versions each machine holds. A skill opens
-// in an editor, where a person changes its files with a live check, sees
-// what changed against the version they opened, and walks its history.
+// The skills hub in the browser. One page lists every skill the person
+// reads, the hub's and each project's, with a search and a filter for the
+// hub or a project. A skill opens beside the list, in an editor where a
+// person changes its files with a live check, sees what changed against the
+// version they opened, walks its history, and, for a hub skill, sets who
+// gets it. With nothing open, the page says how skills reach agents and
+// which versions each machine holds.
 //
 // Every write goes through the same functions as the API, the CLI and the
 // MCP tools, names the version it was based on, and is the signed-in
@@ -51,29 +53,44 @@ fn short(revision: &str) -> String {
     revision.chars().take(12).collect()
 }
 
-pub(super) struct SkillRow {
+// One skill in the list. A hub skill is listed once, however many projects
+// get it; a project's own skill is listed under its project.
+pub(super) struct Item {
     name: String,
+    // Its page, with the list's filter and search kept.
     href: String,
     description: String,
-}
-
-pub(super) struct HubRow {
-    row: SkillRow,
+    // The project it belongs to, or empty for a hub skill.
+    scope: String,
+    // For a hub skill: whether every agent gets it, else the projects
+    // that install it.
     global: bool,
-    // The projects that install it, for a skill not every agent gets.
     installed_in: Vec<String>,
     // Machines that hold it, and how many of them hold an older version.
     machines: usize,
     behind: usize,
+    // The filters it shows under, space-separated: "hub" or projects.
+    under: String,
+    // What the search box matches, in lower case.
+    words: String,
+    shown: bool,
+    open: bool,
 }
 
-pub(super) struct ProjectSkills {
-    name: String,
-    own: Vec<SkillRow>,
-    installed: Vec<SkillRow>,
-    // Hub skills it could install: neither global nor installed yet.
-    more: Vec<String>,
-    may_write: bool,
+impl Item {
+    fn hub(&self) -> bool {
+        self.scope.is_empty()
+    }
+}
+
+// A chip above the list: all skills, the hub's, or what a project's
+// agents get.
+pub(super) struct Filter {
+    key: String,
+    label: String,
+    count: usize,
+    href: String,
+    on: bool,
 }
 
 pub(super) struct MachineRow {
@@ -85,6 +102,13 @@ pub(super) struct MachineRow {
     when: Ago,
 }
 
+// A project in the open hub skill's "who gets it" panel.
+pub(super) struct ReachRow {
+    project: String,
+    installed: bool,
+    may_write: bool,
+}
+
 // What one machine holds for one scope.
 #[derive(Default)]
 struct Held {
@@ -94,42 +118,81 @@ struct Held {
     at: i64,
 }
 
-#[derive(Template)]
-#[template(path = "skills.html")]
-struct SkillsPage {
-    layout: Layout,
-    hub: Vec<HubRow>,
+// The list beside every Skills page, with what the overview shows.
+pub(super) struct Listing {
+    items: Vec<Item>,
+    filters: Vec<Filter>,
+    // The filter on: "" for all, "hub", or a project.
+    at: String,
+    q: String,
+    shown: usize,
     // No list of global skills yet: every hub skill goes to every agent.
     all_global: bool,
-    projects: Vec<ProjectSkills>,
-    machines: Vec<MachineRow>,
     // Where the viewer may start a skill: "" for the hub, then projects.
     writable: Vec<String>,
+    // Where a new skill starts unless the person picks another place.
+    start_at: String,
+    machines: Vec<MachineRow>,
+    // The projects the viewer reads, and whether they may write in each.
+    projects: Vec<(String, bool)>,
     unread: Vec<String>,
-    error: Option<String>,
 }
 
-fn rows(
+impl Listing {
+    // The list's filter and search, as a query to keep on a link.
+    fn keep(&self) -> String {
+        keep(&self.at, &self.q)
+    }
+
+    fn back_href(&self) -> String {
+        format!("/skills{}", self.keep())
+    }
+}
+
+fn keep(at: &str, q: &str) -> String {
+    let mut parts = Vec::new();
+    if !at.is_empty() {
+        parts.push(format!("in={}", super::query_value(at)));
+    }
+    if !q.is_empty() {
+        parts.push(format!("q={}", super::query_value(q)));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", parts.join("&"))
+    }
+}
+
+// Whether a skill matches the search: every word of it, in its name, its
+// description or where it lives.
+fn matches(words: &str, q: &str) -> bool {
+    q.split_whitespace()
+        .all(|w| words.contains(&w.to_lowercase()))
+}
+
+struct Found {
+    name: String,
+    description: String,
+}
+
+fn found(
     app: &App,
     scope: Scope,
     unread: &mut Vec<String>,
-) -> (Vec<SkillRow>, BTreeMap<String, String>) {
+) -> (Vec<Found>, BTreeMap<String, String>) {
     let mut revisions = BTreeMap::new();
-    let found = match ag_core::kit::read_skills(&app.home, scope) {
-        Ok(found) => found,
+    let read = match ag_core::kit::read_skills(&app.home, scope) {
+        Ok(read) => read,
         Err(e) => {
             unread.push(super::shown(&app.home, &e.to_string()));
             return (Vec::new(), revisions);
         }
     };
-    for skipped in found.skipped {
+    for skipped in read.skipped {
         unread.push(super::shown(&app.home, &skipped));
     }
-    let project = match scope {
-        Scope::Project(p) => Some(p),
-        Scope::User => None,
-    };
-    let rows = found
+    let rows = read
         .skills
         .iter()
         .map(|s| {
@@ -138,9 +201,8 @@ fn rows(
                 .clone()
                 .unwrap_or_else(|| hub::skill_revision(&s.files));
             revisions.insert(s.name.clone(), revision);
-            SkillRow {
+            Found {
                 name: s.name.clone(),
-                href: skill_href(project, &s.name),
                 description: hub::describe(&s.files).unwrap_or_default(),
             }
         })
@@ -148,16 +210,24 @@ fn rows(
     (rows, revisions)
 }
 
-fn render_hub(app: &App, viewer: &Viewer, error: Option<String>) -> Response {
+// Every skill the viewer reads, with the list's filter and search applied.
+// `open` names the skill whose page this is.
+fn listing(
+    app: &App,
+    viewer: &Viewer,
+    at: &str,
+    q: &str,
+    open: Option<(Option<&str>, &str)>,
+) -> Result<Listing, Response> {
     let Some(mode) = &app.server else {
-        return app.fail(StatusCode::NOT_FOUND, NOT_HERE);
+        return Err(app.fail(StatusCode::NOT_FOUND, NOT_HERE));
     };
     let reach = match app.reach(viewer) {
         Ok(reach) => reach,
-        Err(e) => return app.fail_error(&e),
+        Err(e) => return Err(app.fail_error(&e)),
     };
     let mut unread = Vec::new();
-    let (hub_rows, hub_revisions) = rows(app, Scope::User, &mut unread);
+    let (hub_found, hub_revisions) = found(app, Scope::User, &mut unread);
     let global = match hub::read_manifest(&app.home, Scope::User) {
         Ok(found) => found,
         Err(e) => {
@@ -170,52 +240,30 @@ fn render_hub(app: &App, viewer: &Viewer, error: Option<String>) -> Response {
         .into_iter()
         .filter(|p| reach.reads(p))
         .collect();
-    let mut projects = Vec::new();
     let mut revisions: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
-    revisions.insert(String::new(), hub_revisions);
     let mut installs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut own: Vec<(String, Found)> = Vec::new();
     for name in &names {
         let scope = Scope::Project(name);
-        let (own, own_revisions) = rows(app, scope, &mut unread);
-        let installed_names = hub::read_manifest(&app.home, scope)
+        let (rows, mut project_revisions) = found(app, scope, &mut unread);
+        let installed = hub::read_manifest(&app.home, scope)
             .ok()
             .flatten()
             .unwrap_or_default();
-        let mut project_revisions = own_revisions;
-        let installed = installed_names
-            .iter()
-            .filter_map(|n| hub_rows.iter().find(|r| &r.name == n))
-            .map(|r| {
-                if let Some(rev) = revisions[""].get(&r.name) {
-                    project_revisions
-                        .entry(r.name.clone())
-                        .or_insert_with(|| rev.clone());
-                }
-                SkillRow {
-                    name: r.name.clone(),
-                    href: r.href.clone(),
-                    description: r.description.clone(),
-                }
-            })
-            .collect();
-        for n in &installed_names {
-            installs.entry(n.clone()).or_default().push(name.clone());
+        for n in &installed {
+            if let Some(rev) = hub_revisions.get(n) {
+                project_revisions
+                    .entry(n.clone())
+                    .or_insert_with(|| rev.clone());
+            }
+            if hub_found.iter().any(|f| &f.name == n) {
+                installs.entry(n.clone()).or_default().push(name.clone());
+            }
         }
-        let more = hub_rows
-            .iter()
-            .map(|r| r.name.clone())
-            .filter(|n| !installed_names.contains(n))
-            .filter(|n| global.as_ref().is_some_and(|g| !g.contains(n)))
-            .collect();
         revisions.insert(name.clone(), project_revisions);
-        projects.push(ProjectSkills {
-            name: name.clone(),
-            own,
-            installed,
-            more,
-            may_write: reach.can(name, Level::Write),
-        });
+        own.extend(rows.into_iter().map(|f| (name.clone(), f)));
     }
+    revisions.insert(String::new(), hub_revisions);
     let syncs = {
         let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
         db.skill_syncs().unwrap_or_else(|e| {
@@ -228,9 +276,11 @@ fn render_hub(app: &App, viewer: &Viewer, error: Option<String>) -> Response {
         .filter(|s| s.scope.is_empty() || reach.reads(&s.scope))
         .collect();
     // One row per machine and scope: how many skills it holds, how many
-    // of them are older than the hub's, and when it last fetched.
+    // of them are older than the hub's, and when it last fetched. Per
+    // skill: the machines that hold it, and those with an older version.
     let mut grouped: BTreeMap<(String, String, String), Held> = BTreeMap::new();
-    let mut per_skill: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)> = BTreeMap::new();
+    let mut per_skill: BTreeMap<(String, String), (BTreeSet<String>, BTreeSet<String>)> =
+        BTreeMap::new();
     for s in &syncs {
         let current = revisions.get(&s.scope).and_then(|r| r.get(&s.skill));
         let old = current.is_some_and(|c| *c != s.revision);
@@ -246,13 +296,16 @@ fn render_hub(app: &App, viewer: &Viewer, error: Option<String>) -> Response {
             || installs
                 .get(&s.skill)
                 .is_some_and(|ps| ps.contains(&s.scope));
-        if from_hub {
-            let seen = per_skill.entry(s.skill.clone()).or_default();
-            let machine = format!("{}/{}", s.person, s.machine);
-            seen.0.insert(machine.clone());
-            if old {
-                seen.1.insert(machine);
-            }
+        let owner = if from_hub {
+            String::new()
+        } else {
+            s.scope.clone()
+        };
+        let seen = per_skill.entry((owner, s.skill.clone())).or_default();
+        let machine = format!("{}/{}", s.person, s.machine);
+        seen.0.insert(machine.clone());
+        if old {
+            seen.1.insert(machine);
         }
     }
     let now = view::now();
@@ -271,34 +324,134 @@ fn render_hub(app: &App, viewer: &Viewer, error: Option<String>) -> Response {
             when: view::ago(now, held.at),
         })
         .collect();
-    let hub = hub_rows
-        .into_iter()
-        .map(|row| {
-            let (machines, behind) = per_skill
-                .get(&row.name)
-                .map_or((0, 0), |(all, old)| (all.len(), old.len()));
-            HubRow {
-                global: global.as_ref().is_none_or(|g| g.contains(&row.name)),
-                installed_in: installs.get(&row.name).cloned().unwrap_or_default(),
-                machines,
-                behind,
-                row,
-            }
-        })
-        .collect();
+    let q = q.trim().to_string();
+    let known = at.is_empty() || at == "hub" || names.iter().any(|n| n == at);
+    let at = if known { at.to_string() } else { String::new() };
+    let kept = keep(&at, &q);
+    let item = |scope: &str, f: Found| {
+        let project = (!scope.is_empty()).then_some(scope);
+        let is_global = project.is_none() && global.as_ref().is_none_or(|g| g.contains(&f.name));
+        let installed_in = if project.is_none() {
+            installs.get(&f.name).cloned().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let under = match project {
+            Some(p) => p.to_string(),
+            None if is_global => std::iter::once("hub".to_string())
+                .chain(names.iter().cloned())
+                .collect::<Vec<_>>()
+                .join(" "),
+            None => std::iter::once("hub".to_string())
+                .chain(installed_in.iter().cloned())
+                .collect::<Vec<_>>()
+                .join(" "),
+        };
+        let (machines, behind) = per_skill
+            .get(&(scope.to_string(), f.name.clone()))
+            .map_or((0, 0), |(all, old)| (all.len(), old.len()));
+        let words = format!("{} {} {}", f.name, f.description, scope).to_lowercase();
+        let shown = (at.is_empty() || under.split(' ').any(|u| u == at)) && matches(&words, &q);
+        let open = open.is_some_and(|(p, n)| p == project && n == f.name);
+        Item {
+            href: format!("{}{kept}", skill_href(project, &f.name)),
+            name: f.name,
+            description: f.description,
+            scope: scope.to_string(),
+            global: is_global,
+            installed_in,
+            machines,
+            behind,
+            under,
+            words,
+            shown,
+            open,
+        }
+    };
+    let mut items: Vec<Item> = hub_found.into_iter().map(|f| item("", f)).collect();
+    items.extend(own.into_iter().map(|(p, f)| item(&p, f)));
+    items.sort_by(|a, b| a.name.cmp(&b.name).then(a.scope.cmp(&b.scope)));
+    let filter = |key: &str, label: &str| {
+        let count = items
+            .iter()
+            .filter(|i| key.is_empty() || i.under.split(' ').any(|u| u == key))
+            .count();
+        Filter {
+            key: key.to_string(),
+            label: label.to_string(),
+            count,
+            href: format!("/skills{}", keep(key, &q)),
+            on: at == key,
+        }
+    };
+    let mut filters = vec![filter("", "All"), filter("hub", "Hub")];
+    filters.extend(names.iter().map(|n| filter(n, n)));
+    let shown = items.iter().filter(|i| i.shown).count();
     let mut writable = vec![String::new()];
     writable.extend(names.iter().filter(|p| reach.can(p, Level::Write)).cloned());
+    let start_at = if writable.contains(&at) {
+        at.clone()
+    } else {
+        String::new()
+    };
+    let projects = names
+        .iter()
+        .map(|p| (p.clone(), reach.can(p, Level::Write)))
+        .collect();
+    Ok(Listing {
+        items,
+        filters,
+        at,
+        q,
+        shown,
+        all_global: global.is_none(),
+        writable,
+        start_at,
+        machines,
+        projects,
+        unread,
+    })
+}
+
+#[derive(Template)]
+#[template(path = "skills.html")]
+struct SkillsPage {
+    layout: Layout,
+    list: Listing,
+    error: Option<String>,
+    // The name a failed start asked for, to try again.
+    asked: String,
+    list_script: &'static str,
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct ListQuery {
+    // The filter: "hub" or a project.
+    #[serde(default, rename = "in")]
+    at: String,
+    #[serde(default)]
+    q: String,
+}
+
+fn render_hub(
+    app: &App,
+    viewer: &Viewer,
+    query: &ListQuery,
+    error: Option<String>,
+    asked: &str,
+) -> Response {
+    let list = match listing(app, viewer, &query.at, &query.q, None) {
+        Ok(list) => list,
+        Err(response) => return response,
+    };
     let layout =
         Layout::new("Skills", vec![home_crumb(), Crumb::here("Skills")]).with_section("skills");
     let mut response = render(SkillsPage {
         layout,
-        hub,
-        all_global: global.is_none(),
-        projects,
-        machines,
-        writable,
-        unread,
+        list,
         error: error.clone(),
+        asked: asked.to_string(),
+        list_script: &crate::assets::SKILLS_JS.href,
     });
     if error.is_some() {
         *response.status_mut() = StatusCode::CONFLICT;
@@ -306,8 +459,12 @@ fn render_hub(app: &App, viewer: &Viewer, error: Option<String>) -> Response {
     response
 }
 
-pub(super) async fn page(State(app): Shared, viewer: Viewer) -> Response {
-    blocking(move || render_hub(&app, &viewer, None)).await
+pub(super) async fn page(
+    State(app): Shared,
+    viewer: Viewer,
+    Query(query): Query<ListQuery>,
+) -> Response {
+    blocking(move || render_hub(&app, &viewer, &query, None, "")).await
 }
 
 #[derive(Deserialize)]
@@ -317,6 +474,11 @@ pub(super) struct NewQuery {
     // A project's name, or empty for the hub.
     #[serde(default, rename = "where")]
     at: String,
+    // The list's filter and search, kept on the editor's page.
+    #[serde(default, rename = "in")]
+    list_at: String,
+    #[serde(default)]
+    q: String,
 }
 
 // Starts a skill from the Skills page: its editor opens with a SKILL.md
@@ -330,6 +492,10 @@ pub(super) async fn start(
         if app.server.is_none() {
             return app.fail(StatusCode::NOT_FOUND, NOT_HERE);
         }
+        let list = ListQuery {
+            at: q.list_at.clone(),
+            q: q.q.clone(),
+        };
         let name = q.name.trim().to_string();
         let project = (!q.at.is_empty()).then_some(q.at.clone());
         let problem = if name.is_empty() {
@@ -338,7 +504,7 @@ pub(super) async fn start(
             hub::name_problem(&name)
         };
         if let Some(problem) = problem {
-            return render_hub(&app, &viewer, Some(problem));
+            return render_hub(&app, &viewer, &list, Some(problem), &name);
         }
         if let Some(p) = &project {
             let allowed = app
@@ -348,14 +514,24 @@ pub(super) async fn start(
                 return render_hub(
                     &app,
                     &viewer,
+                    &list,
                     Some(format!("you may not write in a project named {p}")),
+                    &name,
                 );
             }
         }
         let href = skill_href(project.as_deref(), &name);
+        let kept = keep(&list.at, list.q.trim());
         match hub::read_skill(&app.home, scope_of(project.as_deref()), &name) {
-            Ok(_) => Redirect::to(&href).into_response(),
-            Err(_) => Redirect::to(&format!("{href}?new=1")).into_response(),
+            Ok(_) => Redirect::to(&format!("{href}{kept}")).into_response(),
+            Err(_) => {
+                let rest = if kept.is_empty() {
+                    String::new()
+                } else {
+                    format!("&{}", &kept[1..])
+                };
+                Redirect::to(&format!("{href}?new=1{rest}")).into_response()
+            }
         }
     })
     .await
@@ -371,6 +547,9 @@ struct EditorData {
     // Where the editor saves, deletes, and reads history and versions.
     page: String,
     api: String,
+    // Where the editor goes once the skill is deleted: the list, with its
+    // filter and search kept.
+    list: String,
     wasm: &'static str,
     // What deleting it would reach, for the delete dialog to say.
     reach: DeleteReach,
@@ -385,62 +564,36 @@ struct DeleteReach {
     machines: usize,
 }
 
-fn delete_reach(app: &App, viewer: &Viewer, project: Option<&str>, name: &str) -> DeleteReach {
-    let Some(mode) = &app.server else {
-        return DeleteReach::default();
-    };
-    let reads = app.reach(viewer).ok();
-    let mut reach = DeleteReach::default();
-    if project.is_none() {
-        reach.global = hub::read_manifest(&app.home, Scope::User)
-            .ok()
-            .flatten()
-            .is_none_or(|g| g.iter().any(|n| n == name));
-        reach.installed_in = ag_core::docs::projects(&app.home)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|p| reads.as_ref().is_some_and(|r| r.reads(p)))
-            .filter(|p| {
-                hub::read_manifest(&app.home, Scope::Project(p))
-                    .ok()
-                    .flatten()
-                    .is_some_and(|i| i.iter().any(|n| n == name))
-            })
-            .collect();
-    }
-    let syncs = {
-        let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
-        db.skill_syncs().unwrap_or_default()
-    };
-    let scope = project.unwrap_or("");
-    let machines: BTreeSet<(String, String)> = syncs
-        .into_iter()
-        .filter(|s| s.skill == name)
-        .filter(|s| {
-            s.scope == scope || (project.is_none() && reach.installed_in.contains(&s.scope))
-        })
-        .map(|s| (s.person, s.machine))
-        .collect();
-    reach.machines = machines.len();
-    reach
-}
-
 #[derive(Template)]
 #[template(path = "skill.html")]
 struct EditorPage {
     layout: Layout,
+    list: Listing,
     name: String,
     project: Option<String>,
     revision: Option<String>,
+    // For a hub skill: whether every agent gets it, and per project
+    // whether it is installed there.
+    global: bool,
+    installed_in: Vec<String>,
+    reach: Vec<ReachRow>,
+    machines: usize,
+    behind: usize,
+    may_write: bool,
     // The data as JSON, safe inside a script element.
     data: String,
     script: &'static str,
+    list_script: &'static str,
 }
 
 #[derive(Deserialize, Default)]
 pub(super) struct EditorQuery {
     #[serde(default)]
     new: Option<String>,
+    #[serde(default, rename = "in")]
+    at: String,
+    #[serde(default)]
+    q: String,
 }
 
 fn starter(name: &str) -> Vec<SkillFile> {
@@ -507,9 +660,43 @@ pub(super) async fn editor(
             }
             Err(e) => return app.fail_error(&e),
         };
+        let list = match listing(
+            &app,
+            &viewer,
+            &q.at,
+            &q.q,
+            Some((project.as_deref(), &name)),
+        ) {
+            Ok(list) => list,
+            Err(response) => return response,
+        };
+        let item = list.items.iter().find(|i| i.open);
+        let global = item.is_some_and(|i| i.global);
+        let installed_in = item.map(|i| i.installed_in.clone()).unwrap_or_default();
+        let (machines, behind) = item.map_or((0, 0), |i| (i.machines, i.behind));
+        let reach_rows = if project.is_none() && revision.is_some() {
+            list.projects
+                .iter()
+                .map(|(p, may_write)| ReachRow {
+                    project: p.clone(),
+                    installed: installed_in.contains(p),
+                    may_write: *may_write,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let may_write = match &project {
+            Some(p) => list.projects.iter().any(|(n, w)| n == p && *w),
+            None => true,
+        };
         let page = skill_href(project.as_deref(), &name);
         let reach = if revision.is_some() {
-            delete_reach(&app, &viewer, project.as_deref(), &name)
+            DeleteReach {
+                global: project.is_none() && global,
+                installed_in: installed_in.clone(),
+                machines,
+            }
         } else {
             DeleteReach::default()
         };
@@ -519,23 +706,32 @@ pub(super) async fn editor(
             revision: revision.clone(),
             files,
             api: format!("{}{page}", super::api::PREFIX),
+            list: list.back_href(),
             page,
             wasm: &crate::assets::SKILLCHECK_WASM.href,
             reach,
         };
-        let mut crumbs = vec![home_crumb(), Crumb::link("Skills", "/skills".to_string())];
+        let mut crumbs = vec![home_crumb(), Crumb::link("Skills", list.back_href())];
         if let Some(p) = &project {
-            crumbs.push(Crumb::link(p, format!("/skills#p-{p}")));
+            crumbs.push(Crumb::link(p, format!("/skills{}", keep(p, ""))));
         }
         crumbs.push(Crumb::here(&name));
         let layout = Layout::new(&name, crumbs).with_section("skills");
         render(EditorPage {
             layout,
+            list,
             name,
             project,
             revision: revision.as_deref().map(short),
+            global,
+            installed_in,
+            reach: reach_rows,
+            machines,
+            behind,
+            may_write,
             data: script_json(&data),
             script: &crate::assets::SKILL_EDITOR_JS.href,
+            list_script: &crate::assets::SKILLS_JS.href,
         })
     })
     .await
@@ -746,6 +942,11 @@ pub(super) struct InstallForm {
     // The skill, when the path does not name it.
     #[serde(default)]
     name: Option<String>,
+    // The list's filter and search, kept on the way back.
+    #[serde(default, rename = "in")]
+    at: String,
+    #[serde(default)]
+    q: String,
 }
 
 // Gives a hub skill to every agent or to one project's agents, or takes it
@@ -776,16 +977,34 @@ pub(super) async fn install(
             return app.fail(StatusCode::UNAUTHORIZED, "sign in to install skills");
         };
         let yes = form.on == "yes";
-        let back = match &project {
-            Some(p) => format!("/skills#p-{p}"),
-            None => format!("/skills#s-{name}"),
+        // Back to the hub skill's page, where who gets it is set, with the
+        // list's filter and search kept.
+        // Back to the skill, with "Who gets it" open on the change.
+        let back = format!(
+            "{}{}#reach",
+            skill_href(None, &name),
+            keep(&form.at, form.q.trim())
+        );
+        let list = ListQuery {
+            at: form.at.clone(),
+            q: form.q.clone(),
         };
         match hub_api::set_install(&app, &actor, project.as_deref(), &name, yes) {
             Ok(Outcome::Done(_)) => Redirect::to(&back).into_response(),
-            Ok(Outcome::Waiting(approval)) => {
-                render_hub(&app, &viewer, Some(hub_api::waiting_message(&approval)))
-            }
-            Err(e) => render_hub(&app, &viewer, Some(super::shown(&app.home, &e.to_string()))),
+            Ok(Outcome::Waiting(approval)) => render_hub(
+                &app,
+                &viewer,
+                &list,
+                Some(hub_api::waiting_message(&approval)),
+                "",
+            ),
+            Err(e) => render_hub(
+                &app,
+                &viewer,
+                &list,
+                Some(super::shown(&app.home, &e.to_string())),
+                "",
+            ),
         }
     })
     .await
