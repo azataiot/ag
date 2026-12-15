@@ -93,13 +93,13 @@
 <form method="post" action="/p/{{ project }}/mail/log/{{ e.number }}/{% if e.pinned %}unpin{% else %}pin{% endif %}"><button type="submit" class="quiet" title="{% if e.pinned %}Stop keeping it at the top{% else %}Keep it at the top, and always load it{% endif %}">{% if e.pinned %}Unpin{% else %}Pin{% endif %}</button></form>
 {%- endif %}
 {%- if may_write && e.kind == "open" %}
-<details class="log-ask"><summary>Close</summary>
-<form method="post" action="/p/{{ project }}/mail/log/{{ e.number }}/close"><label class="sr-only" for="ag_close-{{ e.id }}">How it ended</label><input id="ag_close-{{ e.id }}" name="note" maxlength="1000" autocomplete="off" placeholder="How it ended (optional)"><button type="submit" class="quiet">Close {{ e.number }}</button></form>
+<details class="log-ask"{% if note_for == e.id && note_action == "close" %} open{% endif %}><summary>Close</summary>
+<form method="post" action="/p/{{ project }}/mail/log/{{ e.number }}/close"><label class="sr-only" for="ag_close-{{ e.id }}">How it ended</label><input id="ag_close-{{ e.id }}" name="note" maxlength="1000" autocomplete="off" placeholder="How it ended (optional)"{% if note_for == e.id && note_action == "close" %} value="{{ note }}"{% endif %}><button type="submit" class="quiet">Close {{ e.number }}</button></form>
 </details>
 {%- endif %}
 {%- if may_judge %}
-<details class="log-ask"><summary>Strike</summary>
-<form method="post" action="/p/{{ project }}/mail/log/{{ e.number }}/strike"><label class="sr-only" for="ag_strike-{{ e.id }}">Why it is wrong</label><input id="ag_strike-{{ e.id }}" name="note" maxlength="1000" autocomplete="off" required placeholder="Why it is wrong"><button type="submit" class="danger">Strike {{ e.number }}</button></form>
+<details class="log-ask"{% if note_for == e.id && note_action == "strike" %} open{% endif %}><summary>Strike</summary>
+<form method="post" action="/p/{{ project }}/mail/log/{{ e.number }}/strike"><label class="sr-only" for="ag_strike-{{ e.id }}">Why it is wrong</label><input id="ag_strike-{{ e.id }}" name="note" maxlength="1000" autocomplete="off" required placeholder="Why it is wrong"{% if note_for == e.id && note_action == "strike" %} value="{{ note }}"{% endif %}><button type="submit" class="danger">Strike {{ e.number }}</button></form>
 </details>
 {%- endif %}
 </div>

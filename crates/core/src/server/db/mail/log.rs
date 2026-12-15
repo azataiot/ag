@@ -429,6 +429,30 @@ impl Db {
         Ok(self.room(by, project, &room.name)?.name)
     }
 
+    // The rooms the cited mails of a project sit in, by mail number, so a
+    // cite links to its own room. Mail that is gone or in a deleted room
+    // is left out.
+    pub fn cited_rooms(
+        &self,
+        project: &str,
+        ids: &[i64],
+    ) -> Result<std::collections::HashMap<i64, String>> {
+        let mut rooms = std::collections::HashMap::new();
+        for &id in ids {
+            if rooms.contains_key(&id) {
+                continue;
+            }
+            let Some((message, room_id, _)) = self.message_by_id(id)? else {
+                continue;
+            };
+            if message.project != project || self.room_by_id(room_id)?.state == RoomState::Deleted {
+                continue;
+            }
+            rooms.insert(id, message.room);
+        }
+        Ok(rooms)
+    }
+
     // A room whose log the actor may write in, and how they stand.
     fn writable_log(&self, by: &Actor, project: &str, room: &str) -> Result<(Room, Standing)> {
         let room = self.room(by, project, room)?;

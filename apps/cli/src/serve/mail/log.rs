@@ -17,6 +17,7 @@ use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
+use std::collections::HashMap;
 
 // A mail an entry rests on, and where to read it.
 pub(in crate::serve) struct Cite {
@@ -75,6 +76,11 @@ struct LogPage {
     cite: String,
     kind: String,
     text: String,
+    // A strike or close the server turned down: its form opens again
+    // on the entry, with the note as it was typed.
+    note_for: i64,
+    note_action: String,
+    note: String,
     error: Option<String>,
 }
 
@@ -127,7 +133,13 @@ fn author_note(entry: &LogEntry) -> String {
     }
 }
 
-fn entry_row(now: i64, project: &str, room: &str, entry: &LogEntry) -> EntryRow {
+fn entry_row(
+    now: i64,
+    project: &str,
+    room: &str,
+    rooms: &HashMap<i64, String>,
+    entry: &LogEntry,
+) -> EntryRow {
     let mail = in_project(project);
     EntryRow {
         id: entry.id,
@@ -147,7 +159,13 @@ fn entry_row(now: i64, project: &str, room: &str, entry: &LogEntry) -> EntryRow 
                     "{}#m{id}",
                     View {
                         m: Some(id),
-                        ..mail.to(Some(room), None, None)
+                        // The mail's own room: a cite can reach
+                        // mail that was sent in another room.
+                        ..mail.to(
+                            Some(rooms.get(&id).map(String::as_str).unwrap_or(room)),
+                            None,
+                            None
+                        )
                     }
                     .href()
                 ),
@@ -186,10 +204,14 @@ fn log_path(project: &str, room: &str) -> String {
     format!("/p/{}/mail/rooms/{}/log", enc(project), enc(room))
 }
 
+#[derive(Default)]
 struct Filled {
     cite: String,
     kind: String,
     text: String,
+    note_for: i64,
+    note_action: String,
+    note: String,
 }
 
 fn render_log(
@@ -217,14 +239,20 @@ fn render_log(
         }
         let log: RoomLog = db.room_log(&by, project, room, true)?;
         let unread = db.unread_mail(&by, project).unwrap_or(0);
+        let cited: Vec<i64> = log
+            .entries
+            .iter()
+            .flat_map(|e| e.cites.iter().copied())
+            .collect();
+        let rooms = db.cited_rooms(project, &cited)?;
         drop(db);
         let now = view::now();
         let (mut pinned, mut rules, mut open, mut decisions, mut history) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for entry in &log.entries {
-            let row = entry_row(now, project, room, entry);
+            let row = entry_row(now, project, room, &rooms, entry);
             if entry.state != LogState::Active {
-                history.push(row);
+                history.push((entry.state_at.unwrap_or(entry.created_at), row));
             } else if entry.pinned {
                 pinned.push(row);
             } else {
@@ -235,8 +263,10 @@ fn render_log(
                 }
             }
         }
-        // The history reads newest change first.
-        history.sort_by_key(|r| std::cmp::Reverse(r.id));
+        // The history reads newest change first: by when the entry was
+        // struck, closed or replaced, the later entry first on a tie.
+        history.sort_by_key(|(at, r)| std::cmp::Reverse((*at, r.id)));
+        let history: Vec<EntryRow> = history.into_iter().map(|(_, r)| r).collect();
         let waiting = pinned
             .iter()
             .chain(rules.iter())
@@ -277,6 +307,9 @@ fn render_log(
             cite: filled.cite,
             kind: filled.kind,
             text: filled.text,
+            note_for: filled.note_for,
+            note_action: filled.note_action,
+            note: filled.note,
             error: error.clone(),
         })
     })();
@@ -308,7 +341,7 @@ pub(in crate::serve) async fn page(
     let filled = Filled {
         kind: if cite.is_empty() { "" } else { "decision" }.to_string(),
         cite,
-        text: String::new(),
+        ..Filled::default()
     };
     blocking(move || render_log(&app, &viewer, &project, &room, filled, None)).await
 }
@@ -369,6 +402,7 @@ pub(in crate::serve) async fn add(
             cite: form.cites.clone(),
             kind: form.kind.clone(),
             text: form.text.clone(),
+            ..Filled::default()
         };
         change(&app, &viewer, &project, &room, filled, |db, by| {
             let entry = db.add_log_entry(
@@ -418,9 +452,10 @@ pub(in crate::serve) async fn on_entry(
             }
         };
         let filled = Filled {
-            cite: String::new(),
-            kind: String::new(),
-            text: String::new(),
+            note_for: id,
+            note_action: action.clone(),
+            note: form.note.clone(),
+            ..Filled::default()
         };
         let note = form.note.trim().to_string();
         let act = |db: &Db, by: &Actor| -> ag_core::Result<i64> {

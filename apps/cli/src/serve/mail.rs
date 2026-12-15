@@ -29,15 +29,6 @@ use threads::{Item, Sort};
 // How many messages a view shows, newest last.
 const SHOWN: usize = 100;
 
-// A project in the filter row: its name, how much waits unread in it, and
-// the view of its mail.
-pub(super) struct ProjectChip {
-    name: String,
-    unread: i64,
-    href: String,
-    on: bool,
-}
-
 pub(super) struct RoomRow {
     name: String,
     purpose: String,
@@ -171,9 +162,25 @@ pub(super) struct ThreadRow {
 
 // A heading in the list and the conversations under it.
 pub(super) struct Section {
-    title: &'static str,
-    id: &'static str,
+    title: String,
+    id: String,
     threads: Vec<ThreadRow>,
+    // A group of the list's grouping: it folds, and counts what is unread.
+    group: bool,
+    unread: usize,
+}
+
+// One choice of a filter's or an order's picker.
+pub(super) struct Opt {
+    value: String,
+    label: String,
+    on: bool,
+}
+
+// The rooms of one project, for the room picker.
+pub(super) struct RoomGroup {
+    project: String,
+    rooms: Vec<Opt>,
 }
 
 pub(super) struct SortChoice {
@@ -235,13 +242,9 @@ struct MailPage {
     needs: usize,
     view: &'static str,
     tabs: Vec<Tab>,
-    projects: Vec<ProjectChip>,
-    all_projects_href: String,
     // The room and channel the page shows, if any.
     room: Option<RoomRow>,
     channel: Option<String>,
-    rooms: Vec<RoomRow>,
-    all_rooms_href: String,
     deleted: Vec<RoomRow>,
     channels: Vec<ChannelRow>,
     agents: Vec<AgentRow>,
@@ -252,9 +255,18 @@ struct MailPage {
     note: Option<String>,
     sort: &'static str,
     sorts: Vec<SortChoice>,
+    // The pickers: project, room, tag and grouping.
+    project_opts: Vec<Opt>,
+    room_opts: Vec<RoomGroup>,
+    tag_opts: Vec<Opt>,
+    group_opts: Vec<Opt>,
+    tag: Option<&'static str>,
+    group: Option<&'static str>,
+    // A project, room or tag narrows the list, and where to drop them.
+    filtered: bool,
+    clear_href: String,
     list_href: String,
     // Where the order form posts: the page's own address.
-    base_href: String,
     has_mermaid: bool,
     mermaid: &'static str,
     mail_script_href: &'static str,
@@ -280,17 +292,149 @@ pub(super) struct View {
     // on them, "questions" for questions they have not answered.
     #[serde(default)]
     show: Option<String>,
-    // The list's order: newest, oldest, unread, room or sender.
+    // The list's order: newest, number, oldest, unread, room or sender.
     #[serde(default)]
     sort: Option<String>,
+    // A tag the conversations carry: questions, answered, new or task.
+    #[serde(default)]
+    tag: Option<String>,
+    // Groups for the list: by project or by room.
+    #[serde(default)]
+    group: Option<String>,
     // A message whose conversation is open to read.
     #[serde(default)]
     m: Option<i64>,
 }
 
+// A tag a conversation carries in the list, as its badges show it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tag {
+    // Questions in it wait on the viewer's answers.
+    Questions,
+    // It asked the viewer questions, and they answered them all.
+    Answered,
+    // Mail addressed to the viewer that they have not read.
+    New,
+    // It hands a task.
+    Task,
+}
+
+impl Tag {
+    const ALL: [Tag; 4] = [Tag::Questions, Tag::Answered, Tag::New, Tag::Task];
+
+    fn parse(value: Option<&str>) -> Option<Tag> {
+        Tag::ALL
+            .into_iter()
+            .find(|t| Some(t.key()) == value.map(str::trim))
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Tag::Questions => "questions",
+            Tag::Answered => "answered",
+            Tag::New => "new",
+            Tag::Task => "task",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Tag::Questions => "Open questions",
+            Tag::Answered => "Answered",
+            Tag::New => "New for you",
+            Tag::Task => "Tasks",
+        }
+    }
+}
+
+// How the list is grouped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Group {
+    Project,
+    Room,
+}
+
+impl Group {
+    const ALL: [Group; 2] = [Group::Project, Group::Room];
+
+    fn parse(value: Option<&str>) -> Option<Group> {
+        Group::ALL
+            .into_iter()
+            .find(|g| Some(g.key()) == value.map(str::trim))
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Group::Project => "project",
+            Group::Room => "room",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Group::Project => "Group by project",
+            Group::Room => "Group by room",
+        }
+    }
+}
+
+// What the filter form sends besides a view: the project picked, and the
+// project and room the page showed, so a new project drops the old room
+// and a new room drops the old channel.
+#[derive(Deserialize, Default)]
+pub(super) struct Picked {
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    was_project: Option<String>,
+    #[serde(default)]
+    was_room: Option<String>,
+}
+
+// The cookie that keeps the order and grouping a person last picked, so
+// Mail opens the way they left it. The address still wins.
+const VIEW_COOKIE: &str = "ag_mail_view";
+
+// A group's id in the page, for its heading and for remembering it folded:
+// "g-" and its name, with what an id cannot hold as "-".
+fn group_id(name: &str) -> String {
+    let mut id = String::from("g-");
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            id.push(c.to_ascii_lowercase());
+        } else if !id.ends_with('-') {
+            id.push('-');
+        }
+    }
+    id
+}
+
+// Fills an order and a grouping the address leaves out from the cookie:
+// "number.room", or "newest.none" for the defaults.
+fn remembered(headers: &HeaderMap, shown: &mut View) {
+    let Some(value) = super::access::cookies_named(headers, VIEW_COOKIE).next() else {
+        return;
+    };
+    let (sort, group) = value.split_once('.').unwrap_or((value, ""));
+    if shown.sort.is_none() && Sort::ALL.iter().any(|s| s.key() == sort) {
+        shown.sort = Some(sort.to_string());
+    }
+    if shown.group.is_none() {
+        shown.group = Group::parse(Some(group)).map(|g| g.key().to_string());
+    }
+}
+
 impl View {
     fn order(&self) -> Sort {
         Sort::parse(self.sort.as_deref())
+    }
+
+    fn tagged(&self) -> Option<Tag> {
+        Tag::parse(self.tag.as_deref())
+    }
+
+    fn grouping(&self) -> Option<Group> {
+        Group::parse(self.group.as_deref())
     }
 
     fn showing(&self) -> Option<&'static str> {
@@ -310,18 +454,8 @@ impl View {
             channel: channel.map(str::to_string),
             show: show.map(str::to_string),
             sort: self.sort.clone(),
-            m: None,
-        }
-    }
-
-    // The same filters and order in another project, or in every project.
-    fn within(&self, scope: Option<&str>) -> View {
-        View {
-            scope: scope.map(str::to_string),
-            room: None,
-            channel: None,
-            show: self.show.clone(),
-            sort: self.sort.clone(),
+            tag: self.tag.clone(),
+            group: self.group.clone(),
             m: None,
         }
     }
@@ -359,9 +493,15 @@ impl View {
         if let Some(show) = self.showing() {
             add("show", show);
         }
+        if let Some(tag) = self.tagged() {
+            add("tag", tag.key());
+        }
         let order = self.order();
         if order != Sort::Newest {
             add("sort", order.key());
+        }
+        if let Some(group) = self.grouping() {
+            add("group", group.key());
         }
         if let Some(m) = self.m {
             add("m", &m.to_string());
@@ -581,10 +721,57 @@ const SHOWN_ALL: usize = 300;
 pub(super) async fn index(
     State(app): Shared,
     viewer: Viewer,
+    headers: HeaderMap,
     Query(mut shown): Query<View>,
+    Query(picked): Query<Picked>,
 ) -> Response {
+    // The filter form sends its project and room here, and the page that
+    // shows them is the project's own.
+    if picked.project.is_some() {
+        return super::access::see_other(&filtered(shown, &picked).href(), None);
+    }
     shown.scope = None;
+    remembered(&headers, &mut shown);
     blocking(move || render_page(&app, &viewer, &shown, None)).await
+}
+
+// The view the filter form asks for. In every project's inbox a room
+// comes as "project/room", which picks its project too.
+fn filtered(shown: View, picked: &Picked) -> View {
+    let some = |s: Option<&String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let was_project = some(picked.was_project.as_ref());
+    let was_room = some(picked.was_room.as_ref());
+    let mut project = some(picked.project.as_ref());
+    let mut room = some(shown.room.as_ref());
+    match room.as_deref().and_then(|r| r.split_once('/')) {
+        Some((p, r)) => {
+            let (p, r) = (p.to_string(), r.to_string());
+            match &project {
+                None => {
+                    project = Some(p);
+                    room = Some(r);
+                }
+                Some(chosen) if *chosen == p => room = Some(r),
+                Some(_) => room = None,
+            }
+        }
+        None if project != was_project => room = None,
+        None => {}
+    }
+    // A name the server would refuse in its path leaves the project out.
+    let project = project.filter(|p| docs::check_part(p).is_ok());
+    let channel = if project == was_project && room == was_room {
+        some(shown.channel.as_ref())
+    } else {
+        None
+    };
+    View {
+        scope: project,
+        room,
+        channel,
+        m: None,
+        ..shown
+    }
 }
 
 fn no_server(app: &App) -> Response {
@@ -599,9 +786,11 @@ pub(super) async fn page(
     State(app): Shared,
     viewer: Viewer,
     Path(project): Path<String>,
+    headers: HeaderMap,
     Query(mut shown): Query<View>,
 ) -> Response {
     shown.scope = Some(project);
+    remembered(&headers, &mut shown);
     blocking(move || render_page(&app, &viewer, &shown, None)).await
 }
 
@@ -803,7 +992,23 @@ fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) 
         let needs_of = |t: &threads::Thread| t.members.iter().any(|&i| rows[i].needs);
         let unread_of = |t: &threads::Thread| t.members.iter().any(|&i| rows[i].unread);
         let asks_of = |t: &threads::Thread| t.members.iter().any(|&i| rows[i].open_questions() > 0);
-        let mut display: Vec<usize> = (0..convs.len())
+        let answered_of = |t: &threads::Thread| {
+            t.members.iter().any(|&i| rows[i].asked())
+                && t.members.iter().all(|&i| rows[i].open_questions() == 0)
+        };
+        let new_of = |t: &threads::Thread| {
+            t.members
+                .iter()
+                .any(|&i| rows[i].for_you && rows[i].unread && !rows[i].closed)
+        };
+        let task_of = |t: &threads::Thread| t.members.iter().any(|&i| rows[i].task.is_some());
+        let tagged = |t: &threads::Thread, tag: Tag| match tag {
+            Tag::Questions => asks_of(t),
+            Tag::Answered => answered_of(t),
+            Tag::New => new_of(t),
+            Tag::Task => task_of(t),
+        };
+        let shown_tab: Vec<usize> = (0..convs.len())
             .filter(|&i| match shown.showing() {
                 Some("unread") => unread_of(&convs[i]),
                 Some("needs") => needs_of(&convs[i]),
@@ -811,9 +1016,31 @@ fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) 
                 _ => true,
             })
             .collect();
+        // Each tag counts what the tab shows, so its number is what picking
+        // it leaves.
+        let tag_counts: Vec<(Tag, usize)> = Tag::ALL
+            .iter()
+            .map(|&tag| {
+                let n = shown_tab
+                    .iter()
+                    .filter(|&&i| tagged(&convs[i], tag))
+                    .count();
+                (tag, n)
+            })
+            .collect();
+        let tag = shown.tagged();
+        let mut display: Vec<usize> = shown_tab
+            .into_iter()
+            .filter(|&i| tag.is_none_or(|tag| tagged(&convs[i], tag)))
+            .collect();
+        let grouping = shown.grouping();
         // In the default order what waits on the viewer comes first; the
-        // sort is stable, so each part stays newest first.
-        let pin = shown.showing().is_none() && order == Sort::Newest;
+        // sort is stable, so each part stays newest first. An order the
+        // viewer picks, a tag and groups keep their own order instead.
+        let pin = shown.showing().is_none()
+            && tag.is_none()
+            && grouping.is_none()
+            && order == Sort::Newest;
         if pin {
             display.sort_by_key(|&i| !needs_of(&convs[i]));
         }
@@ -822,6 +1049,32 @@ fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) 
         } else {
             0
         };
+        let every = scope.is_none();
+        // A conversation's group: its project, or its room ("project ·
+        // room" when the list shows every project).
+        let group_of = |ci: usize| {
+            let root = &rows[convs[ci].root()];
+            match grouping {
+                Some(Group::Project) => root.project.clone(),
+                Some(Group::Room) if every => format!("{} · {}", root.project, root.room),
+                Some(Group::Room) => root.room.clone(),
+                None => String::new(),
+            }
+        };
+        // Groups come in the order their first conversation does, and each
+        // keeps the list's order inside, so Previous and Next follow what
+        // the page shows.
+        let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+        if grouping.is_some() {
+            for &ci in &display {
+                let key = group_of(ci);
+                match groups.iter_mut().find(|(k, _)| *k == key) {
+                    Some((_, members)) => members.push(ci),
+                    None => groups.push((key, vec![ci])),
+                }
+            }
+            display = groups.iter().flat_map(|(_, m)| m.iter().copied()).collect();
+        }
         let needs = convs.iter().filter(|t| needs_of(t)).count();
         let unread_threads = convs.iter().filter(|t| unread_of(t)).count();
         let asking = convs.iter().filter(|t| asks_of(t)).count();
@@ -830,35 +1083,42 @@ fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) 
                 .iter()
                 .position(|t| t.members.iter().any(|&i| rows[i].id == id))
         });
-        let every = scope.is_none();
         let row_of = |ci: usize| thread_row(shown, &rows, &convs[ci], every, open_at == Some(ci));
-        let title = match view {
-            "unread" => "Unread",
-            "needs" => "Needs you",
-            "questions" => "Open questions",
-            "room" => "Mail in this room",
-            "channel" => "Mail in this channel",
+        let title = match (tag, view) {
+            (Some(tag), _) => tag.label(),
+            (None, "unread") => "Unread",
+            (None, "needs") => "Needs you",
+            (None, "questions") => "Open questions",
+            (None, "room") => "Mail in this room",
+            (None, "channel") => "Mail in this channel",
             _ => "All mail",
         };
-        let sections = if pinned > 0 && pinned < display.len() {
+        let section = |title: &str, id: &str, members: &[usize]| Section {
+            title: title.to_string(),
+            id: id.to_string(),
+            threads: members.iter().map(|&i| row_of(i)).collect(),
+            group: false,
+            unread: members.iter().filter(|&&i| unread_of(&convs[i])).count(),
+        };
+        let sections = if grouping.is_some() {
+            groups
+                .iter()
+                .map(|(key, members)| Section {
+                    group: true,
+                    ..section(key, &group_id(key), members)
+                })
+                .collect()
+        } else if pinned > 0 && pinned < display.len() {
             vec![
-                Section {
-                    title: "Needs you",
-                    id: "needs-you",
-                    threads: display[..pinned].iter().map(|&i| row_of(i)).collect(),
-                },
-                Section {
-                    title: "Everything else",
-                    id: "everything-else",
-                    threads: display[pinned..].iter().map(|&i| row_of(i)).collect(),
-                },
+                section("Needs you", "needs-you", &display[..pinned]),
+                section("Everything else", "everything-else", &display[pinned..]),
             ]
         } else {
-            vec![Section {
-                title: if pinned > 0 { "Needs you" } else { title },
-                id: "conversations",
-                threads: display.iter().map(|&i| row_of(i)).collect(),
-            }]
+            vec![section(
+                if pinned > 0 { "Needs you" } else { title },
+                "conversations",
+                &display,
+            )]
         };
         let (reading, note) = match (shown.m, open_at) {
             (None, _) => (None, None),
@@ -929,15 +1189,47 @@ fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) 
                 })
             })
             .collect();
-        let projects = sources
+        let project_opts = sources
             .iter()
             .filter(|s| !s.live.is_empty() || s.unread > 0 || scope.as_deref() == Some(&s.name))
-            .map(|s| ProjectChip {
-                name: s.name.clone(),
-                unread: s.unread,
-                href: shown.within(Some(&s.name)).href(),
+            .map(|s| Opt {
+                value: s.name.clone(),
+                label: if s.unread > 0 {
+                    format!("{} ({} unread)", s.name, s.unread)
+                } else {
+                    s.name.clone()
+                },
                 on: scope.as_deref() == Some(&s.name),
             })
+            .collect();
+        // In one project its rooms go by name, its deleted ones too; across
+        // projects a room is "project/room", which picks its project.
+        let room_opts = sources
+            .iter()
+            .filter(|s| scope.as_deref().is_none_or(|p| p == s.name))
+            .map(|s| RoomGroup {
+                project: s.name.clone(),
+                rooms: s
+                    .live
+                    .iter()
+                    .chain(gone.iter().filter(|_| scope.is_some()))
+                    .map(|r| Opt {
+                        value: if every {
+                            format!("{}/{}", s.name, r.name)
+                        } else {
+                            r.name.clone()
+                        },
+                        label: match r.state {
+                            RoomState::Open => r.name.clone(),
+                            RoomState::Closing => format!("{} (closing)", r.name),
+                            RoomState::Archived => format!("{} (archived)", r.name),
+                            RoomState::Deleted => format!("{} (deleted)", r.name),
+                        },
+                        on: picked_name == Some(r.name.as_str()),
+                    })
+                    .collect(),
+            })
+            .filter(|g| !g.rooms.is_empty())
             .collect();
         let room_href = |name: &str| shown.to(Some(name), None, shown.showing()).href();
         let unread = match here {
@@ -959,28 +1251,10 @@ fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) 
             me,
             view,
             tabs,
-            projects,
-            all_projects_href: shown.within(None).href(),
             room: picked
                 .map(|r| room_row(now, r, true, shown.to(Some(&r.name), None, None).href())),
             channel: channel.clone(),
             writable,
-            rooms: here
-                .map(|src| {
-                    src.live
-                        .iter()
-                        .map(|r| {
-                            room_row(
-                                now,
-                                r,
-                                picked_name == Some(r.name.as_str()),
-                                room_href(&r.name),
-                            )
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            all_rooms_href: shown.to(None, None, shown.showing()).href(),
             deleted: gone
                 .iter()
                 .map(|r| {
@@ -1023,12 +1297,35 @@ fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) 
                     on: s == order,
                 })
                 .collect(),
-            list_href: shown.reading(None).href(),
-            base_href: View {
-                scope: scope.clone(),
+            project_opts,
+            room_opts,
+            tag_opts: tag_counts
+                .iter()
+                .map(|&(t, n)| Opt {
+                    value: t.key().to_string(),
+                    label: format!("{} ({n})", t.label()),
+                    on: tag == Some(t),
+                })
+                .collect(),
+            group_opts: Group::ALL
+                .iter()
+                .map(|&g| Opt {
+                    value: g.key().to_string(),
+                    label: g.label().to_string(),
+                    on: grouping == Some(g),
+                })
+                .collect(),
+            tag: tag.map(Tag::key),
+            group: grouping.map(Group::key),
+            filtered: scope.is_some() || tag.is_some(),
+            clear_href: View {
+                show: shown.show.clone(),
+                sort: shown.sort.clone(),
+                group: shown.group.clone(),
                 ..View::default()
             }
             .href(),
+            list_href: shown.reading(None).href(),
             has_mermaid,
             mermaid: super::pages::MERMAID,
             mail_script_href: &crate::assets::MAIL_JS.href,
@@ -1251,6 +1548,10 @@ pub(super) struct SendForm {
     #[serde(default)]
     back_sort: String,
     #[serde(default)]
+    back_tag: String,
+    #[serde(default)]
+    back_group: String,
+    #[serde(default)]
     back_m: String,
     // Back to the inbox of every project, not the project's own view.
     #[serde(default)]
@@ -1290,6 +1591,8 @@ fn back(form: &SendForm, project: &str) -> View {
         channel: some(&form.back_channel),
         show: some(&form.back_show),
         sort: some(&form.back_sort),
+        tag: some(&form.back_tag),
+        group: some(&form.back_group),
         m: form.back_m.trim().parse().ok(),
     }
 }
@@ -1433,6 +1736,8 @@ fn send_form(pairs: &[(String, String)]) -> SendForm {
             "back_channel" => &mut form.back_channel,
             "back_show" => &mut form.back_show,
             "back_sort" => &mut form.back_sort,
+            "back_tag" => &mut form.back_tag,
+            "back_group" => &mut form.back_group,
             "back_m" => &mut form.back_m,
             "back_all" => &mut form.back_all,
             "task" => {

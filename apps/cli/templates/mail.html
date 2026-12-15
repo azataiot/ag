@@ -22,30 +22,34 @@
 <a class="chip{% if t.on %} on{% endif %}" href="{{ t.href }}"{% if t.on %} aria-current="page"{% endif %}>{{ t.label }}{% if t.n > 0 %} <span class="chip-n">{{ t.n }}</span>{% endif %}</a>
 {%- endfor %}
 </nav>
-<form method="get" action="{{ base_href }}" class="mail-sort">
-{%- if let Some(r) = room %}<input type="hidden" name="room" value="{{ r.name }}">{% endif %}
+<form method="get" action="/mail" class="mail-view" aria-label="Filter, order and group the mail">
+<input type="hidden" name="was_project" value="{% if let Some(p) = scope %}{{ p }}{% endif %}">
+<input type="hidden" name="was_room" value="{% if let Some(r) = room %}{{ r.name }}{% endif %}">
 {%- if let Some(c) = channel %}<input type="hidden" name="channel" value="{{ c }}">{% endif %}
 {%- if view == "unread" || view == "needs" || view == "questions" %}<input type="hidden" name="show" value="{{ view }}">{% endif %}
-<label><span class="sr-only">Order</span><select name="sort" data-auto-submit aria-label="Order the conversations">
+<label class="mail-picker{% if scope.is_some() %} on{% endif %}"><span class="sr-only">Project</span><select name="project" data-auto-submit data-pick="project" aria-label="Project">
+<option value="">All projects</option>
+{%- for o in project_opts %}<option value="{{ o.value }}"{% if o.on %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+</select></label>
+<label class="mail-picker{% if room.is_some() %} on{% endif %}"><span class="sr-only">Room</span><select name="room" data-auto-submit data-pick="room" aria-label="Room"{% if room_opts.is_empty() %} disabled{% endif %}>
+<option value="">All rooms</option>
+{%- if scope.is_some() %}{% for g in room_opts %}{% for o in g.rooms %}<option value="{{ o.value }}"{% if o.on %} selected{% endif %}>{{ o.label }}</option>{% endfor %}{% endfor %}
+{%- else %}{% for g in room_opts %}<optgroup label="{{ g.project }}">{% for o in g.rooms %}<option value="{{ o.value }}"{% if o.on %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</optgroup>{% endfor %}{% endif %}
+</select></label>
+<label class="mail-picker{% if tag.is_some() %} on{% endif %}"><span class="sr-only">Tag</span><select name="tag" data-auto-submit aria-label="Tag">
+<option value="">Any tag</option>
+{%- for o in tag_opts %}<option value="{{ o.value }}"{% if o.on %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+</select></label>
+<label class="mail-picker"><span class="sr-only">Order</span><select name="sort" data-auto-submit data-remember="sort" aria-label="Order the conversations">
 {%- for s in sorts %}<option value="{{ s.key }}"{% if s.on %} selected{% endif %}>{{ s.label }}</option>{% endfor %}
-</select></label><noscript><button type="submit" class="quiet">Order</button></noscript>
+</select></label>
+<label class="mail-picker{% if group.is_some() %} on{% endif %}"><span class="sr-only">Grouping</span><select name="group" data-auto-submit data-remember="group" aria-label="Group the conversations">
+<option value="">No grouping</option>
+{%- for o in group_opts %}<option value="{{ o.value }}"{% if o.on %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+</select></label>
+<noscript><button type="submit" class="quiet">Apply</button></noscript>
+{%- if filtered %}<a class="mail-clear" href="{{ clear_href }}">Clear filters</a>{% endif %}
 </form>
-{%- if !projects.is_empty() %}
-<nav class="chips mail-scope" aria-label="Projects">
-<a class="chip{% if scope.is_none() %} on{% endif %}" href="{{ all_projects_href }}"{% if scope.is_none() %} aria-current="page"{% endif %}>All projects</a>
-{%- for p in projects %}
-<a class="chip{% if p.on %} on{% endif %}" href="{{ p.href }}"{% if p.on %} aria-current="page"{% endif %}>{{ p.name }}{% if p.unread > 0 %} <span class="chip-n" title="{{ p.unread }} unread">{{ p.unread }}</span>{% endif %}</a>
-{%- endfor %}
-</nav>
-{%- endif %}
-{%- if scope.is_some() && !rooms.is_empty() %}
-<nav class="chips mail-scope mail-rooms" aria-label="Rooms">
-<a class="chip{% if room.is_none() %} on{% endif %}" href="{{ all_rooms_href }}"{% if room.is_none() %} aria-current="page"{% endif %}>All rooms</a>
-{%- for r in rooms %}
-<a class="chip{% if r.on %} on{% endif %}{% if r.state != "open" %} is-quiet{% endif %}" href="{{ r.href }}"{% if r.on %} aria-current="page"{% endif %} title="{{ r.badge.label }}{% if !r.purpose.is_empty() %}: {{ r.purpose }}{% endif %}">{{ r.name }}</a>
-{%- endfor %}
-</nav>
-{%- endif %}
 {%- if !channels.is_empty() %}
 <nav class="chips mail-scope mail-channels" aria-label="Channels">
 {%- for c in channels %}
@@ -63,11 +67,14 @@
 {%- endif %}
 {%- if threads == 0 %}
 <div class="mail-empty">
-<p class="calm">{% if view == "unread" %}Nothing waits unread for you.{% else if view == "needs" %}Nothing waits on you. Mail addressed to you and questions for you show here.{% else if view == "questions" %}No questions wait on your answers.{% else if scope.is_none() && projects.is_empty() %}No mail yet. Open a room in a project to start.{% else %}No mail here yet.{% endif %}</p>
+<p class="calm">{% if view == "unread" %}Nothing waits unread for you.{% else if view == "needs" %}Nothing waits on you. Mail addressed to you and questions for you show here.{% else if view == "questions" %}No questions wait on your answers.{% else if tag.is_some() %}No conversations here carry that tag.{% else if scope.is_none() && project_opts.is_empty() %}No mail yet. Open a room in a project to start.{% else %}No mail here yet.{% endif %}</p>
 </div>
 {%- else %}
 {%- for s in sections %}
-{%- if sections.len() > 1 %}<div class="sec mail-sec"><h3 id="{{ s.id }}">{{ s.title }}</h3><span class="count">{{ s.threads.len() }}</span></div>{% endif %}
+{%- if s.group %}
+<details class="mail-group" open data-group="{{ s.id }}">
+<summary class="sec mail-sec"><h3 id="{{ s.id }}" dir="auto">{{ s.title }}</h3><span class="count" title="{{ s.threads.len() }} conversations">{{ s.threads.len() }}</span>{% if s.unread > 0 %}<span class="chip-n" title="{{ s.unread }} unread">{{ s.unread }} unread</span>{% endif %}</summary>
+{%- else if sections.len() > 1 %}<div class="sec mail-sec"><h3 id="{{ s.id }}">{{ s.title }}</h3><span class="count">{{ s.threads.len() }}</span></div>{% endif %}
 <ul class="list mail-list">
 {%- for t in s.threads %}
 <li id="t{{ t.root }}"><a class="row mail-row{% if t.unread %} is-unread{% endif %}{% if t.on %} is-on{% endif %}" href="{{ t.href }}" data-ui-key="mail-thread" data-ui-item="{{ t.root }}"{% if t.on %} aria-current="true"{% endif %}>
@@ -80,6 +87,9 @@
 </a></li>
 {%- endfor %}
 </ul>
+{%- if s.group %}
+</details>
+{%- endif %}
 {%- endfor %}
 <p class="key-hint"><kbd>J</kbd> <kbd>K</kbd> pick, <kbd>Enter</kbd> opens, <kbd>C</kbd> writes{% if room.is_some() && may_write %}, <kbd>E</kbd> archives this room{% endif %}. <kbd>G</kbd> <kbd>M</kbd> comes back here.</p>
 {%- endif %}
@@ -303,7 +313,9 @@
 {%- if scope.is_none() %}<input type="hidden" name="back_all" value="1">{% endif %}
 {%- if let Some(r) = room %}<input type="hidden" name="back_room" value="{{ r.name }}">{% endif %}
 {%- if let Some(c) = channel %}<input type="hidden" name="back_channel" value="{{ c }}">{% endif %}
-{%- if view == "unread" || view == "needs" %}<input type="hidden" name="back_show" value="{{ view }}">{% endif %}
+{%- if view == "unread" || view == "needs" || view == "questions" %}<input type="hidden" name="back_show" value="{{ view }}">{% endif %}
 {%- if sort != "newest" %}<input type="hidden" name="back_sort" value="{{ sort }}">{% endif %}
+{%- if let Some(t) = tag %}<input type="hidden" name="back_tag" value="{{ t }}">{% endif %}
+{%- if let Some(g) = group %}<input type="hidden" name="back_group" value="{{ g }}">{% endif %}
 {%- if let Some(r) = reading %}<input type="hidden" name="back_m" value="{{ r.focus }}">{% endif %}
 {%- endmacro %}
