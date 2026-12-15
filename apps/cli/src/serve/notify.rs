@@ -12,6 +12,8 @@ use ag_core::server::db::{MailFilter, MailNotify, Notice, NoticeCursor, Notices,
 const BODY_CHARS: usize = 240;
 // How many messages one look reads per project, at most.
 const PER_PROJECT: usize = 50;
+// At most this many pages of one project's unread mail per check.
+const MAX_PAGES: usize = 40;
 
 // The person behind a request: notifications are theirs, never an agent's.
 pub(super) fn person(viewer: &Viewer) -> ag_core::Result<&Actor> {
@@ -111,19 +113,35 @@ fn mail(
     let reach = app.reach(viewer)?;
     let projects = reach.readable(docs::projects(&app.home)?);
     let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
-    let filter = MailFilter {
-        unread: true,
-        after: Some(after),
-        limit: Some(PER_PROJECT),
-        ..MailFilter::default()
-    };
     let mut found = Vec::new();
     for project in projects {
-        // A project whose mail this person cannot read is skipped, not an
-        // error for the rest.
-        let Ok(items) = db.inbox(by, &project, &filter) else {
-            continue;
-        };
+        // The inbox comes a page at a time, oldest first, and the "to me"
+        // test runs after it, so page through the whole window: fifty
+        // channel posts must not hide the one message addressed to them.
+        let mut items = Vec::new();
+        let mut from = after;
+        for _ in 0..MAX_PAGES {
+            let filter = MailFilter {
+                unread: true,
+                after: Some(from),
+                limit: Some(PER_PROJECT),
+                ..MailFilter::default()
+            };
+            // A project whose mail this person cannot read is skipped, not
+            // an error for the rest.
+            let Ok(page) = db.inbox(by, &project, &filter) else {
+                break;
+            };
+            let full = page.len() == PER_PROJECT;
+            let Some(last) = page.last().map(|i| i.message.id) else {
+                break;
+            };
+            items.extend(page);
+            if !full || last >= upto {
+                break;
+            }
+            from = last;
+        }
         for item in items {
             let m = &item.message;
             if m.id > upto {

@@ -26,6 +26,8 @@ const VAPID_KEY: &str = "push.vapid";
 const SUB_PREFIX: &str = "push.sub.";
 // A person rarely has more browsers than this; the oldest goes first.
 const MAX_PER_PERSON: usize = 20;
+// How many browsers are sent to at once.
+const PARALLEL: usize = 16;
 // How long a push service keeps a notice for a browser that is away.
 const TTL_SECONDS: u32 = 24 * 60 * 60;
 // How long a signed push token is good for (the most RFC 8292 allows is a day).
@@ -150,14 +152,70 @@ fn check_endpoint(endpoint: &str) -> Result<url::Url> {
     Ok(url)
 }
 
-fn key_for(person_id: i64, endpoint: &str) -> String {
+fn endpoint_hash(endpoint: &str) -> String {
     let digest = Sha256::digest(endpoint.as_bytes());
     let mut hex = String::new();
     for byte in &digest[..12] {
         use std::fmt::Write as _;
         let _ = write!(hex, "{byte:02x}");
     }
-    format!("{SUB_PREFIX}{person_id}.{hex}")
+    hex
+}
+
+fn key_for(person_id: i64, endpoint: &str) -> String {
+    format!("{SUB_PREFIX}{person_id}.{}", endpoint_hash(endpoint))
+}
+
+// Whether every address a push service's name resolves to is on the public
+// internet. A name that resolves into the server's own network is refused,
+// so a subscription cannot make the server reach inside it.
+fn resolves_public(url: &url::Url) -> Result<()> {
+    use std::net::ToSocketAddrs;
+    let refused = || Error::invalid("a push endpoint must be an address on the public internet");
+    let host = url.host_str().ok_or_else(refused)?;
+    let port = url.port_or_known_default().unwrap_or(443);
+    let found: Vec<std::net::SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| Error::new(format!("cannot find the push service {host}: {e}")))?
+        .collect();
+    if found.is_empty() || found.iter().any(|a| !public_ip(a.ip())) {
+        return Err(refused());
+    }
+    Ok(())
+}
+
+fn public_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_multicast()
+                || a == 0
+                || a >= 240
+                || (a == 100 && (64..128).contains(&b))
+                || (a == 198 && (18..20).contains(&b))
+                || (a == 192 && b == 0 && v4.octets()[2] == 0))
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return public_ip(IpAddr::V4(v4));
+            }
+            let first = v6.segments()[0];
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+                || (first == 0x2001 && v6.segments()[1] == 0x0db8)
+                || first == 0x0064)
+        }
+    }
 }
 
 fn person_prefix(person_id: i64) -> String {
@@ -182,8 +240,16 @@ pub(super) fn subscribe(db: &Db, by: &Actor, new: NewSubscription, origin: &str)
         person_id: by.person_id,
         created_at: now(),
     };
-    let mut mine = db.settings_with_prefix(&person_prefix(by.person_id))?;
     let key = key_for(by.person_id, &sub.endpoint);
+    // One browser belongs to one person: when someone else signs in on it
+    // and turns notifications on, the one before stops hearing there.
+    let hash = format!(".{}", endpoint_hash(&sub.endpoint));
+    for (other, _) in db.settings_with_prefix(SUB_PREFIX)? {
+        if other != key && other.ends_with(&hash) {
+            db.set_setting(&other, None)?;
+        }
+    }
+    let mut mine = db.settings_with_prefix(&person_prefix(by.person_id))?;
     mine.retain(|(k, _)| *k != key);
     if mine.len() >= MAX_PER_PERSON {
         let mut dated: Vec<(i64, String)> = mine
@@ -315,14 +381,19 @@ pub(super) enum Sent {
     Delivered,
     // The push service no longer knows the browser: forget it.
     Gone,
+    // Busy or out of reach for now: worth another try soon.
+    Busy(String),
     Failed(String),
 }
 
 fn http() -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_global(Some(Duration::from_secs(20)))
+        // A redirect would lead past the endpoint checks: none is followed.
+        .max_redirects(0)
+        .https_only(true)
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_global(Some(Duration::from_secs(10)))
         .user_agent(format!("ag/{}", env!("CARGO_PKG_VERSION")))
         .build()
         .new_agent()
@@ -348,6 +419,9 @@ pub(super) fn send(
         Ok(url) => url,
         Err(e) => return Sent::Failed(e.to_string()),
     };
+    if let Err(e) = resolves_public(&url) {
+        return Sent::Failed(e.to_string());
+    }
     let aud = url.origin().ascii_serialization();
     let token = match vapid.jwt(&aud, &subject(sub), now()) {
         Ok(token) => token,
@@ -374,6 +448,12 @@ pub(super) fn send(
             match status {
                 200..=299 => Sent::Delivered,
                 404 | 410 => Sent::Gone,
+                429 | 500 | 502 | 503 | 504 => {
+                    Sent::Busy(format!("the push service answered {status}"))
+                }
+                300..=399 => Sent::Failed(format!(
+                    "the push service answered {status}, a redirect, which is not followed"
+                )),
                 _ => {
                     let text = response
                         .into_body()
@@ -386,7 +466,28 @@ pub(super) fn send(
                 }
             }
         }
-        Err(e) => Sent::Failed(e.to_string()),
+        Err(e) => Sent::Busy(e.to_string()),
+    }
+}
+
+// Sends, and tries a busy push service twice more, a little later each time.
+fn send_retrying(
+    http: &ureq::Agent,
+    vapid: &Vapid,
+    sub: &Subscription,
+    payload: &serde_json::Value,
+) -> Sent {
+    let mut wait = Duration::from_secs(1);
+    for _ in 0..2 {
+        match send(http, vapid, sub, payload) {
+            Sent::Busy(_) => std::thread::sleep(wait),
+            done => return done,
+        }
+        wait *= 3;
+    }
+    match send(http, vapid, sub, payload) {
+        Sent::Busy(why) => Sent::Failed(why),
+        done => done,
     }
 }
 
@@ -425,7 +526,7 @@ pub(super) fn test(app: &App, by: &Actor) -> Result<usize> {
                 let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
                 db.set_setting(&key, None)?;
             }
-            Sent::Failed(why) => failed.push(why),
+            Sent::Busy(why) | Sent::Failed(why) => failed.push(why),
         }
     }
     if delivered == 0 && !failed.is_empty() {
@@ -492,6 +593,8 @@ fn deliver(app: &App, after: NoticeCursor) -> Result<NoticeCursor> {
     let mut ids: Vec<i64> = subs.iter().map(|(_, s)| s.person_id).collect();
     ids.sort_unstable();
     ids.dedup();
+    // Each browser with what it should show.
+    let mut work: Vec<(&str, &Subscription, String, Vec<serde_json::Value>)> = Vec::new();
     for id in ids {
         // A person removed from the server hears nothing more.
         let Some(person) = people.iter().find(|p| p.id == id) else {
@@ -510,23 +613,58 @@ fn deliver(app: &App, after: NoticeCursor) -> Result<NoticeCursor> {
                 continue;
             }
         };
-        for notice in notices {
-            let message = payload(
-                &notice.title,
-                &notice.body,
-                &notice.path,
-                &format!("ag-{}-{}", notice.kind, notice.id),
-            );
-            for (key, sub) in subs.iter().filter(|(_, s)| s.person_id == id) {
-                match send(&http, &vapid, sub, &message) {
-                    Sent::Delivered => {}
-                    Sent::Gone => {
-                        let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
-                        db.set_setting(key, None)?;
-                    }
-                    Sent::Failed(why) => eprintln!("ag: web push for {}: {why}", by.person),
+        if notices.is_empty() {
+            continue;
+        }
+        let messages: Vec<serde_json::Value> = notices
+            .iter()
+            .map(|notice| {
+                payload(
+                    &notice.title,
+                    &notice.body,
+                    &notice.path,
+                    &format!("ag-{}-{}", notice.kind, notice.id),
+                )
+            })
+            .collect();
+        for (key, sub) in subs.iter().filter(|(_, s)| s.person_id == id) {
+            work.push((key.as_str(), sub, person.name.clone(), messages.clone()));
+        }
+    }
+    // Browsers are sent to side by side, a batch at a time, so one slow push
+    // service holds up only its own browser's notices.
+    let mut gone = Vec::new();
+    for batch in work.chunks(PARALLEL) {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = batch
+                .iter()
+                .map(|(key, sub, name, messages)| {
+                    let (http, vapid) = (&http, &vapid);
+                    scope.spawn(move || {
+                        for message in messages {
+                            match send_retrying(http, vapid, sub, message) {
+                                Sent::Delivered => {}
+                                Sent::Gone => return Some((*key).to_string()),
+                                Sent::Busy(why) | Sent::Failed(why) => {
+                                    eprintln!("ag: web push for {name}: {why}");
+                                }
+                            }
+                        }
+                        None
+                    })
+                })
+                .collect();
+            for handle in handles {
+                if let Ok(Some(key)) = handle.join() {
+                    gone.push(key);
                 }
             }
+        });
+    }
+    if !gone.is_empty() {
+        let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
+        for key in gone {
+            db.set_setting(&key, None)?;
         }
     }
     Ok(now)
@@ -653,5 +791,48 @@ mod tests {
         ] {
             assert!(check_endpoint(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn only_public_addresses_are_reached() {
+        for ip in ["142.250.80.10", "17.253.144.10", "2607:f8b0:4005:80b::200a"] {
+            assert!(public_ip(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+        ] {
+            assert!(!public_ip(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[test]
+    fn a_browser_belongs_to_whoever_turned_it_on_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("server.db")).unwrap();
+        let new = || NewSubscription {
+            endpoint: "https://push.example.com/send/one".into(),
+            keys: SubscriptionKeys {
+                p256dh: B64.encode([4u8; 65]),
+                auth: B64.encode([7u8; 16]),
+            },
+        };
+        let (ana, ben) = (Actor::person(1, "ana"), Actor::person(2, "ben"));
+        subscribe(&db, &ana, new(), "https://ag.example.com").unwrap();
+        subscribe(&db, &ben, new(), "https://ag.example.com").unwrap();
+        assert!(subscriptions(&db, Some(1)).unwrap().is_empty());
+        assert_eq!(subscriptions(&db, Some(2)).unwrap().len(), 1);
+        // Turning it on again for the same person keeps one.
+        subscribe(&db, &ben, new(), "https://ag.example.com").unwrap();
+        assert_eq!(subscriptions(&db, None).unwrap().len(), 1);
     }
 }

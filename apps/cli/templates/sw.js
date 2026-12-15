@@ -18,6 +18,32 @@ self.addEventListener('push', (event) => {
   event.waitUntil(self.registration.showNotification(data.title || 'ag', options));
 });
 
+// A browser may renew its subscription on its own, even with no page open.
+// Tell the server the new one, while the session lasts, and forget the old.
+self.addEventListener('pushsubscriptionchange', (event) => {
+  const post = (url, body) => fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    credentials: 'same-origin',
+  });
+  event.waitUntil((async () => {
+    let fresh = event.newSubscription;
+    if (!fresh) {
+      const options = event.oldSubscription && event.oldSubscription.options;
+      if (!options || !options.applicationServerKey) return;
+      fresh = await self.registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: options.applicationServerKey,
+      });
+    }
+    await post('/notifications/push', fresh.toJSON());
+    if (event.oldSubscription && event.oldSubscription.endpoint !== fresh.endpoint) {
+      await post('/notifications/push/remove', { endpoint: event.oldSubscription.endpoint });
+    }
+  })());
+});
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const wanted = (event.notification.data && event.notification.data.url) || '/';

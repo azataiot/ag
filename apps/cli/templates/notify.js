@@ -69,7 +69,12 @@
       try {
         known = (await call('/notifications/push/state', { endpoint: subscription.endpoint })).subscribed === true;
       } catch (error) {
-        say(error.message);
+        // Not knowing is not off: keep both ways open and say why.
+        on.hidden = false;
+        off.hidden = false;
+        test.hidden = true;
+        say(`Could not check this browser: ${error.message}. Reload the page to try again.`);
+        return;
       }
     }
     show(known);
