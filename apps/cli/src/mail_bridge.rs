@@ -240,6 +240,7 @@ mod tests {
             addressed,
             delivered_at,
             read_at: None,
+            answered_at: None,
         };
         assert!(fresh(&item(true, None)));
         assert!(!fresh(&item(false, None)));

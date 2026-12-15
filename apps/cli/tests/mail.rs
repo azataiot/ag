@@ -359,7 +359,9 @@ fn agents_and_a_person_use_ag_mail_from_the_command_line() {
     ));
     assert!(sent.starts_with("sent "), "{sent}");
     assert!(sent.contains(", task "), "{sent}");
+    // Mail goes by its number, and every command takes it as written.
     let id = sent.split_whitespace().nth(1).unwrap().to_string();
+    assert!(id.starts_with('#'), "{sent}");
     let waited = text(&mail("box", &["wait", "--timeout", "20"]));
     assert!(waited.contains("for you"), "{waited}");
     assert!(waited.contains("[task] Fix the login test"), "{waited}");
@@ -382,7 +384,7 @@ fn agents_and_a_person_use_ag_mail_from_the_command_line() {
     let opened = text(&mail("home", &["read", &fwd]));
     assert!(opened.contains("For your records"), "{opened}");
     assert!(
-        opened.contains(&format!("Forwarded #{id} from @lead")),
+        opened.contains(&format!("Forwarded {id} from @lead")),
         "{opened}"
     );
     assert!(opened.contains("<ag-cited"), "{opened}");
@@ -1155,7 +1157,7 @@ fn a_person_reads_and_writes_mail_and_steers_rooms_in_the_browser() {
         index.contains(&format!(r#"href="/mail?m={first}""#)),
         "{index}"
     );
-    assert!(index.contains("needs you"), "{index}");
+    assert!(index.contains("new for you"), "{index}");
     assert!(index.contains("demo · "), "{index}");
     assert!(index.contains("Pick a conversation"), "{index}");
     let (status, needs) = page("/mail?show=needs");
@@ -1597,6 +1599,15 @@ fn a_person_answers_an_agents_questions_in_one_submit() {
         (status, to, got.body_mut().read_to_string().unwrap())
     };
 
+    // The list shows the mail's number and that its questions wait on Ana,
+    // and the Open questions tab lists it.
+    let list = page("/mail");
+    assert!(list.contains(&format!(">#{id}</span>")), "{list}");
+    assert!(list.contains(">3 questions</span>"), "{list}");
+    let asking = page("/mail?show=questions");
+    assert!(asking.contains(&format!("m={id}\"")), "{asking}");
+    assert!(asking.contains("Open questions"), "{asking}");
+
     // The reading view shows each question as choices that belong to one
     // form, with the recommended one marked.
     let open = page(&format!("/p/demo/mail?m={id}"));
@@ -1658,6 +1669,68 @@ fn a_person_answers_an_agents_questions_in_one_submit() {
         "{read}"
     );
     assert!(!read.contains("```ag-answers"), "{read}");
+
+    // Answered, the mail leaves Open questions and says so in the list.
+    let list = page("/mail");
+    assert!(list.contains(">answered</span>"), "{list}");
+    assert!(!list.contains(">3 questions</span>"), "{list}");
+    let asking = page("/mail?show=questions");
+    assert!(!asking.contains(&format!("m={id}\"")), "{asking}");
+
+    // A choice of Ana's own is sent when she picks "Write my own answer",
+    // and text left in the box without that pick is not.
+    let (status, _, _) = post(
+        &path,
+        &[
+            ("q-d3", ""),
+            ("own-d3", "MySQL on dev"),
+            ("q-d5", "dev"),
+            ("own-d5", "left over"),
+            ("q-d1", "No"),
+            ("back_m", &back),
+        ],
+    );
+    assert_eq!(status, 303);
+    let unread = api.ok("GET", "/p/demo/mail?unread=true", &captain, json!({}));
+    let body = unread.to_string();
+    assert!(
+        body.contains(r#"d3 \"MySQL on dev\", d5 dev, d1 No"#),
+        "{body}"
+    );
+
+    // Questions that need more context go in a doc, and a short mail links
+    // it: the mail waits on Ana until she answers them in the doc.
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs/store-plan")).unwrap();
+    std::fs::write(
+        data_dir.join("projects/demo/docs/store-plan/index.md"),
+        "---\ntitle: Store plan\n---\n\n# Store plan\n\nLong context.\n\n:::question mode=single key=engine\nWhich engine?\n- [ ] SQLite (Recommended)\n- [ ] Postgres\n:::\n\n:::question mode=boolean key=ship\nShip today?\n- [ ] Yes (Recommended)\n- [ ] No\n:::\n",
+    )
+    .unwrap();
+    let linked = api.ok(
+        "POST",
+        "/p/demo/mail",
+        &captain,
+        json!({"to": ["Ana"], "body": format!("Two calls on the store, in {}/p/demo/docs/store-plan.", server.base)}),
+    )["id"]
+        .as_i64()
+        .unwrap();
+    let read = page(&format!("/p/demo/mail?m={linked}"));
+    assert!(read.contains("2 questions in doc"), "{read}");
+    assert!(read.contains(r#"href="/p/demo/docs/store-plan""#), "{read}");
+    assert!(read.contains("Store plan</a>"), "{read}");
+    let asking = page("/mail?show=questions");
+    assert!(asking.contains(&format!("m={linked}\"")), "{asking}");
+    for (key, choice) in [("engine", "SQLite"), ("ship", "Yes")] {
+        let (status, _, _) = post(
+            "/p/demo/docs/store-plan/question",
+            &[("question", key), ("choices", choice)],
+        );
+        assert_eq!(status, 303);
+    }
+    let read = page(&format!("/p/demo/mail?m={linked}"));
+    assert!(read.contains("answered in doc"), "{read}");
+    let asking = page("/mail?show=questions");
+    assert!(!asking.contains(&format!("m={linked}\"")), "{asking}");
 }
 
 #[test]

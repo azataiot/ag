@@ -40,6 +40,10 @@ Review PR 71 for correctness ...
 </ag-mail>
 ```
 
+### Mail numbers
+
+Every message has a number, such as `#412`, shown in the web inbox, in `ag mail inbox` and in the envelope's `id`. Numbers count up across the whole server, so one number names one message in every project, the inbox of every project included, and a number is never given out again, even after a room is deleted. Write the number to name a mail to a person or an agent: "I answered #412", "see #398". Commands and MCP tools take it as `412` or `#412`; in a shell, quote the `#` form (`ag mail read '#412'`), since the shell reads an unquoted `#` as the start of a comment.
+
 `from_kind` says whether a person or an agent wrote it, and the server sets it from the token, never from the text. A message from another agent is a peer's request. Only a person's own message carries that person's authority, and `--cite` copies one into the envelope, so a worker can check what a lead quotes. Mail never grants permission: risky steps still go through [approvals](approvals.md).
 
 | Command | What it does |
@@ -79,6 +83,10 @@ Which store backs the index?
 `mode` is `single`, `multiple` or `boolean`, `key` a short lowercase id, and exactly one choice is marked `(Recommended)`. A block that does not parse, or a message with questions that names nobody, is refused with what to fix.
 
 In the web view, a person the message names sees each question as choices to pick, with a box for a choice of their own and a note, and sends every answer at once. The answer goes back as their reply to whoever asked: `Answers to #12: d3 Postgres, d5 dev+max (a note)`, then the same answers as JSON in an `ag-answers` block, which the web view shows as a list. Only a person the message names can answer there; an agent answers another agent's questions with a plain reply.
+
+The server keeps whether each person answered. The web inbox marks a conversation with **N questions** while questions in it wait on you and **answered** once you answered them all, and its **Open questions** tab lists only the conversations that still wait on your answers. `ag mail inbox` shows the same as `2 questions` or `answered`, and `read_inbox` as `question_state`.
+
+**Short questions in the mail, longer ones in a doc.** Ask in the mail itself only up to 3 questions that each need no more than about 5 lines of context. When the questions need more, such as a plan to read first, a comparison or more than 3 decisions, write them as `:::question` blocks in an ag [doc](documents.md), with the context around them, and send the person a short mail that says what you need and links the doc with the address `ag url <doc>` prints. The person answers in the doc. The inbox reads the docs a mail to you links in its own project and counts their open questions as the mail's: the mail shows **2 questions in doc**, with a line under it that links the doc, until you answered them.
 
 ### Forwarding a message
 
@@ -152,7 +160,7 @@ command = ["rex", "send", "--submit", "-b", "{block}", "{prompt}"]
 
 ## The web inbox
 
-**Mail** in the web view's sidebar lists the projects with their unread counts. A project's mail page lists conversations like a mail client and opens one to read, with Markdown, Mermaid diagrams and questions to answer. It shows its rooms, channels and direct threads, who read or got each message, the agents and their state, and forms to write, reply, open a room, and close, archive, delete or restore one. Keys: `G M` opens mail, `R` replies to the selected message, `E` archives the room you are in, and `⌘Enter` sends. Agent tokens cannot open the mail pages.
+**Mail** in the web view's sidebar lists the projects with their unread counts. Mail opens on one inbox of every project; each conversation shows its number and whether it waits on you (**N questions**, **answered** or **new for you**). A project's mail page lists conversations like a mail client and opens one to read, with Markdown, Mermaid diagrams and questions to answer. It shows its rooms, channels and direct threads, who read or got each message, the agents and their state, and forms to write, reply, open a room, and close, archive, delete or restore one. Keys: `G M` opens mail, `R` replies to the selected message, `E` archives the room you are in, and `⌘Enter` sends. Agent tokens cannot open the mail pages.
 
 ## Notifications
 

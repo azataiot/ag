@@ -157,7 +157,18 @@ Which store backs the index?
 ```
 
 `mode` is `single`, `multiple` or `boolean` (choices Yes and No); `key` is a
-short lowercase id; mark exactly one choice `(Recommended)`. A block that does
+short lowercase id; mark exactly one choice `(Recommended)`.
+
+Put questions in the mail only when there are at most 3 and each needs no more
+than about 5 lines of context. For more, write the questions as `:::question`
+blocks in an ag doc with the context around them, and send a short mail that
+says what you need and links the doc with the address `ag url <doc>` prints.
+The person answers in the doc, and their inbox shows the mail as waiting on
+them until they have.
+
+Every mail has a number, such as `#412`: the `id` of its envelope, unique on
+the server. Name mails by number when you write to a person or an agent ("see
+#398"). Commands and tools take `412` or `#412`; quote the `#` form in a shell. A block that does
 not parse is refused with what to fix. The answer comes back as a reply from
 the person: a line such as `Answers to #12: d3 Postgres, d5 dev+max (a note)`,
 then the same answers as JSON in an `ag-answers` block (`message`, and per

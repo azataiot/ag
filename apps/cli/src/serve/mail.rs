@@ -5,6 +5,7 @@
 // post from this site's own pages, made as the signed-in person, never as an
 // agent.
 
+mod doc_asks;
 mod threads;
 
 use super::{App, Shared, Viewer, blocking, home_crumb, project_crumb, render, same_origin};
@@ -20,6 +21,7 @@ use askama::Template;
 use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
+use doc_asks::{DocAsk, DocAsks};
 use serde::Deserialize;
 use threads::{Item, Sort};
 
@@ -97,8 +99,14 @@ pub(super) struct MessageRow {
     quoted: Vec<Quoted>,
     // It asks the viewer questions they may answer here.
     asks: bool,
-    // The viewer answered them before.
+    // How many questions it asks the viewer, in any room.
+    questions: i64,
+    // The viewer answered them, and the reply that holds the answers.
     answered: bool,
+    answer: Option<i64>,
+    // The docs it links that ask the viewer questions, when it is to them:
+    // the way to ask what needs more context than a mail.
+    docs: Vec<DocAsk>,
     // It waits on the viewer: unread and for them, or questions to them
     // not answered yet.
     needs: bool,
@@ -149,10 +157,13 @@ pub(super) struct ThreadRow {
     snippet: String,
     when: Ago,
     unread: bool,
-    for_you: bool,
     task: bool,
     // It waits on the viewer.
     needs: bool,
+    // Questions in it that wait on the viewer's answers.
+    open_questions: i64,
+    // It asked the viewer questions, and they answered them all.
+    answered: bool,
     // It is the conversation open to read.
     on: bool,
 }
@@ -265,7 +276,7 @@ pub(super) struct View {
     #[serde(default)]
     channel: Option<String>,
     // "unread" for the viewer's own unread mail, "needs" for what waits
-    // on them.
+    // on them, "questions" for questions they have not answered.
     #[serde(default)]
     show: Option<String>,
     // The list's order: newest, oldest, unread, room or sender.
@@ -285,6 +296,7 @@ impl View {
         match self.show.as_deref() {
             Some("unread") => Some("unread"),
             Some("needs") => Some("needs"),
+            Some("questions") => Some("questions"),
             _ => None,
         }
     }
@@ -478,6 +490,7 @@ fn receipts_line(receipts: &[Receipt]) -> String {
 
 fn message_row(
     db: &Db,
+    asks: &mut DocAsks,
     now: i64,
     me: &str,
     m: &Message,
@@ -485,6 +498,7 @@ fn message_row(
 ) -> ag_core::Result<MessageRow> {
     let receipts = db.receipts(m.id)?;
     let mine = receipts.iter().find(|r| r.member == me);
+    let to_me = m.to.iter().any(|t| t == me);
     Ok(MessageRow {
         id: m.id,
         project: m.project.clone(),
@@ -496,7 +510,14 @@ fn message_row(
         auto_read: false,
         quoted: Vec::new(),
         asks: false,
-        answered: false,
+        questions: if to_me { m.questions } else { 0 },
+        answered: mine.is_some_and(|r| r.answered_at.is_some()),
+        answer: mine.and_then(|r| r.answer),
+        docs: if to_me {
+            asks.of(&m.body, &m.project)
+        } else {
+            Vec::new()
+        },
         needs: false,
         room: m.room.clone(),
         label: channel_label(m),
@@ -601,19 +622,28 @@ fn me_in<'a>(sources: &'a [Source], project: &str, fallback: &'a str) -> &'a str
 
 // Which messages wait on the viewer: unread mail for them, and questions
 // to them not answered yet, in a room that still takes mail.
-fn mark_needs<'a>(rows: &mut [MessageRow], found: &[Message], me_of: impl Fn(&str) -> &'a str) {
-    for (row, m) in rows.iter_mut().zip(found) {
-        let me = me_of(&row.project);
-        row.asks = !row.closed
-            && m.to.iter().any(|t| t == me)
-            && !docs::mail_questions(&m.body).0.is_empty();
-        row.answered = row.asks
-            && found.iter().any(|r| {
-                r.reply_to == Some(m.id)
-                    && r.author == me
-                    && docs::answers_in(&r.body).is_some_and(|sheet| sheet.message == m.id)
-            });
-        row.needs = !row.closed && ((row.for_you && row.unread) || (row.asks && !row.answered));
+fn mark_needs(rows: &mut [MessageRow]) {
+    for row in rows.iter_mut() {
+        row.asks = !row.closed && row.questions > 0;
+        row.needs = (!row.closed && row.for_you && row.unread) || row.open_questions() > 0;
+    }
+}
+
+impl MessageRow {
+    // The questions to the viewer that wait on an answer: its own until
+    // they are answered, and those still open in the docs it links. A room
+    // that takes no mail asks nothing.
+    fn open_questions(&self) -> i64 {
+        if self.closed {
+            return 0;
+        }
+        let own = if self.answered { 0 } else { self.questions };
+        own + self.docs.iter().map(|d| d.open).sum::<i64>()
+    }
+
+    // It asked the viewer something, in the mail or in a doc it links.
+    fn asked(&self) -> bool {
+        self.questions > 0 || !self.docs.is_empty()
     }
 }
 
@@ -739,17 +769,19 @@ fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) 
         };
         let view = shown.showing().unwrap_or(place);
         let mut rows = Vec::new();
+        let mut asks = DocAsks::new(&app.home);
         for m in &found {
             let at = me_in(&sources, &m.project, &me);
             rows.push(message_row(
                 &db,
+                &mut asks,
                 now,
                 at,
                 m,
                 closed_room(&m.project, &m.room),
             )?);
         }
-        mark_needs(&mut rows, &found, |p| me_in(&sources, p, &me));
+        mark_needs(&mut rows);
         let items: Vec<Item> = rows
             .iter()
             .map(|r| Item {
@@ -769,10 +801,12 @@ fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) 
         threads::sort(&mut convs, &items, order);
         let needs_of = |t: &threads::Thread| t.members.iter().any(|&i| rows[i].needs);
         let unread_of = |t: &threads::Thread| t.members.iter().any(|&i| rows[i].unread);
+        let asks_of = |t: &threads::Thread| t.members.iter().any(|&i| rows[i].open_questions() > 0);
         let mut display: Vec<usize> = (0..convs.len())
             .filter(|&i| match shown.showing() {
                 Some("unread") => unread_of(&convs[i]),
                 Some("needs") => needs_of(&convs[i]),
+                Some("questions") => asks_of(&convs[i]),
                 _ => true,
             })
             .collect();
@@ -789,6 +823,7 @@ fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) 
         };
         let needs = convs.iter().filter(|t| needs_of(t)).count();
         let unread_threads = convs.iter().filter(|t| unread_of(t)).count();
+        let asking = convs.iter().filter(|t| asks_of(t)).count();
         let open_at = shown.m.and_then(|id| {
             convs
                 .iter()
@@ -799,6 +834,7 @@ fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) 
         let title = match view {
             "unread" => "Unread",
             "needs" => "Needs you",
+            "questions" => "Open questions",
             "room" => "Mail in this room",
             "channel" => "Mail in this channel",
             _ => "All mail",
@@ -877,6 +913,7 @@ fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) 
         let tabs = vec![
             tab("Inbox", 0, None),
             tab("Needs you", needs, Some("needs")),
+            tab("Open questions", asking, Some("questions")),
             tab("Unread", unread_threads, Some("unread")),
         ];
         let open_room = |r: &&Room| matches!(r.state, RoomState::Open | RoomState::Closing);
@@ -1062,9 +1099,10 @@ fn thread_row(
             full: latest.when.full.clone(),
         },
         unread: members().any(|m| m.unread),
-        for_you: members().any(|m| m.for_you),
         task: members().any(|m| m.task.is_some()),
         needs: members().any(|m| m.needs),
+        open_questions: members().map(MessageRow::open_questions).sum(),
+        answered: members().any(MessageRow::asked) && members().all(|m| m.open_questions() == 0),
         on,
     }
 }
@@ -1141,17 +1179,16 @@ fn read_conversation(
             slots[i].take().map(|mut m| {
                 // Questions for the viewer show as choices to pick, with
                 // their last answers picked again.
-                let asked = !docs::mail_questions(&m.body).0.is_empty();
-                m.asks = asked && !m.closed && found[i].to.iter().any(|t| t == me);
                 let prior = found
                     .iter()
                     .rev()
-                    .filter(|r| r.reply_to == Some(m.id) && r.author == me)
+                    .filter(|r| {
+                        Some(r.id) == m.answer || (r.reply_to == Some(m.id) && r.author == me)
+                    })
                     .filter_map(|r| docs::answers_in(&r.body))
                     .find(|sheet| sheet.message == m.id)
                     .map(|sheet| sheet.answers)
                     .unwrap_or_default();
-                m.answered = !prior.is_empty();
                 let form = format!("ag_answer-{}", m.id);
                 m.html = docs::render_mail_questions(
                     &m.body,
@@ -1585,6 +1622,8 @@ mod tests {
             delivered_at: delivered.then_some(1),
             via: via.map(str::to_string),
             read_at: read.then_some(2),
+            answered_at: None,
+            answer: None,
         }
     }
 

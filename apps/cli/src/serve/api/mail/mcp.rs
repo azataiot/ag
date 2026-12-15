@@ -6,8 +6,10 @@ use super::super::approvals::{MAX_WAIT, with_db};
 use super::wait_for_mail;
 use crate::serve::App;
 use ag_core::server::Actor;
-use ag_core::server::db::{Db, MailFilter, NewMessage, NewRoom, Role};
-use serde::Deserialize;
+use ag_core::server::db::{
+    Db, InboxItem, MailFilter, NewMessage, NewRoom, Role, mail_number, parse_mail_number,
+};
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,7 +30,9 @@ fn project() -> Value {
 }
 
 fn list() -> Vec<Tool> {
-    let id = json!({"type": "integer", "description": "The message's id, as read_inbox or wait_for_mail gives it."});
+    let id = number_schema(
+        "The mail's number, such as 412 or \"#412\", as read_inbox or wait_for_mail gives it. Name mails to people by their number: #412.",
+    );
     let room = json!({"type": "string", "description": "The room's name."});
     let members = json!({"type": "array", "items": {"type": "string"}, "description": "Members: @agent names or people's names."});
     vec![
@@ -52,13 +56,13 @@ fn list() -> Vec<Tool> {
             false,
             json!({
                 "project": project(),
-                "body": {"type": "string", "description": "Markdown. To ask a person you name for decisions, add `:::question mode=single|multiple|boolean key=<id>` blocks, each with its choices and one marked (Recommended); they answer all at once, and the reply carries the picks in an `ag-answers` JSON block."},
+                "body": {"type": "string", "description": "Markdown. To ask a person you name for decisions, add `:::question mode=single|multiple|boolean key=<id>` blocks, each with its choices and one marked (Recommended); they answer all at once, and the reply carries the picks in an `ag-answers` JSON block. Ask in the mail only up to 3 questions that need no more than about 5 lines of context; for more, write the questions as `:::question` blocks in an ag doc and send a short mail with the link `ag url <doc>` prints: the inbox counts that doc's open questions as the mail's. Refer to other mails by number, such as #412."},
                 "to": members,
                 "room": {"type": "string", "description": "The room, when you are in more than one."},
                 "channel": {"type": "string", "description": "A channel of the room, such as general."},
                 "task": {"type": "boolean"},
                 "done_when": {"type": "string", "description": "With task: how to tell it is done."},
-                "cites": {"type": "array", "items": {"type": "integer"}, "description": "Messages of this room to quote: the server copies them into the envelope. To pass on a message from another thread or room, use forward_message."}
+                "cites": {"type": "array", "items": number_schema("A mail's number."), "description": "Messages of this room to quote: the server copies them into the envelope. To pass on a message from another thread or room, use forward_message."}
             }),
             &["project", "body"],
         ),
@@ -78,14 +82,14 @@ fn list() -> Vec<Tool> {
         ),
         (
             "read_inbox",
-            "The messages that reached you, oldest first, with whether each is for you or context and whether you read it.",
+            "The messages that reached you, oldest first, with whether each is for you or context and whether you read it. Each has its `number` (#412), and `question_state` open or answered when it asks you questions.",
             true,
             json!({
                 "project": project(),
                 "unread": {"type": "boolean"},
                 "room": {"type": "string"},
                 "channel": {"type": "string"},
-                "after": {"type": "integer", "description": "Only messages after this id."},
+                "after": number_schema("Only messages after this number."),
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200}
             }),
             &["project"],
@@ -212,7 +216,7 @@ pub(in crate::serve::api) fn tools() -> Vec<Value> {
 #[derive(Deserialize, Default)]
 struct Args {
     project: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "some_number")]
     id: Option<i64>,
     #[serde(default)]
     name: Option<String>,
@@ -228,11 +232,11 @@ struct Args {
     task: bool,
     #[serde(default)]
     done_when: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "numbers")]
     cites: Vec<i64>,
     #[serde(default)]
     unread: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "some_number")]
     after: Option<i64>,
     #[serde(default)]
     limit: Option<usize>,
@@ -260,6 +264,64 @@ fn need<T>(value: Option<T>, name: &str) -> ag_core::Result<T> {
     value.ok_or_else(|| ag_core::Error::invalid(format!("this tool needs `{name}`")))
 }
 
+// A mail's number in a schema: 412, or "#412" as people write it.
+fn number_schema(description: &str) -> Value {
+    json!({
+        "anyOf": [{"type": "integer", "minimum": 1}, {"type": "string", "pattern": "^#?[0-9]+$"}],
+        "description": description
+    })
+}
+
+// A mail's number as an agent sends it: 412, "412" or "#412".
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Number {
+    Int(i64),
+    Text(String),
+}
+
+impl Number {
+    fn value<E: serde::de::Error>(self) -> Result<i64, E> {
+        match self {
+            Number::Int(n) if n > 0 => Ok(n),
+            Number::Int(n) => Err(E::custom(format!("{n} is not a mail number"))),
+            Number::Text(t) => parse_mail_number(&t).ok_or_else(|| {
+                E::custom(format!("{t:?} is not a mail number: give 412 or \"#412\""))
+            }),
+        }
+    }
+}
+
+fn some_number<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+    Option::<Number>::deserialize(d)?
+        .map(Number::value)
+        .transpose()
+}
+
+fn numbers<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<i64>, D::Error> {
+    Vec::<Number>::deserialize(d)?
+        .into_iter()
+        .map(Number::value)
+        .collect()
+}
+
+// Inbox items with each mail's number and whether its questions to the
+// reader wait on them.
+fn inbox_value(items: &[InboxItem]) -> ag_core::Result<Value> {
+    items
+        .iter()
+        .map(|item| {
+            let mut v = to_value(item)?;
+            v["number"] = json!(mail_number(item.message.id));
+            if let Some(state) = item.question_state() {
+                v["question_state"] = json!(state);
+            }
+            Ok(v)
+        })
+        .collect::<ag_core::Result<Vec<_>>>()
+        .map(Value::Array)
+}
+
 fn to_value<T: serde::Serialize>(value: T) -> ag_core::Result<Value> {
     serde_json::to_value(value).map_err(|e| ag_core::Error::new(e.to_string()))
 }
@@ -280,7 +342,7 @@ pub(in crate::serve::api) async fn call(
         };
         let wait = Duration::from_secs(args.wait.unwrap_or(30).min(MAX_WAIT));
         let found = wait_for_mail(&app, &actor, &args.project, &filter, wait).await?;
-        return to_value(json!({"messages": found}));
+        return Ok(json!({"messages": inbox_value(&found)?}));
     }
     let name = name.to_string();
     tokio::task::spawn_blocking(move || {
@@ -334,7 +396,7 @@ fn run(db: &Db, by: &Actor, name: &str, a: Args) -> ag_core::Result<Value> {
                 ..Default::default()
             },
         )?),
-        "read_inbox" => to_value(db.inbox(
+        "read_inbox" => inbox_value(&db.inbox(
             by,
             project,
             &MailFilter {
@@ -347,7 +409,11 @@ fn run(db: &Db, by: &Actor, name: &str, a: Args) -> ag_core::Result<Value> {
         )?),
         "read_message" => {
             let envelope = db.read_mail(by, project, need(a.id, "id")?)?;
-            Ok(json!({"id": envelope.message.id, "text": envelope.render()}))
+            Ok(json!({
+                "id": envelope.message.id,
+                "number": mail_number(envelope.message.id),
+                "text": envelope.render()
+            }))
         }
         "reply_message" => to_value(db.reply_mail(
             by,

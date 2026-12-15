@@ -108,6 +108,6 @@ const HREF_PATH_SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHAN
 
 // A file name can hold a space, `#` or `?`, so each byte outside the
 // unreserved set is escaped. The slashes between folders stay.
-pub(super) fn href_path(rel: &str) -> String {
+pub(in crate::serve) fn href_path(rel: &str) -> String {
     percent_encoding::utf8_percent_encode(rel, HREF_PATH_SET).to_string()
 }
