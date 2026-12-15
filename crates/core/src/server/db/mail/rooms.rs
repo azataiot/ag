@@ -145,23 +145,56 @@ impl Db {
                 ),
             }));
         }
+        // What the session brings from the names it lets go of: its right
+        // to open rooms, which its person gave the session, not the word.
+        let allowed = self.may_open_rooms(project, session)?;
         let at = now();
+        let actor = by.to_string();
         let tx = self.conn.unchecked_transaction().map_err(sql)?;
+        // And its seats in rooms: the new name sits wherever an old one of
+        // this session sat, with the same role, so a session that opened a
+        // room and then takes a name for that room alone still leads it.
+        // With a room named, only in that room.
+        let new_member = format!("@{name}");
+        tx.execute(
+            "INSERT INTO room_members (room_id, member, role, added_by, added_at)
+             SELECT rm.room_id, ?4, rm.role, ?5, ?6 FROM room_members rm
+             JOIN rooms r ON r.id = rm.room_id
+             JOIN agent_names a ON rm.member = '@' || a.name
+             WHERE r.project = ?1 AND r.state != 'deleted' AND (?3 = 0 OR r.id = ?3)
+             AND a.project = ?1 AND a.session_id = ?2 AND a.name != ?7
+             ON CONFLICT (room_id, member) DO UPDATE SET
+             role = CASE WHEN excluded.role = 'lead' THEN 'lead' ELSE room_members.role END",
+            params![project, session, room_id, new_member, actor, at, name],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO channel_members (channel_id, member, listen, joined_at)
+             SELECT cm.channel_id, ?4, cm.listen, ?5 FROM channel_members cm
+             JOIN channels c ON c.id = cm.channel_id
+             JOIN rooms r ON r.id = c.room_id
+             JOIN agent_names a ON cm.member = '@' || a.name
+             WHERE r.project = ?1 AND r.state != 'deleted' AND (?3 = 0 OR r.id = ?3)
+             AND a.project = ?1 AND a.session_id = ?2 AND a.name != ?6",
+            params![project, session, room_id, new_member, at, name],
+        )
+        .map_err(sql)?;
         tx.execute(
             "UPDATE agent_names SET session_id = NULL WHERE project = ?1 AND session_id = ?2 AND name != ?3",
             params![project, session, name],
         )
         .map_err(sql)?;
         // A name taken in one more room may open rooms if its person let
-        // the name do so anywhere.
+        // the name do so anywhere, or let this session do so.
         tx.execute(
             "INSERT INTO agent_names (project, room_id, name, person_id, session_id, created_at,
              bound_at, state, state_at, may_open_rooms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 'working', ?6,
-             COALESCE((SELECT MAX(may_open_rooms) FROM agent_names WHERE project = ?1 AND name = ?3), 0))
+             MAX(COALESCE((SELECT MAX(may_open_rooms) FROM agent_names WHERE project = ?1 AND name = ?3), 0), ?7))
              ON CONFLICT (project, room_id, name) DO UPDATE SET session_id = ?5, bound_at = ?6,
-             state = 'working', state_at = ?6, state_note = NULL",
-            params![project, room_id, name, by.person_id, session, at],
+             state = 'working', state_at = ?6, state_note = NULL,
+             may_open_rooms = MAX(agent_names.may_open_rooms, ?7)",
+            params![project, room_id, name, by.person_id, session, at, allowed as i64],
         )
         .map_err(sql)?;
         tx.commit().map_err(sql)?;
@@ -349,9 +382,9 @@ impl Db {
         allow: bool,
     ) -> Result<AgentName> {
         if by.agent.is_some() {
-            return Err(Error::permission(
-                "only a person lets an agent open rooms, never an agent",
-            ));
+            return Err(Error::permission(format!(
+                "only a person lets an agent open rooms, never an agent. This ran inside an agent's session, which counts as the agent, even as a `!` command in Claude Code. Run `ag mail allow-rooms {name}` in a terminal outside the agent's session, or answer the agent's room question with Always allow on the Approvals page of the web console"
+            )));
         }
         let held = self
             .agent_rows(project, name)?
@@ -521,13 +554,40 @@ impl Db {
     // its person allowed to. Any other agent asks its person for a yes to
     // open this one room, in the approvals queue, and opens it when it tries
     // again after the yes. Whoever opens it leads it, and every member is in
-    // its general channel.
+    // its general channel. An agent session may open it as another name,
+    // which it then holds for that room alone and leads it as: the right to
+    // open rooms is the session's, so no name is taken just to open one.
     pub fn open_room(&self, by: &Actor, project: &str, new: &NewRoom) -> Result<Room> {
         crate::docs::check_part(project)?;
         check_room_name(&new.name, "room")?;
         check_text(&new.purpose, "room's purpose", MAX_PURPOSE, true)?;
         self.check_access(by, project, Level::Write)?;
-        let me = self.mail_self(by, project)?;
+        let lead_as = match new.as_name.as_deref().map(|n| n.trim_start_matches('@')) {
+            None => None,
+            Some(name) => {
+                if by.session_id().is_none() {
+                    return Err(Error::invalid(
+                        "only an agent session opens a room as another name: a person leads as themselves",
+                    ));
+                }
+                crate::server::actor::check_agent_name(name)?;
+                if let Some(theirs) = self
+                    .agent_rows(project, name)?
+                    .into_iter()
+                    .find(|a| a.person != by.person)
+                {
+                    return Err(Error::conflict(format!(
+                        "@{name} is {}'s agent in {project}: pick another name",
+                        theirs.person
+                    )));
+                }
+                Some(name.to_string())
+            }
+        };
+        let me = match &lead_as {
+            Some(name) => format!("@{name}"),
+            None => self.mail_self(by, project)?,
+        };
         let seat = self.seat(by, project)?;
         self.purge_rooms()?;
         if self.find_room(project, &new.name)?.is_some() {
@@ -547,9 +607,11 @@ impl Db {
         }
         // Checked last, so a person is never asked to approve a room that
         // could not be opened, and a yes is not spent on one.
-        if let Some(session) = by.session_id()
-            && !self.may_open_rooms(project, session)?
-        {
+        let allowed = match by.session_id() {
+            Some(session) => self.may_open_rooms(project, session)?,
+            None => true,
+        };
+        if !allowed {
             let purpose = new.purpose.trim();
             let details = if purpose.is_empty() {
                 format!("{me} asks to open it, and gave no purpose.")
@@ -569,7 +631,7 @@ impl Db {
             )?;
             if asked.state != ApprovalState::Used {
                 return Err(Error::permission(format!(
-                    "{me} may not open rooms on its own, so it asked {person} to approve opening {room}: approval {id}, on the Approvals page of the web console. Wait for the answer with `ag approvals wait {id}`, then open the room again",
+                    "{me} may not open rooms on its own, so it asked {person} to approve opening {room}: approval {id}, on the Approvals page of the web console. {person} answers it there, or with `ag approvals approve {id}` in a terminal outside any agent's session. Wait for the answer with `ag approvals wait {id}`, then open the room again",
                     person = asked.person,
                     room = new.name,
                     id = asked.id,
@@ -591,14 +653,30 @@ impl Db {
             params![room_id, me, actor, at],
         )
         .map_err(sql)?;
-        // An agent that holds its name for some rooms alone holds it in
-        // the room it opens too, so it can lead it.
-        if let (Seat::Rooms(_), Some(session)) = (&seat, by.session_id()) {
+        // An agent that opens it as another name lets go of the names it
+        // held, as `ag mail name <name> --room <room>` does, and holds the
+        // new one in this room. One that holds its name for some rooms
+        // alone holds it in the room it opens too, so it can lead it.
+        // Either way the name may open rooms only if its person let the
+        // name or this session do so: a single yes opens a single room.
+        if let Some(session) = by.session_id()
+            && (lead_as.is_some() || matches!(seat, Seat::Rooms(_)))
+        {
+            let name = me.trim_start_matches('@');
+            if lead_as.is_some() {
+                tx.execute(
+                    "UPDATE agent_names SET session_id = NULL
+                     WHERE project = ?1 AND session_id = ?2 AND name != ?3",
+                    params![project, session, name],
+                )
+                .map_err(sql)?;
+            }
             tx.execute(
                 "INSERT INTO agent_names (project, room_id, name, person_id, session_id, created_at,
                  bound_at, state, state_at, may_open_rooms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 'working', ?6, 1)",
-                params![project, room_id, me.trim_start_matches('@'), by.person_id, session, at],
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 'working', ?6,
+                 MAX(COALESCE((SELECT MAX(may_open_rooms) FROM agent_names WHERE project = ?1 AND name = ?3), 0), ?7))",
+                params![project, room_id, name, by.person_id, session, at, allowed as i64],
             )
             .map_err(sql)?;
         }
@@ -625,6 +703,14 @@ impl Db {
         }
         tx.commit().map_err(sql)?;
         self.record(by, "room.open", &format!("{project}/{}", new.name), None)?;
+        if let Some(name) = &lead_as {
+            self.record(
+                by,
+                "agent.name",
+                &format!("{project}/{}@{name}", new.name),
+                None,
+            )?;
+        }
         self.room_by_id(room_id)
     }
 

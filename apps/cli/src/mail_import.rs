@@ -276,6 +276,7 @@ pub fn run(remote: Option<&Remote>, import: Import) -> Result<Vec<String>> {
             name: import.room.to_string(),
             purpose: format!("Imported from the file mailroom {}", import.dir.display()),
             members: Vec::new(),
+            as_name: None,
         },
     )?;
     let mut posted: Vec<Option<i64>> = Vec::with_capacity(items.len());

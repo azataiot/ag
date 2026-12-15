@@ -1186,6 +1186,7 @@ pub(super) async fn open_room(
                     name: name.clone(),
                     purpose: form.purpose.trim().to_string(),
                     members: names(&form.members),
+                    as_name: None,
                 },
             )?;
             Ok(None)
