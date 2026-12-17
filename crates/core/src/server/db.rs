@@ -11,6 +11,7 @@ mod devices;
 mod feedback;
 mod hub_settings;
 mod mail;
+mod note_grants;
 mod notify;
 mod place;
 mod runs;
@@ -64,7 +65,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 18;
+const VERSION: i64 = 19;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -677,8 +678,22 @@ CREATE INDEX approvals_state ON approvals(state, project);
 CREATE INDEX approvals_session ON approvals(session_id, kind);
 ";
 
+// Version 19: which agent session may read which of its person's notes.
+// Referencing a note as [[name]] in a prompt grants that session the note
+// until the session ends; nothing else does.
+const NOTE_GRANTS: &str = "
+CREATE TABLE note_grants (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    name TEXT NOT NULL,
+    granted_at INTEGER NOT NULL,
+    PRIMARY KEY (session_id, name)
+);
+CREATE INDEX note_grants_person ON note_grants(person_id, name);
+";
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 18] = [
+const STEPS: [&str; 19] = [
     SCHEMA,
     ACCESS,
     PLACE,
@@ -697,6 +712,7 @@ const STEPS: [&str; 18] = [
     MAIL_NUMBERS,
     ROOM_LOG,
     TAGS,
+    NOTE_GRANTS,
 ];
 
 pub struct Db {

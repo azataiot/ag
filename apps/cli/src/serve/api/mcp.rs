@@ -1,6 +1,6 @@
 // The ag server as an MCP server, over Streamable HTTP at `/mcp`: search,
-// docs, comments, review rounds, memory files and skills, as tools an agent
-// calls.
+// docs, comments, review rounds, memory files, skills and the notes a
+// person referenced, as tools an agent calls.
 //
 // An agent's MCP client sends a token as a bearer header. A person's token
 // starts an agent session when the client initializes: the session's id
@@ -743,6 +743,14 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
                 base: args.base,
             },
         )?),
+        "read_note" => to_value(super::notes::granted_note(
+            app,
+            &actor,
+            &need(args.name, "name")?,
+        )?),
+        "list_notes" => to_value(json!({
+            "notes": super::notes::granted_rows(app, &actor, None)?,
+        })),
         "list_tasks" => to_value(tasks::list(
             app,
             &Viewer(Some(actor)),
@@ -1016,7 +1024,7 @@ type Tool = (
 const PROJECT: &str = r#""project": {"type": "string", "description": "The project's name. Leave it out for the person's own docs or memory."}"#;
 const DOC: &str = r#""doc": {"type": "string", "description": "The doc's name, as list_docs or search gives it."}"#;
 
-const TOOLS: [Tool; 40] = [
+const TOOLS: [Tool; 42] = [
     (
         "whoami",
         "Who this connection acts as: the person, and the agent and machine when it is an agent session.",
@@ -1128,6 +1136,20 @@ const TOOLS: [Tool; 40] = [
         false,
         r#"PROJECT, "path": {"type": "string", "description": "Such as codex/notes.md: parts of letters, digits, . _ and -, ending in .md."}, "text": {"type": "string"}, "base": {"type": "string"}"#,
         &["path", "text"],
+    ),
+    (
+        "read_note",
+        "One of your person's notes, as it is now: its text, revision, title and source. You may read only the notes your person referenced as [[name]] in a prompt of this session; list_notes names them. A note changes only when your person changes it.",
+        true,
+        r#""name": {"type": "string", "description": "The note's name, as it was referenced or as list_notes gives it."}"#,
+        &["name"],
+    ),
+    (
+        "list_notes",
+        "The notes of your person's that this session may read: those they referenced as [[name]] in a prompt of this session, with their titles, sources and tags.",
+        true,
+        "",
+        &[],
     ),
     (
         "list_tasks",

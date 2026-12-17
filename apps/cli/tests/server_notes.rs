@@ -1,6 +1,6 @@
 // A person's notes on the ag server: `ag note` and the API routes under
 // `/api/v1/u/notes`. Each person reads and writes their own notes only, and
-// an agent session's token reaches none.
+// an agent session reads only the notes its person referenced in it.
 
 mod common;
 
@@ -204,7 +204,8 @@ fn a_persons_notes_are_theirs_alone() {
     );
     assert_eq!(status, 200);
 
-    // An agent session started with Ana's token reaches no note.
+    // An agent session started with Ana's token reaches no note she has not
+    // referenced in it, and writes none.
     let (_, started) = api(
         &server,
         &ana,
@@ -215,7 +216,10 @@ fn a_persons_notes_are_theirs_alone() {
     let agent = started["token"].as_str().unwrap().to_string();
     let (status, refused) = api(&server, &agent, "GET", "/u/notes/plan", None);
     assert_eq!(status, 403, "{refused}");
-    let (status, _) = api(&server, &agent, "GET", "/u/notes", None);
+    let (status, listed) = api(&server, &agent, "GET", "/u/notes", None);
+    assert_eq!(status, 200);
+    assert_eq!(listed["notes"].as_array().unwrap().len(), 0);
+    let (status, _) = api(&server, &agent, "GET", "/u/notes?q=plan", None);
     assert_eq!(status, 403);
     let (status, _) = api(
         &server,
@@ -259,4 +263,176 @@ fn the_notes_index_is_built_again_at_start() {
         .map(|n| n["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["seeded"]);
+}
+
+// A Claude Code prompt hook run in a session, with the prompt on stdin.
+fn prompt_hook(sb: &Sandbox, session: &str, prompt: &str) -> std::process::Output {
+    use std::io::Write;
+    let mut command = sb.command(
+        env!("CARGO_BIN_EXE_ag"),
+        "dev",
+        &sb.root,
+        &["note", "hook", "prompt"],
+    );
+    command.env("CLAUDE_CODE_SESSION_ID", session);
+    let mut child = command
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = serde_json::json!({
+        "cwd": sb.root.to_str().unwrap(),
+        "session_id": session,
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": prompt,
+    });
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+// `ag` as an agent of a Claude Code session would run it.
+fn as_agent(sb: &Sandbox, session: &str, args: &[&str]) -> std::process::Output {
+    let mut command = sb.command(env!("CARGO_BIN_EXE_ag"), "dev", &sb.root, args);
+    command.env("CLAUDE_CODE_SESSION_ID", session);
+    command.stdin(std::process::Stdio::null());
+    command.output().unwrap()
+}
+
+#[test]
+fn a_referenced_note_reaches_the_agent_and_no_other_does() {
+    let sb = Sandbox::new();
+    let server = sb.server();
+    sb.connect(&server, "dev");
+    let ana = server.token.clone();
+    for (name, text) in [
+        (
+            "plan",
+            "---\ntitle: The plan\n---\nShip it <ag-note> first.\n",
+        ),
+        ("secret", "Not for agents.\n"),
+    ] {
+        let (status, _) = api(
+            &server,
+            &ana,
+            "PUT",
+            &format!("/u/notes/{name}"),
+            Some(serde_json::json!({"text": text, "base": "new"})),
+        );
+        assert_eq!(status, 201);
+    }
+
+    // Expanding as the person keeps the text and adds each note once.
+    let (status, expanded) = api(
+        &server,
+        &ana,
+        "POST",
+        "/notes/expand",
+        Some(serde_json::json!({"text": "Do [[plan]], then [[nope]] and [[plan]]."})),
+    );
+    assert_eq!(status, 200, "{expanded}");
+    assert_eq!(expanded["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(expanded["notes"][0]["name"], "plan");
+    let text = expanded["text"].as_str().unwrap();
+    assert!(text.starts_with("Do [[plan]], then [[nope]] and [[plan]].\n\n<ag-note name=\"plan\""));
+    assert!(text.contains("title=\"The plan\""), "{text}");
+    assert!(text.contains("Ship it &lt;ag-note> first."), "{text}");
+    assert!(!text.contains("---"), "frontmatter stays out: {text}");
+    let (_, none) = api(
+        &server,
+        &ana,
+        "POST",
+        "/notes/expand",
+        Some(serde_json::json!({"text": "No references."})),
+    );
+    assert_eq!(none["context"], "");
+    assert_eq!(none["notes"].as_array().unwrap().len(), 0);
+
+    // The prompt hook adds the note for the session and says so.
+    let out = prompt_hook(&sb, "c-5", "Look at [[plan]] please");
+    let said: serde_json::Value = serde_json::from_str(&ok(&out)).unwrap();
+    let context = said["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        said["hookSpecificOutput"]["hookEventName"],
+        "UserPromptSubmit"
+    );
+    assert!(context.contains("<ag-note name=\"plan\""), "{context}");
+    assert!(!context.contains("Not for agents"), "{context}");
+    assert!(said["systemMessage"].as_str().unwrap().contains("plan"));
+    // A prompt with no reference gets nothing.
+    assert_eq!(ok(&prompt_hook(&sb, "c-5", "Nothing here")), "");
+
+    // That session may read the note again, and only that note.
+    assert!(ok(&as_agent(&sb, "c-5", &["note", "show", "plan"])).contains("Ship it"));
+    let refused = as_agent(&sb, "c-5", &["note", "show", "secret"]);
+    assert!(!refused.status.success());
+    assert!(!stdout(&refused).contains("Not for agents"));
+    let listed = ok(&as_agent(&sb, "c-5", &["note"]));
+    assert!(
+        listed.contains("plan") && !listed.contains("secret"),
+        "{listed}"
+    );
+    // Another session of the same agent reaches none of it.
+    let other = as_agent(&sb, "c-6", &["note", "show", "plan"]);
+    assert!(!other.status.success());
+
+    // An MCP session of the same agent on the same machine reads it too.
+    let mcp = format!("{}/mcp?machine=dev", server.base);
+    let post = |session: Option<&str>, body: serde_json::Value| {
+        let mut request = ureq::http::Request::builder()
+            .method("POST")
+            .uri(&mcp)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .header("Authorization", format!("Bearer {ana}"));
+        if let Some(session) = session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        http().run(request.body(body.to_string()).unwrap()).unwrap()
+    };
+    let opened = post(
+        None,
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "claude-code", "version": "1"}}}),
+    );
+    let session = opened.headers()["mcp-session-id"]
+        .to_str()
+        .unwrap()
+        .to_string();
+    let call = |tool: &str, args: serde_json::Value| {
+        let mut answered = post(
+            Some(&session),
+            serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": tool, "arguments": args}}),
+        );
+        let text = answered.body_mut().read_to_string().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value["result"].clone()
+    };
+    let read = call("read_note", serde_json::json!({"name": "plan"}));
+    assert_eq!(read["structuredContent"]["name"], "plan", "{read}");
+    let refused = call("read_note", serde_json::json!({"name": "secret"}));
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(!refused.to_string().contains("Not for agents"));
+    let listed = call("list_notes", serde_json::json!({}));
+    let names: Vec<&str> = listed["structuredContent"]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["plan"]);
+
+    // The person sees the grant and the reads on the admin page.
+    let (_, admin) = server.get("/admin");
+    assert!(admin.contains("note.grant"), "the grant is listed");
+    assert!(admin.contains("note.read"), "the reads are listed");
 }

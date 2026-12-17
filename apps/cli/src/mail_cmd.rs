@@ -1365,7 +1365,7 @@ fn led_logs(remote: &Remote, project: &str) -> Vec<String> {
 
 // An agent closes the hook's input after it writes it; a pipe that stays
 // open must not hold the session.
-fn hook_input() -> Vec<u8> {
+pub(crate) fn hook_input() -> Vec<u8> {
     use std::io::IsTerminal;
     if std::io::stdin().is_terminal() {
         return Vec::new();

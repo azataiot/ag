@@ -2,9 +2,10 @@
 //
 // `ag mail hooks pi` writes this file and `ag mail hooks pi --remove` takes
 // it out; ag rewrites it whole, so keep your own changes in another file.
-// It runs the same `ag mail hook` commands as the Claude Code hooks: new
-// mail and the logs of the rooms it leads reach the session when it starts
-// and after compaction, mail when the agent ends a turn, and the server
+// It runs the same `ag mail hook` and `ag note hook` commands as the Claude
+// Code hooks: new mail and the logs of the rooms it leads reach the session
+// when it starts and after compaction, mail when the agent ends a turn, the
+// notes a prompt references as [[name]] with that prompt, and the server
 // hears when the agent works and when the session ends.
 import { spawn } from "node:child_process";
 
@@ -12,10 +13,10 @@ import { spawn } from "node:child_process";
 // holds a session.
 const TIMEOUT_MS = 15_000;
 
-// Runs `ag mail hook <event>` and gives its output, or "" on any problem:
+// Runs `ag <kind> hook <event>` and gives its output, or "" on any problem:
 // a hook never fails the session. pi sets PI_SESSION_ID only in the shell
 // of its bash tool, so the extension sets it for ag to know the session.
-function hook(event: string, ctx: any): Promise<string> {
+function run(kind: string, event: string, ctx: any, input: object): Promise<string> {
   return new Promise((resolve) => {
     const env: Record<string, string | undefined> = { ...process.env };
     const session = ctx?.sessionManager?.getSessionId?.();
@@ -23,7 +24,7 @@ function hook(event: string, ctx: any): Promise<string> {
     let out = "";
     let child: any;
     try {
-      child = spawn("ag", ["mail", "hook", event], {
+      child = spawn("ag", [kind, "hook", event], {
         cwd: ctx.cwd,
         env,
         stdio: ["pipe", "pipe", "ignore"],
@@ -43,8 +44,12 @@ function hook(event: string, ctx: any): Promise<string> {
       resolve(out);
     });
     child.stdin.on("error", () => {});
-    child.stdin.end(JSON.stringify({ cwd: ctx.cwd }));
+    child.stdin.end(JSON.stringify({ cwd: ctx.cwd, ...input }));
   });
+}
+
+function hook(event: string, ctx: any): Promise<string> {
+  return run("mail", event, ctx, {});
 }
 
 // The mail text in a hook's output: the reason of a stop, or the context
@@ -77,9 +82,17 @@ export default function (pi: any) {
     }
   });
 
-  pi.on("before_agent_start", async (_event: any, ctx: any) => {
+  pi.on("before_agent_start", async (event: any, ctx: any) => {
     // Only tells the server that the agent works, so the prompt does not wait.
     void hook("prompt", ctx);
+    // The notes the prompt references come with it, and the prompt stays
+    // as typed.
+    const prompt = event?.prompt;
+    if (typeof prompt !== "string" || !prompt.includes("[[")) return;
+    const text = mail(await run("note", "prompt", ctx, { prompt }));
+    if (text) {
+      return { message: { customType: "ag-note", content: text, display: true } };
+    }
   });
 
   // New mail for the agent keeps it going, as a Claude Code stop hook does.

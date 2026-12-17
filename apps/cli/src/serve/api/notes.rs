@@ -2,13 +2,15 @@
 // the person whose token came with the request, and no one else's: there is
 // no route to another person's notes, an admin's token included.
 //
-// Only a person's own token reaches them. An agent session's token is
-// refused, so an agent reads a note only when the person hands it over.
+// Only a person's own token writes, searches and reads every note. An
+// agent session reads a note only after its person referenced it as
+// [[name]] in a prompt of that session, which `POST /notes/expand` grants,
+// and lists only those; each such read is in the server's log.
 
 use super::{WRITE_TURN, base_of, blocking, failed, problem, reader, writer};
 use crate::serve::{App, Shared, Viewer};
-use ag_core::notes::{self, index};
-use ag_core::remote::NoteWritten;
+use ag_core::notes::{self, index, refs};
+use ag_core::remote::{ExpandedNote, Expansion, NoteWritten};
 use ag_core::server::actor::Actor;
 use axum::Json;
 use axum::Router;
@@ -29,6 +31,26 @@ pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Ro
         .route(&at("/u/notes/{name}/rename"), post(rename))
         .route(&at("/u/notes/{name}/history"), get(history))
         .route(&at("/u/notes/{name}/restore"), post(restore))
+        .route(&at("/notes/expand"), post(expand))
+}
+
+fn with_db<T>(
+    app: &App,
+    work: impl FnOnce(&ag_core::server::db::Db) -> ag_core::Result<T>,
+) -> ag_core::Result<T> {
+    let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
+    work(&db)
+}
+
+// The event log names a note by its place on the server.
+fn target(owner: i64, name: &str) -> String {
+    format!("notes/{owner}/{name}")
+}
+
+fn not_granted(name: &str) -> ag_core::Error {
+    ag_core::Error::permission(format!(
+        "this agent session may not read the note {name}: a session reads a note only after its person references it as [[{name}]] in a prompt of that session"
+    ))
 }
 
 // A person's own token: an agent session reaches no notes through the API.
@@ -68,14 +90,27 @@ struct Found {
     hits: Vec<index::Hit>,
 }
 
+// An agent session lists only the notes it was granted, and searches none.
 async fn list(State(app): Shared, viewer: Viewer, Query(query): Query<ListQuery>) -> Response {
-    let actor = match reading(viewer) {
+    let actor = match reader(viewer) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
     blocking(move || {
         let owner = actor.person_id;
         let q = query.q.as_deref().map(str::trim).unwrap_or_default();
+        if actor.agent.is_some() {
+            if !q.is_empty() {
+                return problem(
+                    StatusCode::FORBIDDEN,
+                    "an agent session does not search its person's notes: it reads those referenced in its prompts",
+                );
+            }
+            return match granted_rows(&app, &actor, query.tag.as_deref()) {
+                Ok(notes) => Json(Listed { notes }).into_response(),
+                Err(e) => failed(&app, &e),
+            };
+        }
         if !q.is_empty() {
             return match index::search(&app.home, owner, q, SEARCH_LIMIT) {
                 Ok(hits) => Json(Found { hits }).into_response(),
@@ -91,6 +126,40 @@ async fn list(State(app): Shared, viewer: Viewer, Query(query): Query<ListQuery>
     .await
 }
 
+// The index rows of the notes an agent session was granted.
+pub(in crate::serve) fn granted_rows(
+    app: &App,
+    actor: &Actor,
+    tag: Option<&str>,
+) -> ag_core::Result<Vec<index::Row>> {
+    let granted = with_db(app, |db| db.granted_notes(actor))?;
+    let tag = tag.filter(|t| !t.is_empty());
+    Ok(index::list(&app.home, actor.person_id, tag)?
+        .into_iter()
+        .filter(|row| granted.contains(&row.name))
+        .collect())
+}
+
+// A note as an agent session reads it: only one it was granted, now, and
+// the read goes in the log.
+pub(in crate::serve) fn granted_note(
+    app: &App,
+    actor: &Actor,
+    name: &str,
+) -> ag_core::Result<notes::Note> {
+    notes::check_name(name)?;
+    let owner = actor.person_id;
+    let resolved = notes::resolve(&app.home, owner, name)?;
+    if !with_db(app, |db| db.may_read_note(actor, &[name, &resolved]))? {
+        return Err(not_granted(name));
+    }
+    let note = notes::read(&app.home, owner, &resolved)?;
+    with_db(app, |db| {
+        db.record(actor, "note.read", &target(owner, &note.name), None)
+    })?;
+    Ok(note)
+}
+
 #[derive(Deserialize)]
 struct ReadQuery {
     #[serde(default)]
@@ -103,14 +172,21 @@ async fn read(
     Path(name): Path<String>,
     Query(query): Query<ReadQuery>,
 ) -> Response {
-    let actor = match reading(viewer) {
+    let actor = match reader(viewer) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
     blocking(move || {
-        let found = match query.at.as_deref() {
-            Some(at) => notes::read_at(&app.home, actor.person_id, &name, at),
-            None => notes::read(&app.home, actor.person_id, &name),
+        let found = match (query.at.as_deref(), actor.agent.is_some()) {
+            (Some(_), true) => {
+                return problem(
+                    StatusCode::FORBIDDEN,
+                    "an agent session reads a note as it is now, not its history",
+                );
+            }
+            (None, true) => granted_note(&app, &actor, &name),
+            (Some(at), false) => notes::read_at(&app.home, actor.person_id, &name, at),
+            (None, false) => notes::read(&app.home, actor.person_id, &name),
         };
         match found {
             Ok(note) => Json(note).into_response(),
@@ -322,4 +398,80 @@ async fn restore(
         written_response(&app, restored)
     })
     .await
+}
+
+#[derive(Deserialize)]
+struct ExpandInput {
+    text: String,
+}
+
+// The most text one expansion takes: a long prompt, not a file.
+const MAX_EXPAND: usize = 1024 * 1024;
+
+// Expands the references to the caller's notes in a text. An agent
+// session's call also grants that session each note it referenced, for the
+// rest of the session, and the log says which.
+async fn expand(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Json(input): Json<ExpandInput>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    if input.text.len() > MAX_EXPAND {
+        return problem(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "a text to expand is at most 1 MiB",
+        );
+    }
+    blocking(move || match expansion(&app, &actor, &input.text) {
+        Ok(expansion) => Json(expansion).into_response(),
+        Err(e) => failed(&app, &e),
+    })
+    .await
+}
+
+pub(in crate::serve) fn expansion(
+    app: &App,
+    actor: &Actor,
+    text: &str,
+) -> ag_core::Result<Expansion> {
+    let owner = actor.person_id;
+    let found = refs::find(&app.home, owner, text)?;
+    if actor.agent.is_some() && !found.is_empty() {
+        let names: Vec<String> = found.iter().map(|f| f.note.name.clone()).collect();
+        with_db(app, |db| {
+            db.grant_notes(actor, &names)?;
+            for name in &names {
+                db.record(actor, "note.grant", &target(owner, name), None)?;
+            }
+            Ok(())
+        })?;
+    }
+    let envelopes: Vec<String> = found
+        .iter()
+        .map(|f| refs::envelope(&f.note, &actor.person, &f.referenced))
+        .collect();
+    let context = if envelopes.is_empty() {
+        String::new()
+    } else {
+        let mut parts = vec![refs::intro(&actor.person)];
+        parts.extend(envelopes.iter().cloned());
+        parts.join("\n\n")
+    };
+    Ok(Expansion {
+        text: refs::expanded(text, &envelopes),
+        context,
+        notes: found
+            .into_iter()
+            .map(|f| ExpandedNote {
+                name: f.note.name,
+                revision: f.note.revision,
+                referenced: f.referenced,
+            })
+            .collect(),
+    })
 }

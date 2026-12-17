@@ -1,9 +1,10 @@
 // The ag mail hooks: an agent hears of new mail when its session starts
 // and when it stops, and tells the server when it works, waits on its
-// person or ends. They are installed apart from the a3t hooks, by
-// `ag mail hooks install`, because only an agent that takes mail needs them.
-// pi has no hooks file, so its mail hooks are one extension file that runs
-// the same commands.
+// person or ends. Beside them, the note hook gives the agent the text of
+// each note its person references as [[name]] in a prompt. They are
+// installed apart from the a3t hooks, by `ag mail hooks install`, because
+// only an agent of a person on an ag server needs them. pi has no hooks
+// file, so its hooks are one extension file that runs the same commands.
 
 use super::events::{Entry, parsed, with_entries};
 use super::{Agent, Edits};
@@ -16,38 +17,63 @@ pub const PI_EXTENSION: &str = "extensions/ag-mail.ts";
 pub const PI_MAIL: &str = include_str!("pi_mail.ts");
 // The mark on the extension's first line, which makes the file ag's.
 const PI_MARKER: &str = "# ag-mail-pi";
-// The `ag mail hook` commands the extension runs, as named for the others.
-const PI_HOOKS: [&str; 4] = ["mail-start", "mail-stop", "mail-prompt", "mail-end"];
+// The hook commands the extension runs, as named for the others.
+const PI_HOOKS: [&str; 5] = [
+    "mail-start",
+    "mail-stop",
+    "mail-prompt",
+    "note-prompt",
+    "mail-end",
+];
 
 // A hook waits on the server at most this long, so a dead network never
 // holds a session.
 const TIMEOUT: u64 = 15;
 
-// name, event, marker, command argument, Claude only
-const HOOKS: [(&str, &str, &str, &str, bool); 5] = [
+// name, event, marker, ag command, Claude only
+const HOOKS: [(&str, &str, &str, &str, bool); 6] = [
     (
         "mail-start",
         "SessionStart",
         "# ag-mail-start",
-        "session-start",
+        "mail hook session-start",
         false,
     ),
-    ("mail-stop", "Stop", "# ag-mail-stop", "stop", false),
+    (
+        "mail-stop",
+        "Stop",
+        "# ag-mail-stop",
+        "mail hook stop",
+        false,
+    ),
     (
         "mail-prompt",
         "UserPromptSubmit",
         "# ag-mail-prompt",
-        "prompt",
+        "mail hook prompt",
+        false,
+    ),
+    (
+        "note-prompt",
+        "UserPromptSubmit",
+        "# ag-note-prompt",
+        "note hook prompt",
         false,
     ),
     (
         "mail-notify",
         "Notification",
         "# ag-mail-notify",
-        "notify",
+        "mail hook notify",
         true,
     ),
-    ("mail-end", "SessionEnd", "# ag-mail-end", "end", true),
+    (
+        "mail-end",
+        "SessionEnd",
+        "# ag-mail-end",
+        "mail hook end",
+        true,
+    ),
 ];
 
 fn entries(agent: Agent) -> Vec<(&'static str, Entry)> {
@@ -55,10 +81,10 @@ fn entries(agent: Agent) -> Vec<(&'static str, Entry)> {
     HOOKS
         .iter()
         .filter(|hook| claude || !hook.4)
-        .map(|&(name, event, marker, argument, _)| {
+        .map(|&(name, event, marker, words, _)| {
             // Only what the hook prints for the agent goes to stdout: a
             // problem goes nowhere, and the hook never fails the session.
-            let command = format!("ag mail hook {argument} 2>/dev/null || true {marker}");
+            let command = format!("ag {words} 2>/dev/null || true {marker}");
             (
                 name,
                 Entry {
@@ -216,11 +242,13 @@ mod tests {
                 "mail-start",
                 "mail-stop",
                 "mail-prompt",
+                "note-prompt",
                 "mail-notify",
                 "mail-end"
             ]
         );
         assert!(with.contains("ag mail hook stop 2>/dev/null || true # ag-mail-stop"));
+        assert!(with.contains("ag note hook prompt 2>/dev/null || true # ag-note-prompt"));
         assert!(with.contains("say done"));
         assert_eq!(updated(Agent::Claude, &with).unwrap(), with);
         let without = removed(Agent::Claude, &with).unwrap();
@@ -231,7 +259,7 @@ mod tests {
         let codex = updated(Agent::Codex, "").unwrap();
         assert_eq!(
             installed(Agent::Codex, &codex),
-            ["mail-start", "mail-stop", "mail-prompt"]
+            ["mail-start", "mail-stop", "mail-prompt", "note-prompt"]
         );
         assert!(!codex.contains("Notification"));
     }
@@ -262,6 +290,7 @@ mod tests {
             );
             assert!(PI_MAIL.contains(&format!("pi.on(\"{hook}\"")), "{hook}");
         }
+        assert!(PI_MAIL.contains("run(\"note\", \"prompt\""));
     }
 
     #[test]

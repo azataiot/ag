@@ -220,3 +220,24 @@ fn owner_of_reads_a_notes_path() {
     assert_eq!(owner_of(&home, &path), Some((3, "plan".to_string())));
     assert_eq!(owner_of(&home, &home.root.join("user/docs/x")), None);
 }
+
+#[test]
+fn a_text_finds_each_of_its_owners_notes_once_by_name_or_alias() {
+    let (_tmp, home) = home();
+    put(&home, 1, "garden", "Plant tulips.\n", Base::New).unwrap();
+    put(&home, 1, "plan", "Ship it.\n", Base::New).unwrap();
+    put(&home, 2, "theirs", "Not Ana's.\n", Base::New).unwrap();
+    rename(&home, 1, "garden", "tulips").unwrap();
+    let found = refs::find(
+        &home,
+        1,
+        "[[garden]] [[tulips]] [[plan]] [[theirs]] [[missing]] [[Bad Name]]",
+    )
+    .unwrap();
+    let names: Vec<(&str, &str)> = found
+        .iter()
+        .map(|f| (f.referenced.as_str(), f.note.name.as_str()))
+        .collect();
+    assert_eq!(names, [("garden", "tulips"), ("plan", "plan")]);
+    assert!(refs::find(&home, 2, "[[plan]]").unwrap().is_empty());
+}
