@@ -15,6 +15,16 @@
 * A mail room's lead manages its crew's tasks for their whole life: it claims or takes over, releases, hands off and finishes them, with `ag tasks`, `ag mail done`, MCP and the API, even after the crew's sessions have stopped. A task is the crew's when it was handed out in a room the agent leads, or its holder sits in that room. A task a person claimed stays theirs. Each step records the lead and "as lead of <room>", and a refusal names who may act. MCP gains `reopen_task`.
 * Setting a doc's status to a state of its work, such as `implementing` from a project's own chain of states, is refused with the `work` value to set instead, from `ag docs status`, the `set_doc_status` tool and the API as well as from a write. The skill and the docs map a chain's states onto `status` and `work`: an approved doc being built stays `approved` with `work: in_progress`.
 
+## [0.23.0](https://github.com/azataiot/ag/compare/v0.22.0...v0.23.0) (2026-12-17)
+
+
+### Features
+
+* agents propose note changes for their person to accept ([#183](https://github.com/azataiot/ag/issues/183)) ([8abc8e4](https://github.com/azataiot/ag/commit/8abc8e4967bea8c52b10bf29f09c0e1621453ed3))
+* doc comments and replies carry a copy of the notes they reference ([#187](https://github.com/azataiot/ag/issues/187)) ([54d74e3](https://github.com/azataiot/ag/commit/54d74e387bf007a449813aa98a446947ce5fc631))
+* notes in mail: [[ suggestions and the sender's note copy ([#186](https://github.com/azataiot/ag/issues/186)) ([b585006](https://github.com/azataiot/ag/commit/b585006c8479f22958acdb47a1b7573dc5f55204))
+* the Notes pages, quick capture and the palette's Notes chip ([#184](https://github.com/azataiot/ag/issues/184)) ([3edd87f](https://github.com/azataiot/ag/commit/3edd87f78695f6094f489f1ef8420b3e1c44869c))
+
 ## [0.22.0](https://github.com/azataiot/ag/compare/v0.21.0...v0.22.0) (2026-12-17)
 
 
