@@ -120,6 +120,8 @@ To answer a question in your own words, type in **Write my own answer** and save
 
 A reply takes one of four statuses: `addressed`, `done`, `declined` or `open`.
 
+A comment or reply in which a person writes `[[name]]` carries a frozen copy of that person's note, as mail does; see [Notes](notes.md#in-mail).
+
 `comments`, `url` and `review` take `--project <name>`, so they work from any folder. A hand-off that `ag review --project` records names the project of the doc. It names the checkout only when the current folder belongs to that project. A repo nested in a checkout, such as a submodule, is not a checkout of the outer project, so its hand-off names no checkout.
 
 ### Brief

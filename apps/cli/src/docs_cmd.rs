@@ -410,8 +410,16 @@ fn thread_text(t: &ag_core::comments::Thread) -> String {
         Some("delete") => " [suggest-delete]",
         _ => "",
     };
+    // The person's notes the comment and its replies reference, as they
+    // were copied when written.
+    let notes: String = t
+        .notes
+        .iter()
+        .chain(t.replies.iter().flat_map(|r| &r.notes))
+        .map(|n| format!("\n{}", n.envelope()))
+        .collect();
     format!(
-        "{} [{}]{intent} {}\n{context}\n  {}{replies}",
+        "{} [{}]{intent} {}\n{context}\n  {}{replies}{notes}",
         t.id, t.status, t.author, t.body
     )
 }

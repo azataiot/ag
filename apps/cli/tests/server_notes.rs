@@ -1109,3 +1109,136 @@ fn a_persons_message_carries_a_copy_of_the_notes_it_references() {
     assert!(!theirs.contains("review-prompt"), "{theirs}");
     assert_eq!(page_as(&server, &codex, "/suggest/notes?q=rev").0, 403);
 }
+
+#[test]
+fn a_persons_doc_comment_and_reply_carry_a_copy_of_the_notes_they_reference() {
+    let sb = Sandbox::new();
+    let server = sb.app_server();
+    sb.connect(&server, "dev");
+    let ana = server.token.clone();
+    let doc = server.data.join("projects/app/docs/plan/index.md");
+    std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
+    std::fs::write(&doc, "---\ntitle: Plan\nstatus: draft\n---\n\nShip it.\n").unwrap();
+    let (status, _) = api(
+        &server,
+        &ana,
+        "PUT",
+        "/u/notes/review-prompt",
+        Some(serde_json::json!({
+            "text": "---\ntitle: Review prompt\n---\nRead the tests first.\n",
+            "base": "new"
+        })),
+    );
+    assert_eq!(status, 201);
+    let (_, started) = api(
+        &server,
+        &ana,
+        "POST",
+        "/sessions",
+        Some(serde_json::json!({"agent": "claude", "machine": "dev"})),
+    );
+    let agent = started["token"].as_str().unwrap().to_string();
+
+    // A comment written in the web console carries the note.
+    assert_eq!(
+        server.post(
+            "/p/app/docs/plan",
+            &[
+                ("quote", "Ship it."),
+                ("body", "Review it as [[review-prompt]] says.")
+            ]
+        ),
+        303
+    );
+    // So does one Ana writes through the API.
+    let (status, added) = api(
+        &server,
+        &ana,
+        "POST",
+        "/p/app/docs/plan/comments",
+        Some(serde_json::json!({"quote": "Ship it.", "body": "And [[review-prompt]] here."})),
+    );
+    assert_eq!(status, 201, "{added}");
+    let second = added["id"].as_str().unwrap().to_string();
+
+    // A later change to the note leaves the copies as they were.
+    let (status, _) = api(
+        &server,
+        &ana,
+        "PUT",
+        "/u/notes/review-prompt",
+        Some(serde_json::json!({"text": "---\ntitle: Review prompt\n---\nChanged later.\n"})),
+    );
+    assert_eq!(status, 200);
+    let (_, listed) = api(&server, &agent, "GET", "/p/app/docs/plan/comments", None);
+    let threads = listed["threads"].as_array().unwrap();
+    assert_eq!(threads.len(), 2, "{listed}");
+    for thread in threads {
+        let note = &thread["notes"][0];
+        assert_eq!(note["name"], "review-prompt", "{thread}");
+        assert_eq!(note["owner"], "Ana");
+        assert_eq!(note["text"], "Read the tests first.\n");
+    }
+    let first = threads.iter().find(|t| t["id"] != second.as_str()).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // An agent's reply goes as typed; Ana's reply in the console copies the
+    // note as it is now.
+    let (status, _) = api(
+        &server,
+        &agent,
+        "POST",
+        &format!("/p/app/docs/plan/comments/{first}/replies"),
+        Some(serde_json::json!({"status": "addressed", "body": "Done, per [[review-prompt]]."})),
+    );
+    assert_eq!(status, 201);
+    assert_eq!(
+        server.post(
+            "/p/app/docs/plan/reply",
+            &[
+                ("to", first.as_str()),
+                ("body", "Check [[review-prompt]] again.")
+            ]
+        ),
+        303
+    );
+    // Editing the second comment's text drops the note it no longer names.
+    assert_eq!(
+        server.post(
+            &format!("/p/app/docs/plan/comment/{second}/edit"),
+            &[("body", "Never mind.")]
+        ),
+        303
+    );
+    let (_, listed) = api(&server, &agent, "GET", "/p/app/docs/plan/comments", None);
+    let thread = |id: &str| {
+        listed["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    let replies = thread(&first)["replies"].clone();
+    assert!(replies[0].get("notes").is_none(), "{replies}");
+    assert_eq!(
+        replies[1]["notes"][0]["text"], "Changed later.\n",
+        "{replies}"
+    );
+    assert!(thread(&second).get("notes").is_none(), "{listed}");
+
+    // The agent's `ag comments` shows the copies as envelopes.
+    let shown = ok(&sb.az("dev", &sb.root, &["comments", "plan", "--project", "app"]));
+    assert!(shown.contains("<ag-note name=\"review-prompt\""), "{shown}");
+    assert!(shown.contains("Read the tests first."), "{shown}");
+    assert!(shown.contains("Changed later."), "{shown}");
+
+    // The doc page shows them as chips.
+    let (status, page) = server.get("/p/app/docs/plan");
+    assert_eq!(status, 200);
+    assert!(page.contains(r#"class="mail-note""#), "{page}");
+    assert!(page.contains("copied when this was written"), "{page}");
+}

@@ -48,6 +48,8 @@ This boundary keeps an agent from wandering through your notes, not from someone
 
 A reference in a message that you send also brings the note along: when you write `[[review-prompt]]` in mail, in the web console or with `ag mail`, the server copies the note's text into the message's envelope as `<ag-note>`, as `--cite` does with `<ag-cited>`. Recipients read that frozen copy, at the revision it had when you sent it, and never your notes themselves, so a later edit or rename does not change what they got. Only your own messages copy your notes. A message an agent writes goes as typed, with no note, so one agent cannot pass your note on to a room you did not choose. The web reading view shows each copy as a chip above the message that opens its text, and typing `[[` in a compose, reply or forward box suggests your notes by name and title.
 
+A comment or a reply that you write on a doc, in the web console or through the API, carries its copies the same way. An agent's reply goes as typed. `ag comments` and `ag review` print each copy as an `<ag-note>` envelope after the thread, the API returns them as the thread's or the reply's `notes`, and the doc page shows them as chips. Editing a comment replaces its copies with those of its new text.
+
 ## On the web
 
 The web console's **Notes** page (`/notes`) lists, searches, adds and edits your notes, and a note's page has Copy, Copy reference, its history with Restore, and the changes agents proposed to it. The command palette's **New note** opens the add form, and its **Notes** chip searches your notes; the palette's All search, like `ag search` and the MCP search, leaves notes out. See [the web console](web-view.md).

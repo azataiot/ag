@@ -60,11 +60,7 @@ fn status_of(e: &ag_core::Error) -> StatusCode {
     }
 }
 
-// A source as a link when it is a web address, else as text.
-pub(super) fn source_href(source: &str) -> Option<String> {
-    let url = url::Url::parse(source.trim()).ok()?;
-    matches!(url.scheme(), "http" | "https").then(|| url.to_string())
-}
+use crate::view::source_href;
 
 struct NoteRow {
     name: String,

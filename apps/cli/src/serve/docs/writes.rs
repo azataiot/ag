@@ -107,18 +107,36 @@ fn add_comment(
         section: (!input.section.trim().is_empty()).then(|| input.section.clone()),
         intent: (!input.intent.trim().is_empty()).then(|| input.intent.clone()),
     };
-    if let Err(e) = comments::add_anchored(
+    let notes = match noted(app, viewer, &input.body) {
+        Ok(notes) => notes,
+        Err(e) => return app.fail_error(&e),
+    };
+    if let Err(e) = comments::add_noted(
         &found.comments_dir(),
         &id,
         &app.author(viewer),
         &input.quote,
         &input.body,
         anchor,
+        notes,
     ) {
         return app.fail(StatusCode::BAD_REQUEST, &e.to_string());
     }
     app.wrote(viewer, "comment.add", &found.comments_dir());
     Redirect::to(&format!("{back}#{id}")).into_response()
+}
+
+// The person's notes that a comment or reply written here references,
+// copied into it as they are now.
+fn noted(
+    app: &App,
+    viewer: &Viewer,
+    text: &str,
+) -> ag_core::Result<Vec<ag_core::notes::refs::NoteCopy>> {
+    match &viewer.0 {
+        Some(actor) => crate::serve::api::notes::copies(&app.home, actor, text),
+        None => Ok(Vec::new()),
+    }
 }
 
 pub(super) async fn reply_comment(
@@ -177,13 +195,18 @@ fn handle_reply(
             return app.fail(StatusCode::BAD_REQUEST, "a reply needs a text");
         }
     }
-    if let Err(e) = comments::reply(
+    let notes = match noted(app, viewer, body) {
+        Ok(notes) => notes,
+        Err(e) => return app.fail_error(&e),
+    };
+    if let Err(e) = comments::reply_noted(
         &found.comments_dir(),
         &input.to,
         &app.author(viewer),
         None,
         status,
         body,
+        notes,
     ) {
         return app.fail(StatusCode::BAD_REQUEST, &e.to_string());
     }
@@ -221,7 +244,13 @@ fn handle_edit(
         Ok(found) => found,
         Err(e) => return app.fail_error(&e),
     };
-    if let Err(e) = comments::edit(&found.comments_dir(), id, &app.author(viewer), body) {
+    let notes = match noted(app, viewer, body) {
+        Ok(notes) => notes,
+        Err(e) => return app.fail_error(&e),
+    };
+    if let Err(e) =
+        comments::edit_noted(&found.comments_dir(), id, &app.author(viewer), body, notes)
+    {
         return app.fail(StatusCode::BAD_REQUEST, &e.to_string());
     }
     app.wrote(viewer, "comment.edit", &found.comments_dir());
