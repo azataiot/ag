@@ -136,8 +136,9 @@ async function check() {
     await Promise.all([page.waitForNavigation(), page.keyboard.press("j")]);
     assert.notEqual(await subject(), opened, "J opens the next conversation");
     await inSight("desktop, after J");
+    const prev = new URL(await page.locator("[data-mail-prev]").getAttribute("href"), base).href;
     await Promise.all([page.waitForNavigation(), page.keyboard.press("k")]);
-    assert.equal(await subject(), opened, "K comes back");
+    assert.equal(page.url(), prev, "K opens the previous conversation");
     await Promise.all([page.waitForNavigation(), page.keyboard.press("u")]);
     assert.equal(await page.locator(".mail-read").count(), 0, "U goes back to the list");
     await page.keyboard.press("j");
