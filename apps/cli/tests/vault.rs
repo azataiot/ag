@@ -54,7 +54,7 @@ fn device(s: &Sandbox, on: &str, label: &str) -> (String, String) {
 #[test]
 fn secrets_move_to_the_server_and_run_from_it_on_trusted_devices() {
     let s = Sandbox::new();
-    let east = s.machine("east");
+    let (east_store, east) = s.old_machine("east");
     let data_dir = s.root.join("server-data");
     let data = data_dir.to_str().unwrap();
     let host = |args: &[&str]| {
@@ -68,7 +68,7 @@ fn secrets_move_to_the_server_and_run_from_it_on_trusted_devices() {
     std::fs::create_dir_all(data_dir.join("projects/app/docs")).unwrap();
     let server = start(&s, data);
 
-    assert_ok(&s.az_input("east", &east, &["secrets", "set", "DATABASE_URL"], SECRET));
+    east_store.secret("projects/app/base", "DATABASE_URL", SECRET);
     let login = |machine: &str| {
         ok(&s.az(
             machine,
@@ -129,7 +129,7 @@ fn secrets_move_to_the_server_and_run_from_it_on_trusted_devices() {
 
     // A second machine of Ana's joins: until a trusted device vouches for
     // it, and someone rotates, it cannot read.
-    let west = s.machine("west");
+    let (_west_store, west) = s.old_machine("west");
     login("west");
     ok(&s.az("west", &s.root, &["migrate", "--vault", "--yes"]));
     let refused = run_print(&s, "west", &west, &[], "DATABASE_URL");
@@ -297,9 +297,27 @@ fn secrets_move_to_the_server_and_run_from_it_on_trusted_devices() {
 }
 
 #[test]
-fn secrets_on_the_server_carry_an_expiry_that_lists_and_runs_show() {
+fn the_git_vault_has_no_place_for_an_expiry_and_says_where_it_lives() {
     let s = Sandbox::new();
     let east = s.machine("east");
+    let refused = s.az_input(
+        "east",
+        &east,
+        &["secrets", "set", "API_TOKEN", "--expires-in", "30"],
+        SECRET,
+    );
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("ag migrate --vault"),
+        "{}",
+        stderr(&refused)
+    );
+}
+
+#[test]
+fn secrets_on_the_server_carry_an_expiry_that_lists_and_runs_show() {
+    let s = Sandbox::new();
+    let (east_store, east) = s.old_machine("east");
     let data_dir = s.root.join("server-data");
     let data = data_dir.to_str().unwrap();
     let host = |args: &[&str]| {
@@ -313,20 +331,7 @@ fn secrets_on_the_server_carry_an_expiry_that_lists_and_runs_show() {
     std::fs::create_dir_all(data_dir.join("projects/app/docs")).unwrap();
     let server = start(&s, data);
 
-    // The git vault has no place for an expiry, and says where it lives.
-    let refused = s.az_input(
-        "east",
-        &east,
-        &["secrets", "set", "API_TOKEN", "--expires-in", "30"],
-        SECRET,
-    );
-    assert!(!refused.status.success());
-    assert!(
-        stderr(&refused).contains("ag migrate --vault"),
-        "{}",
-        stderr(&refused)
-    );
-    assert_ok(&s.az_input("east", &east, &["secrets", "set", "DATABASE_URL"], SECRET));
+    east_store.secret("projects/app/base", "DATABASE_URL", SECRET);
     ok(&s.az(
         "east",
         &s.root,

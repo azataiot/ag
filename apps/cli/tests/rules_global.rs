@@ -20,7 +20,7 @@ fn hide_rules_files_globally(s: &Sandbox) {
 #[test]
 fn rules_install_links_each_agent_and_keeps_a_file_that_was_in_the_way() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     let home = user_home(&s);
     write(&source(&s, "east"), RULES);
     write(&home.join(".claude/CLAUDE.md"), "old claude rules\n");
@@ -60,7 +60,7 @@ fn rules_install_links_each_agent_and_keeps_a_file_that_was_in_the_way() {
 #[test]
 fn rules_install_replaces_a_link_to_another_file_and_keeps_that_link() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     let home = user_home(&s);
     write(&source(&s, "east"), RULES);
     let elsewhere = s.root.join("elsewhere.md");
@@ -86,7 +86,7 @@ fn rules_install_replaces_a_link_to_another_file_and_keeps_that_link() {
 #[test]
 fn rules_install_without_a_source_changes_nothing() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     let home = user_home(&s);
     write(&home.join(".claude/CLAUDE.md"), "old claude rules\n");
 
@@ -105,7 +105,7 @@ fn rules_install_without_a_source_changes_nothing() {
 #[test]
 fn rules_install_never_overwrites_an_older_backup() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     let home = user_home(&s);
     write(&source(&s, "east"), RULES);
     write(&home.join(".claude/CLAUDE.md"), "second\n");
@@ -139,7 +139,7 @@ fn the_global_rules_reach_a_second_machine_past_a_global_ignore_of_their_name() 
 #[test]
 fn doctor_warns_when_the_global_rules_are_too_large_for_an_agent() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     write(&source(&s, "east"), &"rule\n".repeat(5000));
     let doctor = stdout(&s.az("east", &s.root, &["doctor"]));
     assert!(doctor.contains("25000 bytes"), "{doctor}");

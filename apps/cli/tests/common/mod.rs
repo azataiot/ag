@@ -310,6 +310,15 @@ impl Sandbox {
             .join(format!("keychain-identity-{machine}"))
     }
 
+    // A machine as it was before the ag server: its old store with a vault
+    // that holds its key, and a checkout of the project app.
+    pub fn old_machine(&self, machine: &str) -> (OldStore, PathBuf) {
+        let old = OldStore::new(self, machine).with_vault(self);
+        old.project("app").commit();
+        let repo = self.repo(&format!("app-{machine}"), "[project]\nname = \"app\"\n");
+        (old, repo)
+    }
+
     pub fn machine(&self, machine: &str) -> PathBuf {
         self.setup(machine);
         assert_ok(&self.az(machine, &self.root, &["key", "init"]));
@@ -636,14 +645,16 @@ impl Drop for Running {
 
 // Starts the server of a data folder on a free port, as the machine "host".
 pub fn start(sb: &Sandbox, data: &str) -> Running {
+    start_with(sb, data, &[])
+}
+
+// Starts the server with more `ag server start` flags, such as --allow-host.
+pub fn start_with(sb: &Sandbox, data: &str, flags: &[&str]) -> Running {
     use std::io::BufRead;
+    let mut args = vec!["server", "--data", data, "start", "--listen", "127.0.0.1:0"];
+    args.extend_from_slice(flags);
     let mut child = sb
-        .command(
-            env!("CARGO_BIN_EXE_ag"),
-            "host",
-            &sb.root,
-            &["server", "--data", data, "start", "--listen", "127.0.0.1:0"],
-        )
+        .command(env!("CARGO_BIN_EXE_ag"), "host", &sb.root, &args)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -660,6 +671,30 @@ pub fn start(sb: &Sandbox, data: &str) -> Running {
     Running {
         child,
         base: format!("http://{addr}"),
+    }
+}
+
+// A server data folder with Ana in it, before the server starts.
+#[derive(Clone)]
+pub struct ServerData {
+    pub data: PathBuf,
+    // Ana's token.
+    pub token: String,
+}
+
+impl ServerData {
+    pub fn start(&self, sb: &Sandbox) -> TestServer {
+        self.start_with(sb, &[])
+    }
+
+    pub fn start_with(&self, sb: &Sandbox, flags: &[&str]) -> TestServer {
+        let running = start_with(sb, self.data.to_str().unwrap(), flags);
+        TestServer {
+            base: running.base.clone(),
+            running,
+            data: self.data.clone(),
+            token: self.token.clone(),
+        }
     }
 }
 
@@ -684,18 +719,26 @@ impl Sandbox {
 
     // A server in `server-data` with Ana as its first person, started.
     pub fn server(&self) -> TestServer {
+        self.server_data().start(self)
+    }
+
+    // A server data folder with Ana as its first person, not started yet:
+    // what a test writes there by hand before `start` the server indexes
+    // at its start.
+    pub fn server_data(&self) -> ServerData {
         let data = self.root.join("server-data");
         assert_ok(&self.server_cmd(&data, &["init"]));
         let added = self.server_cmd(&data, &["person", "add", "Ana"]);
         assert_ok(&added);
         let token = stdout(&added).lines().nth(1).unwrap().to_string();
-        let running = start(self, data.to_str().unwrap());
-        TestServer {
-            base: running.base.clone(),
-            running,
-            data,
-            token,
-        }
+        ServerData { data, token }
+    }
+
+    // A server whose data folder `seed` fills by hand before it starts.
+    pub fn server_seeded(&self, seed: impl FnOnce(&Path)) -> TestServer {
+        let data = self.server_data();
+        seed(&data.data);
+        data.start(self)
     }
 
     // Points a machine at the server and logs it in with a token.
@@ -716,5 +759,281 @@ impl Sandbox {
     // Points a machine at the server as Ana.
     pub fn connect(&self, server: &TestServer, machine: &str) {
         self.connect_with(server, machine, &server.token);
+    }
+}
+
+fn web_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .build()
+        .new_agent()
+}
+
+// The web view as Ana sees it: each request carries her token as a bearer
+// header, as a signed-in browser carries its cookie.
+impl TestServer {
+    pub fn bearer(&self) -> String {
+        format!("Bearer {}", self.token)
+    }
+
+    // A page: its status and its text.
+    pub fn get(&self, path: &str) -> (u16, String) {
+        let (status, _, body) = self.fetch(path);
+        (status, body)
+    }
+
+    // A page: its status, its headers and its text.
+    pub fn fetch(&self, path: &str) -> (u16, Vec<(String, String)>, String) {
+        let mut resp = web_agent()
+            .get(&format!("{}{path}", self.base))
+            .header("Authorization", &self.bearer())
+            .call()
+            .unwrap();
+        let status = resp.status().as_u16();
+        let headers = resp
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
+            .collect();
+        (
+            status,
+            headers,
+            resp.body_mut().read_to_string().unwrap_or_default(),
+        )
+    }
+
+    // A form sent from a page of the server itself.
+    pub fn post(&self, path: &str, form: &[(&str, &str)]) -> u16 {
+        self.post_from(&self.base, path, form)
+    }
+
+    // A form sent from a page of `origin`.
+    pub fn post_from(&self, origin: &str, path: &str, form: &[(&str, &str)]) -> u16 {
+        web_agent()
+            .post(&format!("{}{path}", self.base))
+            .header("Origin", origin)
+            .header("Authorization", &self.bearer())
+            .send_form(form.iter().copied())
+            .unwrap()
+            .status()
+            .as_u16()
+    }
+
+    // Reads into the index what a test wrote by hand after the start.
+    pub fn reindex(&self, sb: &Sandbox) {
+        assert_ok(&sb.server_cmd(&self.data, &["reindex"]));
+    }
+}
+
+impl Sandbox {
+    // The home folders of a machine that keeps no store: what a command
+    // needs to know the machine, and nothing that a sync would share.
+    pub fn cache(&self, machine: &str) -> PathBuf {
+        let home = self.a3t_home(machine);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("config.toml"),
+            format!("machine = \"{machine}\"\n\n[remotes]\nstore = \"\"\n"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(self.root.join("home").join(format!("ag-{machine}"))).unwrap();
+        home
+    }
+}
+
+// A store as a machine kept it before the ag server, made on disk without
+// `ag setup`: a git repo with the config.toml, the ignores and the folders
+// that setup gives a store, at the machine's A3T_HOME. For `ag server
+// import`, the legacy reader and `ag migrate --vault`.
+pub struct OldStore {
+    pub root: PathBuf,
+    pub machine: String,
+    sandbox_root: PathBuf,
+}
+
+impl OldStore {
+    pub fn new(sb: &Sandbox, machine: &str) -> OldStore {
+        OldStore::at(sb, machine, sb.a3t_home(machine))
+    }
+
+    // An old store of a machine in another folder, as a server's `[legacy]
+    // stores` may name one.
+    pub fn at(sb: &Sandbox, machine: &str, root: PathBuf) -> OldStore {
+        std::fs::create_dir_all(&root).unwrap();
+        let store = OldStore {
+            root,
+            machine: machine.to_string(),
+            sandbox_root: sb.root.clone(),
+        };
+        store.git(&["init", "--quiet", "-b", "main"]);
+        store.git(&["remote", "add", "origin", &sb.remote("store.git")]);
+        for folder in ["projects", "user", "skills", "memory"] {
+            std::fs::create_dir_all(store.root.join(folder)).unwrap();
+        }
+        // What `ag setup` wrote in the machine's own config folder.
+        let settings = sb.config_dir(machine).join("config.toml");
+        if !settings.exists() {
+            write(
+                &settings,
+                "[owner]\nname = \"sam\"\n\n[hub]\nnamespace = \"acme\"\ntoken = \"HUB_TOKEN\"\n",
+            );
+        }
+        let mut ignore = ag_core::home::STORE_IGNORES.join("\n");
+        ignore.push('\n');
+        std::fs::write(store.root.join(".gitignore"), ignore).unwrap();
+        std::fs::write(
+            store.root.join("config.toml"),
+            format!(
+                "machine = \"{machine}\"\n\n[remotes]\nstore = \"{}\"\n",
+                sb.remote("store.git")
+            ),
+        )
+        .unwrap();
+        store
+    }
+
+    pub fn git(&self, args: &[&str]) -> String {
+        git_env(&self.sandbox_root, &self.root, args)
+    }
+
+    // A file at a path inside the store.
+    pub fn file(&self, rel: &str, body: &str) -> &Self {
+        write(&self.root.join(rel), body);
+        self
+    }
+
+    // A project's folders, as `ag init` makes them in a store.
+    pub fn project(&self, name: &str) -> &Self {
+        for folder in ag_core::home::PROJECT_FOLDERS {
+            std::fs::create_dir_all(self.root.join("projects").join(name).join(folder)).unwrap();
+        }
+        self
+    }
+
+    // The global secrets that each project may use, kept in the store's
+    // settings as `ag secrets allow` kept them.
+    pub fn allowed_globals(&self, lists: &[(&str, &[&str])]) -> &Self {
+        let mut text = String::from("[secrets.allow]\n");
+        for (project, names) in lists {
+            let names: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+            text.push_str(&format!("{project} = [{}]\n", names.join(", ")));
+        }
+        self.file("user/settings.toml", &text)
+    }
+
+    // Commits all as a sync of this machine did.
+    pub fn commit(&self) -> &Self {
+        self.git(&["add", "-A"]);
+        let subject = format!("{}{}", ag_core::sync::COMMIT_PREFIX, self.machine);
+        self.git(&["commit", "--quiet", "--allow-empty", "-m", &subject]);
+        self
+    }
+
+    pub fn vault(&self) -> PathBuf {
+        self.root.join("vault")
+    }
+
+    // The vault as `ag key init` leaves it: a git repo of its own, with this
+    // machine's public key in recipients/ and its signer in signers/. The
+    // machine key goes where the sandbox keeps it in place of the keychain,
+    // and the signing key into the machine's config folder.
+    pub fn with_vault(self, sb: &Sandbox) -> Self {
+        use age::secrecy::ExposeSecret;
+        let vault = self.vault();
+        std::fs::create_dir_all(&vault).unwrap();
+        git_env(
+            &self.sandbox_root,
+            &vault,
+            &["init", "--quiet", "-b", "main"],
+        );
+        git_env(
+            &self.sandbox_root,
+            &vault,
+            &["remote", "add", "origin", &sb.remote("vault.git")],
+        );
+        let mut ignore = ag_core::home::VAULT_IGNORES.join("\n");
+        ignore.push('\n');
+        std::fs::write(vault.join(".gitignore"), ignore).unwrap();
+
+        let identity = age::pq::Identity::generate();
+        write(
+            &sb.identity_file(&self.machine),
+            &format!("{}\n", identity.to_string().expose_secret()),
+        );
+        let tag: String = self
+            .machine
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect::<String>()
+            .to_lowercase();
+        write(
+            &vault.join("recipients").join(&tag),
+            &format!("{}\n", identity.to_public()),
+        );
+        let config = sb.config_dir(&self.machine);
+        std::fs::create_dir_all(&config).unwrap();
+        let signing = config.join("signing");
+        let out = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C"])
+            .arg(format!("{}@a3t", self.machine))
+            .arg("-f")
+            .arg(&signing)
+            .output()
+            .unwrap();
+        assert_ok(&out);
+        let public = std::fs::read_to_string(signing.with_extension("pub")).unwrap();
+        let mut fields = public.split_whitespace();
+        let (kind, blob) = (fields.next().unwrap(), fields.next().unwrap());
+        write(
+            &vault.join("signers").join(&tag),
+            &format!("{}@a3t namespaces=\"git\" {kind} {blob}\n", self.machine),
+        );
+        self.commit_vault("key init");
+
+        let config_toml = self.root.join("config.toml");
+        let mut text = std::fs::read_to_string(&config_toml).unwrap();
+        text.push_str(&format!("vault = \"{}\"\n", sb.remote("vault.git")));
+        std::fs::write(config_toml, text).unwrap();
+        self
+    }
+
+    // A version of a secret in a layer of the vault: `global`, or
+    // `projects/<project>/<env>`. It is sealed to the vault's recipients
+    // and named as `ag secrets set` names it, then committed.
+    pub fn secret(&self, layer: &str, name: &str, value: &str) -> &Self {
+        use std::str::FromStr;
+        let vault = self.vault();
+        let mut recipients = Vec::new();
+        for file in ag_core::secrets::keys::files_in(&vault.join("recipients")) {
+            let line = std::fs::read_to_string(file).unwrap();
+            recipients.push(age::pq::Recipient::from_str(line.trim()).unwrap());
+        }
+        let item = vault.join(layer).join(name);
+        std::fs::create_dir_all(&item).unwrap();
+        let last = ag_core::secrets::store::versions(&item)
+            .unwrap()
+            .last()
+            .and_then(|v| v.file.split_once('-').map(|(s, _)| s.to_string()));
+        let stamp = ag_core::secrets::stamp::now_after(last.as_deref());
+        let file = format!(
+            "{stamp}-{}.value.age",
+            ag_core::secrets::store::machine_tag(&self.machine)
+        );
+        let payload = ag_core::secrets::crypto::Payload::value(value.as_bytes().to_vec());
+        let sealed = ag_core::secrets::crypto::seal(&recipients, &payload).unwrap();
+        std::fs::write(item.join(file), sealed).unwrap();
+        self.commit_vault(&format!("set {name}"));
+        self
+    }
+
+    fn commit_vault(&self, subject: &str) {
+        let vault = self.vault();
+        git_env(&self.sandbox_root, &vault, &["add", "-A"]);
+        git_env(
+            &self.sandbox_root,
+            &vault,
+            &["commit", "--quiet", "--allow-empty", "-m", subject],
+        );
     }
 }

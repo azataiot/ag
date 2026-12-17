@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Sandbox, start};
+use common::{OldStore, Sandbox, start};
 
 fn text(out: &std::process::Output) -> String {
     assert!(
@@ -133,26 +133,19 @@ fn the_server_lists_and_finds_docs_from_its_index_and_reindex_reads_hand_edits()
 #[test]
 fn import_docs_copies_what_the_server_lacks_and_names_what_differs() {
     let sb = Sandbox::new();
-    sb.setup("mac");
-    let store = sb.a3t_home("mac");
+    let old = OldStore::new(&sb, "mac");
+    old.file("projects/demo/docs/plan/index.md", "# Plan\n\nShip it.\n")
+        .file("projects/demo/docs/plan/comments/c1.md", "a comment\n")
+        .file("projects/demo/docs/same/index.md", "# Same\n")
+        .file("projects/demo/docs/edited/index.md", "# Store's\n")
+        .file("user/docs/mine/index.md", "# Mine\n")
+        .commit();
+    let store = old.root.clone();
     let write = |root: &std::path::Path, rel: &str, body: &str| {
         let at = root.join(rel);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, body).unwrap();
     };
-    write(
-        &store,
-        "projects/demo/docs/plan/index.md",
-        "# Plan\n\nShip it.\n",
-    );
-    write(
-        &store,
-        "projects/demo/docs/plan/comments/c1.md",
-        "a comment\n",
-    );
-    write(&store, "projects/demo/docs/same/index.md", "# Same\n");
-    write(&store, "projects/demo/docs/edited/index.md", "# Store's\n");
-    write(&store, "user/docs/mine/index.md", "# Mine\n");
     let data_dir = sb.root.join("server-data");
     let data = data_dir.to_str().unwrap();
     text(&sb.az("host", &sb.root, &["server", "--data", data, "init"]));
@@ -412,22 +405,15 @@ fn the_server_answers_people_by_their_tokens_and_records_who_wrote() {
 #[test]
 fn import_brings_a_store_to_the_server() {
     let sb = Sandbox::new();
-    sb.setup("mac");
-    let store = sb.a3t_home("mac");
-    let doc = store.join("projects/demo/docs/plan/index.md");
-    std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
-    std::fs::write(&doc, "---\ntitle: Plan\n---\n\nShip it.\n").unwrap();
-    let local = store.join("projects/demo/local/notes.txt");
-    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
-    std::fs::write(&local, "this machine only").unwrap();
-    let sealed = store.join("vault/global/API_KEY/20261201T000000Z-mac.value.age");
-    std::fs::create_dir_all(sealed.parent().unwrap()).unwrap();
-    std::fs::write(&sealed, "ciphertext").unwrap();
-    sb.git(&store.join("vault"), &["add", "-A"]);
-    sb.git(
-        &store.join("vault"),
-        &["commit", "--quiet", "-m", "a secret"],
-    );
+    let old = OldStore::new(&sb, "mac").with_vault(&sb);
+    old.file(
+        "projects/demo/docs/plan/index.md",
+        "---\ntitle: Plan\n---\n\nShip it.\n",
+    )
+    .file("projects/demo/local/notes.txt", "this machine only")
+    .commit()
+    .secret("global", "API_KEY", "a value");
+    let store = old.root.clone();
     let data_dir = sb.root.join("server-data");
     let data = data_dir.to_str().unwrap();
     text(&sb.az("host", &sb.root, &["server", "--data", data, "init"]));
@@ -4521,7 +4507,6 @@ fn a_person_writes_skills_in_the_web_view() {
 fn store_and_server_client(
     sb: &Sandbox,
 ) -> (common::TestServer, std::path::PathBuf, std::path::PathBuf) {
-    sb.setup("dev");
     let put = |at: std::path::PathBuf, body: &str| {
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, body).unwrap();
@@ -4530,14 +4515,10 @@ fn store_and_server_client(
     let server = sb.server();
     put(data_dir.join("projects/demo/AGENTS.md"), "Server rules.\n");
     put(data_dir.join("user/AGENTS.md"), "Server global rules.\n");
-    put(
-        sb.a3t_home("dev").join("projects/demo/AGENTS.md"),
-        "Store rules.\n",
-    );
-    put(
-        sb.a3t_home("dev").join("user/AGENTS.md"),
-        "Store global rules.\n",
-    );
+    OldStore::new(sb, "dev")
+        .file("projects/demo/AGENTS.md", "Store rules.\n")
+        .file("user/AGENTS.md", "Store global rules.\n")
+        .commit();
     sb.connect(&server, "dev");
     let repo = sb.repo("app", "[project]\nname = \"demo\"\nstore = \"a3t\"\n");
     let mirror = sb.root.join("home/ag-dev/mirror");
@@ -4633,20 +4614,11 @@ fn a_doc_that_is_only_a_file_fails_loudly_and_its_url_is_the_servers() {
     };
     std::fs::create_dir_all(sb.root.join("server-data/projects/demo/docs")).unwrap();
 
-    // A chain doc written as a file in the store: the sync keeps it on this
-    // machine, since docs live on the server.
+    // A chain doc written as a file in the old store, never shared.
     let store = sb.a3t_home("dev");
     let file = store.join("projects/demo/docs/chain/index.md");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "# Chain\n").unwrap();
-    let synced = text(&sb.az("dev", &repo, &["sync"]));
-    assert!(
-        synced.contains("kept the edit to projects/demo/docs/chain on this machine")
-            && synced.contains("ag docs put --project demo chain <file>"),
-        "{synced}"
-    );
-    let shared = sb.git(&store, &["ls-files", "projects/demo/docs/chain"]);
-    assert!(shared.trim().is_empty(), "the doc was committed: {shared}");
 
     // The old store's path is named as the machine resolves it, which on
     // macOS puts /private in front of a temporary folder.
@@ -4710,6 +4682,31 @@ fn a_doc_that_is_only_a_file_fails_loudly_and_its_url_is_the_servers() {
     assert_eq!(url.trim(), format!("{}/p/demo/docs/chain", server.base));
     let err = failed(sb.az("dev", &repo, &["url", "--user", "notes"]));
     assert!(err.contains("ag docs put --user notes <file>"), "{err}");
+}
+
+#[test]
+fn a_sync_keeps_a_doc_written_in_the_store_on_this_machine() {
+    let sb = Sandbox::new();
+    sb.setup("dev");
+    let server = sb.server();
+    sb.connect(&server, "dev");
+    let repo = sb.repo("app", "[project]\nname = \"demo\"\nstore = \"a3t\"\n");
+    std::fs::create_dir_all(sb.root.join("server-data/projects/demo/docs")).unwrap();
+
+    // A chain doc written as a file in the store: the sync keeps it on this
+    // machine, since docs live on the server.
+    let store = sb.a3t_home("dev");
+    let file = store.join("projects/demo/docs/chain/index.md");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "# Chain\n").unwrap();
+    let synced = text(&sb.az("dev", &repo, &["sync"]));
+    assert!(
+        synced.contains("kept the edit to projects/demo/docs/chain on this machine")
+            && synced.contains("ag docs put --project demo chain <file>"),
+        "{synced}"
+    );
+    let shared = sb.git(&store, &["ls-files", "projects/demo/docs/chain"]);
+    assert!(shared.trim().is_empty(), "the doc was committed: {shared}");
 }
 
 #[test]
@@ -4899,23 +4896,21 @@ fn the_web_view_shows_an_old_stores_docs_apart_and_imports_one() {
 
     // An old store with a doc of the same name, one of its own, a user doc
     // and a page.
-    let old = sb.root.join("old-store");
-    let write = |rel: &str, body: &str| {
-        let path = old.join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, body).unwrap();
-    };
-    write(
-        "projects/demo/docs/plan/index.md",
-        "---\ntitle: Old plan\n---\n\nThe old plan.\n",
-    );
-    write(
-        "projects/demo/docs/roadmap/index.md",
-        "---\ntitle: Roadmap\nstatus: draft\n---\n\nQuarterly zeppelin goals.\n\n![chart](pic.png)\n",
-    );
-    write("projects/demo/docs/roadmap/pic.png", "png");
-    write("user/docs/notes/index.md", "# Notes\n\nZeppelin notes.\n");
-    write("projects/demo/pages/site/index.html", "<p>old site</p>");
+    let store = OldStore::at(&sb, "mac", sb.root.join("old-store"));
+    store
+        .file(
+            "projects/demo/docs/plan/index.md",
+            "---\ntitle: Old plan\n---\n\nThe old plan.\n",
+        )
+        .file(
+            "projects/demo/docs/roadmap/index.md",
+            "---\ntitle: Roadmap\nstatus: draft\n---\n\nQuarterly zeppelin goals.\n\n![chart](pic.png)\n",
+        )
+        .file("projects/demo/docs/roadmap/pic.png", "png")
+        .file("user/docs/notes/index.md", "# Notes\n\nZeppelin notes.\n")
+        .file("projects/demo/pages/site/index.html", "<p>old site</p>")
+        .commit();
+    let old = store.root.clone();
     let before = std::fs::read_to_string(old.join("projects/demo/docs/roadmap/index.md")).unwrap();
     std::fs::write(
         data_dir.join("config.toml"),
@@ -6876,8 +6871,7 @@ fn review_done_with_a_server_writes_only_the_round_and_syncs_no_store() {
 
     // The machine also has a git store, with another session's unsent work
     // in the same project.
-    sb.setup("dev");
-    let store = sb.a3t_home("dev");
+    let store = OldStore::new(&sb, "dev").root.clone();
     let other = store.join("projects/demo/docs/other/index.md");
     std::fs::create_dir_all(other.parent().unwrap()).unwrap();
     std::fs::write(&other, "# Other\n\nHalf written.\n").unwrap();

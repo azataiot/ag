@@ -144,7 +144,7 @@ fn session_start_does_not_wait_for_an_input_that_never_closes() {
 #[test]
 fn session_start_names_the_store_folder_for_the_file_pane_when_asked() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let repo = s.repo("myapp", A3T);
     let out = s.az(
         "alpha",
@@ -163,7 +163,7 @@ fn session_start_names_the_store_folder_for_the_file_pane_when_asked() {
 #[test]
 fn a_store_value_of_another_tool_is_not_a3ts_and_doctor_shows_it() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let repo = s.repo("myapp", "[project]\nname = \"myapp\"\nstore = \"a3\"\n");
     let out = s.az("alpha", &repo, &["hook", "session-start"]);
     assert_ok(&out);
@@ -181,7 +181,7 @@ fn a_store_value_of_another_tool_is_not_a3ts_and_doctor_shows_it() {
 #[test]
 fn a_store_key_that_is_not_text_is_an_error() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let repo = s.repo("myapp", "[project]\nname = \"myapp\"\nstore = 3\n");
     let out = s.az("alpha", &repo, &["hook", "session-start"]);
     assert_ok(&out);
@@ -199,7 +199,7 @@ fn a_store_key_that_is_not_text_is_an_error() {
 #[test]
 fn a_hook_outside_any_project_is_silent() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let dir = s.root.join("plain");
     std::fs::create_dir_all(&dir).unwrap();
     for event in ["session-start", "stop"] {
@@ -482,7 +482,7 @@ fn commands(text: &str) -> Vec<String> {
 #[test]
 fn hooks_install_claude_adds_three_entries_and_keeps_every_other_line() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let file = user_file(&s, ".claude/settings.json");
     write(&file, CLAUDE_BEFORE);
 
@@ -519,7 +519,7 @@ fn hooks_install_claude_adds_three_entries_and_keeps_every_other_line() {
 #[test]
 fn hooks_install_all_writes_each_agent_and_one_name_writes_one() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     assert_ok(&s.az("alpha", &s.root, &["hooks", "install", "codex"]));
     let codex = std::fs::read_to_string(user_file(&s, ".codex/hooks.json")).unwrap();
     assert_eq!(commands(&codex).len(), 3, "{codex}");
@@ -541,7 +541,7 @@ fn hooks_install_all_writes_each_agent_and_one_name_writes_one() {
 #[test]
 fn hooks_install_grok_appends_one_block_and_changes_no_other_line() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let file = user_file(&s, ".grok/config.toml");
     let before = "model = \"x\"\n\n[[hooks.PreToolUse]]\n  [[hooks.PreToolUse.hooks]]\n  type = \"command\"\n  command = \"python3 guard.py # other-tool-guard\"\n  timeout = 10\n";
     write(&file, before);
@@ -560,7 +560,7 @@ fn hooks_install_grok_appends_one_block_and_changes_no_other_line() {
 #[test]
 fn hooks_install_agy_keeps_the_other_guard() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let file = user_file(&s, ".gemini/config/hooks.json");
     write(
         &file,
@@ -576,7 +576,7 @@ fn hooks_install_agy_keeps_the_other_guard() {
 #[test]
 fn hooks_install_refuses_a_file_it_cannot_parse() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     for (agent, path, text) in [
         ("claude", ".claude/settings.json", "{ not json"),
         ("claude", ".claude/settings.json", "[1, 2]"),
@@ -594,7 +594,7 @@ fn hooks_install_refuses_a_file_it_cannot_parse() {
 #[test]
 fn hooks_install_needs_an_agent_or_all() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let out = s.az("alpha", &s.root, &["hooks", "install"]);
     assert!(!out.status.success());
     assert!(stderr(&out).contains("--all"), "{}", stderr(&out));
@@ -603,7 +603,7 @@ fn hooks_install_needs_an_agent_or_all() {
 #[test]
 fn doctor_reports_the_hook_entries_of_each_agent() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let before = stdout(&s.az("alpha", &s.root, &["doctor"]));
     assert!(before.contains("claude hooks: none"), "{before}");
     assert_ok(&s.az("alpha", &s.root, &["hooks", "install", "claude"]));
@@ -627,7 +627,7 @@ fn guard_input(s: &Sandbox, cwd: &Path) -> String {
 #[test]
 fn guard_protects_keys_in_every_folder() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let owned = s.repo("owned", "[project]\nname = \"owned\"\nstore = \"a3t\"\n");
     let other = s.repo("other", "[project]\nname = \"other\"\n");
     let plain = s.root.join("plain");
@@ -675,7 +675,7 @@ fn guard_protects_keys_in_every_folder() {
 #[test]
 fn guard_handles_agy_file_writes_by_path() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let repo = s.repo("owned", "[project]\nname = \"owned\"\nstore = \"a3t\"\n");
     let key = s.config_dir("alpha").join("identity");
     let onto_key = format!(
@@ -705,7 +705,7 @@ fn guard_handles_agy_file_writes_by_path() {
 #[test]
 fn guard_answers_agy_with_a_deny_decision() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let owned = s.repo("owned", "[project]\nname = \"owned\"\nstore = \"a3t\"\n");
     let key = s.config_dir("alpha").join("identity");
     let input = format!(
@@ -742,7 +742,7 @@ fn session_start_syncs_the_rules_past_a_global_ignore_of_their_name() {
 #[test]
 fn session_start_links_no_rules_through_a_folder_that_init_refused() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let repo = s.repo("myapp", A3T);
     write(
         &s.a3t_home("alpha").join("projects/myapp/AGENTS.md"),
@@ -781,7 +781,7 @@ fn session_start_links_rules_that_arrive_in_its_own_sync() {
 fn hooks_install_keeps_the_file_mode_and_follows_no_planted_link() {
     use std::os::unix::fs::PermissionsExt;
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let repo = s.repo("myapp", A3T);
     let file = user_file(&s, ".claude/settings.json");
     write(&file, "{}\n");
@@ -835,7 +835,7 @@ fn tool_input(cwd: &Path, tool: &str, input: &str) -> String {
 #[test]
 fn hooks_install_claude_guards_the_tools_that_write_files() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let repo = s.repo("myapp", A3T);
     assert_ok(&s.az("alpha", &repo, &["hooks", "install", "claude"]));
     let text = std::fs::read_to_string(user_file(&s, ".claude/settings.json")).unwrap();
@@ -848,7 +848,7 @@ fn hooks_install_claude_guards_the_tools_that_write_files() {
 #[test]
 fn guard_judges_a_file_edit_by_its_path_and_not_by_its_text() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let repo = s.repo("myapp", A3T);
     let key = s.config_dir("alpha").join("identity");
 
@@ -879,7 +879,7 @@ fn guard_judges_a_file_edit_by_its_path_and_not_by_its_text() {
 #[test]
 fn guard_follows_a_link_to_a_key() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let repo = s.repo("myapp", A3T);
     let key = s.config_dir("alpha").join("identity");
     write(&key, "not a real key\n");
@@ -919,7 +919,7 @@ fn guard_follows_a_link_to_a_key() {
 #[test]
 fn guard_refuses_a_key_folder_named_by_pattern_quoting_or_cd() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let repo = s.repo("myapp", A3T);
     let config = s.config_dir("alpha");
     write(&config.join("identity"), "not a real key\n");
@@ -955,7 +955,7 @@ fn guard_refuses_a_key_folder_named_by_pattern_quoting_or_cd() {
 #[test]
 fn hooks_install_replaces_an_entry_of_an_older_shape() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let repo = s.repo("myapp", A3T);
     let file = user_file(&s, ".claude/settings.json");
     write(
@@ -977,7 +977,7 @@ fn hooks_install_replaces_an_entry_of_an_older_shape() {
 #[test]
 fn a_marker_in_another_place_is_not_an_installed_guard() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let repo = s.repo("myapp", A3T);
     let claude = user_file(&s, ".claude/settings.json");
     write(

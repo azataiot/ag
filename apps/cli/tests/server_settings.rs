@@ -83,17 +83,14 @@ fn allow_lists_live_on_the_server_for_each_machine_of_a_person() {
     let s = Sandbox::new();
     let server = s.server();
     std::fs::create_dir_all(server.data.join("projects/app/docs")).unwrap();
-    let dev = s.machine("dev");
+    let (store, dev) = s.old_machine("dev");
 
     // A list in the store moves with the vault.
-    assert_ok(&s.az_input("dev", &dev, &["secrets", "set", "--global", "GH_TOKEN"], GH));
-    assert_ok(&s.az_input(
-        "dev",
-        &dev,
-        &["secrets", "set", "--global", "OTHER_TOKEN"],
-        OTHER,
-    ));
-    ok(&s.az("dev", &dev, &["secrets", "allow", "GH_TOKEN"]));
+    store
+        .secret("global", "GH_TOKEN", GH)
+        .secret("global", "OTHER_TOKEN", OTHER)
+        .allowed_globals(&[("app", &["GH_TOKEN"])])
+        .commit();
     s.connect(&server, "dev");
     let plan = ok(&s.az("dev", &s.root, &["migrate", "--vault"]));
     assert!(
@@ -132,7 +129,7 @@ fn allow_lists_live_on_the_server_for_each_machine_of_a_person() {
     assert!(stderr(&unset).contains("not set in the global layer"));
 
     // A second machine of Ana's, whose store holds no list, uses the same.
-    let laptop = s.machine("laptop");
+    let (_laptop_store, laptop) = s.old_machine("laptop");
     s.connect(&server, "laptop");
     ok(&s.az("laptop", &s.root, &["migrate", "--vault", "--yes"]));
     let (laptop_id, laptop_print) = device(&s, "laptop", "Ana/laptop");
@@ -172,7 +169,7 @@ fn a_person_who_may_not_write_in_a_project_cannot_change_their_list_of_it() {
     let server = s.server();
     let sam_token = add_person(&s, &server, "Sam");
     ok(&s.server_cmd(&server.data, &["access", "grant", "Ana", "app"]));
-    let repo = s.machine("sam");
+    let (_store, repo) = s.old_machine("sam");
     s.connect_with(&server, "sam", &sam_token);
     ok(&s.az("sam", &s.root, &["migrate", "--vault", "--yes"]));
     assert_ok(&s.az_input(
@@ -227,11 +224,9 @@ fn a_person_who_may_not_write_in_a_project_cannot_change_their_list_of_it() {
 fn an_import_adds_the_store_lists_to_their_person_on_the_server() {
     let s = Sandbox::new();
     let server = s.server();
-    s.setup("host");
-    write(
-        &s.a3t_home("host").join("user/settings.toml"),
-        "[secrets.allow]\napp = [\"GH_TOKEN\"]\n",
-    );
+    OldStore::new(&s, "host")
+        .allowed_globals(&[("app", &["GH_TOKEN"])])
+        .commit();
     let (status, _) = api(
         &server,
         "POST",
@@ -319,7 +314,7 @@ fn an_admin_sets_the_hub_on_the_server_and_every_machine_uses_it() {
     let s = Sandbox::new();
     let server = s.server();
     let sam_token = add_person(&s, &server, "Sam");
-    let repo = s.machine("dev");
+    let (_store, repo) = s.old_machine("dev");
     s.connect(&server, "dev");
     // The dataset pointer the push records lives in the project on the server.
     std::fs::create_dir_all(server.data.join("projects/app")).unwrap();
@@ -381,7 +376,7 @@ fn an_admin_sets_the_hub_on_the_server_and_every_machine_uses_it() {
     assert!(logged.contains("hub.settings"), "{logged}");
 
     // A push goes to the server's namespace, not to the one in this
-    // machine's config.toml, which `ag setup` set to acme.
+    // machine's own settings, which name acme.
     ok(&s.az("dev", &s.root, &["migrate", "--vault", "--yes"]));
     assert_ok(&s.az_input(
         "dev",
