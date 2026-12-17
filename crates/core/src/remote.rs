@@ -34,7 +34,7 @@ pub use data::{
     SheetEntry, SheetList, TabText,
 };
 pub use mail::OpenedMail;
-pub use memory::NoteWritten;
+pub use memory::MemoryWritten;
 pub use vault::{Rotated, Stale};
 
 pub const HOME_ENV: &str = "AG_CLIENT_HOME";
@@ -452,13 +452,17 @@ impl Remote {
         Ok((docs, fetched_at(&dir)))
     }
 
-    // Agents' memory notes, of a project or of the person's own.
-    pub fn notes(&self, project: Option<&str>) -> Result<crate::notes::Notes> {
-        self.get(&notes_path(project, None)?)
+    // Agents' memory files, of a project or of the person's own.
+    pub fn memory_files(&self, project: Option<&str>) -> Result<crate::memory::files::MemoryFiles> {
+        self.get(&memory_path(project, None)?)
     }
 
-    pub fn note(&self, project: Option<&str>, path: &str) -> Result<crate::notes::Note> {
-        self.get(&notes_path(project, Some(path))?)
+    pub fn memory_file(
+        &self,
+        project: Option<&str>,
+        path: &str,
+    ) -> Result<crate::memory::files::MemoryFile> {
+        self.get(&memory_path(project, Some(path))?)
     }
 
     // The web address of a doc's page on the server.
@@ -1410,12 +1414,12 @@ fn scope_path(project: Option<&str>) -> Result<String> {
     })
 }
 
-// A note's parts are plain names, so its path needs no escaping.
-fn notes_path(project: Option<&str>, path: Option<&str>) -> Result<String> {
+// A memory file's parts are plain names, so its path needs no escaping.
+fn memory_path(project: Option<&str>, path: Option<&str>) -> Result<String> {
     let scope = format!("{}/memory", scope_path(project)?);
     Ok(match path {
         Some(path) => {
-            crate::notes::note_path(path)?;
+            crate::memory::files::file_path(path)?;
             format!("{scope}/{path}")
         }
         None => scope,

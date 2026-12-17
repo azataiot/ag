@@ -44,7 +44,7 @@ The web view is the ag server's (`ag server start`). It gives these protections:
 - Writes through the API and MCP take the token from the `Authorization` header only, so a page on another site cannot write through a browser that is signed in.
 - An MCP session acts as its agent only for the person who started it, and only while the session's token lives.
 - Every write is a git commit in the data folder, authored by the person, or by the agent, the person and the machine, and is listed by `ag server log`.
-- The server writes no doc or note through a symlink, and a memory note must be markdown inside its memory folder.
+- The server writes no doc or memory file through a symlink, and a memory file must be markdown inside its memory folder.
 - The client saves a person's token in `~/.ag/token` and session tokens in `~/.ag/sessions/`, readable by their owner only, and sends a token only over https or to this machine.
 
 ## What the ag server does not protect

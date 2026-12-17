@@ -12,7 +12,7 @@ pub enum HookEvent {
         #[arg(long)]
         file_pane_hint: bool,
     },
-    /// Say where the session works now, and send changed memory notes
+    /// Say where the session works now, and send changed memory files
     Stop,
 }
 
@@ -77,9 +77,9 @@ pub enum MemoryAction {
         #[arg(long)]
         adopt_link: bool,
     },
-    /// The memory notes on the ag server, yours and this project's
+    /// The memory files on the ag server, yours and this project's
     List,
-    /// Gone: the ag server keeps memory as notes. It says to use
+    /// Gone: the ag server keeps memory as files. It says to use
     /// `ag memory list` and `ag memory read`
     #[command(hide = true)]
     Show {
@@ -89,7 +89,7 @@ pub enum MemoryAction {
         #[arg(long)]
         machine: Option<String>,
     },
-    /// Print one memory note, such as `decisions.md`, of this project or your own
+    /// Print one memory file, such as `decisions.md`, of this project or your own
     Read {
         path: String,
         #[arg(long, conflicts_with = "project")]
@@ -97,10 +97,10 @@ pub enum MemoryAction {
         #[arg(long)]
         project: Option<String>,
     },
-    /// Copy a machine's Codex notes from the ag server into an empty Codex folder
+    /// Copy a machine's Codex memory files from the ag server into an empty Codex folder
     Restore {
         agent: String,
-        /// The machine whose notes to copy
+        /// The machine whose memory files to copy
         #[arg(long)]
         machine: String,
     },

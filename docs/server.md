@@ -76,10 +76,10 @@ From then on these commands use the server:
 | `ag search <words>` | Search every doc on the server |
 | `ag docs check <doc>` | Check the doc's typed questions and mermaid diagrams. `ag docs put` and `write_doc` refuse a diagram that does not parse. `ag docs fold` points to `ag server fold`, which runs where the server does |
 | `ag rules get`, `ag rules put <file> --base <revision>` | A project's `AGENTS.md`, or the global rules with `--global`. A put refreshes this machine's copy, which the repo's `AGENTS.md` links to |
-| `ag memory list`, `ag memory read <path> [--user]` | The memory notes of the person and of this project, and one note's text |
+| `ag memory list`, `ag memory read <path> [--user]` | The memory files of the person and of this project, and one file's text |
 | `ag memory link <agent>` | Keep the agent's memory folder on the server, as [Agent memory on a server machine](#agent-memory-on-a-server-machine) says |
 | `ag init` | Link the repo to its project folder as `./.ag`: the folder in `~/.ag/store` is only this machine's cache |
-| `ag memory restore <agent> --machine M` | Copy the Codex notes that machine M sent to the server into an empty `~/.codex/memories` |
+| `ag memory restore <agent> --machine M` | Copy the Codex memory files that machine M sent to the server into an empty `~/.codex/memories` |
 | `ag sheets set`, `list`, `get` | Write one tab of a sheet from a CSV file, list the sheets, and print one tab |
 | `ag pages add <name> <file or folder>`, `ag pages list` | Send a page whole, an HTML file or a folder with `index.html`, up to 40 MiB, and list the pages. A page that holds a symlink is refused before anything is sent |
 | `ag data list`, `push`, `add`, `pull` | Dataset pointers live on the server; the upload and download to the hub still run on this machine, with its hub settings and the hub token from the vault |
@@ -93,19 +93,19 @@ Docs are kept on each machine the same way, read-only, in `~/.ag/mirror/docs`. T
 
 ### Agent memory on a server machine
 
-`ag memory link claude`, `grok` or `codex` works with no store. Claude's and Grok's folders link to a copy in `~/.ag/store`, which is then only a cache of the server's notes, and Codex's folder is copied one way, as with a store:
+`ag memory link claude`, `grok` or `codex` works with no store. Claude's and Grok's folders link to a copy in `~/.ag/store`, which is then only a cache of the server's memory files, and Codex's folder is copied one way, as with a store:
 
-| Agent | Folder of the agent | Cache on this machine | Notes on the server |
+| Agent | Folder of the agent | Cache on this machine | Files on the server |
 |---|---|---|---|
 | Claude | `~/.claude/projects/<checkout>/memory` | `~/.ag/store/projects/<name>/memory/claude` | `claude/…` in the project's memory |
 | Grok | `~/.grok/memory-v2` | `~/.ag/store/memory/grok/<machine>` | `grok/<machine>/…` in your own memory |
 | Codex | `~/.codex/memories` | none: its markdown is read from its folder | `codex/<machine>/…` in your own memory |
 
-The link takes in the notes the folder already holds, keeps the old folder beside the link as a backup (`--adopt-link` also takes over a folder that links elsewhere), and sends the notes to the server at once. It lists the agent in `~/.ag/memory.toml` (or `$AG_CLIENT_HOME/memory.toml`), and only the agents listed there take part, as only linked folders did in a store. A Claude or Grok folder that a store already linked into `~/.a3t`, and Codex when a store's config registered it, take part too. For Claude, the session-start hook links each new checkout of a project to the project's cache by itself.
+The link takes in the memory files the folder already holds, keeps the old folder beside the link as a backup (`--adopt-link` also takes over a folder that links elsewhere), and sends the files to the server at once. It lists the agent in `~/.ag/memory.toml` (or `$AG_CLIENT_HOME/memory.toml`), and only the agents listed there take part, as only linked folders did in a store. A Claude or Grok folder that a store already linked into `~/.a3t`, and Codex when a store's config registered it, take part too. For Claude, the session-start hook links each new checkout of a project to the project's cache by itself.
 
-The session-start hook writes back each note that changed on this machine, then fetches the notes other machines wrote. The stop hook writes back too, at most once in five minutes for each project; a note that waits goes at a later stop or the next session start. Each write names the revision the note had when this machine last saw it, kept in a file beside the cache folder (such as `~/.ag/store/projects/<name>/memory/.claude.revisions.json`), so a note another machine changed meanwhile is never overwritten. When both sides changed a note, both are kept: the server's text takes the note's place, this machine's goes next to it as `<note>.conflict-<machine>-<time>.md`, which is written to the server as a note of its own, and the hook says so in one line. For Codex, whose folder stays as it is, the server's text is kept on the server as `<note>.conflict-server-<time>.md` instead.
+The session-start hook writes back each memory file that changed on this machine, then fetches the files other machines wrote. The stop hook writes back too, at most once in five minutes for each project; a file that waits goes at a later stop or the next session start. Each write names the revision the file had when this machine last saw it, kept in a file beside the cache folder (such as `~/.ag/store/projects/<name>/memory/.claude.revisions.json`), so a file another machine changed meanwhile is never overwritten. When both sides changed a file, both are kept: the server's text takes the file's place, this machine's goes next to it as `<file>.conflict-<machine>-<time>.md`, which is written to the server as a file of its own, and the hook says so in one line. For Codex, whose folder stays as it is, the server's text is kept on the server as `<file>.conflict-server-<time>.md` instead.
 
-Only markdown goes to the server. A note with credential-shaped text is held back, and the hook names the note and the line, never the text. So is a note the server refuses: larger than 256 KiB, more than six path parts with its agent's prefix, a name with other characters than letters, digits, `.`, `_` and `-`, or past 500 notes of one agent. The API has no delete, so a note removed on this machine stays on the server, and is not fetched again until it changes there. When the server cannot be reached, the hook says so in one line and the agent works with the cache as it is; a hook never fails a session.
+Only markdown goes to the server. A memory file with credential-shaped text is held back, and the hook names the file and the line, never the text. So is a file the server refuses: larger than 256 KiB, more than six path parts with its agent's prefix, a name with other characters than letters, digits, `.`, `_` and `-`, or past 500 files of one agent. The API has no delete, so a file removed on this machine stays on the server, and is not fetched again until it changes there. When the server cannot be reached, the hook says so in one line and the agent works with the cache as it is; a hook never fails a session.
 
 The docs that lived in a store before the server, in `~/.a3t` or the store behind a checkout's `./a3t` or `./.ag` link, stay readable and stay apart. `ag docs list --legacy` and `ag docs get --legacy <doc>` read them from those old stores, never from the server, and never write to them. A doc the server lacks is never answered from an old store: `ag docs get`, `ag review`, `ag comments` and `ag url` fail, and when an old store has a doc of that name the message says where it is and gives the `ag docs get --legacy` and `ag docs put` commands that read it or copy it to the server. `ag server import --docs --from <old store>` copies every doc the server lacks.
 
@@ -136,7 +136,7 @@ Each project has tasks that people and their agents claim, hand off and finish, 
 
 The web view's Skills page, at `/skills`, lists the hub skills and each project's skills in one list, with a search and a filter for each project, and opens each beside the list in an editor. See [Rules and skills](rules-and-skills.md#in-the-browser).
 
-The web view's Memory page, at `/memory`, lists the memory notes of the person and of each project they read, and opens each with its history and an edit form; its Agents page, at `/agents`, shows the agent sessions that work now and lately. See [Web view](web-view.md#console-and-keyboard).
+The web view's Memory page, at `/memory`, lists the memory files of the person and of each project they read, and opens each with its history and an edit form; its Agents page, at `/agents`, shows the agent sessions that work now and lately. See [Web view](web-view.md#console-and-keyboard).
 
 The web view's board, at `/board`, shows who works on what: the agent sessions that work now with their project, branch, worktree and the tasks they hold, then the runs that wait or work, the claimed, open and lately finished tasks, the runs that ended lately and the runners, in the projects you read. `/board?project=<name>` shows one project, and the inbox links to it.
 
@@ -199,7 +199,7 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 | `GET /{scope}/docs/{doc}/review?wait=N`, `POST …/review/done` | Wait up to a minute for a round, and answer it |
 | `POST /{scope}/docs/{doc}/handoff` | Record where the agent that waits on the doc works: its project, worktree, branch, commit and uncommitted count. Answers `recorded: false` when the latest record already shows that state |
 | `GET /search?q=…` | Search, with matched words in `[` and `]`. `kind`, `disposition` and `all=true` filter as `ag search` does |
-| `GET /{scope}/memory`, `GET`, `PUT /{scope}/memory/{path}` | Agents' memory notes: markdown under the scope's `memory/` folder |
+| `GET /{scope}/memory`, `GET`, `PUT /{scope}/memory/{path}` | Agents' memory files: markdown under the scope's `memory/` folder |
 | `GET /p/<project>/sheets`, `GET`, `PUT /p/<project>/sheets/{sheet}/tabs/{tab}` | The sheets with their tabs, and one tab's CSV as `text`, read or written whole. A new tab joins the sheet |
 | `GET /p/<project>/pages`, `PUT /p/<project>/pages/{page}` | The pages with their sizes, and a page replaced whole: `files`, each a `path` inside the page and its `content` in base64, one of them `index.html` |
 | `GET /p/<project>/datasets`, `GET`, `PUT /p/<project>/datasets/{name}` | The dataset pointers, and one pointer: a read answers `{"dataset": null}` when there is none. A write takes the pointer's fields and is checked as a read is |

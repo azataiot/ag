@@ -3,26 +3,26 @@
 ```bash
 ag memory link claude      # keep the agent's memory folder on the ag server, linked to a cache
 ag memory link grok        # the same for Grok
-ag memory link codex       # send Codex's notes to the server at each session start and stop
-ag memory list             # the memory notes of the person and of this project
-ag memory read decisions.md   # print one note of this project's memory (--user for your own)
-ag memory restore codex --machine east   # copy the notes of a machine into an empty Codex folder
+ag memory link codex       # send Codex's memory files to the server at each session start and stop
+ag memory list             # the memory files of the person and of this project
+ag memory read decisions.md   # print one file of this project's memory (--user for your own)
+ag memory restore codex --machine east   # copy the memory files of a machine into an empty Codex folder
 ```
 
-Agent memory lives on the ag server, as notes under its `memory/` folders, which agents also read and write through MCP:
+Agent memory lives on the ag server, as markdown files under its `memory/` folders, which agents also read and write through MCP:
 
-| Agent | Folder of the agent | Notes on the server | How |
+| Agent | Folder of the agent | Files on the server | How |
 |---|---|---|---|
 | Claude | `~/.claude/projects/<checkout>/memory` | `claude/…` in the project's memory | a link to a cache in `~/.ag/store` |
 | Grok | `~/.grok/memory-v2` | `grok/<machine>/…` in your own memory | a link to a cache in `~/.ag/store` |
 | Codex | `~/.codex/memories` | `codex/<machine>/…` in your own memory | sent one way from its folder |
 
-The session hooks write the agent's notes to the server and fetch what other machines wrote. See [Agent memory on a server machine](server.md#agent-memory-on-a-server-machine).
+The session hooks write the agent's memory files to the server and fetch what other machines wrote. See [Agent memory on a server machine](server.md#agent-memory-on-a-server-machine).
 
-The benefit for Claude: its own folder belongs to one checkout path on one machine. The notes on the server belong to the project. Thus each checkout that you link, on each machine, reads and writes the same memory.
+The benefit for Claude: its own folder belongs to one checkout path on one machine. The memory files on the server belong to the project. Thus each checkout that you link, on each machine, reads and writes the same memory.
 
-The benefit for Codex and Grok: the notes of each machine are on the server. Another machine or another agent reads them with `ag memory list` and `ag memory read`. A new machine gets the Codex notes of an old one with `ag memory restore`, into an empty `~/.codex/memories`. Claude's and Grok's notes need no restore: `ag memory link` fetches them.
+The benefit for Codex and Grok: the memory files of each machine are on the server. Another machine or another agent reads them with `ag memory list` and `ag memory read`. A new machine gets the Codex memory files of an old one with `ag memory restore`, into an empty `~/.codex/memories`. Claude's and Grok's memory files need no restore: `ag memory link` fetches them.
 
-The web view's Memory page (`G Y`) lists the notes, shows each note's history, and edits a note. See [the ag server](server.md).
+The web view's Memory page (`G Y`) lists the memory files, shows each file's history, and edits a file. See [the ag server](server.md).
 
-`ag memory link` keeps the old folder beside the link as a backup. With `--adopt-link`, it also takes over a folder that links to another place. Only markdown goes to the server, and a note with credential-shaped text is held back, with the note and the line named. Each agent's own state stays on its machine.
+`ag memory link` keeps the old folder beside the link as a backup. With `--adopt-link`, it also takes over a folder that links to another place. Only markdown goes to the server, and a memory file with credential-shaped text is held back, with the file and the line named. Each agent's own state stays on its machine.

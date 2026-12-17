@@ -1,6 +1,6 @@
 // Agent memory on machines that use an ag server and have no store: `ag
 // init` and the session hooks need no store, the agent's folder
-// links to a cache of the server's notes, and the hooks write the notes
+// links to a cache of the server's memory files, and the hooks write the memory files
 // back and fetch what other machines wrote.
 
 mod common;
@@ -86,7 +86,7 @@ fn init_with_a_server_makes_the_link_without_a_store() {
 }
 
 #[test]
-fn notes_go_from_one_machine_to_another_through_the_server() {
+fn memory_files_go_from_one_machine_to_another_through_the_server() {
     let sb = Sandbox::new();
     let (server, repos) = setup(&sb, &["dev", "lab"]);
     let (dev, lab) = (&repos[0], &repos[1]);
@@ -94,14 +94,14 @@ fn notes_go_from_one_machine_to_another_through_the_server() {
 
     // dev keeps Claude's memory on the server, with nothing in it yet.
     let said = ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
-    assert!(said.contains("0 note(s) written"), "{said}");
+    assert!(said.contains("0 file(s) written"), "{said}");
     let cache = sb.cache_home("dev").join("projects/app/memory/claude");
     assert_eq!(std::fs::read_link(claude_dir(&sb, dev)).unwrap(), cache);
 
-    // lab's Claude already wrote a note: the link takes it in and sends it.
+    // lab's Claude already wrote a memory file: the link takes it in and sends it.
     write(&claude_dir(&sb, lab).join("plan.md"), "Ship Friday.\n");
     let said = ok(&sb.az("lab", lab, &["memory", "link", "claude"]));
-    assert!(said.contains("1 note(s) written"), "{said}");
+    assert!(said.contains("1 file(s) written"), "{said}");
     assert_eq!(read(&stored.join("plan.md")), "Ship Friday.\n");
     assert!(
         std::fs::symlink_metadata(claude_dir(&sb, lab))
@@ -118,7 +118,7 @@ fn notes_go_from_one_machine_to_another_through_the_server() {
         "Ship Friday.\n"
     );
 
-    // A changed note and a new one go back at the stop.
+    // A changed memory file and a new one go back at the stop.
     write(&claude_dir(&sb, dev).join("plan.md"), "Ship the 18th.\n");
     write(&claude_dir(&sb, dev).join("topics/db.md"), "Use sqlite.\n");
     let said = hook(&sb, "dev", dev, "stop");
@@ -156,7 +156,7 @@ fn notes_go_from_one_machine_to_another_through_the_server() {
 }
 
 #[test]
-fn a_note_changed_on_two_machines_keeps_both() {
+fn a_memory_file_changed_on_two_machines_keeps_both() {
     let sb = Sandbox::new();
     let (server, repos) = setup(&sb, &["dev", "lab"]);
     let (dev, lab) = (&repos[0], &repos[1]);
@@ -176,11 +176,11 @@ fn a_note_changed_on_two_machines_keeps_both() {
     write(&claude_dir(&sb, dev).join("plan.md"), "Ship Tuesday.\n");
     let said = hook(&sb, "dev", dev, "stop");
     assert!(
-        said.contains("ag: claude memory note plan.md changed on the server too"),
+        said.contains("ag: claude memory file plan.md changed on the server too"),
         "{said}"
     );
     // dev now holds the server's text, and its own beside it, which went
-    // to the server as a note of its own.
+    // to the server as a memory file of its own.
     assert_eq!(
         read(&claude_dir(&sb, dev).join("plan.md")),
         "Ship Monday.\n"
@@ -220,7 +220,7 @@ fn a_note_changed_on_two_machines_keeps_both() {
 }
 
 #[test]
-fn a_note_with_a_credential_is_not_sent() {
+fn a_memory_file_with_a_credential_is_not_sent() {
     let sb = Sandbox::new();
     let (server, repos) = setup(&sb, &["dev"]);
     let dev = &repos[0];
@@ -233,13 +233,13 @@ fn a_note_with_a_credential_is_not_sent() {
     write(&claude_dir(&sb, dev).join("plan.md"), "Ship Friday.\n");
     let said = hook(&sb, "dev", dev, "stop");
     assert!(
-        said.contains("ag: claude memory note keys.md holds credential-shaped text on line 2"),
+        said.contains("ag: claude memory file keys.md holds credential-shaped text on line 2"),
         "{said}"
     );
     assert!(!said.contains("abcdefgh"), "{said}");
     assert!(!stored.join("keys.md").exists());
     assert_eq!(read(&stored.join("plan.md")), "Ship Friday.\n");
-    // Only markdown goes, and the note stays on this machine.
+    // Only markdown goes, and the memory file stays on this machine.
     write(&claude_dir(&sb, dev).join("state.db"), "db");
     unstamp(&sb, "dev");
     hook(&sb, "dev", dev, "stop");
@@ -264,7 +264,7 @@ fn the_hooks_say_one_line_and_exit_0_when_the_server_is_down() {
         assert_eq!(lines.len(), 1, "{event}: {said}");
         assert!(lines[0].contains("cannot sync with"), "{event}: {said}");
     }
-    // The note waits on this machine.
+    // The memory file waits on this machine.
     assert_eq!(
         read(&claude_dir(&sb, dev).join("plan.md")),
         "Ship Friday.\n"
@@ -284,7 +284,7 @@ fn codex_and_grok_keep_one_folder_per_machine_in_your_own_memory() {
     write(&codex.join(".git/HEAD"), "ref: refs/heads/main\n");
     write(&codex.join("skills/x/SKILL.md"), "# skill\n");
     let said = ok(&sb.az("dev", dev, &["memory", "link", "codex"]));
-    assert!(said.contains("1 note(s) written"), "{said}");
+    assert!(said.contains("1 file(s) written"), "{said}");
     assert!(codex.is_dir() && !codex.is_symlink());
     let stored = server.data.join("memory/codex/dev");
     assert_eq!(read(&stored.join("MEMORY.md")), "# Codex\n");

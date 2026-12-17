@@ -1,12 +1,12 @@
 {% extends "base.html" %}
-{% block main_class %} class="console memory-note"{% endblock %}
+{% block main_class %} class="console memory-file"{% endblock %}
 {% block content %}
 <div class="head">
 <h1 dir="auto">{{ path }}</h1>
-<p class="sub">{% if let Some(p) = project %}A memory note of <a href="/p/{{ p }}">{{ p }}</a>.{% else %}One of your memory notes.{% endif %}{% if let Some(first) = history.first() %} Last {{ first.what }} by <b dir="auto">{{ first.author }}</b>, <span title="{{ first.when.full }}">{{ first.when.short }}</span>.{% endif %}</p>
+<p class="sub">{% if let Some(p) = project %}A memory file of <a href="/p/{{ p }}">{{ p }}</a>.{% else %}One of your memory files.{% endif %}{% if let Some(first) = history.first() %} Last {{ first.what }} by <b dir="auto">{{ first.author }}</b>, <span title="{{ first.when.full }}">{{ first.when.short }}</span>.{% endif %}</p>
 </div>
 {%- if let Some(old) = at %}
-<p class="calm" role="status">This is the note as it was at <code>{{ old.short }}</code>{% if !old.author.is_empty() %}, {{ old.what }} by <b dir="auto">{{ old.author }}</b> <span title="{{ old.when.full }}">{{ old.when.short }}</span>{% endif %}. <a href="{{ href }}">Back to the current version</a>.</p>
+<p class="calm" role="status">This is the file as it was at <code>{{ old.short }}</code>{% if !old.author.is_empty() %}, {{ old.what }} by <b dir="auto">{{ old.author }}</b> <span title="{{ old.when.full }}">{{ old.when.short }}</span>{% endif %}. <a href="{{ href }}">Back to the current version</a>.</p>
 {%- endif %}
 
 <article class="prose memory-text" dir="auto">{{ html|safe }}</article>
@@ -19,9 +19,9 @@
 <p class="sign-in-error" role="alert">{{ why }}</p>
 {%- endif %}
 <input type="hidden" name="base" value="{{ base }}">
-<label for="ag_note-text">{{ path }}</label>
-<textarea id="ag_note-text" name="text" dir="auto" rows="18" spellcheck="true">{{ draft }}</textarea>
-<p class="hint">Saving makes a new version in the history. If someone changed the note since you opened it, nothing is overwritten: you are asked to look again.</p>
+<label for="ag_memory-text">{{ path }}</label>
+<textarea id="ag_memory-text" name="text" dir="auto" rows="18" spellcheck="true">{{ draft }}</textarea>
+<p class="hint">Saving makes a new version in the history. If someone changed the file since you opened it, nothing is overwritten: you are asked to look again.</p>
 <div class="actions"><button type="submit">{% if at.is_some() %}Save as the current version{% else %}Save{% endif %}</button></div>
 </form>
 </details>

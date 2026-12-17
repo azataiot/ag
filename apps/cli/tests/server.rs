@@ -2113,7 +2113,7 @@ fn docs_check_fold_and_memory_work_with_a_server() {
     let listed = text(&run(&["memory", "list"]));
     assert_eq!(
         listed,
-        "user: 1 note\n  habits.md\ndemo: 1 note\n  decisions.md\n"
+        "user: 1 file\n  habits.md\ndemo: 1 file\n  decisions.md\n"
     );
     assert_eq!(
         text(&run(&["memory", "read", "decisions.md"])),
@@ -2123,7 +2123,7 @@ fn docs_check_fold_and_memory_work_with_a_server() {
         text(&run(&["memory", "read", "habits.md", "--user"])),
         "Short commits.\n"
     );
-    assert!(failed(run(&["memory", "read", "../x.md"])).contains("not a note path"));
+    assert!(failed(run(&["memory", "read", "../x.md"])).contains("not a memory file path"));
     assert!(failed(run(&["memory", "show", "claude"])).contains("ag memory list"));
 
     // The flat doc is no doc until the server folds it, with the server stopped.
@@ -5510,7 +5510,7 @@ fn the_memory_pages_show_notes_their_history_and_save_an_edit() {
     // The list: the person's own notes, then each project they read.
     let (status, page) = get(&ana, "/memory");
     assert_eq!(status, 200, "{page}");
-    assert!(page.contains("Notes outside projects"), "{page}");
+    assert!(page.contains("Memory files outside projects"), "{page}");
     assert!(
         page.contains(r#"href="/u/memory/codex/mac/notes.md""#),
         "{page}"

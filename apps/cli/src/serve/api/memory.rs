@@ -1,10 +1,10 @@
-// The agents' memory notes, over the API: the markdown under `memory/` for
+// The agents' memory files, over the API: the markdown under `memory/` for
 // the user and under a project's `memory/`, read and written whole.
 
 use super::{WRITE_TURN, base_of, blocking, failed, reader, scope_of, writer};
 use crate::serve::{App, Shared, Viewer};
-use ag_core::notes;
-use ag_core::remote::NoteWritten;
+use ag_core::memory::files;
+use ag_core::remote::MemoryWritten;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, State};
@@ -31,7 +31,7 @@ async fn list(State(app): Shared, viewer: Viewer, parts: Option<Parts>) -> Respo
     }
     let project = parts.and_then(|Path(p)| p.get("project").cloned());
     blocking(
-        move || match notes::list(&app.home, scope_of(project.as_deref())) {
+        move || match files::list(&app.home, scope_of(project.as_deref())) {
             Ok(found) => Json(found).into_response(),
             Err(e) => failed(&app, &e),
         },
@@ -46,7 +46,7 @@ async fn read(State(app): Shared, viewer: Viewer, Path(parts): Parts) -> Respons
     blocking(move || {
         let project = parts.get("project").map(String::as_str);
         let path = parts.get("path").map(String::as_str).unwrap_or_default();
-        match notes::read(&app.home, scope_of(project), path) {
+        match files::read(&app.home, scope_of(project), path) {
             Ok(note) => Json(note).into_response(),
             Err(e) => failed(&app, &e),
         }
@@ -55,23 +55,23 @@ async fn read(State(app): Shared, viewer: Viewer, Path(parts): Parts) -> Respons
 }
 
 #[derive(Deserialize)]
-pub(in crate::serve) struct NoteWrite {
+pub(in crate::serve) struct MemoryWrite {
     pub(in crate::serve) text: String,
     #[serde(default)]
     pub(in crate::serve) base: Option<String>,
 }
 
-// Writes a note and records it in the history, as the API, MCP and the
+// Writes a memory file and records it in the history, as the API, MCP and the
 // web view all do.
 pub(in crate::serve) fn put(
     app: &App,
     viewer: Viewer,
     project: Option<&str>,
     path: &str,
-    input: &NoteWrite,
-) -> ag_core::Result<NoteWritten> {
+    input: &MemoryWrite,
+) -> ag_core::Result<MemoryWritten> {
     let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
-    let written = notes::put(
+    let written = files::put(
         &app.home,
         scope_of(project),
         path,
@@ -86,7 +86,7 @@ pub(in crate::serve) fn put(
         };
         app.wrote(&viewer, action, &written.file);
     }
-    Ok(NoteWritten {
+    Ok(MemoryWritten {
         revision: written.revision,
         created: written.created,
         changed: written.changed,
@@ -98,7 +98,7 @@ async fn write(
     viewer: Viewer,
     headers: HeaderMap,
     Path(parts): Parts,
-    Json(input): Json<NoteWrite>,
+    Json(input): Json<MemoryWrite>,
 ) -> Response {
     let actor = match writer(viewer, &headers) {
         Ok(actor) => actor,

@@ -2,6 +2,7 @@ use crate::docs::check_part;
 use crate::{Error, Home, Result};
 use std::path::{Path, PathBuf};
 
+pub mod files;
 pub mod served;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -183,8 +184,8 @@ fn refuse_hits(hits: Vec<String>) -> Result<()> {
     )))
 }
 
-// A nested .gitignore or .gitattributes is no note, and would change how
-// a clone of the cache treats the notes.
+// A nested .gitignore or .gitattributes is no memory file, and would change how
+// a clone of the cache treats the memory files.
 fn refuse_git_rules(files: &[PathBuf]) -> Result<()> {
     let rules: Vec<String> = files
         .iter()
@@ -198,7 +199,7 @@ fn refuse_git_rules(files: &[PathBuf]) -> Result<()> {
         return Ok(());
     }
     Err(Error::new(format!(
-        "{} are no notes, and would change what git tracks. Remove them first",
+        "{} are no memory files, and would change what git tracks. Remove them first",
         rules.join(", ")
     )))
 }
@@ -297,7 +298,7 @@ fn copy_into(source: &Path, files: &[PathBuf], target: &Path) -> Result<()> {
 }
 
 // Moves the agent's folder into `target`, this machine's cache of the
-// server's notes, and links it back.
+// server's memory files, and links it back.
 pub(crate) fn link_folder(
     agent: Agent,
     native: &Path,

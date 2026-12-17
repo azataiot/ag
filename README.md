@@ -56,7 +56,7 @@ ag gives you these things:
 
 - **Docs that follow you**: a plan, a research note or a report is a doc on the server. Every machine and every checkout of the project reads it at once.
 - **A review loop with a record**: read a doc in the browser, comment on a selection and send the round. The agent waits with `ag review`, answers each comment and waits again.
-- **Memory that more than one agent can read**: the notes of Claude, Codex and Grok go to the server as markdown. `ag memory read` prints a note of one agent for another.
+- **Memory that more than one agent can read**: the memory files of Claude, Codex and Grok go to the server as markdown. `ag memory read` prints a file of one agent for another.
 - **One set of rules and skills**: write `AGENTS.md` and each skill one time. ag links them to the place where each agent reads them, for Claude, Codex, Antigravity and Grok.
 - **Secrets that agents use but do not see**: `ag secrets run -- <command>` passes secrets to a command. `ag` itself never prints a value, and a guard hook refuses a tool call that names a key file.
 - **Clean project repos**: the data is behind the `./.ag` link, and git ignores the link. Your project history holds no agent docs, memory or rules.
