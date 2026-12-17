@@ -117,25 +117,35 @@ just install
 
 The build uses the optimized `local` profile and keeps its files in the checkout's `target` folder, or in `CARGO_TARGET_DIR` when that is set. The first build takes a few minutes. After that, `just install` and `just update` recompile only the code that changed. The `local` profile skips the link-time optimization and the single codegen unit of the release archives, so its binary is a little larger.
 
-A source build has no release source, so `ag update` stops. Run `just update` in the checkout, or set `A3T_RELEASE_REPO` to `owner/name` at build time. A debug build also reads `A3T_RELEASE_REPO` at run time.
+A source build has no release source, so `ag update` stops. Run `just update` in the checkout, or set `AG_RELEASE_REPO` to `owner/name` at build time. A debug build also reads `AG_RELEASE_REPO` at run time.
 
 ## Move from az to ag
 
-The command was named `az`, and the project file `az.toml`, before the rename to ag. Both still work:
+ag was named a3t, with the command `az`, before the rename. For one release the former names still work beside the new ones:
 
-- `az` runs the same command as `ag`. Its output and exit codes are the same. On a terminal it adds one line to stderr that names `az migrate`.
-- A folder with no `ag.toml` reads `az.toml`. When both are there, `ag.toml` wins and `ag doctor` names the other.
+| Former name | New name | Until you move it |
+|---|---|---|
+| the command `az` (and `a3t`) | `ag` | runs the same command. On a terminal it adds one line to stderr that names `az migrate` |
+| the variables `A3T_*`, such as `A3T_HOME` | `AG_*`, such as `AG_HOME` | read when the new one is unset, with one line on stderr that names the new variable. A hook and the guard stay quiet |
+| this machine's cache `~/.a3t` | `~/.ag/store` | used while `~/.ag/store` is missing, with one line on stderr that names `ag migrate` |
+| a repo's link `./a3t` | `./.ag` | `ag init` and the session-start hook replace it with `./.ag` |
+| the hook markers `# a3t-hook-start`, `# a3t-hook-stop`, `# a3t-guard` | `# ag-hook-start`, `# ag-hook-stop`, `# ag-guard` | `ag hooks install` replaces the old hooks in place |
+| the keychain items `a3t machine key` and `a3t recovery key` (macOS) | `ag machine key` and `ag recovery key` | read, and copied to the new name |
+
+The project file `az.toml` is no longer read. In a folder that has an `az.toml` and no `ag.toml`, every command that needs the project file fails with a message that says to rename it: `git mv az.toml ag.toml`.
 
 `ag migrate` shows what it would change and changes nothing. `ag migrate --yes` makes the changes:
 
 ```bash
-az migrate          # show the plan
-az migrate --yes    # rename az.toml to ag.toml, and add ag beside az
+ag migrate          # show the plan
+ag migrate --yes    # move ~/.a3t to ~/.ag/store and ./a3t to ./.ag
 ```
 
-- It renames `az.toml` to `ag.toml` in the project of the current folder, with `git mv` when git tracks the file. With `--keep`, it copies the file and leaves `az.toml` as it is.
+- It moves this machine's cache from `~/.a3t` to `~/.ag/store`. When both exist, it moves neither and says so: keep the one you need, move the other away, and run it again. With `AG_HOME` set, the cache stays where that names.
+- It renames the current repo's link `./a3t` to `./.ag`, or removes it when `./.ag` is already there. Other repos get `./.ag` from `ag init`, the session-start hook or `ag migrate` run there.
+- It points the agents' memory links that led into `~/.a3t` to the new place.
 - Run as `az`, it adds a link named `ag` beside that `az`, unless something named `ag` is already there.
-- It never writes over a file. If `ag.toml` appears while it runs, it stops and leaves `az.toml` as it was.
+- It never writes over a file or folder, and a second run finds nothing to do.
 - It moves the names of `[secrets] global` into your list of the project on the ag server, and then removes that list from `ag.toml`. It keeps the other keys and the comments of the file. See [Layers](secrets.md#layers).
 
-The agent hooks, `A3T_*` variables and the `./a3t` link keep their names, so a migrated project needs nothing else. Commit the changed `ag.toml`.
+`store = "a3t"` in `ag.toml` still works, as does `store = "ag"`. An old store in `~/.a3t` stays readable: `ag docs list --legacy` reads it, and `ag server import --from ~/.a3t` copies it to an ag server. Commit the changed `ag.toml`.

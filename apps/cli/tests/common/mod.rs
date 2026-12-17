@@ -38,8 +38,8 @@ impl Sandbox {
         self.root.join(name).display().to_string()
     }
 
-    pub fn a3t_home(&self, machine: &str) -> PathBuf {
-        self.root.join("home").join(format!("a3t-{machine}"))
+    pub fn cache_home(&self, machine: &str) -> PathBuf {
+        self.root.join("home").join(format!("store-{machine}"))
     }
 
     pub fn az(&self, machine: &str, cwd: &Path, args: &[&str]) -> Output {
@@ -55,18 +55,17 @@ impl Sandbox {
         cmd.args(args)
             .current_dir(cwd)
             .env("HOME", self.root.join("home"))
-            .env("A3T_HOME", self.a3t_home(machine))
-            .env("A3T_MACHINE", machine)
+            .env("AG_HOME", self.cache_home(machine))
             .env("TMPDIR", self.tmp())
             .env(
-                "A3T_CONFIG_DIR",
+                "AG_CONFIG_DIR",
                 self.root.join("home").join(format!("config-{machine}")),
             )
             .env(
-                "A3T_RECOVERY_FILE",
+                "AG_RECOVERY_FILE",
                 self.root.join("home").join(format!("recovery-{machine}")),
             )
-            .env("A3T_IDENTITY_KEYCHAIN_FILE", self.identity_file(machine))
+            .env("AG_IDENTITY_KEYCHAIN_FILE", self.identity_file(machine))
             .env("GIT_CONFIG_GLOBAL", self.root.join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("XDG_CONFIG_HOME")
@@ -78,8 +77,12 @@ impl Sandbox {
             )
             .env_remove("AG_SERVER_URL")
             .env_remove("AG_TOKEN")
-            .env_remove("AG_SERVER_HOME")
-            .env_remove("A3T_SERVE_TOKEN");
+            .env_remove("AG_SERVER_HOME");
+        // A variable that the shell of the test sets under its former name
+        // must not reach the command.
+        for var in LEGACY_VARS {
+            cmd.env_remove(var);
+        }
         for var in REPO_VARS.iter().chain(&AGENT_VARS) {
             cmd.env_remove(var);
         }
@@ -94,7 +97,7 @@ impl Sandbox {
         let dir = self.root.join(name);
         std::fs::create_dir_all(&dir).unwrap();
         git_env(&self.root, &dir, &["init", "--quiet"]);
-        std::fs::write(dir.join("az.toml"), toml).unwrap();
+        std::fs::write(dir.join("ag.toml"), toml).unwrap();
         dir
     }
 }
@@ -129,13 +132,31 @@ pub const REPO_VARS: [&str; 16] = [
 
 // A test may run inside an agent shell, which exports these. Inherited, they
 // give every reply and record the name of that agent.
-pub const AGENT_VARS: [&str; 6] = [
+pub const AGENT_VARS: [&str; 7] = [
+    "AG_AGENT",
     "A3T_AGENT",
     "CODEX_THREAD_ID",
     "GROK_SESSION_ID",
     "ANTIGRAVITY_CONVERSATION_ID",
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDECODE",
+];
+
+// The former names of the variables ag reads, which still work for one
+// release.
+pub const LEGACY_VARS: [&str; 12] = [
+    "A3T_HOME",
+    "A3T_CONFIG_DIR",
+    "A3T_RECOVERY_FILE",
+    "A3T_IDENTITY_KEYCHAIN_FILE",
+    "A3T_KEYCHAIN_WAIT_MS",
+    "A3T_HF_COMMAND",
+    "A3T_RELEASE_REPO",
+    "A3T_RELEASE_API",
+    "A3T_WT_PATH",
+    "A3T_WT_FORMAT",
+    "A3T_WT_BASE",
+    "A3T_WT_INCLUDE",
 ];
 
 pub fn git_command() -> Command {
@@ -227,7 +248,7 @@ pub fn served(s: &Sandbox, machine: &str, path: &str) -> (u16, String) {
     let added = s.server_cmd(&data, &["person", "add", "Ana"]);
     assert_ok(&added);
     let token = stdout(&added).lines().nth(1).unwrap().to_string();
-    let home = s.a3t_home(machine);
+    let home = s.cache_home(machine);
     for folder in ["projects", "user"] {
         if home.join(folder).exists() {
             let copied = std::process::Command::new("cp")
@@ -811,7 +832,7 @@ impl Sandbox {
     // The home folders of a machine that keeps no store: what a command
     // needs to know the machine, and nothing that a sync would share.
     pub fn cache(&self, machine: &str) -> PathBuf {
-        let home = self.a3t_home(machine);
+        let home = self.cache_home(machine);
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(
             home.join("config.toml"),
@@ -825,7 +846,7 @@ impl Sandbox {
 
 // A store as a machine kept it before the ag server, made on disk without
 // `ag setup`: a git repo with the config.toml, the ignores and the folders
-// that setup gives a store, at the machine's A3T_HOME. For `ag server
+// that setup gives a store, at the machine's AG_HOME. For `ag server
 // import`, the legacy reader and `ag migrate --vault`.
 pub struct OldStore {
     pub root: PathBuf,
@@ -835,7 +856,7 @@ pub struct OldStore {
 
 impl OldStore {
     pub fn new(sb: &Sandbox, machine: &str) -> OldStore {
-        OldStore::at(sb, machine, sb.a3t_home(machine))
+        OldStore::at(sb, machine, sb.cache_home(machine))
     }
 
     // An old store of a machine in another folder, as a server's `[legacy]

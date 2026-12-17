@@ -1,4 +1,4 @@
-use crate::init::LINK_NAME;
+use crate::init::{LEGACY_LINK_NAME, LINK_NAME};
 use crate::remote::Remote;
 use crate::{Home, Project};
 use std::path::{Path, PathBuf};
@@ -41,6 +41,36 @@ pub fn report(home: &Home, cwd: &Path, emit: &mut dyn FnMut(String)) {
         }
         Err(e) => format!("project: {e}"),
     });
+    if let Ok(project) = Project::find(cwd)
+        && std::fs::symlink_metadata(project.root.join(LEGACY_LINK_NAME))
+            .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        lines.push(format!(
+            "project {}: ./{LEGACY_LINK_NAME} is the former name of ./{LINK_NAME}: run `ag init` or `ag migrate --yes` to replace it",
+            project.name
+        ));
+    }
+    if let Some(user_home) = crate::home::user_home()
+        .ok()
+        .filter(|_| crate::env::var_os(crate::home::HOME_ENV).is_none())
+    {
+        let old = user_home.join(crate::home::LEGACY_FOLDER);
+        if std::fs::symlink_metadata(&old).is_ok() {
+            lines.push(if home.root == old {
+                format!(
+                    "cache: {} is the former place of ~/{}: run `ag migrate --yes` to move it",
+                    old.display(),
+                    crate::home::FOLDER
+                )
+            } else {
+                format!(
+                    "cache: {} is still there beside {}, which ag uses: ag no longer reads it. `ag server import` copies an old store to an ag server",
+                    old.display(),
+                    home.root.display()
+                )
+            });
+        }
+    }
     lines.extend(store_line(cwd));
     if let Some(note) = Project::find(cwd).ok().and_then(|p| p.file_notice()) {
         lines.push(format!("project file: {note}"));

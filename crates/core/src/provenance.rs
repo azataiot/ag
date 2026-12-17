@@ -97,9 +97,9 @@ struct Checkout {
     uncommitted: usize,
 }
 
-// A repo nested in a checkout, such as a submodule, finds the az.toml of the
+// A repo nested in a checkout, such as a submodule, finds the ag.toml of the
 // outer repo, but it is not a checkout of that project. The checkout counts
-// only when its work tree holds the folder of the az.toml.
+// only when its work tree holds the folder of the ag.toml.
 fn checkout(cwd: &Path, user_home: Option<&Path>, project_root: Option<&Path>) -> Option<Checkout> {
     let top = git::run(cwd, &["rev-parse", "--show-toplevel"]).ok()?;
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());

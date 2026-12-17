@@ -4561,7 +4561,7 @@ fn rules_install_on_a_server_client_moves_a_store_link_to_the_mirror() {
     let sb = Sandbox::new();
     let (_server, _repo, mirror) = store_and_server_client(&sb);
     let home = sb.root.join("home");
-    let store_rules = sb.a3t_home("dev").join("user/AGENTS.md");
+    let store_rules = sb.cache_home("dev").join("user/AGENTS.md");
     // Linked from the store before this machine used a server, with a
     // backup from an older tool beside it.
     std::fs::create_dir_all(home.join(".claude")).unwrap();
@@ -4615,7 +4615,7 @@ fn a_doc_that_is_only_a_file_fails_loudly_and_its_url_is_the_servers() {
     std::fs::create_dir_all(sb.root.join("server-data/projects/demo/docs")).unwrap();
 
     // A chain doc written as a file in the old store, never shared.
-    let store = sb.a3t_home("dev");
+    let store = sb.cache_home("dev");
     let file = store.join("projects/demo/docs/chain/index.md");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "# Chain\n").unwrap();

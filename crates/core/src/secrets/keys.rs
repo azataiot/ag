@@ -18,12 +18,10 @@ pub const RECOVERY_TAG: &str = "recovery";
 // Screen Sharing on a Mac with no monitor.
 const KEY_WAIT: Duration = Duration::from_secs(60);
 
-// Tests set A3T_KEYCHAIN_WAIT_MS; release builds ignore it.
+// Tests set AG_KEYCHAIN_WAIT_MS; release builds ignore it.
 fn key_wait(default: Duration) -> Duration {
     if cfg!(debug_assertions)
-        && let Some(ms) = std::env::var("A3T_KEYCHAIN_WAIT_MS")
-            .ok()
-            .and_then(|v| v.parse().ok())
+        && let Some(ms) = crate::env::var("AG_KEYCHAIN_WAIT_MS").and_then(|v| v.parse().ok())
     {
         return Duration::from_millis(ms);
     }
@@ -104,7 +102,11 @@ fn parse_identity(text: &str, place: &str) -> Result<Identity> {
 }
 
 #[cfg(target_os = "macos")]
-const IDENTITY_SERVICE: &str = "a3t machine key";
+const IDENTITY_SERVICE: &str = "ag machine key";
+// The name an older ag stored the key under. It is still read for one
+// release.
+#[cfg(target_os = "macos")]
+const LEGACY_IDENTITY_SERVICE: &str = "a3t machine key";
 
 // The one place that holds a secret key: the macOS keychain, or a file that
 // stands in for it in debug builds.
@@ -158,9 +160,11 @@ impl KeySlot {
     fn find_now(&self) -> Result<Option<Zeroizing<String>>> {
         match self {
             #[cfg(target_os = "macos")]
-            KeySlot::Keychain { account } => {
-                Ok(keychain_get(IDENTITY_SERVICE, account)?.map(Zeroizing::new))
-            }
+            KeySlot::Keychain { account } => Ok(keychain_get_or_former(
+                (IDENTITY_SERVICE, account.as_str()),
+                (LEGACY_IDENTITY_SERVICE, account.as_str()),
+            )?
+            .map(Zeroizing::new)),
             KeySlot::StandIn(path) => match std::fs::read_to_string(path) {
                 Ok(text) => Ok(Some(Zeroizing::new(text))),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -194,13 +198,13 @@ impl KeySlot {
     }
 }
 
-// Tests and machines without a keychain set A3T_IDENTITY_KEYCHAIN_FILE to a
+// Tests and machines without a keychain set AG_IDENTITY_KEYCHAIN_FILE to a
 // file that stands in for the keychain item. Release builds ignore that
-// variable, as they ignore A3T_RECOVERY_FILE. The account is the config
+// variable, as they ignore AG_RECOVERY_FILE. The account is the config
 // folder, so two config folders on one Mac keep two keys.
 fn identity_slot() -> Result<Option<KeySlot>> {
     if cfg!(debug_assertions)
-        && let Some(path) = std::env::var_os("A3T_IDENTITY_KEYCHAIN_FILE")
+        && let Some(path) = crate::env::var_os("AG_IDENTITY_KEYCHAIN_FILE")
     {
         return Ok(Some(KeySlot::StandIn(PathBuf::from(path))));
     }
@@ -477,16 +481,22 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-const KEYCHAIN_SERVICE: &str = "a3t recovery key";
+const KEYCHAIN_SERVICE: &str = "ag recovery key";
 #[cfg(target_os = "macos")]
-const KEYCHAIN_ACCOUNT: &str = "a3t";
+const KEYCHAIN_ACCOUNT: &str = "ag";
+// The names an older ag stored the recovery key under, still read for one
+// release.
+#[cfg(target_os = "macos")]
+const LEGACY_KEYCHAIN_SERVICE: &str = "a3t recovery key";
+#[cfg(target_os = "macos")]
+const LEGACY_KEYCHAIN_ACCOUNT: &str = "a3t";
 
 // Tests and machines without a keychain store the recovery key in a file
-// named by A3T_RECOVERY_FILE instead. Release builds ignore that variable,
+// named by AG_RECOVERY_FILE instead. Release builds ignore that variable,
 // so a real recovery key only ever lands in the keychain.
 fn recovery_file() -> Option<std::ffi::OsString> {
     if cfg!(debug_assertions) {
-        std::env::var_os("A3T_RECOVERY_FILE")
+        crate::env::var_os("AG_RECOVERY_FILE")
     } else {
         None
     }
@@ -527,7 +537,29 @@ fn keychain_store(secret: &str) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 fn keychain_find() -> Result<Option<String>> {
-    keychain_get(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
+    keychain_get_or_former(
+        (KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT),
+        (LEGACY_KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_ACCOUNT),
+    )
+}
+
+// An item under its current name, else under the name an older ag gave it.
+// An item found only under the former name is copied under the current one,
+// so that a later release, which reads only that, still finds it. The
+// former item stays, so a copy that fails loses nothing.
+#[cfg(target_os = "macos")]
+fn keychain_get_or_former(
+    (service, account): (&str, &str),
+    (former_service, former_account): (&str, &str),
+) -> Result<Option<String>> {
+    if let Some(found) = keychain_get(service, account)? {
+        return Ok(Some(found));
+    }
+    let Some(found) = keychain_get(former_service, former_account)? else {
+        return Ok(None);
+    };
+    let _ = keychain_add(service, account, &found);
+    Ok(Some(found))
 }
 
 #[cfg(target_os = "macos")]

@@ -149,7 +149,7 @@ fn run_with(t: &Setup, args: &[&str], vars: &[(&str, &str)]) -> std::process::Ou
     let full = [&["data"], args].concat();
     let mut cmd =
         t.s.command(env!("CARGO_BIN_EXE_ag"), "alpha", &t.repo, &full);
-    cmd.env("A3T_HF_COMMAND", &t.stub);
+    cmd.env("AG_HF_COMMAND", &t.stub);
     for (k, v) in vars {
         cmd.env(k, v);
     }
@@ -348,7 +348,7 @@ fn the_project_page_lists_datasets() {
 #[test]
 fn a_project_without_the_token_opt_in_is_told_what_to_add() {
     let t = setup();
-    std::fs::write(t.repo.join("az.toml"), "[project]\nname = \"myapp\"\n").unwrap();
+    std::fs::write(t.repo.join("ag.toml"), "[project]\nname = \"myapp\"\n").unwrap();
     let d = kept(&t).display().to_string();
     let out = data(&t, &["push", "ocr-lines", &d, "--keep", &d]);
     assert!(!out.status.success());
@@ -452,7 +452,7 @@ fn pull_never_replaces_a_folder_it_did_not_make() {
     let root = t.repo.display().to_string();
     let out = data(&t, &["pull", "ocr-lines", "--to", &root]);
     assert!(!out.status.success(), "the checkout is never a target");
-    assert!(t.repo.join(".git").is_dir() && t.repo.join("az.toml").is_file());
+    assert!(t.repo.join(".git").is_dir() && t.repo.join("ag.toml").is_file());
     let empty = t.s.root.join("empty");
     std::fs::create_dir_all(&empty).unwrap();
     let e = empty.display().to_string();
@@ -660,7 +660,7 @@ fn pull_refuses_a_target_with_parent_steps() {
         &["pull", "ocr-lines", "--to", &sneaky.display().to_string()],
     );
     assert!(!out.status.success());
-    assert!(t.repo.join(".git").is_dir() && t.repo.join("az.toml").is_file());
+    assert!(t.repo.join(".git").is_dir() && t.repo.join("ag.toml").is_file());
 }
 
 #[test]

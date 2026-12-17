@@ -25,7 +25,7 @@ pub enum ServerAction {
     },
     /// Copy a machine's store and its vault's ciphertext into the server
     Import {
-        /// The store to copy (default: A3T_HOME, or ~/.a3t)
+        /// The store to copy (default: AG_HOME, else ~/.ag/store, or ~/.a3t where that is missing)
         #[arg(long)]
         from: Option<PathBuf>,
         /// Take the store's version of files that differ on the server

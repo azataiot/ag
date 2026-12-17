@@ -24,15 +24,15 @@ Each repo names its project in `ag.toml`:
 ```toml
 [project]
 name = "myapp"
-store = "a3t"
+store = "ag"
 ```
 
 Then, in the repo:
 
 ```bash
-ag init                  # link ./a3t to ~/.a3t/projects/myapp, and the rules and skills from the server
+ag init                  # link ./.ag to ~/.ag/store/projects/myapp, and the rules and skills from the server
 ag config get branch     # read [workflow] settings, with defaults
 ag doctor                # show the server, this machine's key, the links and the agent hooks
 ```
 
-`ag init` makes the folders `docs`, `sheets`, `pages`, `skills`, `memory` and `local` in the project folder, which is this machine's cache of the server's project. Each checkout and each git worktree of the repo that you link gets the same folder. It also keeps `./a3t` out of git, in the repo's `.git/info/exclude`, unless an ignore file covers it already.
+`ag init` makes the folders `docs`, `sheets`, `pages`, `skills`, `memory` and `local` in the project folder, which is this machine's cache of the server's project. Each checkout and each git worktree of the repo that you link gets the same folder. It also keeps `./.ag` out of git, in the repo's `.git/info/exclude`, unless an ignore file covers it already.

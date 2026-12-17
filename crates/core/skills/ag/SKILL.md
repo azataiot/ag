@@ -49,7 +49,7 @@ agent-token <agent>`, which they run) and `AG_MACHINE` in your environment
 - Find: `search` / `ag search <words>`; list: `list_docs`.
 - Read and write whole markdown: `read_doc`, `write_doc` / `ag docs get`, `ag docs put --base <rev>`.
 - Create a doc with `write_doc` and base `new`, or `ag docs put --base new`.
-  Never write a doc as a file under `./a3t`: the server never sees such a
+  Never write a doc as a file under `./.ag`: the server never sees such a
   doc, and reviews and comments on it fail.
 - To hand a doc to a person, give the link that `ag url <doc>` prints, the
   server's page for it.

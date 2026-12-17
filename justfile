@@ -22,7 +22,9 @@ lint:
 # Fail when a tracked file holds a word from the private list in the store
 private-words:
     #!/bin/sh
-    list=a3t/private-words.txt
+    # The list is in the project's folder behind ./.ag; ./a3t is its former name.
+    list=.ag/private-words.txt
+    [ -f "$list" ] || [ ! -f a3t/private-words.txt ] || list=a3t/private-words.txt
     [ -f "$list" ] || { echo "private-words: no list at ./$list, nothing checked"; exit 0; }
     notice=apps/cli/assets/pierre-diffs-1.7.2.LICENSE
     upstream=7475a8421ec2dca78ce61d1eb37b9482acb74bb1b3b5bb32e1a24abc5ac28166

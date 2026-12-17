@@ -93,7 +93,7 @@ jobs:
           rustup show active-toolchain
       - name: Build and check the release archive
         env:
-          A3T_RELEASE_REPO: ${{ github.repository }}
+          AG_RELEASE_REPO: ${{ github.repository }}
           TAG: ${{ needs.resolve.outputs.tag }}
           TARGET: ${{ matrix.target }}
         run: |

@@ -274,11 +274,13 @@ fn next_steps(newer: bool) -> &'static str {
 }
 
 fn source() -> Result<String> {
-    let runtime = std::env::var("A3T_RELEASE_REPO").ok();
+    let runtime = crate::env::var("AG_RELEASE_REPO");
     source_from(
         cfg!(debug_assertions),
         runtime.as_deref(),
-        option_env!("A3T_RELEASE_REPO"),
+        // The release workflow sets the name at build time. A3T_RELEASE_REPO
+        // is its former name.
+        option_env!("AG_RELEASE_REPO").or(option_env!("A3T_RELEASE_REPO")),
     )
 }
 
@@ -296,7 +298,7 @@ fn source_from(
         .ok_or_else(|| {
             if allow_runtime {
                 Error::new(
-                    "this ag is a source build: run just update in the checkout, or set A3T_RELEASE_REPO",
+                    "this ag is a source build: run just update in the checkout, or set AG_RELEASE_REPO",
                 )
             } else {
                 Error::new("this ag is a source build: run just update in the checkout")
@@ -305,17 +307,17 @@ fn source_from(
     let parts: Vec<&str> = repo.split('/').collect();
     if parts.len() != 2 || parts.iter().any(|p| p.is_empty() || p.starts_with('-')) {
         return Err(Error::invalid(format!(
-            "A3T_RELEASE_REPO must be owner/name, not {repo}"
+            "AG_RELEASE_REPO must be owner/name, not {repo}"
         )));
     }
     Ok(repo.to_string())
 }
 
-// The release API. A debug build reads A3T_RELEASE_API at run time, so
+// The release API. A debug build reads AG_RELEASE_API at run time, so
 // that the tests can serve releases over plain HTTP. A release build
 // always asks GitHub, and over HTTPS only, redirects included.
 fn api() -> (String, bool) {
-    let runtime = std::env::var("A3T_RELEASE_API").ok();
+    let runtime = crate::env::var("AG_RELEASE_API");
     api_from(cfg!(debug_assertions), runtime.as_deref())
 }
 

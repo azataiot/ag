@@ -4,7 +4,7 @@
 
 | Command | What it does |
 |---|---|
-| `ag init` | Link this repo to its project folder as `./a3t`, start the project's `skills.toml` and link its skills and rules from the ag server |
+| `ag init` | Link this repo to its project folder as `./.ag`, start the project's `skills.toml` and link its skills and rules from the ag server |
 | `ag setup`, `ag sync` | Gone: shared data lives only on an ag server. They exit with status 2 and say what to run instead: `ag remote set <url>` or `ag server init`, and `ag server import` for an old store |
 | `ag doctor` | Report the ag server, this machine's key and device, the links, the hooks and the detected agent |
 | `ag path [--user]` | Print the folder of this project, or the folder for docs that span projects |
@@ -54,7 +54,7 @@
 | `ag server init`, `start`, `import`, `person`, `token`, `admin`, `sessions`, `log` | Run an ag server: one place for docs, comments, reviews and memory. See [The ag server](server.md) |
 | `ag remote set`, `login`, `status`, `logout`, `unset` | Point this machine at an ag server, so `ag docs get`, `ag docs put`, `ag comments`, `ag review` and `ag search` use it |
 | `ag update` | Install the latest release, or the release of a tag |
-| `ag migrate` | Show how to move this project and this install from the former names `az` and `az.toml` to ag, and the list of global secrets from the project file to your list on the ag server. `--yes` makes the change. See [Move from az to ag](install.md#move-from-az-to-ag) |
+| `ag migrate` | Show how to move this machine, this repo and this install from the former names to ag: `~/.a3t` to `~/.ag/store`, `./a3t` to `./.ag` and the command `az` to `ag`, and the list of global secrets from the project file to your list on the ag server. `--yes` makes the change. See [Move from az to ag](install.md#move-from-az-to-ag) |
 | `ag hook session-start`, `ag hook stop`, `ag guard` | The commands that the agent hooks call. Hooks installed before the rename call them as `az`, and `ag hooks install` replaces them |
 
 Each command prints its flags with `--help`.
@@ -69,7 +69,7 @@ ag hooks install --all   # or one of: claude, codex, agy, grok, pi
 
 The installer writes up to three hooks:
 
-- **Session start**: links the project to its cache folder as `./a3t`, then links the rules, the worktree include file, the project skills and the hub skills from the server.
+- **Session start**: links the project to its cache folder as `./.ag`, replacing a former `./a3t` link, then links the rules, the worktree include file, the project skills and the hub skills from the server.
 - **Stop**: writes linked agents' memory to the server.
 - **Guard**: refuses a tool call that names a key or a decrypted secret.
 
@@ -77,7 +77,7 @@ Each hook calls `ag`, such as `ag hook stop`. An install replaces a hook from be
 
 The server holds the docs, rules and skills. Both hooks write linked agents' memory to the server, as [Agent memory on a server machine](server.md#agent-memory-on-a-server-machine) says. On a machine with no server, session start and stop do nothing.
 
-Session start and stop do nothing in a repo whose `ag.toml` lacks `store = "a3t"`. The guard works in every folder, because the keys open the secrets of every project. In a project with approval rules, on the ag server or in its `ag.toml`, the guard also holds an agent's push to a protected branch, `gh pr merge` and listed commands until a person says yes: see [Approvals](approvals.md). A hook never fails a session: each problem becomes one line for the agent.
+Session start and stop do nothing in a repo whose `ag.toml` lacks `store = "ag"` (or the former `store = "a3t"`). The guard works in every folder, because the keys open the secrets of every project. In a project with approval rules, on the ag server or in its `ag.toml`, the guard also holds an agent's push to a protected branch, `gh pr merge` and listed commands until a person says yes: see [Approvals](approvals.md). A hook never fails a session: each problem becomes one line for the agent.
 
 Antigravity, Grok and pi get only the guard. On a machine with only those agents, run `ag init` and `ag skills install --all` by hand.
 
@@ -101,7 +101,7 @@ Two flags add more to the same run:
 ag hooks install --all --permissions --rules
 ```
 
-- **`--permissions`**: lets Claude and Codex use this machine's cache, `~/.a3t`, and run `ag` with no prompt. `ag secrets set`, `delete`, `rotate`, `import` and `use` still prompt, and an edit in the vault is refused. Claude gets entries in `permissions` of `~/.claude/settings.json`. Codex gets the cache folders `projects`, `user`, `skills` and `memory` in `writable_roots` of `~/.codex/config.toml`, never the vault, and its own rules file, `~/.codex/rules/a3t.rules`. Grok and agy get no permission rules yet.
+- **`--permissions`**: lets Claude and Codex use this machine's cache, `~/.ag/store`, and run `ag` with no prompt. `ag secrets set`, `delete`, `rotate`, `import` and `use` still prompt, and an edit in the vault is refused. Claude gets entries in `permissions` of `~/.claude/settings.json`. Codex gets the cache folders `projects`, `user`, `skills` and `memory` in `writable_roots` of `~/.codex/config.toml`, never the vault, and its own rules file, `~/.codex/rules/a3t.rules`. Grok and agy get no permission rules yet.
 
   `ag secrets run` and `ag key` do not prompt. An agent with these rules can run any program with your secrets, and can register this machine's keys on the ag server.
 - **`--rules`**: links the global rules file, as `ag rules install` does.

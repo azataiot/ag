@@ -2,13 +2,13 @@
 mod tests;
 
 use super::diagnostics;
-use crate::project::{CONFIG_FILE, LEGACY_CONFIG_FILE};
+use crate::project::CONFIG_FILE;
 use crate::{Error, Project, Result};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-pub const SCHEMA: &str = include_str!("../../../../docs/specs/az-toml/az.schema.json");
+pub const SCHEMA: &str = include_str!("../../../../docs/specs/ag-toml/ag.schema.json");
 
 static CONTRACT: LazyLock<Value> =
     LazyLock::new(|| serde_json::from_str(SCHEMA).expect("bundled schema is JSON"));
@@ -18,9 +18,9 @@ static VALIDATOR: LazyLock<jsonschema::Validator> =
 pub fn check(cwd: &Path, file: Option<&Path>) -> Result<PathBuf> {
     let path = match file {
         Some(file) => cwd.join(file),
-        None => Project::find_file(cwd).ok_or_else(|| {
+        None => Project::find_file(cwd)?.ok_or_else(|| {
             Error::not_found(format!(
-                "no {CONFIG_FILE} (or {LEGACY_CONFIG_FILE}) in {} or any parent folder",
+                "no {CONFIG_FILE} in {} or any parent folder",
                 cwd.display()
             ))
         })?,

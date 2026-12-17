@@ -368,17 +368,10 @@ pub fn legacy_user_file(xdg_config_home: Option<&str>, home: Option<&Path>) -> O
     }
 }
 
-// The nearest project file, `ag.toml` before `az.toml` in one folder.
-pub fn repo_file(cwd: &Path) -> Option<PathBuf> {
-    cwd.ancestors().find_map(|dir| {
-        [
-            ag_core::project::CONFIG_FILE,
-            ag_core::project::LEGACY_CONFIG_FILE,
-        ]
-        .into_iter()
-        .map(|name| dir.join(name))
-        .find(|path| path.is_file())
-    })
+// The nearest project file, `ag.toml`. A folder with only the former
+// `az.toml` is an error that says to rename it.
+pub fn repo_file(cwd: &Path) -> Result<Option<PathBuf>, String> {
+    ag_core::Project::find_file(cwd).map_err(|error| error.to_string())
 }
 
 pub fn load_user_file(path: &Path) -> Result<Layer, String> {
@@ -487,13 +480,13 @@ pub struct EnvNames {
 }
 
 pub const ENV: EnvNames = EnvNames {
-    format: "A3T_WT_FORMAT",
-    head_length: "A3T_WT_HEAD_LENGTH",
-    columns: "A3T_WT_COLUMNS",
-    fields: "A3T_WT_FIELDS",
-    path: "A3T_WT_PATH",
-    include: "A3T_WT_INCLUDE",
-    base: "A3T_WT_BASE",
+    format: "AG_WT_FORMAT",
+    head_length: "AG_WT_HEAD_LENGTH",
+    columns: "AG_WT_COLUMNS",
+    fields: "AG_WT_FIELDS",
+    path: "AG_WT_PATH",
+    include: "AG_WT_INCLUDE",
+    base: "AG_WT_BASE",
 };
 
 // The names w3 read. They still work, and the names above win.
@@ -620,14 +613,14 @@ base = "origin/main"
                 .replacen("[worktree]", "[w3.worktree]", 1)
                 .replacen("[add]", "[w3.add]", 1)
         );
-        let path = write(tmp.path(), "az.toml", &text);
+        let path = write(tmp.path(), "ag.toml", &text);
         assert_eq!(load_repo_file(&path), Ok(full_layer()));
     }
 
     #[test]
     fn repo_file_without_a_w3_table_is_empty() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = write(tmp.path(), "az.toml", "[project]\nname = \"x\"\n");
+        let path = write(tmp.path(), "ag.toml", "[project]\nname = \"x\"\n");
         assert_eq!(load_repo_file(&path), Ok(Layer::default()));
     }
 
@@ -835,25 +828,27 @@ base = "origin/main"
         let tmp = tempfile::tempdir().unwrap();
         let deep = tmp.path().join("a/b/c");
         std::fs::create_dir_all(&deep).unwrap();
-        assert_eq!(repo_file(&deep), None);
-        let legacy = write(&tmp.path().join("a"), "az.toml", "");
-        assert_eq!(repo_file(&deep), Some(legacy));
+        assert_eq!(repo_file(&deep), Ok(None));
+        let former = write(&tmp.path().join("a"), "az.toml", "");
+        let error = repo_file(&deep).unwrap_err();
+        assert!(error.contains("rename it to ag.toml"), "{error}");
+        assert!(error.contains(&former.display().to_string()), "{error}");
         let current = write(&tmp.path().join("a"), "ag.toml", "");
-        assert_eq!(repo_file(&deep), Some(current));
-        let nearer = write(&tmp.path().join("a/b"), "az.toml", "");
-        assert_eq!(repo_file(&deep), Some(nearer));
+        assert_eq!(repo_file(&deep), Ok(Some(current)));
+        let nearer = write(&tmp.path().join("a/b"), "ag.toml", "");
+        assert_eq!(repo_file(&deep), Ok(Some(nearer)));
     }
 
     #[test]
     fn env_reads_the_ag_names() {
         let layer = from_env(&ENV, |name| match name {
-            "A3T_WT_FORMAT" => Some("plain".into()),
-            "A3T_WT_HEAD_LENGTH" => Some("10".into()),
-            "A3T_WT_COLUMNS" => Some("name".into()),
-            "A3T_WT_FIELDS" => Some("path".into()),
-            "A3T_WT_PATH" => Some("/tmp/{repo}/{name}".into()),
-            "A3T_WT_INCLUDE" => Some(".include".into()),
-            "A3T_WT_BASE" => Some("origin/main".into()),
+            "AG_WT_FORMAT" => Some("plain".into()),
+            "AG_WT_HEAD_LENGTH" => Some("10".into()),
+            "AG_WT_COLUMNS" => Some("name".into()),
+            "AG_WT_FIELDS" => Some("path".into()),
+            "AG_WT_PATH" => Some("/tmp/{repo}/{name}".into()),
+            "AG_WT_INCLUDE" => Some(".include".into()),
+            "AG_WT_BASE" => Some("origin/main".into()),
             _ => None,
         })
         .unwrap();
@@ -871,12 +866,9 @@ base = "origin/main"
             }
         );
         let error = from_env(&ENV, |name| {
-            (name == "A3T_WT_FORMAT").then(|| "yaml".to_string())
+            (name == "AG_WT_FORMAT").then(|| "yaml".to_string())
         });
-        assert_eq!(
-            error,
-            Err("A3T_WT_FORMAT: unknown format: yaml".to_string())
-        );
+        assert_eq!(error, Err("AG_WT_FORMAT: unknown format: yaml".to_string()));
     }
 
     #[test]

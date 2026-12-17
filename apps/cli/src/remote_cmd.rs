@@ -628,7 +628,7 @@ fn not_on_server(
         ));
     }
     Error::not_found(format!(
-        "{e} on the ag server at {}. A doc written as a file under ./a3t is not on the server: create it with `ag docs put{flag} {doc} <file> --base new`, or the write_doc tool",
+        "{e} on the ag server at {}. A doc written as a file under ./.ag is not on the server: create it with `ag docs put{flag} {doc} <file> --base new`, or the write_doc tool",
         remote.url
     ))
 }

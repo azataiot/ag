@@ -50,12 +50,16 @@ pub fn claude_slug(checkout: &Path) -> String {
 
 // The agent's own folder on this machine. Claude needs the checkout it runs in.
 pub fn native(agent: Agent, checkout: Option<&Path>) -> Result<PathBuf> {
-    let home = user_home()?;
-    let base = agent.config_dir(&home);
+    native_in(agent, checkout, &user_home()?)
+}
+
+// The same under the home folder `home`.
+pub fn native_in(agent: Agent, checkout: Option<&Path>, home: &Path) -> Result<PathBuf> {
+    let base = agent.config_dir(home);
     Ok(match agent {
         Agent::Claude => {
             let checkout =
-                checkout.ok_or_else(|| Error::new("claude memory needs a repo with az.toml"))?;
+                checkout.ok_or_else(|| Error::new("claude memory needs a repo with ag.toml"))?;
             base.join("projects")
                 .join(claude_slug(checkout))
                 .join("memory")

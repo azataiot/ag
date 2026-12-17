@@ -48,7 +48,7 @@ fn hook(sb: &Sandbox, machine: &str, repo: &Path, event: &str) -> String {
 // stops twice takes the stamp away between.
 fn unstamp(sb: &Sandbox, machine: &str) {
     let _ = std::fs::remove_file(
-        sb.a3t_home(machine)
+        sb.cache_home(machine)
             .join("projects/app/local/memory-written"),
     );
 }
@@ -58,7 +58,7 @@ fn read(path: &Path) -> String {
 }
 
 fn no_store(sb: &Sandbox, machine: &str) {
-    let home = sb.a3t_home(machine);
+    let home = sb.cache_home(machine);
     assert!(!home.join(".git").exists(), "{machine} has a store clone");
     assert!(!home.join("config.toml").exists(), "{machine} was set up");
 }
@@ -68,12 +68,12 @@ fn init_with_a_server_makes_the_link_without_a_store() {
     let sb = Sandbox::new();
     let (_server, repos) = setup(&sb, &["dev"]);
     let said = ok(&sb.az("dev", &repos[0], &["init"]));
-    let cache = sb.a3t_home("dev").join("projects/app");
+    let cache = sb.cache_home("dev").join("projects/app");
     assert!(
-        said.contains(&format!("./a3t -> {}", cache.display())),
+        said.contains(&format!("./.ag -> {}", cache.display())),
         "{said}"
     );
-    assert_eq!(std::fs::read_link(repos[0].join("a3t")).unwrap(), cache);
+    assert_eq!(std::fs::read_link(repos[0].join(".ag")).unwrap(), cache);
     assert!(cache.join("docs").is_dir() && cache.join("local").is_dir());
     no_store(&sb, "dev");
 
@@ -81,7 +81,7 @@ fn init_with_a_server_makes_the_link_without_a_store() {
     let other = sb.repo("app-other", TOML).canonicalize().unwrap();
     let said = hook(&sb, "dev", &other, "session-start");
     assert!(!said.contains("failed"), "{said}");
-    assert_eq!(std::fs::read_link(other.join("a3t")).unwrap(), cache);
+    assert_eq!(std::fs::read_link(other.join(".ag")).unwrap(), cache);
     no_store(&sb, "dev");
 }
 
@@ -95,7 +95,7 @@ fn notes_go_from_one_machine_to_another_through_the_server() {
     // dev keeps Claude's memory on the server, with nothing in it yet.
     let said = ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
     assert!(said.contains("0 note(s) written"), "{said}");
-    let cache = sb.a3t_home("dev").join("projects/app/memory/claude");
+    let cache = sb.cache_home("dev").join("projects/app/memory/claude");
     assert_eq!(std::fs::read_link(claude_dir(&sb, dev)).unwrap(), cache);
 
     // lab's Claude already wrote a note: the link takes it in and sends it.
@@ -300,7 +300,7 @@ fn codex_and_grok_keep_one_folder_per_machine_in_your_own_memory() {
     ok(&sb.az("dev", dev, &["memory", "link", "grok"]));
     assert_eq!(
         std::fs::read_link(&grok).unwrap(),
-        sb.a3t_home("dev").join("memory/grok/dev")
+        sb.cache_home("dev").join("memory/grok/dev")
     );
     assert_eq!(
         read(&server.data.join("memory/grok/dev/global/MEMORY.md")),

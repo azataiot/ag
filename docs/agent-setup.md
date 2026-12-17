@@ -154,7 +154,7 @@ Do this for each repo that the user named. If `ag.toml` already exists and names
 
 ```bash
 cd <repo>
-printf '[project]\nname = "<project>"\nstore = "a3t"\n' > ag.toml
+printf '[project]\nname = "<project>"\nstore = "ag"\n' > ag.toml
 ag init
 ```
 

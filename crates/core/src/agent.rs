@@ -1,6 +1,8 @@
 use crate::hooks_install::Agent;
 
-pub const OVERRIDE: &str = "A3T_AGENT";
+pub const OVERRIDE: &str = "AG_AGENT";
+/// The former name of [`OVERRIDE`], which still works for one release.
+pub const LEGACY_OVERRIDE: &str = "A3T_AGENT";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detected {
@@ -86,12 +88,19 @@ pub fn detect(get: impl Fn(&str) -> Option<String>) -> Detection {
 }
 
 pub fn from_env() -> Detection {
-    detect(|name| std::env::var(name).ok())
+    detect(|name| {
+        if name == OVERRIDE {
+            crate::env::var(OVERRIDE)
+        } else {
+            std::env::var(name).ok()
+        }
+    })
 }
 
 // The names of the agent variables that are set, never their values.
 pub fn present(get: impl Fn(&str) -> Option<String>) -> Vec<&'static str> {
-    std::iter::once(OVERRIDE)
+    [OVERRIDE, LEGACY_OVERRIDE]
+        .into_iter()
         .chain(SIGNS.iter().map(|(_, var)| *var))
         .chain([CLAUDE_FLAG])
         .filter(|var| get(var).is_some_and(|v| !v.is_empty()))
@@ -149,7 +158,7 @@ mod tests {
         assert_eq!(pi.session.as_deref(), Some("0199a2b4-pi"));
         // The marker alone reaches every child of pi, so it names no agent.
         assert_eq!(name(&[("PI_CODING_AGENT", "true")]), None);
-        let named = from(&[("A3T_AGENT", "pi"), ("PI_SESSION_ID", "p-1")])
+        let named = from(&[("AG_AGENT", "pi"), ("PI_SESSION_ID", "p-1")])
             .agent
             .unwrap();
         assert_eq!(named.session.as_deref(), Some("p-1"));
@@ -186,15 +195,15 @@ mod tests {
         assert_eq!(claude.variable, "CLAUDE_CODE_SESSION_ID");
         assert_eq!(claude.session.as_deref(), Some("c-1"));
         let named = from(&[
-            ("A3T_AGENT", "codex"),
+            ("AG_AGENT", "codex"),
             ("CODEX_THREAD_ID", "t-1"),
             ("CLAUDE_CODE_SESSION_ID", "c-1"),
         ])
         .agent
         .unwrap();
-        assert_eq!(named.variable, "A3T_AGENT");
+        assert_eq!(named.variable, "AG_AGENT");
         assert_eq!(named.session.as_deref(), Some("t-1"));
-        let other = from(&[("A3T_AGENT", "mybot"), ("CLAUDE_CODE_SESSION_ID", "c-1")])
+        let other = from(&[("AG_AGENT", "mybot"), ("CLAUDE_CODE_SESSION_ID", "c-1")])
             .agent
             .unwrap();
         assert_eq!(other.name, "mybot");
@@ -212,7 +221,7 @@ mod tests {
     fn the_override_wins_and_a_bad_one_is_named_and_skipped() {
         assert_eq!(
             name(&[
-                ("A3T_AGENT", "mybot"),
+                ("AG_AGENT", "mybot"),
                 ("CLAUDECODE", "1"),
                 ("CODEX_THREAD_ID", "t")
             ])
@@ -220,7 +229,7 @@ mod tests {
             Some("mybot")
         );
         for bad in ["My Bot", "a/b", "x".repeat(21).as_str(), "Claude"] {
-            let found = from(&[("A3T_AGENT", bad), ("CLAUDECODE", "1")]);
+            let found = from(&[("AG_AGENT", bad), ("CLAUDECODE", "1")]);
             assert_eq!(
                 found.agent.map(|d| d.name).as_deref(),
                 Some("claude"),
@@ -228,15 +237,15 @@ mod tests {
             );
             let warning = found.warning.expect(bad);
             assert!(
-                warning.contains("A3T_AGENT") && !warning.contains(bad),
+                warning.contains("AG_AGENT") && !warning.contains(bad),
                 "{warning}"
             );
         }
         assert_eq!(
-            name(&[("A3T_AGENT", &"x".repeat(20))]).map(|n| n.len()),
+            name(&[("AG_AGENT", &"x".repeat(20))]).map(|n| n.len()),
             Some(20)
         );
-        let empty = from(&[("A3T_AGENT", ""), ("CLAUDECODE", "1")]);
+        let empty = from(&[("AG_AGENT", ""), ("CLAUDECODE", "1")]);
         assert_eq!(empty.agent.map(|d| d.name).as_deref(), Some("claude"));
         assert!(empty.warning.is_none());
     }

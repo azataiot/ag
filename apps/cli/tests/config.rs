@@ -5,7 +5,7 @@ use common::*;
 #[test]
 fn check_and_export_work_outside_git_without_a_store() {
     let s = Sandbox::new();
-    let config = s.root.join("az.toml");
+    let config = s.root.join("ag.toml");
     let child = s.root.join("child");
     std::fs::create_dir(&child).unwrap();
     let valid = "version=1\n[project]\nname='alpha'\n[team]\ndate=2026-01-01\nrate=nan\n";
@@ -19,15 +19,15 @@ fn check_and_export_work_outside_git_without_a_store() {
     assert_eq!(std::fs::read_to_string(&config).unwrap(), valid);
 
     write(
-        &child.join("az.toml"),
+        &child.join("ag.toml"),
         "[project]\nname='alpha'\n[workflow]\nbase=7\n",
     );
     let out = s.az("east", &child, &["config", "check"]);
     assert!(!out.status.success());
     assert!(stderr(&out).contains("base"), "{}", stderr(&out));
-    let out = s.az("east", &child, &["config", "check", "--file", "../az.toml"]);
+    let out = s.az("east", &child, &["config", "check", "--file", "../ag.toml"]);
     assert_ok(&out);
-    assert!(!s.a3t_home("east").exists());
+    assert!(!s.cache_home("east").exists());
 
     let out = s
         .command(
@@ -37,13 +37,13 @@ fn check_and_export_work_outside_git_without_a_store() {
             &["config", "schema"],
         )
         .env_remove("HOME")
-        .env_remove("A3T_HOME")
+        .env_remove("AG_HOME")
         .output()
         .unwrap();
     assert_ok(&out);
     assert_eq!(
         out.stdout,
-        include_bytes!("../../../docs/specs/az-toml/az.schema.json")
+        include_bytes!("../../../docs/specs/ag-toml/ag.schema.json")
     );
 }
 
@@ -101,7 +101,7 @@ fn check_accepts_legacy_and_format_one_settings() {
         "[project]\nname='alpha'\nstore='a3t'\n",
         "version=1\n[project]\nname='alpha'\nstore='a3t'\n[workflow]\nworktree=true\n[secrets]\nglobal=['EXAMPLE_TOKEN']\n",
     ] {
-        write(&s.root.join("az.toml"), text);
+        write(&s.root.join("ag.toml"), text);
         assert_ok(&s.az("east", &s.root, &["config", "check"]));
     }
 }
@@ -112,7 +112,7 @@ fn check_rejects_the_retired_review_setting() {
     for version in ["", "version=1\n"] {
         for value in ["'owner'", "['owner']"] {
             let text = format!("{version}[project]\nname='alpha'\n[workflow]\nreview={value}");
-            write(&s.root.join("az.toml"), &text);
+            write(&s.root.join("ag.toml"), &text);
             let out = s.az("east", &s.root, &["config", "check"]);
             assert!(!out.status.success(), "{text}");
             assert!(
@@ -129,7 +129,7 @@ fn get_rejects_the_retired_review_setting() {
     let s = Sandbox::new();
     for workflow in ["", "[workflow]\nreview=['owner']"] {
         write(
-            &s.root.join("az.toml"),
+            &s.root.join("ag.toml"),
             &format!("[project]\nname='alpha'\n{workflow}"),
         );
         let out = s.az("east", &s.root, &["config", "get", "review"]);
@@ -147,7 +147,7 @@ fn get_rejects_the_retired_review_setting() {
 fn check_takes_the_worktree_slim_table_and_rejects_a_bad_age() {
     let s = Sandbox::new();
     let good = "[project]\nname='alpha'\n[git.worktree.slim]\nolder_than='7d'\nextra=['dist']\nexclude=['.venv']\nwarm=['cargo fetch']\n";
-    write(&s.root.join("az.toml"), good);
+    write(&s.root.join("ag.toml"), good);
     assert_ok(&s.az("east", &s.root, &["config", "check"]));
     for (text, word) in [
         (
@@ -159,7 +159,7 @@ fn check_takes_the_worktree_slim_table_and_rejects_a_bad_age() {
             "keep",
         ),
     ] {
-        write(&s.root.join("az.toml"), text);
+        write(&s.root.join("ag.toml"), text);
         let out = s.az("east", &s.root, &["config", "check"]);
         assert!(!out.status.success(), "{text}");
         assert!(stderr(&out).contains(word), "{}", stderr(&out));

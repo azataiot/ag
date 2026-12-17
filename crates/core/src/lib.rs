@@ -6,6 +6,7 @@ pub mod datasets;
 pub mod diff;
 pub mod docs;
 pub mod doctor;
+pub mod env;
 pub mod error;
 pub(crate) mod fs_util;
 pub mod gate;

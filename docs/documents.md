@@ -6,7 +6,7 @@ A doc lives on the ag server, as a folder in the project's `docs/`. Its text is 
 
 The benefit: a doc that an agent writes on one machine is on every other machine at once, and each checkout of the project sees it. The web view shows it at a stable address. Your project repo does not track it.
 
-Each other file in the folder belongs to the doc: an image, an HTML view, a script or small data. The names `index.md`, `comments/` and `provenance/` belong to a3t. A `<name>.md` file directly in `docs/` is no doc. `ag server fold` makes each one a folder, with its comments and hand-off records.
+Each other file in the folder belongs to the doc: an image, an HTML view, a script or small data. The names `index.md`, `comments/` and `provenance/` belong to ag. A `<name>.md` file directly in `docs/` is no doc. `ag server fold` makes each one a folder, with its comments and hand-off records.
 
 The doc page lists the other files of the folder. An HTML file opens in a sandbox: its scripts run, but cannot act as the owner. An image shows as in the text. Every other file is a download. The `data: [<dataset>]` field names the datasets of the doc, and the page links each one to the project page.
 
@@ -29,7 +29,7 @@ ag docs check --path notes                    # the same for every Markdown file
 
 `ag url` prints the doc's page on the ag server, such as `https://ag.example/p/myapp/docs/plan`, and fails when the server has no such doc. Hand a person that address: a review there reaches `ag review` at once.
 
-Create a doc with `ag docs put <doc> <file> --base new` or the `write_doc` tool. A file written by hand in `./a3t/docs/` does not reach the server: `ag review`, `ag comments`, `ag url` and `ag docs get` fail with a message that says how to create the doc.
+Create a doc with `ag docs put <doc> <file> --base new` or the `write_doc` tool. A file written by hand in `./.ag/docs/` does not reach the server: `ag review`, `ag comments`, `ag url` and `ag docs get` fail with a message that says how to create the doc.
 
 ### Mermaid diagrams
 
@@ -101,7 +101,7 @@ A reply from an agent shows the agent and the machine, such as “claude on east
 
 | Variable | Agent |
 |---|---|
-| `A3T_AGENT` | its value: one word of `a-z`, `0-9` and `-`, that you set |
+| `AG_AGENT` (or the former `A3T_AGENT`) | its value: one word of `a-z`, `0-9` and `-`, that you set |
 | `CODEX_THREAD_ID` | codex |
 | `GROK_SESSION_ID` | grok |
 | `ANTIGRAVITY_CONVERSATION_ID` | agy |
@@ -114,7 +114,7 @@ Claude comes last, because an agent that Claude starts keeps the Claude variable
 
 `ag review` records the hand-off on the ag server before it waits. The record names the agent, its session, the machine and your login name. It also names the project, and the worktree, branch, commit and uncommitted count of the checkout. A worktree under your home folder starts with `~`. With no home folder known, the record keeps only the name of the worktree folder. The server keeps the record as a file in the `provenance/` folder of the doc. A second run with the same state writes no record.
 
-The folded Details element on the doc page names the agent, machine, branch and commit of the latest record. It also marks a doc that changed after it. Every doc page has this element. Unfolded, it shows the path of the doc file from `~/.a3t` and the rest of the record. It also shows the first sync of the doc and its count of revisions. A copy icon on the path and on the worktree puts the value on the clipboard. A click outside the open list, or the Escape key, folds it.
+The folded Details element on the doc page names the agent, machine, branch and commit of the latest record. It also marks a doc that changed after it. Every doc page has this element. Unfolded, it shows the path of the doc file from `~/.ag/store` and the rest of the record. It also shows the first sync of the doc and its count of revisions. A copy icon on the path and on the worktree puts the value on the clipboard. A click outside the open list, or the Escape key, folds it.
 
 ### Docs that span projects
 

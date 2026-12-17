@@ -1,7 +1,8 @@
 //! Old stores, read and never written.
 //!
-//! Before docs lived on an ag server they lived in a git store: `~/.a3t`, or
-//! the store behind a checkout's `./a3t` link. The legacy reader shows the
+//! Before docs lived on an ag server they lived in a git store: `~/.a3t`
+//! (now moved to `~/.ag/store` by `ag migrate`), or the store behind a
+//! checkout's `./a3t` link (now `./.ag`). The legacy reader shows the
 //! docs, pages and sheets of such a store beside the server's, and always
 //! apart from them: a legacy doc never fills in for a server doc of the same
 //! name, and nothing here writes to the old store. Its search index lives in
@@ -85,14 +86,20 @@ pub fn configured(server_root: &Path) -> Result<(Vec<Store>, Vec<String>)> {
     Ok(mount(folders, Some(&server)))
 }
 
-/// The old stores of this machine: the store `~/.a3t` (or `A3T_HOME`), and
-/// the store behind the `./a3t` link of the checkout `cwd` is in, when it is
-/// another one. Only folders that are there count.
+/// The old stores of this machine: this machine's cache (`~/.ag/store`, or
+/// `AG_HOME`), the store at the former place `~/.a3t` when it is still
+/// there, and the store behind the `./.ag` or `./a3t` link of the checkout
+/// `cwd` is in, when it is another one. Only folders that are there count.
 pub fn on_this_machine(cwd: &Path) -> Result<Vec<Store>> {
     let mut folders = vec![Home::locate()?.root];
+    if let Ok(user_home) = crate::home::user_home() {
+        folders.push(user_home.join(crate::home::LEGACY_FOLDER));
+    }
     if let Some(project) = crate::Project::find_optional(cwd)? {
-        let link = project.root.join(crate::init::LINK_NAME);
-        if let Ok(target) = std::fs::canonicalize(&link) {
+        for name in [crate::init::LINK_NAME, crate::init::LEGACY_LINK_NAME] {
+            let Ok(target) = std::fs::canonicalize(project.root.join(name)) else {
+                continue;
+            };
             // The link names the project's folder: projects/<name>.
             let store = target.parent().filter(|p| p.ends_with("projects"));
             if let Some(store) = store.and_then(Path::parent) {

@@ -64,6 +64,7 @@ fn entries(agent: Agent) -> Vec<(&'static str, Entry)> {
                 Entry {
                     event,
                     marker,
+                    legacy_marker: None,
                     command,
                     matcher: None,
                     timeout: Some(TIMEOUT),

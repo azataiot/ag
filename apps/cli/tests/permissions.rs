@@ -22,14 +22,14 @@ fn list(settings: &Value, key: &str) -> Vec<String> {
 }
 
 fn store_root(s: &Sandbox) -> String {
-    s.a3t_home("alpha").display().to_string()
+    s.cache_home("alpha").display().to_string()
 }
 
 // Codex may write the folders that agents work in, never the vault.
 fn store_roots(s: &Sandbox) -> Vec<String> {
     ["projects", "user", "skills", "memory"]
         .iter()
-        .map(|f| s.a3t_home("alpha").join(f).display().to_string())
+        .map(|f| s.cache_home("alpha").join(f).display().to_string())
         .collect()
 }
 
@@ -76,8 +76,8 @@ fn install_claude_adds_the_entries_and_keeps_the_owners_rules() {
         "Bash(just:*)",
         "Bash(az *)",
         "Bash(a3t *)",
-        "Read(~/a3t-alpha/**)",
-        "Edit(~/a3t-alpha/**)",
+        "Read(~/store-alpha/**)",
+        "Edit(~/store-alpha/**)",
     ] {
         assert!(allow.contains(&entry.to_string()), "{entry}: {allow:?}");
     }
@@ -92,12 +92,12 @@ fn install_claude_adds_the_entries_and_keeps_the_owners_rules() {
     let deny = list(&settings, "deny");
     assert!(deny.contains(&"Read(~/.ssh/**)".to_string()), "{deny:?}");
     assert!(
-        deny.contains(&"Edit(~/a3t-alpha/vault/**)".to_string()),
+        deny.contains(&"Edit(~/store-alpha/vault/**)".to_string()),
         "{deny:?}"
     );
     assert_eq!(
         list(&settings, "additionalDirectories"),
-        vec!["~/a3t-alpha".to_string()]
+        vec!["~/store-alpha".to_string()]
     );
     assert_eq!(settings["theme"], "auto");
     assert!(
@@ -334,7 +334,7 @@ fn install_refuses_a_store_path_with_a_pattern_character() {
             &s.root,
             &["hooks", "install", "claude", "--permissions"],
         )
-        .env("A3T_HOME", &store)
+        .env("AG_HOME", &store)
         .output()
         .unwrap();
     assert!(!out.status.success(), "{}", stdout(&out));
@@ -560,7 +560,7 @@ fn a_pattern_character_above_the_home_folder_is_no_problem() {
             &["hooks", "install", "claude", "--permissions"],
         )
         .env("HOME", &home)
-        .env("A3T_HOME", home.join("store"))
+        .env("AG_HOME", home.join("store"))
         .output()
         .unwrap();
     assert_ok(&out);

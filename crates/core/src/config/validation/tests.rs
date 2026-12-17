@@ -2,8 +2,8 @@ use super::json_value;
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
 use serde_json::Value;
 
-const README: &str = include_str!("../../../../../docs/specs/az-toml/README.md");
-const SCHEMA: &str = include_str!("../../../../../docs/specs/az-toml/format-1.schema.json");
+const README: &str = include_str!("../../../../../docs/specs/ag-toml/README.md");
+const SCHEMA: &str = include_str!("../../../../../docs/specs/ag-toml/format-1.schema.json");
 
 #[test]
 fn documented_toml_examples_match_the_format_one_schema() {

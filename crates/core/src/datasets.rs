@@ -375,7 +375,7 @@ fn mask(text: &str, token: &str) -> String {
 // is masked, because an error from it can echo a request with the token.
 fn client(hub: &Hub, args: &[&str]) -> Result<String> {
     let custom = if cfg!(debug_assertions) {
-        std::env::var("A3T_HF_COMMAND").ok()
+        crate::env::var("AG_HF_COMMAND")
     } else {
         None
     };
@@ -422,7 +422,7 @@ fn head(hub: &Hub, kind: &str, repo: &str) -> Result<String> {
     let url = format!("{}/api/{kind}s/{repo}/revision/main", hub.endpoint);
     let mut resp = ureq::get(&url)
         .header("Authorization", &format!("Bearer {}", hub.token))
-        .header("User-Agent", "a3t/1")
+        .header("User-Agent", "ag/1")
         .config()
         .http_status_as_error(false)
         .build()

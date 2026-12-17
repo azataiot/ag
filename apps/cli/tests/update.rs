@@ -58,8 +58,8 @@ fn update_under_umask(s: &Sandbox, inst: &Installed, umask: &str, args: &[&str])
 
 fn prepared(inst: &Installed, mut cmd: std::process::Command) -> std::process::Command {
     cmd.env("PATH", path_with(&inst.gh))
-        .env("A3T_RELEASE_REPO", "acme/myapp")
-        .env("A3T_RELEASE_API", &inst.server.url)
+        .env("AG_RELEASE_REPO", "acme/myapp")
+        .env("AG_RELEASE_API", &inst.server.url)
         .env_remove("FAKE_GH_NO_LOGIN");
     cmd
 }
@@ -568,12 +568,12 @@ fn a_source_build_names_just_update() {
     latest(&s, "99.0.0");
 
     let out = run(&s, &inst, "az", &["update"])
-        .env_remove("A3T_RELEASE_REPO")
+        .env_remove("AG_RELEASE_REPO")
         .output()
         .unwrap();
     assert_fails_with(
         &out,
-        "this ag is a source build: run just update in the checkout, or set A3T_RELEASE_REPO",
+        "this ag is a source build: run just update in the checkout, or set AG_RELEASE_REPO",
     );
     assert_unchanged(&inst);
     assert_eq!(gh_log(&inst), "");

@@ -106,7 +106,7 @@ fn secrets_move_to_the_server_and_run_from_it_on_trusted_devices() {
         "{explained}"
     );
     let vault_item = s
-        .a3t_home("east")
+        .cache_home("east")
         .join("vault/projects/app/base/DATABASE_URL");
     let before = std::fs::read_dir(&vault_item).unwrap().count();
     assert_ok(&s.az_input("east", &east, &["secrets", "set", "DATABASE_URL"], NEWER));
