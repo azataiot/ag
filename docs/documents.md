@@ -140,4 +140,4 @@ ag pages add loss-chart chart.html             # a file or a folder with index.h
 ag pages list                                  # pages and their sizes
 ```
 
-The web view shows sheets read-only, one tab at a time. A page runs its scripts in a browser sandbox, so the scripts cannot call the web view as you. With `ag serve --pages-host <host>`, pages get their own host name and run with no sandbox.
+The web view shows sheets read-only, one tab at a time. A page runs its scripts in a browser sandbox, so the scripts cannot call the web view as you. With `ag server start --pages-host <host>`, pages get their own host name and run with no sandbox.

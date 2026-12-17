@@ -412,7 +412,7 @@ fn group_id(name: &str) -> String {
 // Fills an order and a grouping the address leaves out from the cookie:
 // "number.room", or "newest.none" for the defaults.
 fn remembered(headers: &HeaderMap, shown: &mut View) {
-    let Some(value) = super::access::cookies_named(headers, VIEW_COOKIE).next() else {
+    let Some(value) = super::identity::cookies_named(headers, VIEW_COOKIE).next() else {
         return;
     };
     let (sort, group) = value.split_once('.').unwrap_or((value, ""));
@@ -699,7 +699,8 @@ fn tone(name: &str) -> &'static str {
 
 // The projects whose mail the viewer reads, with how much waits unread.
 pub(super) fn unread_total(app: &App, viewer: &Viewer) -> ag_core::Result<i64> {
-    let (Some(mode), Ok(by)) = (&app.server, person(viewer)) else {
+    let mode = &app.server;
+    let Ok(by) = person(viewer) else {
         return Ok(0);
     };
     let reach = app.reach(viewer)?;
@@ -728,7 +729,7 @@ pub(super) async fn index(
     // The filter form sends its project and room here, and the page that
     // shows them is the project's own.
     if picked.project.is_some() {
-        return super::access::see_other(&filtered(shown, &picked).href(), None);
+        return super::identity::see_other(&filtered(shown, &picked).href(), None);
     }
     shown.scope = None;
     remembered(&headers, &mut shown);
@@ -772,13 +773,6 @@ fn filtered(shown: View, picked: &Picked) -> View {
         m: None,
         ..shown
     }
-}
-
-fn no_server(app: &App) -> Response {
-    app.fail(
-        StatusCode::NOT_FOUND,
-        "mail lives on an ag server, and this is a store's web view",
-    )
 }
 
 // The same inbox, filtered to one project, where its rooms are steered.
@@ -838,9 +832,7 @@ impl MessageRow {
 }
 
 fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) -> Response {
-    let Some(mode) = &app.server else {
-        return no_server(app);
-    };
+    let mode = &app.server;
     let by = match person(viewer) {
         Ok(by) => by.clone(),
         Err((status, why)) => return app.fail(status, why),
@@ -1604,9 +1596,7 @@ fn write<F>(app: &App, viewer: &Viewer, shown: View, anchor: F) -> Response
 where
     F: FnOnce(&Db, &Actor) -> ag_core::Result<Option<String>>,
 {
-    let Some(mode) = &app.server else {
-        return no_server(app);
-    };
+    let mode = &app.server;
     let by = match person(viewer) {
         Ok(by) => by.clone(),
         Err((status, why)) => return app.fail(status, why),

@@ -462,9 +462,7 @@ pub(in crate::serve::api) async fn call(
             let out = run(db, &actor, &name, args)?;
             Ok((out, db.latest_mail()?))
         })?;
-        if let Some(mode) = &app.server {
-            mode.mail.send_replace(latest);
-        }
+        app.server.mail.send_replace(latest);
         Ok(out)
     })
     .await

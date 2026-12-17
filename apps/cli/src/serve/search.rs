@@ -365,7 +365,8 @@ fn mail_and_tasks(
     want: Want,
     out: &mut Results,
 ) -> ag_core::Result<()> {
-    let (Some(mode), Some(by)) = (&app.server, &viewer.0) else {
+    let mode = &app.server;
+    let Some(by) = &viewer.0 else {
         return Ok(());
     };
     let words = words_of(text);
@@ -406,7 +407,7 @@ fn description(dir: &std::path::Path, name: &str) -> String {
 // The hub's skills and those of the projects the viewer reads whose name
 // or description holds every word, hub first.
 fn skills(app: &App, viewer: &Viewer, text: &str, limit: usize) -> ag_core::Result<Vec<Found>> {
-    if app.server.is_none() || limit == 0 {
+    if limit == 0 {
         return Ok(Vec::new());
     }
     let words = words_of(text);

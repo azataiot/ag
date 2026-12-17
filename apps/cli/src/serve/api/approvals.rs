@@ -58,11 +58,7 @@ pub(super) fn with_db<T>(
     app: &App,
     work: impl FnOnce(&Db) -> ag_core::Result<T>,
 ) -> ag_core::Result<T> {
-    let Some(mode) = &app.server else {
-        return Err(ag_core::Error::not_found(
-            "approvals live on an ag server, and this is a store's web view",
-        ));
-    };
+    let mode = &app.server;
     let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
     work(&db)
 }

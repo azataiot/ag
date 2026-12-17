@@ -20,26 +20,21 @@ The vault has these limits:
 - The guard hook is a filter on agent tool calls, not a sandbox.
 - The store is not encrypted. The store also holds the names of the secrets of each project, never a value. Keep the store remote private.
 
-## What `serve` protects
+## What the web view protects
 
-`serve` gives these protections:
+The web view is the ag server's (`ag server start`). It gives these protections:
 
 - **Known hosts only**: a request with another `Host` value gets status 421. This stops a foreign domain that points at the address.
 - **Same-origin writes**: a comment must come from a page of this server. A named host takes comments only from its `https` origin.
 - **Sandboxed files**: each file of a doc folder, and each page on the main host, runs in a browser sandbox. Its scripts cannot act as you on the web view.
-- **Store only**: the server refuses a path that leaves the store, sync keeps symlinks out of the store, and no page shows a path outside the store.
+- **Data folder only**: the server refuses a path that leaves its data folder, and no page shows a path outside it.
 - **Read-only sheets**: the web view cannot change a sheet.
-- **Access token, if you set one**: with `--token` or `A3T_SERVE_TOKEN`, every request needs the token, as a bearer header or the cookie that the sign-in form or a login link sets. The form posts the token, so it stays out of the address bar. A sign-in from another site is refused, and the form returns only to a path of the same server. Only the bundled files under `/assets/` answer without a token. The server compares it in constant time. See [Access token](web-view.md#access-token).
+- **A person's token on every request**: as a bearer header or the cookie that the sign-in form or a login link sets. The form posts the token, so it stays out of the address bar. A sign-in from another site is refused, and the form returns only to a path of the same server. Only the bundled files under `/assets/` answer without a token. See [Signing in](web-view.md#signing-in).
 
-## What `serve` does not protect
+## What the web view does not protect
 
-`serve` has these limits:
-
-- **No login by default**: with no access token, every person who reaches the address can read every doc, sheet and page, and can write comments. Set a token, or put it behind a private network or a proxy that you trust.
-- **One shared token**: the token is the same for every person. It names no user and has no roles. Change it to shut everyone out, and restart `serve`.
-- **Token over plain HTTP**: on the listen address the token and its cookie cross the network unencrypted. Use the token on a named host behind the TLS proxy, or on a loopback address.
-- **No TLS**: `serve` speaks plain HTTP. Use a TLS proxy for a named host.
-- **No secrets, if you set it up so**: run it on a host set up with `--no-vault`, so no secret is on that host.
+- **Token over plain HTTP**: on the listen address the token and its cookie cross the network unencrypted. Use a named host behind the TLS proxy, or a loopback address.
+- **No TLS**: the server speaks plain HTTP. Use a TLS proxy for a named host.
 - **Pages on `--pages-host`** run with no sandbox. Give that host only pages that you trust.
 
 ## What the ag server protects
@@ -57,4 +52,4 @@ The vault has these limits:
 - Every person on a server can read and write every project on it. There are no per-project permissions yet.
 - Anyone with a token acts as its person until it is revoked. Revoke a lost one with `ag server token revoke`.
 - The server holds the vault's ciphertext after `ag server import`, never a key, so it cannot run `ag secrets`.
-- TLS is the proxy's job, as for `serve`.
+- TLS is the proxy's job.

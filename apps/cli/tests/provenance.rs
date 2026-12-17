@@ -702,21 +702,25 @@ fn the_summary_names_agent_host_branch_commit_and_uncommitted_count() {
 #[test]
 fn a_doc_with_no_record_shows_the_plain_summary() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    let docs = docs_dir(&s, "alpha");
-    write(
-        &docs.join("plan/index.md"),
+    // A store brought over by `ag server import`: the import is the first
+    // revision of its docs in the server's history.
+    let old = OldStore::new(&s, "alpha");
+    old.file(
+        "projects/myapp/docs/plan/index.md",
         "---\ntitle: plan\n---\n\nOne.\n",
-    );
-    write(&docs.join("bare/index.md"), "No frontmatter.\n");
-    let unsynced = page_of(&s, "alpha", "/p/myapp/docs/bare");
-    assert_eq!(summary(&unsynced), "Details");
-    assert_eq!(keys(details(&unsynced)), ["Path"], "{unsynced}");
-    assert_ok(&s.az("alpha", &s.root, &["sync"]));
-    let html = plan_page(&s);
+    )
+    .file("projects/myapp/docs/bare/index.md", "No frontmatter.\n")
+    .commit();
+    let data = s.server_data();
+    assert_ok(&s.server_cmd(
+        &data.data,
+        &["import", "--from", old.root.to_str().unwrap()],
+    ));
+    let server = data.start(&s);
+    let (_, html) = server.get("/p/myapp/docs/plan");
     assert_eq!(summary(&html), "Details");
     assert!(details(&html).contains(&row("Revisions", "1")), "{html}");
-    let bare = page_of(&s, "alpha", "/p/myapp/docs/bare");
+    let (_, bare) = server.get("/p/myapp/docs/bare");
     assert_eq!(summary(&bare), "Details");
 }
 
@@ -782,75 +786,6 @@ fn unescape(text: &str) -> String {
     .iter()
     .fold(text.to_string(), |t, (entity, raw)| t.replace(entity, raw))
 }
-#[test]
-fn a_doc_with_no_record_shows_first_synced_and_revisions() {
-    let s = Sandbox::new();
-    s.setup("east");
-    let east = docs_dir(&s, "east");
-    write(
-        &east.join("plan/index.md"),
-        "---\ntitle: plan\n---\n\nOne.\n",
-    );
-    write(
-        &east.join("old/index.md"),
-        "---\ntitle: old\nimported_from: other-tool:old.md\n---\n\nOld.\n",
-    );
-    assert_ok(&s.az("east", &s.root, &["sync"]));
-    s.setup("west");
-    let west = docs_dir(&s, "west");
-    write(
-        &west.join("plan/index.md"),
-        "---\ntitle: plan\n---\n\nTwo.\n",
-    );
-    write(
-        &west.join("old/index.md"),
-        "---\ntitle: old\nimported_from: other-tool:old.md\n---\n\nNew.\n",
-    );
-    assert_ok(&s.az("west", &s.root, &["sync"]));
-    let log = git(
-        &s.a3t_home("west"),
-        &[
-            "log",
-            "--format=%s",
-            "--",
-            "projects/myapp/docs/plan/index.md",
-        ],
-    );
-    assert_eq!(log, "az: sync from west\naz: sync from east");
-    let first = git_command()
-        .arg("-C")
-        .arg(s.a3t_home("west"))
-        .args([
-            "log",
-            "--reverse",
-            "--date=format-local:%Y-%m-%d",
-            "--format=%cd",
-            "--",
-            "projects/myapp/docs/plan/index.md",
-        ])
-        .env("TZ", "UTC")
-        .output()
-        .unwrap();
-    let day = String::from_utf8_lossy(&first.stdout)
-        .lines()
-        .next()
-        .unwrap()
-        .to_string();
-    let html = page_of(&s, "west", "/p/myapp/docs/plan");
-    assert!(
-        html.contains(&row("First synced", &format!("east, {day}"))),
-        "{html}"
-    );
-    assert!(html.contains(&row("Revisions", "2")), "{html}");
-    assert!(!html.contains("<dt>Handed off by</dt>"), "{html}");
-    let old = page_of(&s, "west", "/p/myapp/docs/old");
-    assert!(
-        old.contains(&row("First synced", "imported on east")),
-        "{old}"
-    );
-    assert!(old.contains(&row("Revisions", "2")), "{old}");
-}
-
 #[test]
 fn a_round_answer_names_its_agent() {
     let s = Sandbox::new();

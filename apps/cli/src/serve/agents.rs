@@ -2,8 +2,7 @@
 // the projects the viewer reads. Each shows its name in mail, its harness,
 // the person who started it, the machine, branch and worktree its hooks
 // named, what its hooks last said, the tasks it holds and the rooms its
-// name was taken for. Only an ag server has sessions, so a store's own web
-// view has no agents page. It only reads.
+// name was taken for. It only reads.
 
 use super::{App, Shared, Viewer, blocking, home_crumb, project_crumb, render};
 use crate::view::{self, Ago, Badge, Crumb, Layout};
@@ -103,12 +102,7 @@ fn badge(working: bool, session: &Session, name: Option<&AgentName>) -> Badge {
 }
 
 fn render_agents(app: &App, viewer: &Viewer, project: Option<String>) -> Response {
-    let Some(mode) = &app.server else {
-        return app.fail(
-            StatusCode::NOT_FOUND,
-            "the agents page shows an ag server's sessions, and this is a store's web view",
-        );
-    };
+    let mode = &app.server;
     let reach = match app.reach(viewer) {
         Ok(reach) => reach,
         Err(e) => return app.fail_error(&e),

@@ -432,9 +432,7 @@ pub(super) fn search(
     limit: usize,
     filter: &ag_core::search::Filter,
 ) -> Vec<ag_core::search::Hit> {
-    let Some(mode) = &app.server else {
-        return Vec::new();
-    };
+    let mode = &app.server;
     let dir = legacy::index_dir(mode.server.root());
     let mut hits = Vec::new();
     for store in &app.legacy {

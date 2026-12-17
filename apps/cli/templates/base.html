@@ -8,11 +8,9 @@
 <meta name="color-scheme" content="light dark">
 <title>{{ layout.title_prefix }}{{ layout.title }} · ag</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2316181d'/%3E%3Ctext x='16' y='21.5' font-family='-apple-system,Helvetica,sans-serif' font-size='14' font-weight='700' fill='white' text-anchor='middle'%3Eag%3C/text%3E%3C/svg%3E">
-{%- if layout.server %}
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="ag">
-{%- endif %}
 <script src="{{ layout.shell_script_href }}"></script>
 <link rel="stylesheet" href="{{ layout.style_href }}">
 </head>
@@ -20,13 +18,12 @@
 {% block side %}
 <aside id="ag_side" class="side" aria-label="Console">
 <div class="side-head">
-<a class="side-brand" href="/" aria-label="ag home"><span class="side-mark" aria-hidden="true">ag</span><span class="side-name">ag<small>{% if layout.server %}server{% else %}store{% endif %}</small></span></a>
+<a class="side-brand" href="/" aria-label="ag home"><span class="side-mark" aria-hidden="true">ag</span><span class="side-name">ag<small>server</small></span></a>
 <button type="button" id="ag_side-toggle" class="side-icon" aria-controls="ag_side" aria-label="Collapse sidebar" aria-keyshortcuts="\" title="Collapse sidebar (\)"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2.5" y="3.5" width="15" height="13" rx="3"/><path d="M7.5 3.5v13"/></svg></button>
 </div>
 <button type="button" class="side-find" data-find aria-keyshortcuts="Meta+K Control+K /"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m13 13 4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="side-text">Search or jump to</span><kbd>⌘K</kbd></button>
 <div class="side-nav" role="navigation" aria-label="Sections">
 <a class="side-link" href="/" title="Inbox (G I)"{% if layout.section == "inbox" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 11.5 5 4.5h10l2 7v4H3z"/><path d="M3 11.5h4l1 2h4l1-2h4"/></svg><span class="side-text">Inbox</span><kbd class="side-key">G I</kbd></a>
-{%- if layout.server %}
 <a class="side-link" href="/board" title="Board (G B)"{% if layout.section == "board" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3.5" width="4" height="13" rx="1.5"/><rect x="8" y="3.5" width="4" height="9" rx="1.5"/><rect x="13" y="3.5" width="4" height="11" rx="1.5"/></svg><span class="side-text">Board</span><span class="side-count" data-count="working" title="Agent sessions working now" hidden></span><kbd class="side-key">G B</kbd></a>
 <a class="side-link" href="/tasks" title="Tasks (G T)"{% if layout.section == "tasks" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="14" height="13" rx="2.5"/><path d="m6.5 8 1.5 1.5 2.5-2.5M12 8.5h2M6.5 13h7.5"/></svg><span class="side-text">Tasks</span><span class="side-count" data-count="open" title="Tasks that wait for someone" hidden></span><kbd class="side-key">G T</kbd></a>
 <a class="side-link" href="/runs" title="Runs (G R)"{% if layout.section == "runs" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="15" height="12" rx="2.5"/><path d="m6 8.5 2 1.5-2 1.5M10 12h4"/></svg><span class="side-text">Runs</span><span class="side-count" data-count="runs" title="Runs queued or going" hidden></span><kbd class="side-key">G R</kbd></a>
@@ -39,7 +36,6 @@
 <a class="side-link" href="/secrets" title="Secrets"{% if layout.section == "secrets" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="4" y="9" width="12" height="8" rx="2"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9"/></svg><span class="side-text">Secrets</span></a>
 <a class="side-link" href="/notifications" title="Notifications"{% if layout.section == "notifications" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13.5V9a5 5 0 0 1 10 0v4.5l1.5 2h-13z"/><path d="M8.5 17.5a1.6 1.6 0 0 0 3 0"/></svg><span class="side-text">Notifications</span></a>
 <a class="side-link" href="/admin" title="Admin"{% if layout.section == "admin" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="7" r="2.5"/><path d="M3 16c.5-2.5 2.3-4 4.5-4s4 1.5 4.5 4"/><circle cx="14" cy="8" r="2"/><path d="M13 12.2c1.9 0 3.4 1.3 3.9 3.3"/></svg><span class="side-text">Admin</span></a>
-{%- endif %}
 <a class="side-link" href="/search" title="Search (G S)"{% if layout.section == "search" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 5h12M4 10h12M4 15h7"/></svg><span class="side-text">All docs</span><kbd class="side-key">G S</kbd></a>
 {%- if layout.legacy %}
 <a class="side-link" href="/legacy" title="Legacy: old stores, read-only (G L)"{% if layout.section == "legacy" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3.5 5.5h13v10.5h-13z"/><path d="M2.5 3.5h15v2h-15z"/><path d="M8 9h4"/></svg><span class="side-text">Legacy</span><kbd class="side-key">G L</kbd></a>
@@ -93,7 +89,6 @@
 <main{% block main_class %}{% endblock %}>
 {% block content %}{% endblock %}
 </main>
-{%- if layout.server %}
 <dialog id="a3t_find" class="find" aria-label="Search">
 <input id="a3t_find-q" type="text" dir="auto" enterkeyhint="search" placeholder="Search docs, mail, tasks and skills" aria-label="Search docs, mail, tasks and skills" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="a3t_find-list" aria-autocomplete="list">
 <div class="find-kinds" role="group" aria-label="Search in">
@@ -103,10 +98,6 @@
 <button type="button" class="chip" data-find-kind="tasks" aria-pressed="false">Tasks</button>
 <button type="button" class="chip" data-find-kind="skills" aria-pressed="false">Skills</button>
 </div>
-{%- else %}
-<dialog id="a3t_find" class="find" aria-label="Search docs">
-<input id="a3t_find-q" type="text" dir="auto" enterkeyhint="search" placeholder="Search docs" aria-label="Search docs" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="a3t_find-list" aria-autocomplete="list">
-{%- endif %}
 <ul id="a3t_find-list" class="find-list" role="listbox" aria-label="Results"></ul>
 <p class="find-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> open</span><span><kbd>esc</kbd> close</span></p>
 </dialog>
@@ -132,7 +123,6 @@
 </dl></section>
 <section><h3>Go to</h3><dl class="sc-grid">
 <dt><kbd>G</kbd><kbd>I</kbd></dt><dd>Inbox</dd>
-{%- if layout.server %}
 <dt><kbd>G</kbd><kbd>B</kbd></dt><dd>Board</dd>
 <dt><kbd>G</kbd><kbd>T</kbd></dt><dd>Tasks</dd>
 <dt><kbd>G</kbd><kbd>R</kbd></dt><dd>Runs</dd>
@@ -140,7 +130,6 @@
 <dt><kbd>G</kbd><kbd>M</kbd></dt><dd>Mail</dd>
 <dt><kbd>G</kbd><kbd>K</kbd></dt><dd>Skills</dd>
 <dt><kbd>G</kbd><kbd>Y</kbd></dt><dd>Memory</dd>
-{%- endif %}
 <dt><kbd>G</kbd><kbd>S</kbd></dt><dd>All docs</dd>
 {%- if layout.legacy %}
 <dt><kbd>G</kbd><kbd>L</kbd></dt><dd>Legacy: old stores, read-only</dd>
@@ -152,7 +141,6 @@
 <dt><kbd>↵</kbd> <kbd>O</kbd></dt><dd>Open the row</dd>
 <dt><kbd>R</kbd></dt><dd>Reload when there is new activity</dd>
 </dl></section>
-{%- if layout.server %}
 <section><h3>Approvals</h3><dl class="sc-grid">
 <dt><kbd>A</kbd></dt><dd>Approve the selected question: type a note, then <kbd>↵</kbd></dd>
 <dt><kbd>D</kbd></dt><dd>Deny it: type a note, then <kbd>↵</kbd></dd>
@@ -165,7 +153,6 @@
 <dt><kbd>E</kbd></dt><dd>Archive the room you are in</dd>
 <dt><kbd>⌘</kbd><kbd>↵</kbd></dt><dd>Send what you wrote</dd>
 </dl></section>
-{%- endif %}
 {% block page_keys %}{% endblock %}
 </div>
 </dialog>

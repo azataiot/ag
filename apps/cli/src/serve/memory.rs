@@ -24,7 +24,6 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
-const NOT_HERE: &str = "memory notes live on an ag server, and this is a store's web view";
 const HISTORY_SHOWN: usize = 50;
 const SNIPPET: usize = 140;
 
@@ -107,9 +106,6 @@ fn rows(app: &App, project: Option<&str>, unread: &mut Vec<String>) -> Vec<NoteR
 
 pub(super) async fn index(State(app): Shared, viewer: Viewer) -> Response {
     blocking(move || {
-        if app.server.is_none() {
-            return app.fail(StatusCode::NOT_FOUND, NOT_HERE);
-        }
         let reach = match app.reach(&viewer) {
             Ok(reach) => reach,
             Err(e) => return app.fail_error(&e),
@@ -213,9 +209,6 @@ fn render_note(
     at: Option<&str>,
     refused: Option<(StatusCode, String, String)>,
 ) -> Response {
-    if app.server.is_none() {
-        return app.fail(StatusCode::NOT_FOUND, NOT_HERE);
-    }
     let may_write = match (project, app.reach(viewer)) {
         (_, Err(e)) => return app.fail_error(&e),
         (Some(p), Ok(reach)) => reach.can(p, Level::Write),
@@ -334,9 +327,6 @@ pub(super) async fn save(
             .into_response();
     }
     blocking(move || {
-        if app.server.is_none() {
-            return app.fail(StatusCode::NOT_FOUND, NOT_HERE);
-        }
         if viewer.0.is_none() {
             return app.fail(StatusCode::UNAUTHORIZED, "sign in to write notes");
         }

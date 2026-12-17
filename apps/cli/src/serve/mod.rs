@@ -1,4 +1,3 @@
-mod access;
 mod agent_feedback;
 mod agents;
 mod api;
@@ -20,7 +19,6 @@ mod runs;
 mod search;
 mod sign_in;
 mod skills;
-mod sync;
 mod tasks;
 pub(crate) mod vault_pages;
 
@@ -35,7 +33,6 @@ use axum::routing::{get, post};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-pub(crate) use access::ENV as TOKEN_ENV;
 pub(crate) use identity::Viewer;
 
 pub(crate) fn serve(
@@ -43,32 +40,15 @@ pub(crate) fn serve(
     listen: &str,
     allow_hosts: &[String],
     pages_host: Option<&str>,
-    token: Option<&str>,
-    server: Option<ag_core::server::Server>,
+    server: ag_core::server::Server,
 ) -> ag_core::Result<()> {
-    let access = Arc::new(token.map(access::Access::new).transpose()?);
-    // An ag server knows who writes from each request's token; a store's
-    // web view writes as the store's owner.
-    let server = server
-        .map(identity::ServerMode::open)
-        .transpose()?
-        .map(Arc::new);
-    crate::view::set_server_mode(server.is_some());
-    if server.is_some() {
-        seed_ag_skill(&home);
-        index_at_start(&home)?;
-    }
-    let legacy = match &server {
-        Some(mode) => mount_legacy(mode.server.root())?,
-        None => Vec::new(),
-    };
+    // The web view is an ag server's only: it knows who writes from each
+    // request's token.
+    let server = Arc::new(identity::ServerMode::open(server)?);
+    seed_ag_skill(&home);
+    index_at_start(&home)?;
+    let legacy = mount_legacy(server.server.root())?;
     crate::view::set_legacy_mode(!legacy.is_empty());
-    let owner = match server {
-        Some(_) => String::new(),
-        None => ag_core::user_settings::UserSettings::load()?
-            .owner()
-            .to_string(),
-    };
     let pages_host = pages_host
         .map(|h| h.trim().to_string())
         .filter(|h| !h.is_empty());
@@ -93,35 +73,23 @@ pub(crate) fn serve(
             )));
         }
         println!("listening on {local}");
-        if server.is_some() {
-            eprintln!("ag: every request needs a person's or an agent session's token");
-        } else if access.is_some() {
-            eprintln!("a3t: every request needs the access token");
-        }
+        eprintln!("ag: every request needs a person's or an agent session's token");
         let hosts = Arc::new(hosts);
         let pages_host_mw = Arc::new(pages_host.clone());
         let app = Arc::new(App {
             home,
             listen: local.to_string(),
             pages_host,
-            owner,
             server: server.clone(),
-            sync: sync::SyncWorker::new(),
             times_cache: Mutex::new(None),
             link_cache: Mutex::default(),
             legacy,
         });
-        // The server is the source of truth: nothing to sync with.
-        if server.is_none() {
-            tokio::spawn(app.sync.clone().run());
-        } else {
-            push::spawn(app.clone());
-        }
+        push::spawn(app.clone());
         let routes = Router::new()
             .route("/", get(docs::index))
             .route("/ui-feedback", get(feedback::index).post(feedback::save))
             .route("/ui-feedback/target/{id}", get(feedback::target))
-            .route("/sync", post(sync::sync_signal))
             .route(pages::PIERRE, get(pages::pierre_asset))
             .route(pages::MERMAID, get(pages::mermaid_asset))
             .route("/assets/react-grab-0.2.0.mjs", get(async |headers: HeaderMap| {
@@ -194,7 +162,7 @@ pub(crate) fn serve(
             .route("/p/{project}/pages/{page}", get(pages::page_slash))
             .route("/p/{project}/pages/{page}/", get(pages::page_index))
             .route("/p/{project}/pages/{page}/{*asset}", get(pages::page_asset));
-        let routes = if server.is_some() { api::mount(routes) } else { routes };
+        let routes = api::mount(routes);
         let routes = if app.legacy.is_empty() { routes } else { legacy::mount(routes) };
         let mut routes = docs::mount(routes, "/p/{project}/docs/{doc}");
         routes = docs::mount(routes, "/u/docs/{doc}");
@@ -206,24 +174,10 @@ pub(crate) fn serve(
         }
         let routes = routes.with_state(app.clone());
         let listen: Arc<str> = Arc::from(app.listen.as_str());
-        let routes = match server {
-            Some(mode) => routes.layer(axum::middleware::from_fn(move |req, next| {
-                let (mode, listen) = (mode.clone(), listen.clone());
-                async move { identity::require(mode, listen, req, next).await }
-            })),
-            None => {
-                let retry = routes.clone();
-                routes
-                    .layer(axum::middleware::from_fn(move |req, next| {
-                        let (app, retry) = (app.clone(), retry.clone());
-                        async move { sync::again_after_a_miss(app, retry, req, next).await }
-                    }))
-                    .layer(axum::middleware::from_fn(move |req, next| {
-                        let (access, listen) = (access.clone(), listen.clone());
-                        async move { access::require(access, listen, req, next).await }
-                    }))
-            }
-        };
+        let routes = routes.layer(axum::middleware::from_fn(move |req, next| {
+            let (mode, listen) = (server.clone(), listen.clone());
+            async move { identity::require(mode, listen, req, next).await }
+        }));
         let app = routes
             .layer(axum::middleware::from_fn(move |req, next| {
                 let hosts = hosts.clone();
@@ -301,9 +255,7 @@ struct App {
     home: Home,
     listen: String,
     pages_host: Option<String>,
-    owner: String,
-    server: Option<Arc<identity::ServerMode>>,
-    sync: Arc<sync::SyncWorker>,
+    server: Arc<identity::ServerMode>,
     times_cache: Mutex<TimesCache>,
     link_cache: Mutex<ag_core::docs::MarkdownLinkCache>,
     // The old stores an ag server shows read-only, apart from its own docs.
@@ -312,72 +264,64 @@ struct App {
 
 impl App {
     // The author that a comment, reply or round from this request records.
+    // Every request past sign-in has a viewer, so an empty author is only
+    // a public route that does not write.
     fn author(&self, viewer: &Viewer) -> String {
-        match &viewer.0 {
-            Some(actor) => actor.comment_author(),
-            None => self.owner.clone(),
-        }
+        viewer
+            .0
+            .as_ref()
+            .map(|actor| actor.comment_author())
+            .unwrap_or_default()
     }
 
-    // After a write: an ag server records it in its history and log, and a
-    // store's web view syncs it to the other machines.
+    // After a write: the server records it in its history and log, and
+    // keeps its search index current. The change feed that live pages
+    // follow moves after every request that writes, in identity::require.
     fn wrote(&self, viewer: &Viewer, action: &str, path: &std::path::Path) {
-        match (&self.server, &viewer.0) {
-            (Some(mode), Some(actor)) => {
-                let target = path
-                    .strip_prefix(&self.home.root)
-                    .unwrap_or(path)
-                    .display()
-                    .to_string();
-                mode.wrote(actor, action, &target);
-                match ag_core::search::index_written(&self.home, path) {
-                    Ok(_) => {}
-                    Err(e) => eprintln!("ag: cannot index {target}: {e}"),
-                }
-            }
-            (Some(_), None) => eprintln!("ag: a write without a viewer was not recorded"),
-            (None, _) => self.sync.trigger(),
+        let Some(actor) = &viewer.0 else {
+            eprintln!("ag: a write without a viewer was not recorded");
+            return;
+        };
+        let target = path
+            .strip_prefix(&self.home.root)
+            .unwrap_or(path)
+            .display()
+            .to_string();
+        self.server.wrote(actor, action, &target);
+        if let Err(e) = ag_core::search::index_written(&self.home, path) {
+            eprintln!("ag: cannot index {target}: {e}");
         }
     }
 
-    // The projects this request may see. A store's own web view has no
-    // people and sees every project.
+    // The projects this request may see.
     fn reach(&self, viewer: &Viewer) -> ag_core::Result<ag_core::server::db::Reach> {
-        match (&self.server, &viewer.0) {
-            (Some(mode), Some(actor)) => mode.reach(actor),
-            (Some(_), None) => Err(ag_core::Error::permission("this request needs a token")),
-            (None, _) => Ok(ag_core::server::db::Reach::everything()),
+        match &viewer.0 {
+            Some(actor) => self.server.reach(actor),
+            None => Err(ag_core::Error::permission("this request needs a token")),
         }
     }
 
-    // An ag server keeps its index current as it writes, so it searches
-    // without walking the doc folders. A store's web view walks them, since
-    // a sync or a hand edit changes them under it.
+    // The server keeps its index current as it writes, so it searches
+    // without walking the doc folders.
     fn search(
         &self,
         text: &str,
         limit: usize,
         filter: &ag_core::search::Filter,
     ) -> ag_core::Result<Vec<ag_core::search::Hit>> {
-        if self.server.is_some() {
-            ag_core::search::search_indexed(&self.home, text, limit, filter)
-        } else {
-            ag_core::search::search(&self.home, text, limit, filter)
-        }
+        ag_core::search::search_indexed(&self.home, text, limit, filter)
     }
 
-    // When a doc last changed: the catalog's time on an ag server, else
-    // the newest commit of its folder.
+    // When a doc last changed: the catalog's time, else the newest commit
+    // of its folder in the server's history.
     fn changed_at(&self, doc: &ag_core::docs::Doc, unread: &mut Vec<String>) -> i64 {
-        if self.server.is_some() {
-            let (project, name) = ag_core::docs::stored_names(&self.home, doc);
-            let scope = match &project {
-                Some(p) => ag_core::docs::Scope::Project(p),
-                None => ag_core::docs::Scope::User,
-            };
-            if let Ok(Some(row)) = ag_core::search::row(&self.home, scope, &name) {
-                return row.changed_at;
-            }
+        let (project, name) = ag_core::docs::stored_names(&self.home, doc);
+        let scope = match &project {
+            Some(p) => ag_core::docs::Scope::Project(p),
+            None => ag_core::docs::Scope::User,
+        };
+        if let Ok(Some(row)) = ag_core::search::row(&self.home, scope, &name) {
+            return row.changed_at;
         }
         let times = self.commit_times(unread);
         ag_core::docs::changed_at(&self.home, doc, &times)
@@ -397,8 +341,8 @@ impl App {
         self.fail(status, &e.to_string())
     }
 
-    // Caches full-history commit times by the store HEAD commit id so repeated
-    // page loads skip `git log`.
+    // Caches full-history commit times by the history's HEAD commit id so
+    // repeated page loads skip `git log`.
     fn commit_times(&self, unread: &mut Vec<String>) -> Arc<HashMap<String, i64>> {
         let history_error = |e: ag_core::Error, unread: &mut Vec<String>| {
             eprintln!("a3t: cannot read the store history: {e}");

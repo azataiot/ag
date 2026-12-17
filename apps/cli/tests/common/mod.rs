@@ -235,38 +235,31 @@ pub fn page_of(s: &Sandbox, machine: &str, path: &str) -> String {
     body
 }
 
+// A page of a machine's home as the web view shows it, which is the ag
+// server's only: a fresh server holds the home's doc folders as they are
+// on disk, and Ana reads the page there.
 pub fn served(s: &Sandbox, machine: &str, path: &str) -> (u16, String) {
-    use std::io::BufRead;
-    let mut child = s
-        .command(
-            env!("CARGO_BIN_EXE_ag"),
-            machine,
-            &s.root,
-            &["serve", "--listen", "127.0.0.1:0"],
-        )
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    std::io::BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let addr = line
-        .trim()
-        .strip_prefix("listening on ")
-        .unwrap()
-        .to_string();
-    let agent = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .build()
-        .new_agent();
-    let mut resp = agent.get(&format!("http://{addr}{path}")).call().unwrap();
-    let status = resp.status().as_u16();
-    let body = resp.body_mut().read_to_string().unwrap_or_default();
-    let _ = child.kill();
-    let _ = child.wait();
-    (status, body)
+    static SERVED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = SERVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let data = s.root.join(format!("served-{n}"));
+    assert_ok(&s.server_cmd(&data, &["init"]));
+    let added = s.server_cmd(&data, &["person", "add", "Ana"]);
+    assert_ok(&added);
+    let token = stdout(&added).lines().nth(1).unwrap().to_string();
+    let home = s.a3t_home(machine);
+    for folder in ["projects", "user"] {
+        if home.join(folder).exists() {
+            let copied = std::process::Command::new("cp")
+                .arg("-a")
+                .arg(home.join(folder))
+                .arg(&data)
+                .status()
+                .unwrap();
+            assert!(copied.success(), "cannot copy {folder}");
+        }
+    }
+    let server = ServerData { data, token }.start(s);
+    server.get(path)
 }
 
 pub fn write(path: &Path, text: &str) {

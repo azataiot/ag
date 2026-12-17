@@ -191,15 +191,8 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
         );
         Ok(synced)
     };
-    let mut not_told = None;
-    let mut told = |synced: Synced| {
-        // Told at once: a later failure of the vault must not leave the
-        // web view without the news of a push that did happen.
-        if synced.pushed {
-            not_told = crate::signal::tell_host(home);
-        }
-        synced.lines()
-    };
+    // The web view is the ag server's now, so a push tells no web host.
+    let told = |synced: Synced| synced.lines();
     if settings.remotes.vault.is_none() {
         report.extend(told(store()?));
     } else {
@@ -266,7 +259,6 @@ fn sync_scoped(home: &Home, scope: Option<&str>) -> Result<Vec<String>> {
             report.extend(vault_pass()?.lines());
         }
     }
-    report.extend(not_told);
     Ok(report)
 }
 
@@ -351,13 +343,7 @@ fn try_send_secrets(home: &Home, paths: &[PathBuf]) -> Result<Vec<String>> {
         held: &held,
         mergeable: &[],
     })?;
-    let told = synced
-        .pushed
-        .then(|| crate::signal::tell_host(home))
-        .flatten();
-    let mut lines = synced.lines();
-    lines.extend(told);
-    Ok(lines)
+    Ok(synced.lines())
 }
 
 // The blast radius of a sync: what this machine has changed, grouped by

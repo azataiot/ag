@@ -75,14 +75,8 @@ fn from_error(e: &ag_core::Error) -> Response {
     json_error(status, &e.to_string())
 }
 
-// The person behind a request on a server, or the answer that refuses it.
+// The person behind a request, or the answer that refuses it.
 fn person(app: &App, viewer: &Viewer) -> Result<Actor, Response> {
-    if app.server.is_none() {
-        return Err(app.fail(
-            StatusCode::NOT_FOUND,
-            "notifications come from an ag server, and this is a store's web view",
-        ));
-    }
     super::notify::person(viewer)
         .cloned()
         .map_err(|e| app.fail(StatusCode::FORBIDDEN, &e.to_string()))
@@ -121,9 +115,7 @@ fn render_page(app: &App, viewer: &Viewer, saved: bool, error: Option<String>) -
         Ok(by) => by,
         Err(answer) => return answer,
     };
-    let Some(mode) = &app.server else {
-        return app.fail(StatusCode::NOT_FOUND, "no server");
-    };
+    let mode = &app.server;
     let (prefs, subs) = {
         let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
         match (
@@ -196,9 +188,7 @@ pub(super) async fn save(
             mail: Some(mail),
             approvals: Some(form.approvals.is_some()),
         };
-        let Some(mode) = &app.server else {
-            return app.fail(StatusCode::NOT_FOUND, "no server");
-        };
+        let mode = &app.server;
         let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
         match db.set_notify_prefs(&by, &change) {
             Ok(_) => Redirect::to("/notifications?saved=1").into_response(),
@@ -214,9 +204,7 @@ pub(super) async fn key(State(app): Shared, viewer: Viewer) -> Response {
         if let Err(answer) = person(&app, &viewer) {
             return answer;
         }
-        let Some(mode) = &app.server else {
-            return json_error(StatusCode::NOT_FOUND, "no server");
-        };
+        let mode = &app.server;
         let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
         match push::Vapid::load(&db) {
             Ok(vapid) => Json(serde_json::json!({ "key": vapid.public_key() })).into_response(),
@@ -249,9 +237,7 @@ pub(super) async fn add(
             Ok(by) => by,
             Err(answer) => return answer,
         };
-        let Some(mode) = &app.server else {
-            return json_error(StatusCode::NOT_FOUND, "no server");
-        };
+        let mode = &app.server;
         let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
         match push::subscribe(&db, &by, new, &origin) {
             Ok(()) => Json(serde_json::json!({ "subscribed": true })).into_response(),
@@ -275,9 +261,7 @@ pub(super) async fn remove(
             Ok(by) => by,
             Err(answer) => return answer,
         };
-        let Some(mode) = &app.server else {
-            return json_error(StatusCode::NOT_FOUND, "no server");
-        };
+        let mode = &app.server;
         let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
         match push::unsubscribe(&db, &by, &gone.endpoint) {
             Ok(()) => Json(serde_json::json!({ "subscribed": false })).into_response(),
@@ -302,9 +286,7 @@ pub(super) async fn state(
             Ok(by) => by,
             Err(answer) => return answer,
         };
-        let Some(mode) = &app.server else {
-            return json_error(StatusCode::NOT_FOUND, "no server");
-        };
+        let mode = &app.server;
         let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
         match push::is_subscribed(&db, &by, &asked.endpoint) {
             Ok(known) => Json(serde_json::json!({ "subscribed": known })).into_response(),
@@ -349,9 +331,7 @@ pub(super) async fn forget(
             Ok(by) => by,
             Err(answer) => return answer,
         };
-        let Some(mode) = &app.server else {
-            return app.fail(StatusCode::NOT_FOUND, "no server");
-        };
+        let mode = &app.server;
         let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
         match push::forget(&db, &by, &form.id) {
             Ok(()) => Redirect::to("/notifications").into_response(),

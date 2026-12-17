@@ -3,7 +3,7 @@
 // how it got there and the runs that worked on it. Claiming, handing off,
 // finishing and reopening are form posts from the task's page, checked as
 // one of this site's own pages, and they go through the same rules as the
-// API's. Only an ag server has tasks, so a store's own web view has none.
+// API's.
 
 use super::api::tasks::{TaskAction, act};
 use super::board::{RunRow, TaskRow, run_row, task_badge, task_row};
@@ -90,13 +90,6 @@ pub(super) struct ActForm {
     note: String,
 }
 
-fn no_tasks(app: &App) -> Response {
-    app.fail(
-        StatusCode::NOT_FOUND,
-        "tasks live on an ag server, and this is a store's web view",
-    )
-}
-
 pub(super) async fn list(
     State(app): Shared,
     viewer: Viewer,
@@ -106,9 +99,6 @@ pub(super) async fn list(
 }
 
 fn render_list(app: &App, viewer: &Viewer, project: Option<String>) -> Response {
-    if app.server.is_none() {
-        return no_tasks(app);
-    }
     let reach = match app.reach(viewer) {
         Ok(reach) => reach,
         Err(e) => return app.fail_error(&e),
@@ -216,9 +206,7 @@ fn render_task(
     id: i64,
     error: Option<(StatusCode, String)>,
 ) -> Response {
-    let Some(mode) = &app.server else {
-        return no_tasks(app);
-    };
+    let mode = &app.server;
     let reach = match app.reach(viewer) {
         Ok(reach) => reach,
         Err(e) => return app.fail_error(&e),
@@ -328,9 +316,6 @@ pub(super) async fn on_task(
             .into_response();
     }
     blocking(move || {
-        if app.server.is_none() {
-            return no_tasks(&app);
-        }
         let Some(actor) = viewer.0.clone() else {
             return app.fail(StatusCode::UNAUTHORIZED, "sign in to change a task");
         };

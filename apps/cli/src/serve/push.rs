@@ -497,10 +497,7 @@ fn payload(title: &str, body: &str, path: &str, tag: &str) -> serde_json::Value 
 
 // Sends a test notice to every browser of `by`'s. Answers how many got it.
 pub(super) fn test(app: &App, by: &Actor) -> Result<usize> {
-    let mode = app
-        .server
-        .as_ref()
-        .ok_or_else(|| Error::not_found("notifications come from an ag server"))?;
+    let mode = &app.server;
     let (vapid, subs) = {
         let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
         (Vapid::load(&db)?, subscriptions(&db, Some(by.person_id))?)
@@ -538,9 +535,7 @@ pub(super) fn test(app: &App, by: &Actor) -> Result<usize> {
 // Watches the server's writes and pushes each new notice to the browsers of
 // the person it is for, by that person's settings.
 pub(super) fn spawn(app: Arc<App>) {
-    let Some(mode) = app.server.clone() else {
-        return;
-    };
+    let mode = app.server.clone();
     let mut changed = mode.changed.subscribe();
     tokio::spawn(async move {
         let start = {
@@ -571,9 +566,7 @@ pub(super) fn spawn(app: Arc<App>) {
 
 // Pushes what came after `after`, and answers where notices stand now.
 fn deliver(app: &App, after: NoticeCursor) -> Result<NoticeCursor> {
-    let Some(mode) = &app.server else {
-        return Ok(after);
-    };
+    let mode = &app.server;
     let (now, subs, people) = {
         let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
         let now = db.notice_cursor()?;

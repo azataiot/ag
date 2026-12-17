@@ -109,9 +109,6 @@ pub(super) fn gate(
     let Some(session) = actor.session_id() else {
         return Ok(None);
     };
-    if app.server.is_none() {
-        return Ok(None);
-    }
     with_db(app, |db| {
         let Some(project) = db.session(session)?.project else {
             return Err(ag_core::Error::permission(

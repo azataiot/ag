@@ -89,9 +89,7 @@ where
         });
         match done {
             Ok((out, latest)) => {
-                if let Some(mode) = &app.server {
-                    mode.mail.send_replace(latest);
-                }
+                app.server.mail.send_replace(latest);
                 (status, Json(out)).into_response()
             }
             Err(e) => failed(&app, &e),
@@ -173,7 +171,7 @@ async fn wait_for_mail(
     filter: &MailFilter,
     wait: Duration,
 ) -> ag_core::Result<Vec<InboxItem>> {
-    let mut watch = app.server.as_ref().map(|mode| mode.mail.subscribe());
+    let mut watch = app.server.mail.subscribe();
     let until = tokio::time::Instant::now() + wait;
     loop {
         let found = {
@@ -192,17 +190,12 @@ async fn wait_for_mail(
         if !found.is_empty() || tokio::time::Instant::now() >= until {
             return Ok(found);
         }
-        match &mut watch {
-            Some(watch) => {
-                if tokio::time::timeout_at(until, watch.changed())
-                    .await
-                    .is_err()
-                {
-                    // The wait ran out: look once more and answer.
-                    continue;
-                }
-            }
-            None => return Ok(found),
+        if tokio::time::timeout_at(until, watch.changed())
+            .await
+            .is_err()
+        {
+            // The wait ran out: look once more and answer.
+            continue;
         }
     }
 }

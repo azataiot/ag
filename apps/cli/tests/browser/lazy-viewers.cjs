@@ -1,10 +1,11 @@
 // Mermaid and the patch viewer load only when their block comes near
-// the screen, and then draw it.
+// the screen, and then draw it. The page signs in to the ag server first,
+// with the person token the test passes.
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
 
 async function check() {
-  const [url] = process.argv.slice(2);
+  const [url, token] = process.argv.slice(2);
   const launchOpts = process.env.CHROME_CHANNEL === "bundled"
     ? {}
     : { channel: process.env.CHROME_CHANNEL || "chrome" };
@@ -18,7 +19,11 @@ async function check() {
       const u = new URL(r.url());
       if (/^\/assets\/(mermaid|pierre)/.test(u.pathname)) loaded.push(u.pathname);
     });
-    await page.goto(url);
+    const target = new URL(url);
+    await page.goto(target.origin + "/sign-in?next=" + encodeURIComponent(target.pathname));
+    await page.locator("#ag_sign-in-token").fill(token);
+    await page.locator("form.sign-in-form button[type=submit]").click();
+    await page.waitForURL(url);
     await page.waitForLoadState("networkidle");
     assert.deepEqual(loaded, [], "nothing big loads while both blocks are far below");
 

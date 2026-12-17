@@ -154,7 +154,7 @@ fn an_update_replaces_the_real_file_and_keeps_the_old_bytes_as_az_previous() {
             "updated ag {CURRENT} -> 99.0.0 in {real} (previous kept as az.previous)\n\
              no ag beside {real}: run az migrate to add it\n\
              next: ag hooks install --all --permissions, ag rules install --all, ag skills install --all, then ag doctor\n\
-             restart ag serve if it runs from this binary",
+             restart ag server start if it runs from this binary",
             real = inst.real.display()
         )
     );

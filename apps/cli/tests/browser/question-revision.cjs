@@ -2,15 +2,26 @@ const { chromium } = require("playwright");
 const { readFileSync, writeFileSync } = require("node:fs");
 const assert = require("node:assert/strict");
 
+// Signs a page in to the ag server with a person token, through the form
+// a browser gets, and lands on the doc. A click submits it with or without
+// the page's scripts.
+async function signIn(page, url, token) {
+  const target = new URL(url);
+  await page.goto(target.origin + "/sign-in?next=" + encodeURIComponent(target.pathname));
+  await page.locator("#ag_sign-in-token").fill(token);
+  await page.locator("form.sign-in-form button[type=submit]").click();
+  await page.waitForURL(url);
+}
+
 async function check() {
-  const [url, file] = process.argv.slice(2);
+  const [url, file, token] = process.argv.slice(2);
   const launchOpts = process.env.CHROME_CHANNEL === "bundled"
     ? {}
     : { channel: process.env.CHROME_CHANNEL || "chrome" };
   const browser = await chromium.launch(launchOpts);
   try {
     const page = await browser.newPage();
-    await page.goto(url);
+    await signIn(page, url, token);
     const card = key => page.locator('[data-question="' + key + '"]');
     const custom = key => card(key).getByRole("textbox", { name: "Write my own answer" });
     const customRadio = key => card(key).getByRole("radio", { name: "Write my own answer" });
@@ -59,7 +70,7 @@ async function check() {
     assert.ok(!(await summary.textContent()).includes("After sign-off"));
 
     const plain = await browser.newPage({ javaScriptEnabled: false });
-    await plain.goto(url);
+    await signIn(plain, url, token);
     const plainCard = plain.locator('[data-question="added"]');
     await plainCard.getByRole("radio", { name: "Write my own answer" }).check();
     await plainCard.getByRole("textbox", { name: "Write my own answer" }).fill(answer);

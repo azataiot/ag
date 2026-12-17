@@ -1,14 +1,15 @@
-use super::{in_store, loaded_of};
+use super::in_store;
 use crate::serve::pages::pages_origin;
 use crate::serve::{App, Shared, Viewer, blocking, home_crumb, project_crumb, query_value, render};
 use crate::view::{self, Ago, Chip, Crumb, Layout, Row};
 use ag_core::docs::Scope;
+use ag_core::server::db::{Level, SecretKind, SecretScope, SecretVersion, in_use};
 use ag_core::{Home, datasets, docs, pages, search, sheets};
 use askama::Template;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 fn listed<T>(
     listing: ag_core::Result<docs::Listed<T>>,
@@ -27,8 +28,7 @@ fn listed<T>(
     }
 }
 
-// One doc in a listing. A store's web view reads it from the doc and its
-// comments; an ag server reads it from its catalog, without opening a file.
+// One doc in a listing, as the catalog has it, without opening a file.
 #[derive(Clone)]
 struct Entry {
     project: Option<String>,
@@ -45,36 +45,6 @@ struct Entry {
 }
 
 impl Entry {
-    fn of_doc(
-        home: &Home,
-        doc: docs::Doc,
-        project: Option<&str>,
-        times: &HashMap<String, i64>,
-        unread: &mut Vec<String>,
-    ) -> Entry {
-        let threads = loaded_of(&doc, unread).threads;
-        let at = docs::changed_at(home, &doc, times);
-        let field = |k: &str| {
-            doc.meta
-                .get(k)
-                .map(|v| v.trim().to_string())
-                .unwrap_or_default()
-        };
-        Entry {
-            project: project.map(str::to_string),
-            title: doc.title(),
-            kind: field("type"),
-            status: field("status"),
-            work: field("work"),
-            disposition: field("disposition"),
-            linked: docs::linked_projects(&doc),
-            open: threads.iter().filter(|t| t.is_open()).count(),
-            waiting: threads.iter().filter(|t| t.waits_on_owner()).count(),
-            name: doc.name,
-            at,
-        }
-    }
-
     fn of_row(row: search::DocRow) -> Entry {
         Entry {
             project: row.project,
@@ -101,28 +71,6 @@ impl Entry {
             Some(p) => format!("/p/{p}/docs/{}", self.name),
             None => format!("/u/docs/{}", self.name),
         }
-    }
-
-    fn meta(&self, key: &str) -> &str {
-        match key {
-            "type" => &self.kind,
-            "status" => &self.status,
-            "work" => &self.work,
-            "disposition" => &self.disposition,
-            _ => "",
-        }
-    }
-
-    fn is_finished(&self) -> bool {
-        docs::is_finished(&self.status, &self.work, &self.disposition)
-    }
-
-    fn awaits_approval(&self) -> bool {
-        self.status == "awaiting_approval"
-    }
-
-    fn needs_owner(&self) -> bool {
-        self.awaits_approval() || self.waiting > 0
     }
 
     fn row(&self, now: i64, context: Option<String>, needs: bool) -> Row {
@@ -154,36 +102,6 @@ impl Entry {
             None => "your docs".to_string(),
         }
     }
-}
-
-// The docs of a scope. An ag server reads its catalog; a store's web view
-// reads each doc and its comments.
-fn scope_entries(
-    app: &App,
-    scope: Scope,
-    times: &mut Option<std::sync::Arc<HashMap<String, i64>>>,
-    unread: &mut Vec<String>,
-) -> Vec<Entry> {
-    let (project, label) = match scope {
-        Scope::Project(p) => (Some(p), format!("project {p}")),
-        Scope::User => (None, "your docs".to_string()),
-    };
-    if app.server.is_some() {
-        return match search::rows(&app.home, scope) {
-            Ok(rows) => rows.into_iter().map(Entry::of_row).collect(),
-            Err(e) => {
-                unread.push(format!("{label}: {e}"));
-                Vec::new()
-            }
-        };
-    }
-    let list = listed(docs::docs(&app.home, scope), &label, unread);
-    let times = times
-        .get_or_insert_with(|| app.commit_times(unread))
-        .clone();
-    list.into_iter()
-        .map(|doc| Entry::of_doc(&app.home, doc, project, &times, unread))
-        .collect()
 }
 
 fn newest_first(list: &mut [Entry]) {
@@ -226,21 +144,6 @@ impl Window {
     fn limit(&self) -> usize {
         if self.through.is_some() { WINDOW } else { PAGE }
     }
-
-    // A store's web view holds every doc already, so it pages in memory.
-    fn cut(&self, mut list: Vec<Entry>) -> (Vec<Entry>, Option<search::Cursor>) {
-        list.sort_by_cached_key(Entry::cursor);
-        list.retain(|e| self.before.as_ref().is_none_or(|b| e.cursor() > *b));
-        let shown = list
-            .iter()
-            .take_while(|e| self.through.as_ref().is_none_or(|t| e.cursor() <= *t))
-            .count()
-            .min(self.limit());
-        let more = list.len() > shown;
-        list.truncate(shown);
-        let older = more.then(|| list.last().map(Entry::cursor)).flatten();
-        (list, older)
-    }
 }
 
 // What the inbox shows, from the catalog or from the doc folders.
@@ -258,8 +161,6 @@ struct Inbox {
 #[template(path = "index.html")]
 struct IndexPage {
     layout: Layout,
-    // An ag server has a board of who works on what.
-    board: bool,
     // Agents' questions that this viewer may answer.
     to_answer: usize,
     needs: Vec<Row>,
@@ -300,11 +201,7 @@ fn render_index(app: &App, viewer: &Viewer, query: &HashMap<String, String>) -> 
             "project {p:?}: a project name with characters other than letters, digits, `.`, `_` and `-` has no page"
         ));
     }
-    let inbox = if app.server.is_some() {
-        inbox_of_catalog(app, &projects, &window, now, &mut unread)
-    } else {
-        inbox_of_folders(app, &projects, &window, now, &mut unread)
-    };
+    let inbox = inbox_of_catalog(app, &projects, &window, now, &mut unread);
     let user_docs = inbox
         .user
         .iter()
@@ -330,7 +227,6 @@ fn render_index(app: &App, viewer: &Viewer, query: &HashMap<String, String>) -> 
         layout: Layout::new("Inbox", vec![Crumb::here("ag")])
             .with_badge(needs.len())
             .with_section("inbox"),
-        board: app.server.is_some(),
         to_answer: crate::serve::approvals::rows(app, viewer, None)
             .map(|(open, _)| open.iter().filter(|a| a.may_decide).count())
             .unwrap_or_default(),
@@ -353,7 +249,7 @@ fn render_index(app: &App, viewer: &Viewer, query: &HashMap<String, String>) -> 
     })
 }
 
-// An ag server reads the inbox from its catalog: the docs that wait on
+// The inbox comes from the catalog: the docs that wait on
 // someone, a count for each project and one page of the newest docs, and
 // never every row.
 fn inbox_of_catalog(
@@ -410,51 +306,6 @@ fn inbox_of_catalog(
     })
 }
 
-// A store's web view reads each doc and its comments.
-fn inbox_of_folders(
-    app: &App,
-    projects: &[String],
-    window: &Window,
-    now: i64,
-    unread: &mut Vec<String>,
-) -> Inbox {
-    let mut all = Vec::new();
-    let mut cards = Vec::new();
-    let mut times = None;
-    let mut user = scope_entries(app, Scope::User, &mut times, unread);
-    for p in projects {
-        let list = scope_entries(app, Scope::Project(p), &mut times, unread);
-        let linked: Vec<&Entry> = user.iter().filter(|e| e.linked.contains(p)).collect();
-        let shown = || list.iter().chain(linked.iter().copied());
-        cards.push(ProjectCard {
-            name: p.clone(),
-            docs: shown().count(),
-            open: shown().map(|e| e.open).sum(),
-            when: shown().map(|e| e.at).max().map(|t| view::ago(now, t)),
-        });
-        all.extend(list);
-    }
-    newest_first(&mut user);
-    let user_copy: Vec<Entry> = user.iter().map(Entry::clone).collect();
-    all.extend(user);
-    let total = all.len();
-    let mut needs: Vec<Entry> = all
-        .iter()
-        .filter(|e| e.needs_owner())
-        .map(Entry::clone)
-        .collect();
-    needs.sort_by_cached_key(Entry::cursor);
-    let (page, older) = window.cut(all);
-    Inbox {
-        needs,
-        cards,
-        user: user_copy,
-        total,
-        page,
-        older,
-    }
-}
-
 struct DatasetRow {
     name: String,
     repo: String,
@@ -466,8 +317,6 @@ struct DatasetRow {
 #[template(path = "project.html")]
 struct ProjectPage {
     layout: Layout,
-    // An ag server patches the page live.
-    live: bool,
     name: String,
     doc_total: usize,
     open: usize,
@@ -562,8 +411,7 @@ fn with_value(filter: &HashMap<String, String>, key: &str, value: &str) -> Strin
     href
 }
 
-// The filters of the project page as the catalog reads them; `shows` is
-// the same choice for a store's web view.
+// The filters of the project page as the catalog reads them.
 fn list_filter(filter: &HashMap<String, String>) -> search::ListFilter {
     let status = match filter.get("status").map(String::as_str) {
         None if chooses_finished(filter) => search::Status::Any,
@@ -579,22 +427,6 @@ fn list_filter(filter: &HashMap<String, String>) -> search::ListFilter {
     }
 }
 
-fn shows(entry: &Entry, filter: &HashMap<String, String>) -> bool {
-    let same = |key: &str| {
-        filter
-            .get(key)
-            .is_none_or(|want| docs::same_value(entry.meta(key), want))
-    };
-    let status = entry.meta("status");
-    let status_shown = match filter.get("status").map(String::as_str) {
-        None if chooses_finished(filter) => true,
-        None | Some(ACTIVE) => !entry.is_finished(),
-        Some(ANY) => true,
-        Some(want) => docs::same_value(status, want),
-    };
-    same("type") && same("disposition") && same("work") && status_shown
-}
-
 // A chip changes one filter and keeps the other.
 fn other_filter(filter: &HashMap<String, String>, key: &str) -> String {
     let keep: Vec<String> = ["type", "status", "work", "disposition"]
@@ -607,10 +439,11 @@ fn other_filter(filter: &HashMap<String, String>, key: &str) -> String {
 
 pub(in crate::serve) async fn project(
     State(app): Shared,
+    viewer: Viewer,
     Path(project): Path<String>,
     Query(filter): Query<HashMap<String, String>>,
 ) -> Response {
-    blocking(move || render_project(&app, project, filter)).await
+    blocking(move || render_project(&app, &viewer, project, filter)).await
 }
 
 // The docs of a project's page: the counts, the chips, and one page of
@@ -683,50 +516,42 @@ fn project_of_catalog(
     })
 }
 
-fn project_of_folders(
-    app: &App,
-    project: &str,
-    filter: &HashMap<String, String>,
-    window: &Window,
-    unread: &mut Vec<String>,
-) -> ProjectDocs {
-    let mut times = None;
-    let own = scope_entries(app, Scope::Project(project), &mut times, unread);
-    // An unreadable user doc cannot say which projects it links, so every
-    // project page names it.
-    let linked: Vec<Entry> = scope_entries(app, Scope::User, &mut times, unread)
-        .into_iter()
-        .filter(|e| e.linked.iter().any(|p| p == project))
-        .collect();
-    let all: Vec<Entry> = own.into_iter().chain(linked).collect();
-    let hides = all.iter().any(Entry::is_finished);
-    let chips_of =
-        |key: &str, hides: bool| chips(all.iter().map(|e| e.meta(key)), hides, filter, key);
-    let (type_chips, status_chips, work_chips, disposition_chips) = (
-        chips_of("type", false),
-        chips_of("status", hides),
-        chips_of("work", false),
-        chips_of("disposition", false),
-    );
-    let total = all.len();
-    let open = all.iter().map(|e| e.open).sum();
-    let chosen: Vec<Entry> = all.into_iter().filter(|e| shows(e, filter)).collect();
-    let matching = chosen.len();
-    let (page, older) = window.cut(chosen);
-    ProjectDocs {
-        total,
-        open,
-        type_chips,
-        status_chips,
-        work_chips,
-        disposition_chips,
-        matching,
-        page,
-        older,
+// The names of the project's secrets in use, never a value, for a viewer
+// who writes in the project: the server lists a project's secrets to its
+// writers only, so a reader sees none.
+fn secret_names(app: &App, viewer: &Viewer, project: &str) -> ag_core::Result<Vec<String>> {
+    let Some(actor) = &viewer.0 else {
+        return Ok(Vec::new());
+    };
+    if !app.reach(viewer)?.can(project, Level::Write) {
+        return Ok(Vec::new());
     }
+    let scope = SecretScope::project(project)?;
+    let listed = {
+        let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.list_secrets(actor, &scope, None)?
+    };
+    let mut by_name: BTreeMap<(String, String), Vec<SecretVersion>> = BTreeMap::new();
+    for v in listed.versions {
+        by_name
+            .entry((v.env.clone(), v.name.clone()))
+            .or_default()
+            .push(v);
+    }
+    let names: BTreeSet<String> = by_name
+        .into_iter()
+        .filter(|(_, versions)| in_use(versions).is_some_and(|v| v.kind != SecretKind::Deleted))
+        .map(|((_, name), _)| name)
+        .collect();
+    Ok(names.into_iter().collect())
 }
 
-fn render_project(app: &App, project: String, filter: HashMap<String, String>) -> Response {
+fn render_project(
+    app: &App,
+    viewer: &Viewer,
+    project: String,
+    filter: HashMap<String, String>,
+) -> Response {
     // A missing project is an error page, not an empty list.
     if let Err(e) = docs::docs_dir_of(&app.home, &project) {
         return app.fail_error(&e);
@@ -737,14 +562,10 @@ fn render_project(app: &App, project: String, filter: HashMap<String, String>) -
     };
     let now = view::now();
     let mut unread = Vec::new();
-    let listed_docs = if app.server.is_some() {
-        project_of_catalog(app, &project, &filter, &window).unwrap_or_else(|e| {
-            unread.push(format!("the doc list: {e}"));
-            ProjectDocs::default()
-        })
-    } else {
-        project_of_folders(app, &project, &filter, &window, &mut unread)
-    };
+    let listed_docs = project_of_catalog(app, &project, &filter, &window).unwrap_or_else(|e| {
+        unread.push(format!("the doc list: {e}"));
+        ProjectDocs::default()
+    });
     let rows: Vec<Row> = listed_docs
         .page
         .iter()
@@ -776,8 +597,8 @@ fn render_project(app: &App, project: String, filter: HashMap<String, String>) -
             repo: d.repo,
         })
         .collect();
-    let secret_names = match ag_core::secrets::key_list::read(&app.home, &project) {
-        Ok(list) => list.names,
+    let secret_names = match secret_names(app, viewer, &project) {
+        Ok(names) => names,
         Err(e) => {
             unread.push(format!("secret names: {e}"));
             Vec::new()
@@ -785,7 +606,6 @@ fn render_project(app: &App, project: String, filter: HashMap<String, String>) -
     };
     render(ProjectPage {
         layout: Layout::new(&project, vec![home_crumb(), Crumb::here(&project)]),
-        live: app.server.is_some(),
         secret_names,
         filtered: listed_docs.total > 0
             && (filter.contains_key("type")

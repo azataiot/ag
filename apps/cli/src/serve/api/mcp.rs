@@ -25,8 +25,7 @@ use super::review::{self, NewComment, NewReply, Target};
 use super::runs;
 use super::tasks::{self, NewTask, TaskAction};
 use super::{
-    DocWrite, SearchQuery, doc_list, doc_text, found, mode, put_doc, scope_of, set_doc_state,
-    writer,
+    DocWrite, SearchQuery, doc_list, doc_text, found, put_doc, scope_of, set_doc_state, writer,
 };
 use crate::serve::{App, Shared, Viewer};
 use ag_core::notes;
@@ -107,10 +106,7 @@ async fn handle(
         Ok(actor) => actor,
         Err(response) => return response,
     };
-    let server = match mode(&app) {
-        Ok(server) => server,
-        Err(response) => return response,
-    };
+    let server = app.server.clone();
     if let Some(version) = headers.get(VERSION_HEADER).and_then(|v| v.to_str().ok())
         && !VERSIONS.contains(&version)
     {
@@ -404,10 +400,7 @@ async fn close(State(app): Shared, viewer: Viewer, headers: HeaderMap) -> Respon
         Ok(actor) => actor,
         Err(response) => return response,
     };
-    let server = match mode(&app) {
-        Ok(server) => server,
-        Err(response) => return response,
-    };
+    let server = app.server.clone();
     let Some(session) = headers
         .get(SESSION_HEADER)
         .and_then(|v| v.to_str().ok())
