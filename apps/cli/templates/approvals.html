@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "macros.html" as m %}
 {% block main_class %} class="console approvals-page" data-live{% endblock %}
 {% block content %}
 <div class="head">
@@ -74,7 +75,12 @@
 {%- if let Some(more) = a.more %}
 <pre class="approval-subject"><code>{{ more }}</code></pre>
 {%- endif %}
-{%- if !a.details.is_empty() %}
+{%- if let Some(card) = a.tag %}
+<div class="tag-card">
+<p class="tag-card-head">{% call m::tag_links(std::slice::from_ref(card.chip)) %}{% endcall %} <span class="calm">is proposed, and only the sessions on the proposal use it until it is decided.</span></p>
+<ul class="tag-reasons">{% for r in card.reasons %}<li><span dir="auto">{{ r.reason }}</span> <span class="calm">· {{ r.by }}, <span title="{{ r.when.full }}">{{ r.when.short }}</span></span></li>{% endfor %}</ul>
+</div>
+{%- else if !a.details.is_empty() %}
 {%- if a.kind == "skill" %}
 <pre class="approval-subject"><code>{{ a.details }}</code></pre>
 {%- else %}
@@ -92,8 +98,19 @@
 {%- if a.kind == "room" %}
 <button type="submit" class="quiet" formaction="/approvals/{{ a.id }}/always" title="Approve, and let this agent open rooms on its own from now on">Always allow</button>
 {%- endif %}
-<button type="submit" class="quiet" formaction="/approvals/{{ a.id }}/deny" data-deny title="Deny (D, then Enter)">Deny</button>
+<button type="submit" class="quiet" formaction="/approvals/{{ a.id }}/deny" data-deny title="Deny (D, then Enter)">{% if a.tag.is_some() %}Decline{% else %}Deny{% endif %}</button>
 </form>
+{%- if let Some(card) = a.tag %}
+<details class="tag-other"><summary>Approve under another name</summary>
+<form method="post" action="/approvals/{{ a.id }}/alias" class="decide">
+<label class="sr-only" for="ag_to-{{ a.id }}">Tag</label>
+<input id="ag_to-{{ a.id }}" name="to" list="ag_tags-{{ a.id }}" maxlength="40" placeholder="Tag name" autocomplete="off" required>
+<datalist id="ag_tags-{{ a.id }}">{% for t in card.tags %}<option value="{{ t }}">{% endfor %}</datalist>
+<button type="submit" title="Make #{{ card.chip.name }} an alias of this tag in use: its items move to it">Alias of a tag</button>
+<button type="submit" class="quiet" formaction="/approvals/{{ a.id }}/rename" title="Approve it under this new name: its items move to it">Rename and approve</button>
+</form>
+</details>
+{%- endif %}
 {%- else if a.badge.label == "pending" %}
 <span class="snippet">For {{ a.decider }} to answer.</span>
 {%- endif %}

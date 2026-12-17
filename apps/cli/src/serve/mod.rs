@@ -19,6 +19,7 @@ mod runs;
 mod search;
 mod sign_in;
 mod skills;
+mod tags_page;
 mod tasks;
 pub(crate) mod vault_pages;
 
@@ -105,6 +106,7 @@ pub(crate) fn serve(
             .route("/p/{project}/runs/{id}/stop", post(runs::stop))
             .route("/feedback", get(agent_feedback::page))
             .route("/feedback/{id}/{action}", post(agent_feedback::change))
+            .route("/tags", get(tags_page::page))
             .route("/approvals", get(approvals::page))
             .route("/approvals/rules/{project}", post(approvals::set_rules))
             .route("/approvals/{id}/{action}", post(approvals::decide))
@@ -332,6 +334,13 @@ impl App {
             ..filter.clone()
         };
         ag_core::search::search_indexed(&self.home, &words, limit, &filter)
+    }
+
+    // The tag vocabulary, for the chips a page shows. A page still shows
+    // when the database cannot be read, with plain chips.
+    fn tag_look(&self) -> crate::view::TagLook {
+        let db = self.server.db.lock().unwrap_or_else(|e| e.into_inner());
+        crate::view::TagLook::of(db.tags().unwrap_or_default())
     }
 
     // When a doc last changed: the catalog's time, else the newest commit

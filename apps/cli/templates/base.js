@@ -268,6 +268,18 @@
   }
   ag.patch = patch;
 
+  // A tag chip inside a row's link searches by its tag instead of
+  // opening the row: a link cannot hold another link, so it is a span.
+  document.addEventListener("click", function (e) {
+    var chip = e.target.closest && e.target.closest("[data-tag-href]");
+    if (!chip) return;
+    e.preventDefault();
+    e.stopPropagation();
+    var href = chip.getAttribute("data-tag-href");
+    if (e.metaKey || e.ctrlKey) window.open(href, "_blank");
+    else location.href = href;
+  }, true);
+
   // "Load older" adds the next page's rows in place. The address then
   // names the window shown (`through` its last row), so a live patch and a
   // reload keep the rows that were added. Without a script it is a link.
@@ -485,6 +497,7 @@
       { label: "Feedback", hint: "G F", icon: "→", href: "/feedback", words: "feedback reports bugs missing docs agents ag" },
       { label: "Skills", hint: "G K", icon: "→", href: "/skills", words: "skills hub global install edit" },
       { label: "Memory", hint: "G Y", icon: "→", href: "/memory", words: "memory files agents history edit" },
+      { label: "Tags", icon: "→", href: "/tags", words: "tags labels hashtag proposals aliases" },
       { label: "Agents", icon: "→", href: "/agents", words: "agents sessions working machines harness" },
       { label: "All docs", hint: "G S", icon: "→", href: "/search", words: "search find" }
     ];

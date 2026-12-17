@@ -42,6 +42,7 @@ struct Entry {
     open: usize,
     waiting: usize,
     at: i64,
+    tags: Vec<String>,
 }
 
 impl Entry {
@@ -58,6 +59,7 @@ impl Entry {
             open: row.open,
             waiting: row.waiting,
             at: row.changed_at,
+            tags: row.tags,
         }
     }
 
@@ -73,7 +75,7 @@ impl Entry {
         }
     }
 
-    fn row(&self, now: i64, context: Option<String>, needs: bool) -> Row {
+    fn row(&self, now: i64, context: Option<String>, needs: bool, look: &view::TagLook) -> Row {
         let (reason, reason_kind) = match (needs, self.waiting) {
             (false, _) => (None, ""),
             (true, 0) => (Some("awaiting approval".to_string()), "approval"),
@@ -84,6 +86,7 @@ impl Entry {
             href: self.href(),
             title: self.title.clone(),
             kind: view::kind(&self.kind),
+            tags: look.chips(&self.tags),
             status: view::doc_badge(&self.status),
             work: view::work_badge(&self.work),
             context,
@@ -202,18 +205,24 @@ fn render_index(app: &App, viewer: &Viewer, query: &HashMap<String, String>) -> 
         ));
     }
     let inbox = inbox_of_catalog(app, &projects, &window, now, &mut unread);
+    let look = app.tag_look();
     let user_docs = inbox
         .user
         .iter()
         .map(|e| {
             let linked = &e.linked;
-            e.row(now, (!linked.is_empty()).then(|| linked.join(", ")), false)
+            e.row(
+                now,
+                (!linked.is_empty()).then(|| linked.join(", ")),
+                false,
+                &look,
+            )
         })
         .collect();
     let needs: Vec<Row> = inbox
         .needs
         .iter()
-        .map(|e| e.row(now, Some(e.context()), true))
+        .map(|e| e.row(now, Some(e.context()), true, &look))
         .collect();
     let has_approval = needs.iter().any(|r| r.reason_kind == "approval");
     let has_agent = needs.iter().any(|r| r.reason_kind == "agent");
@@ -221,7 +230,7 @@ fn render_index(app: &App, viewer: &Viewer, query: &HashMap<String, String>) -> 
     let recent = inbox
         .page
         .iter()
-        .map(|e| e.row(now, Some(e.context()), false))
+        .map(|e| e.row(now, Some(e.context()), false, &look))
         .collect();
     render(IndexPage {
         layout: Layout::new("Inbox", vec![Crumb::here("ag")])
@@ -566,11 +575,12 @@ fn render_project(
         unread.push(format!("the doc list: {e}"));
         ProjectDocs::default()
     });
+    let look = app.tag_look();
     let rows: Vec<Row> = listed_docs
         .page
         .iter()
         .map(|e| {
-            let mut row = e.row(now, None, false);
+            let mut row = e.row(now, None, false, &look);
             row.linked = e.project.is_none();
             row
         })

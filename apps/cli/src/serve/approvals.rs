@@ -34,6 +34,62 @@ pub(super) struct ApprovalRow {
     pub(super) may_decide: bool,
     // Who decides it, for a viewer who may not.
     pub(super) decider: String,
+    // A proposed tag that still waits: its chip and the agents' reasons.
+    pub(super) tag: Option<TagCard>,
+}
+
+// What a person reads to decide a proposed tag, and the tags it may be
+// approved as an alias of.
+pub(super) struct TagCard {
+    pub(super) chip: view::TagChip,
+    pub(super) reasons: Vec<TagReason>,
+    pub(super) tags: Vec<String>,
+}
+
+pub(super) struct TagReason {
+    pub(super) by: String,
+    pub(super) reason: String,
+    pub(super) when: Ago,
+}
+
+// The card of a tag question that waits, or none.
+fn tag_card(db: &Db, now: i64, a: &Approval) -> Option<TagCard> {
+    if a.kind != ag_core::server::db::ApprovalKind::Tag || a.state != ApprovalState::Pending {
+        return None;
+    }
+    let proposal = db
+        .tag_proposals()
+        .ok()?
+        .into_iter()
+        .find(|p| p.approval == a.id)?;
+    let description = proposal
+        .reasons
+        .first()
+        .map(|r| r.reason.clone())
+        .unwrap_or_default();
+    Some(TagCard {
+        chip: view::TagChip {
+            name: proposal.tag,
+            description,
+            pending: true,
+        },
+        reasons: proposal
+            .reasons
+            .into_iter()
+            .map(|r| TagReason {
+                by: r.by,
+                reason: r.reason,
+                when: view::ago(now, r.at),
+            })
+            .collect(),
+        tags: db
+            .tags()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| t.state == ag_core::server::db::TagState::Approved)
+            .map(|t| t.name)
+            .collect(),
+    })
 }
 
 // One project's approval rules as the page shows them.
@@ -94,6 +150,9 @@ fn entries(text: &str) -> Vec<String> {
 pub(super) struct DecideForm {
     #[serde(default)]
     note: String,
+    // A proposed tag approved as an alias of this tag, or under this name.
+    #[serde(default)]
+    to: String,
 }
 
 fn badge(state: ApprovalState) -> Badge {
@@ -142,6 +201,7 @@ pub(super) fn row(db: &Db, viewer: &Viewer, now: i64, a: &Approval) -> ApprovalR
                 .unwrap_or_else(|_| a.person.clone()),
             _ => format!("anyone who writes in {}", a.project),
         },
+        tag: tag_card(db, now, a),
     }
 }
 
@@ -257,15 +317,16 @@ pub(super) async fn decide(
             .into_response();
     }
     // "always" says yes to a room question and lets the agent open rooms
-    // on its own from now on.
+    // on its own from now on. "alias" and "rename" approve a proposed tag
+    // as an alias of a tag in use, or under another name.
     let (yes, always) = match action.as_str() {
-        "approve" => (true, false),
+        "approve" | "alias" | "rename" => (true, false),
         "always" => (true, true),
         "deny" => (false, false),
         _ => {
             return app.fail(
                 StatusCode::NOT_FOUND,
-                "no such answer: approve, always or deny",
+                "no such answer: approve, always, alias, rename or deny",
             );
         }
     };
@@ -282,8 +343,30 @@ pub(super) async fn decide(
                 .ok()
                 .filter(|a| a.kind == ag_core::server::db::ApprovalKind::Tag)
         };
+        let to = input.to.trim().trim_start_matches('#').to_string();
         let decided = if let Some(question) = tag_question {
-            if always {
+            let tag = question.subject.trim_start_matches('#').to_string();
+            let renamed = match action.as_str() {
+                "alias" => Some(ag_core::server::db::TagDecision::AliasOf(to.clone())),
+                "rename" => Some(ag_core::server::db::TagDecision::RenameTo(to.clone())),
+                _ => None,
+            };
+            if let Some(decision) = renamed {
+                if to.is_empty() {
+                    Err(ag_core::Error::invalid(
+                        "name the tag to approve it as: a tag in use for an alias, a new name for a rename",
+                    ))
+                } else {
+                    super::api::tags::decide(
+                        &app,
+                        &Viewer(Some(actor.clone())),
+                        &tag,
+                        &decision,
+                        note_given,
+                    )
+                    .map(|d| d.approval)
+                }
+            } else if always {
                 Err(ag_core::Error::invalid(
                     "a proposed tag is approved or denied, never always",
                 ))
@@ -296,6 +379,10 @@ pub(super) async fn decide(
                     note_given,
                 )
             }
+        } else if action == "alias" || action == "rename" {
+            Err(ag_core::Error::invalid(
+                "only a proposed tag is approved as an alias or under another name",
+            ))
         } else {
             let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
             let note = note_given;

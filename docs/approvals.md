@@ -15,7 +15,7 @@ Six things ask, each from an agent's session. A person never asks: they just go 
 | `secret` | `ag secrets run --env E`, when `E` is a guarded environment | Only the person who started the agent |
 | `skill` | The server, when an agent changes a hub skill, the hub's global list or the global rules. The question shows the change. See [Rules and skills](rules-and-skills.md#with-an-ag-server) | Only the person who started the agent |
 | `room` | The server, when an agent opens a [mail room](mail.md) and its person has not let it open rooms with `ag mail allow-rooms`. The question names the room, the agent and the room's purpose | Only the person who started the agent |
-| `tag` | `ag tags propose` or the `propose_tag` tool, when an agent needs a tag the list lacks. One question per tag: a second agent that proposes the same name adds its reason to it. A yes approves the tag, a no declines it and takes it off every item. `ag tags approve` can also approve it as an alias of a tag in use or under another name. The question never lapses. See [Tags](documents.md#tags) | Only the people whose agents proposed it |
+| `tag` | `ag tags propose` or the `propose_tag` tool, when an agent needs a tag the list lacks. One question per tag: a second agent that proposes the same name adds its reason to it. A yes approves the tag, a no declines it and takes it off every item. `ag tags approve`, or the tag card on the approvals page, can also approve it as an alias of a tag in use or under another name. The question never lapses. See [Tags](documents.md#tags) | Only the people whose agents proposed it |
 
 ## The rules
 

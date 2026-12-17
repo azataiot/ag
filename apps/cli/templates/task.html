@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import "work-rows.html" as w %}
+{% import "macros.html" as m %}
 {% block main_class %} class="console work-page" data-live{% endblock %}
 {% block content %}
 <div class="head">
@@ -9,6 +10,9 @@
 {%- else if let Some(to) = handed_to %} Handed to {{ to }}: only they or their agents claim it.
 {%- else if badge.label == "open" %} Anyone who writes in {{ project }} may claim it.
 {%- endif %} Added by {{ created_by }}, <span title="{{ created.full }}">{{ created.short }}</span>, in <a href="/p/{{ project }}">{{ project }}</a>.</p>
+{%- if !tags.is_empty() %}
+<p class="tags-line">{% call m::tag_links(tags) %}{% endcall %}</p>
+{%- endif %}
 </div>
 {%- if let Some(error) = error %}
 <p class="sign-in-error" role="alert">{{ error }}</p>
