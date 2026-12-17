@@ -7,13 +7,18 @@ pub const LINK_NAME: &str = "a3t";
 // What `ag init` writes as a new project's skills.toml.
 pub const MANIFEST_START: &str = "# Hub skills this project's repo gets on top of the global ones.\n# `ag skills enable <skill>` adds one.\ninstall = []\n";
 
-pub fn init(home: &Home, project: &Project) -> Result<PathBuf> {
-    home.settings()?;
-    if !home.root.join(".git").exists() {
-        return Err(Error::new(format!(
-            "{} has no store clone: run `ag setup` again",
-            home.root.display()
-        )));
+// Makes the project's folder in the a3t home and links it into the repo as
+// ./a3t. A machine that uses an ag server (`server`) needs no store: the
+// folder is then only this machine's cache, as for the agents' memory.
+pub fn init(home: &Home, project: &Project, server: bool) -> Result<PathBuf> {
+    if !server {
+        home.settings()?;
+        if !home.root.join(".git").exists() {
+            return Err(Error::new(format!(
+                "{} has no store clone: run `ag setup` again",
+                home.root.display()
+            )));
+        }
     }
     let projects = home.projects();
     let dir = home.project(&project.name);

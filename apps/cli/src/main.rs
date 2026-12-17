@@ -556,7 +556,10 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
             | Command::Docs { .. }
             | Command::Url { .. }
             | Command::Memory {
-                action: MemoryAction::List | MemoryAction::Read { .. } | MemoryAction::Show { .. }
+                action: MemoryAction::List
+                    | MemoryAction::Read { .. }
+                    | MemoryAction::Show { .. }
+                    | MemoryAction::Link { .. }
             }
             | Command::Skills { .. }
             | Command::Rules { .. }
@@ -766,9 +769,12 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         }
         Command::Init => {
             let project = Project::find(&cwd)?;
-            let dir = init::init(&home, &project)?;
-            let mut lines = vec![format!("./{} -> {}", init::LINK_NAME, dir.display())];
+            // A machine that uses an ag server needs no store: the project's
+            // folder is then only this machine's cache.
             let remote = ag_core::remote::Remote::configured();
+            let server = !matches!(remote, Ok(None));
+            let dir = init::init(&home, &project, server)?;
+            let mut lines = vec![format!("./{} -> {}", init::LINK_NAME, dir.display())];
             // A refused rules link does not hold back the other link. With
             // a server, the rules come from its copy, linked below.
             let rules_linked = match &remote {

@@ -2,6 +2,8 @@ use crate::docs::check_part;
 use crate::{Error, Home, Result, git};
 use std::path::{Path, PathBuf};
 
+pub mod served;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Agent {
     Claude,
@@ -306,7 +308,8 @@ fn copy_into(source: &Path, files: &[PathBuf], target: &Path) -> Result<()> {
         .collect();
     if !clashes.is_empty() {
         return Err(Error::new(format!(
-            "the store already holds other versions of {}: merge them by hand first",
+            "{} already holds other versions of {}: merge them by hand first",
+            target.display(),
             clashes.join(", ")
         )));
     }
@@ -362,6 +365,24 @@ pub fn link(
     let native = native(agent, checkout)?;
     let target = store_dir(home, agent, project, &machine)?;
     ensure_ignores(home)?;
+    link_folder(agent, &native, &target, adopt_link, &|target| {
+        check_only_markdown(home, target)
+    })
+}
+
+// Moves the agent's folder into `target` and links it back. `check` looks
+// at the filled target before the agent's folder is moved: a store checks
+// that git would take only markdown from it, and a machine that keeps its
+// memory on an ag server checks nothing more.
+pub(crate) fn link_folder(
+    agent: Agent,
+    native: &Path,
+    target: &Path,
+    adopt_link: bool,
+    check: &dyn Fn(&Path) -> Result<()>,
+) -> Result<String> {
+    let native = native.to_path_buf();
+    let target = target.to_path_buf();
     let source = match link_state(&native, &target) {
         LinkState::Linked => {
             return Ok(format!(
@@ -372,9 +393,10 @@ pub fn link(
         }
         LinkState::LinkedElsewhere(other) if !adopt_link => {
             return Err(Error::new(format!(
-                "{} links to {}. Pass --adopt-link to copy its files into the store and link here",
+                "{} links to {}. Pass --adopt-link to copy its files into {} and link here",
                 native.display(),
-                other.display()
+                other.display(),
+                target.display()
             )));
         }
         LinkState::LinkedElsewhere(other) => Some(match native.parent() {
@@ -392,7 +414,7 @@ pub fn link(
         copy_into(source, &files, &target)?;
     }
     std::fs::create_dir_all(&target)?;
-    check_only_markdown(home, &target)?;
+    check(&target)?;
     if source.is_some() {
         let backup = native.with_file_name(format!(
             "{}.a3t-backup-{}",

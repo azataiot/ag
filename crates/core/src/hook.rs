@@ -32,7 +32,7 @@ pub fn session_start_with(
             lines.push(format!("a3t: {what} failed: {e}"));
         }
     };
-    let linked = init::init(home, &project).map(drop);
+    let linked = init::init(home, &project, server).map(drop);
     let has_link = linked.is_ok();
     step("the ./a3t link", linked);
     let mut held = Vec::new();
@@ -116,6 +116,27 @@ pub fn server_links(remote: &crate::remote::Remote, cwd: &Path) -> Vec<String> {
         lines.push(format!("ag: the hub skill links failed: {e}"));
     }
     lines
+}
+
+// On a machine that uses an ag server, the agents' memory goes through the
+// server at the start of a session: what changed here is written back and
+// what other machines wrote is fetched into the cache. The ./a3t link is
+// made first, by session_start_with.
+pub fn server_memory_start(home: &Home, remote: &crate::remote::Remote, cwd: &Path) -> Vec<String> {
+    // A project that cannot be read was already named by session_start_with.
+    match owned(cwd).0 {
+        Some(project) => crate::memory::served::session_start(home, remote, &project),
+        None => Vec::new(),
+    }
+}
+
+// The same at a stop: changed notes are written back, at most once in
+// five minutes for each project.
+pub fn server_memory_stop(home: &Home, remote: &crate::remote::Remote, cwd: &Path) -> Vec<String> {
+    match owned(cwd).0 {
+        Some(project) => crate::memory::served::stop(home, remote, &project),
+        None => Vec::new(),
+    }
 }
 
 // On a machine that uses an ag server (`server`), the server is the source

@@ -71,7 +71,7 @@ pub enum HooksAction {
 
 #[derive(Subcommand)]
 pub enum MemoryAction {
-    /// Give an agent's memory folder a home in the store: claude, codex or grok
+    /// Give an agent's memory folder a home in the store, or on the ag server: claude, codex or grok
     Link {
         agent: String,
         /// Also take over a folder that links somewhere else
@@ -239,21 +239,26 @@ pub fn run_hook(event: &HookEvent) -> Outcome {
     // yet, still counts: the server, not git, is then the source of truth,
     // so the hooks do not sync the store.
     let uses_server = !matches!(remote, Ok(None));
-    // With a server, a store that was never set up is no store at all.
-    let located = located.and_then(|(home, cwd)| {
-        if uses_server && !home.root.join(".git").exists() {
-            Err(ag_core::Error::new("no store"))
-        } else {
-            Ok((home, cwd))
-        }
-    });
+    // With a server, the a3t home needs no store: it is this machine's
+    // cache, where the ./a3t link points and the agents' memory is kept.
+    let served = remote.as_ref().ok().and_then(Option::as_ref);
     lines.extend(match (located, event) {
         (Err(_), _) if uses_server => Vec::new(),
         (Err(e), _) => vec![format!("a3t: {e}")],
         (Ok((home, cwd)), HookEvent::SessionStart { file_pane_hint }) => {
-            hook::session_start_with(&home, &cwd, *file_pane_hint, uses_server)
+            let mut lines = hook::session_start_with(&home, &cwd, *file_pane_hint, uses_server);
+            if let Some(remote) = served {
+                lines.extend(hook::server_memory_start(&home, remote, &cwd));
+            }
+            lines
         }
-        (Ok((home, cwd)), HookEvent::Stop) => hook::stop(&home, &cwd, uses_server),
+        (Ok((home, cwd)), HookEvent::Stop) => {
+            let mut lines = hook::stop(&home, &cwd, uses_server);
+            if let Some(remote) = served {
+                lines.extend(hook::server_memory_stop(&home, remote, &cwd));
+            }
+            lines
+        }
     });
     Outcome { lines, code: 0 }
 }

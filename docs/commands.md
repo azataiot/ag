@@ -5,7 +5,7 @@
 | Command | What it does |
 |---|---|
 | `ag setup` | Clone the store and the vault, and write the settings of this machine |
-| `ag init` | Link this repo to its project folder as `./a3t`, start the project's `skills.toml` and link its skills |
+| `ag init` | Link this repo to its project folder as `./a3t`, start the project's `skills.toml` and link its skills. With an ag server it needs no store |
 | `ag sync` | Commit ag’s own changes, pull with rebase and push, for the store and the vault |
 | `ag sync --here` | The same, for the project of this folder only. The edits of other projects stay on this machine. When the remote changed one of those files too, the two edits are merged in the file, and a file left with conflict markers is held back until they are gone |
 | `ag sync --plan` | List the changed files of each project, and which project `--here` takes. Changes nothing |
@@ -28,7 +28,7 @@
 | `ag pages add`, `list` | Add and list HTML pages |
 | `ag data push`, `add`, `pull`, `list` | Datasets and models on a Xet hub |
 | `ag data hub` | Print the ag server's hub for datasets, or as an admin set it with `--endpoint`, `--namespace`, `--token-name` and `--second-copy true\|false`. See [Datasets](datasets.md#the-hub-on-an-ag-server) |
-| `ag memory link`, `list`, `show`, `read`, `restore` | Agent memory in the store, or memory notes on an ag server |
+| `ag memory link`, `list`, `show`, `read`, `restore` | Agent memory in the store, or memory notes on an ag server, which `ag memory link` keeps the agent's folder in |
 | `ag skills list`, `link`, `install` | Skills of the store and of this project |
 | `ag skills check [path]` | Check each skill's SKILL.md: its frontmatter, name and description. Fails on an error |
 | `ag skills new <name> -d <description>` | Write a new skill with its SKILL.md. `--global` for a hub skill, `--project` for another project |
@@ -77,7 +77,7 @@ The installer writes up to three hooks:
 
 Each hook calls `ag`, such as `ag hook stop`. An install replaces a hook from before the rename that calls `az`, and adds no second one.
 
-On a machine that uses an [ag server](server.md), session start and stop do not sync the store: the server holds the docs, rules and skills.
+On a machine that uses an [ag server](server.md), session start and stop do not sync the store: the server holds the docs, rules and skills. Such a machine needs no store: session start makes the `./a3t` link to a cache folder, and both hooks write linked agents' memory to the server, as [Agent memory on a server machine](server.md#agent-memory-on-a-server-machine) says.
 
 The sync of a hook takes only the project of the session. The edits of other projects stay on this machine, so a half-written doc in one project never leaves with the work of another. A plain `ag sync` takes every project.
 
