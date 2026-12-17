@@ -97,9 +97,12 @@ async function check() {
         const back = document.querySelector(".mail-back").getBoundingClientRect();
         const subject = document.querySelector("#ag_subject").getBoundingClientRect();
         const hit = document.elementFromPoint(back.left + back.width / 2, back.top + back.height / 2);
-        return { bar, back: back.top, backBottom: back.bottom, subject: subject.top, h: innerHeight, onTop: !!(hit && hit.closest(".mail-back")) };
+        const box = (sel) => { const e = document.querySelector(sel); if (!e) return sel + " none"; const b = e.getBoundingClientRect(); return sel + " " + Math.round(b.top) + ".." + Math.round(b.bottom) + " sh" + e.scrollHeight + " ch" + e.clientHeight + " st" + Math.round(e.scrollTop) + " " + getComputedStyle(e).position + "/" + getComputedStyle(e).overflowY; };
+        const debug = ["scrollY " + Math.round(scrollY) + " doc " + document.documentElement.scrollHeight + " vh " + innerHeight,
+          box("body"), box("header.top"), box("main"), box(".mail-split"), box(".mail-list-pane"), box(".mail-read-pane"), box(".mail-read"), box(".mail-read-top")].join("; ");
+        return { bar, back: back.top, backBottom: back.bottom, subject: subject.top, h: innerHeight, onTop: !!(hit && hit.closest(".mail-back")), debug };
       });
-      const where = label + ": Close at " + Math.round(r.back) + ", subject at " + Math.round(r.subject) + ", top bar ends at " + Math.round(r.bar);
+      const where = label + ": Close at " + Math.round(r.back) + ", subject at " + Math.round(r.subject) + ", top bar ends at " + Math.round(r.bar) + " [" + r.debug + "]";
       assert.ok(r.back >= r.bar - 1 && r.backBottom <= r.h, where);
       assert.ok(r.subject >= r.bar - 1, where);
       assert.ok(r.onTop, label + ": something covers Close");
