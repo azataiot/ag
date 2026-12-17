@@ -9,6 +9,7 @@
 // history, so `history`, `read_at` and `restore` reach old versions, also of
 // a removed note.
 
+pub mod diff;
 pub mod index;
 pub mod refs;
 

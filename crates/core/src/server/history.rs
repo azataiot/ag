@@ -16,6 +16,9 @@ pub enum Author<'a> {
     // The server itself, for its own changes such as init and import.
     Server,
     Actor(&'a Actor),
+    // A person who accepted what an agent proposed, such as a change to
+    // their note: "claude, started by Ana, on dev, accepted by Ana".
+    Accepted { proposer: &'a str, by: &'a Actor },
 }
 
 impl Author<'_> {
@@ -23,6 +26,9 @@ impl Author<'_> {
         match self {
             Author::Server => "ag server".to_string(),
             Author::Actor(actor) => actor.to_string(),
+            Author::Accepted { proposer, by } => {
+                format!("{}, accepted by {}", one_line(proposer), by.person)
+            }
         }
     }
 
@@ -39,6 +45,11 @@ impl Author<'_> {
                 }
                 lines
             }
+            Author::Accepted { proposer, by } => format!(
+                "\n\nPerson: {}\nProposed-by: {}",
+                by.person,
+                one_line(proposer)
+            ),
         }
     }
 }
@@ -117,5 +128,19 @@ mod tests {
         let body = git::run(root, &["log", "-1", "--format=%an%n%B", &id]).unwrap();
         assert!(body.starts_with("claude, started by Ana, on dev\nedit note Forged: yes"));
         assert!(body.contains("Session: s-1"));
+
+        std::fs::write(root.join("note.md"), "hello").unwrap();
+        let ana = Actor {
+            agent: None,
+            ..actor.clone()
+        };
+        let accepted = Author::Accepted {
+            proposer: &actor.to_string(),
+            by: &ana,
+        };
+        let id = commit(root, &accepted, "note.accept").unwrap().unwrap();
+        let body = git::run(root, &["log", "-1", "--format=%an%n%B", &id]).unwrap();
+        assert!(body.starts_with("claude, started by Ana, on dev, accepted by Ana\n"));
+        assert!(body.contains("Proposed-by: claude, started by Ana, on dev"));
     }
 }

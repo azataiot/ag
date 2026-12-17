@@ -510,3 +510,235 @@ fn a_referenced_note_reaches_the_agent_and_no_other_does() {
     assert!(admin.contains("note.grant"), "the grant is listed");
     assert!(admin.contains("note.read"), "the reads are listed");
 }
+
+// An MCP session of Claude Code on the machine dev, and a way to call its
+// tools: each answer's `result`.
+fn mcp_tools(
+    server: &TestServer,
+    token: &str,
+) -> impl Fn(&str, serde_json::Value) -> serde_json::Value {
+    let mcp = format!("{}/mcp?machine=dev", server.base);
+    let token = token.to_string();
+    let post = move |session: Option<&str>, body: serde_json::Value| {
+        let mut request = ureq::http::Request::builder()
+            .method("POST")
+            .uri(&mcp)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .header("Authorization", format!("Bearer {token}"));
+        if let Some(session) = session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        http().run(request.body(body.to_string()).unwrap()).unwrap()
+    };
+    let opened = post(
+        None,
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "claude-code", "version": "1"}}}),
+    );
+    let session = opened.headers()["mcp-session-id"]
+        .to_str()
+        .unwrap()
+        .to_string();
+    move |tool: &str, args: serde_json::Value| {
+        let mut answered = post(
+            Some(&session),
+            serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": tool, "arguments": args}}),
+        );
+        let text = answered.body_mut().read_to_string().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value["result"].clone()
+    }
+}
+
+#[test]
+fn an_agent_proposes_and_its_person_accepts_or_declines() {
+    let sb = Sandbox::new();
+    let server = sb.app_server();
+    sb.connect(&server, "dev");
+    let cwd = sb.root.clone();
+    let ana = server.token.clone();
+    for (name, text) in [("plan", "Ship it soon.\n"), ("secret", "Not for agents.\n")] {
+        let (status, _) = api(
+            &server,
+            &ana,
+            "PUT",
+            &format!("/u/notes/{name}"),
+            Some(serde_json::json!({"text": text, "base": "new"})),
+        );
+        assert_eq!(status, 201);
+    }
+    // The prompt references plan, so this session may read it and propose.
+    ok(&prompt_hook(&sb, "c-7", "Tighten [[plan]]"));
+    let call = mcp_tools(&server, &ana);
+    let read = call("read_note", serde_json::json!({"name": "plan"}));
+    let base = read["structuredContent"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let proposed = call(
+        "propose_note_revision",
+        serde_json::json!({"project": "app", "name": "plan", "text": "Ship it today.\n",
+            "base": base, "reason": "Sharper"}),
+    );
+    assert_ne!(proposed["isError"], true, "{proposed}");
+    let revision = proposed["structuredContent"]["id"].as_i64().unwrap();
+    let approval = proposed["structuredContent"]["approval"].as_i64().unwrap();
+    let new = call(
+        "propose_note",
+        serde_json::json!({"project": "app", "name": "idea", "text": "A new idea.\n",
+            "reason": "Ana asked to keep it"}),
+    );
+    assert_ne!(new["isError"], true, "{new}");
+    let new_id = new["structuredContent"]["id"].as_i64().unwrap();
+    // A note the session may not read is not proposed to.
+    let refused = call(
+        "propose_note_revision",
+        serde_json::json!({"project": "app", "name": "secret", "text": "Mine now.\n",
+            "base": base, "reason": "x"}),
+    );
+    assert_eq!(refused["isError"], true, "{refused}");
+    // The agent never writes the note itself.
+    assert_eq!(
+        ok(&sb.az("dev", &cwd, &["note", "show", "plan"])),
+        "Ship it soon."
+    );
+
+    // Ana sees both, with a word diff.
+    let listed = ok(&sb.az("dev", &cwd, &["note", "proposals"]));
+    assert!(
+        listed.contains("plan") && listed.contains("idea (new)"),
+        "{listed}"
+    );
+    let shown = ok(&sb.az("dev", &cwd, &["note", "proposal", &revision.to_string()]));
+    assert!(shown.contains("[-soon.-]{+today.+}"), "{shown}");
+    let page = server.get("/approvals").1;
+    assert!(page.contains("<del>soon.</del><ins>today.</ins>"), "{page}");
+    assert!(page.contains("Edit, then accept"), "{page}");
+    let via_approvals = ok(&sb.az(
+        "dev",
+        &cwd,
+        &[
+            "approvals",
+            "show",
+            &approval.to_string(),
+            "--project",
+            "app",
+        ],
+    ));
+    assert!(via_approvals.contains("[-soon.-]"), "{via_approvals}");
+
+    // Bea reads the project, but sees nothing of Ana's notes.
+    let bea = person(&sb, &server, "bea");
+    let (_, theirs) = api(&server, &bea, "GET", "/approvals?state=all", None);
+    assert!(
+        theirs
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["kind"] != "note"),
+        "{theirs}"
+    );
+    let (status, _) = api(
+        &server,
+        &bea,
+        "GET",
+        &format!("/p/app/approvals/{approval}"),
+        None,
+    );
+    assert_eq!(status, 404);
+    let (status, _) = api(
+        &server,
+        &bea,
+        "GET",
+        &format!("/u/note-proposals/{revision}"),
+        None,
+    );
+    assert_ne!(status, 200);
+    let (status, _) = api(
+        &server,
+        &bea,
+        "POST",
+        &format!("/p/app/approvals/{approval}/approve"),
+        Some(serde_json::json!({})),
+    );
+    assert_ne!(status, 200);
+
+    // The agent may not accept its own proposal.
+    let own = as_agent(&sb, "c-7", &["note", "accept", &revision.to_string()]);
+    assert!(!own.status.success());
+
+    // Ana changes the note meanwhile, so accepting needs her confirm.
+    let (status, _) = api(
+        &server,
+        &ana,
+        "PUT",
+        "/u/notes/plan",
+        Some(serde_json::json!({"text": "Ship it soon, really.\n", "base": base})),
+    );
+    assert_eq!(status, 200);
+    let stale = sb.az("dev", &cwd, &["note", "accept", &revision.to_string()]);
+    assert!(!stale.status.success());
+    assert!(
+        stderr(&stale).contains("changed since"),
+        "{}",
+        stderr(&stale)
+    );
+    let accepted = ok(&sb.az(
+        "dev",
+        &cwd,
+        &["note", "accept", &revision.to_string(), "--yes"],
+    ));
+    assert!(accepted.contains("accepted"), "{accepted}");
+    assert_eq!(
+        ok(&sb.az("dev", &cwd, &["note", "show", "plan"])),
+        "Ship it today."
+    );
+    let history = ok(&sb.az("dev", &cwd, &["note", "history", "plan"]));
+    assert!(
+        history.lines().next().unwrap().contains("accepted by"),
+        "{history}"
+    );
+
+    // Declining the new note writes nothing.
+    ok(&sb.az("dev", &cwd, &["note", "decline", &new_id.to_string()]));
+    assert!(
+        !sb.az("dev", &cwd, &["note", "show", "idea"])
+            .status
+            .success()
+    );
+    assert!(ok(&sb.az("dev", &cwd, &["note", "proposals"])).contains("no open proposals"));
+    let all = ok(&sb.az("dev", &cwd, &["note", "proposals", "--all"]));
+    assert!(
+        all.contains("accepted") && all.contains("declined"),
+        "{all}"
+    );
+
+    // On the approvals page, Ana edits a proposal before accepting it.
+    let read = call("read_note", serde_json::json!({"name": "plan"}));
+    let again = call(
+        "propose_note_revision",
+        serde_json::json!({"project": "app", "name": "plan", "text": "Ship it now.\n",
+            "base": read["structuredContent"]["revision"], "reason": "Sooner"}),
+    );
+    let asked = again["structuredContent"]["approval"].as_i64().unwrap();
+    assert_eq!(
+        server.post(
+            &format!("/approvals/{asked}/edit"),
+            &[("text", "Ship it at noon.\r\n"), ("note", "")]
+        ),
+        303
+    );
+    assert_eq!(
+        ok(&sb.az("dev", &cwd, &["note", "show", "plan"])),
+        "Ship it at noon."
+    );
+    let all = ok(&sb.az("dev", &cwd, &["note", "proposals", "--all"]));
+    assert!(
+        all.lines()
+            .any(|l| l.contains("Sooner") && l.contains("accepted")),
+        "{all}"
+    );
+}

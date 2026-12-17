@@ -4,8 +4,10 @@
 
 use super::{Remote, encode};
 use crate::Result;
+use crate::notes::diff::Piece;
 use crate::notes::index::{Hit, Row};
 use crate::notes::{Change, Note, check_name};
+use crate::server::db::NoteProposal;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,6 +40,45 @@ pub struct Expansion {
     pub text: String,
     pub context: String,
     pub notes: Vec<ExpandedNote>,
+}
+
+/// An agent's proposal: new text for a note it read at `base`, or with no
+/// base a new note. The question waits in `project`'s approvals queue.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewNoteProposal {
+    pub project: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    pub reason: String,
+}
+
+/// A proposal as its person reads it: the note as it is now, whether it
+/// changed since the agent read it, and the word diff from the note now to
+/// the proposed text. An agent session reads its own proposal alone.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteProposalView {
+    pub proposal: NoteProposal,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<Note>,
+    // The note changed since the agent read it, or a new note's name is
+    // taken now: accepting replaces that text only when confirmed.
+    #[serde(default)]
+    pub changed: bool,
+    #[serde(default)]
+    pub diff: Vec<Piece>,
+}
+
+/// How a person accepts a proposal: as proposed, or with their own `text`;
+/// `confirm` replaces a note that changed since the agent read it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NoteAcceptance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub confirm: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 fn note_path(name: &str) -> Result<String> {
@@ -139,5 +180,51 @@ impl Remote {
             text: &'a str,
         }
         self.send("POST", "/notes/expand", &Body { text })
+    }
+
+    // An agent session proposes new text for a note it read, or a new note.
+    pub fn propose_note(&self, name: &str, proposal: &NewNoteProposal) -> Result<NoteProposal> {
+        self.send("POST", &format!("{}/proposals", note_path(name)?), proposal)
+    }
+
+    // The proposals on the person's notes, the newest first: those that
+    // wait, or every one with `all`.
+    pub fn note_proposals(&self, all: bool) -> Result<Vec<NoteProposal>> {
+        #[derive(Deserialize)]
+        struct Listed {
+            proposals: Vec<NoteProposal>,
+        }
+        let path = if all {
+            "/u/note-proposals?all=true"
+        } else {
+            "/u/note-proposals"
+        };
+        Ok(self.get::<Listed>(path)?.proposals)
+    }
+
+    pub fn note_proposal(&self, id: i64) -> Result<NoteProposalView> {
+        self.get(&format!("/u/note-proposals/{id}"))
+    }
+
+    // The proposal of a `note` question in the approvals queue.
+    pub fn note_proposal_of(&self, approval: i64) -> Result<NoteProposalView> {
+        self.get(&format!("/u/note-proposals/approval/{approval}"))
+    }
+
+    pub fn accept_note_proposal(&self, id: i64, how: &NoteAcceptance) -> Result<NoteProposal> {
+        self.send("POST", &format!("/u/note-proposals/{id}/accept"), how)
+    }
+
+    pub fn decline_note_proposal(&self, id: i64, note: Option<&str>) -> Result<NoteProposal> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            note: Option<&'a str>,
+        }
+        self.send(
+            "POST",
+            &format!("/u/note-proposals/{id}/decline"),
+            &Body { note },
+        )
     }
 }

@@ -37,7 +37,10 @@ pub use data::{
 };
 pub use mail::OpenedMail;
 pub use memory::MemoryWritten;
-pub use notes::{ExpandedNote, Expansion, NoteRenamed, NoteWritten};
+pub use notes::{
+    ExpandedNote, Expansion, NewNoteProposal, NoteAcceptance, NoteProposalView, NoteRenamed,
+    NoteWritten,
+};
 pub use tags::{DocTagged, TagRenamed};
 pub use vault::{Rotated, Stale};
 

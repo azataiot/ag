@@ -273,7 +273,12 @@ fn recorded(app: &App, actor: &Actor, action: &str, name: &str, path: &std::path
 // The text a note write saves: its `tags:` checked against the tag list,
 // as a doc's are, with every name as the tag it means. A tag the note had
 // already passes, so a note that keeps a retired tag can still be written.
-fn checked_text(app: &App, actor: &Actor, name: &str, text: &str) -> ag_core::Result<String> {
+pub(super) fn checked_text(
+    app: &App,
+    actor: &Actor,
+    name: &str,
+    text: &str,
+) -> ag_core::Result<String> {
     let wanted = ag_core::tags::doc_tags(text);
     if wanted.is_empty() {
         return Ok(text.to_string());

@@ -54,7 +54,7 @@ pub(super) struct Decision {
     pub(super) note: Option<String>,
 }
 
-pub(super) fn with_db<T>(
+pub(in crate::serve) fn with_db<T>(
     app: &App,
     work: impl FnOnce(&Db) -> ag_core::Result<T>,
 ) -> ag_core::Result<T> {
@@ -72,19 +72,35 @@ pub(super) fn list(
 ) -> ag_core::Result<Vec<Approval>> {
     let filter = ApprovalFilter::parse(state.unwrap_or_default())?;
     let reach = app.reach(viewer)?;
-    let found = with_db(app, |db| match project {
-        Some(project) => db.approvals(Some(&[project.to_string()]), filter),
-        None => db.approvals(None, filter),
-    })?;
-    Ok(found
-        .into_iter()
-        .filter(|a| reach.can(&a.project, Level::Read))
-        .collect())
+    with_db(app, |db| {
+        let found = match project {
+            Some(project) => db.approvals(Some(&[project.to_string()]), filter),
+            None => db.approvals(None, filter),
+        }?;
+        Ok(found
+            .into_iter()
+            .filter(|a| reach.can(&a.project, Level::Read) && may_see(db, viewer.0.as_ref(), a))
+            .collect())
+    })
 }
 
-pub(super) fn of_project(db: &Db, project: &str, id: i64) -> ag_core::Result<Approval> {
+// A proposed change to a note is its person's alone: nobody else sees it,
+// in a list or by its number.
+pub(in crate::serve) fn may_see(db: &Db, by: Option<&Actor>, approval: &Approval) -> bool {
+    match by {
+        Some(by) => db.may_see_approval(by, approval),
+        None => approval.kind != ApprovalKind::Note,
+    }
+}
+
+pub(super) fn of_project(
+    db: &Db,
+    by: Option<&Actor>,
+    project: &str,
+    id: i64,
+) -> ag_core::Result<Approval> {
     let approval = db.approval(id)?;
-    if approval.project != project {
+    if approval.project != project || !may_see(db, by, &approval) {
         return Err(ag_core::Error::not_found(format!(
             "no approval {id} in the project {project}"
         )));
@@ -103,7 +119,27 @@ pub(super) fn act(
     let note = note.filter(|n| !n.trim().is_empty());
     // A proposed tag is decided with the docs that carry it, which need
     // the write turn and the database by turns.
-    let question = with_db(app, |db| of_project(db, project, id))?;
+    let question = with_db(app, |db| of_project(db, Some(actor), project, id))?;
+    if question.kind == ApprovalKind::Note {
+        // A proposed note is written by its proposal, which keeps the text.
+        let proposal = with_db(app, |db| db.note_proposal_of(actor, question.id))?;
+        match action {
+            "approve" => {
+                let how = ag_core::remote::NoteAcceptance {
+                    note: note.map(str::to_string),
+                    ..Default::default()
+                };
+                super::note_proposals::accept(app, actor, proposal.id, &how)?
+            }
+            "deny" => super::note_proposals::decline(app, actor, proposal.id, note)?,
+            other => {
+                return Err(ag_core::Error::invalid(format!(
+                    "a proposed note change is accepted or declined, not {other}"
+                )));
+            }
+        };
+        return with_db(app, |db| db.approval(id));
+    }
     if question.kind == ApprovalKind::Tag {
         let viewer = Viewer(Some(actor.clone()));
         return match action {
@@ -115,7 +151,7 @@ pub(super) fn act(
         };
     }
     with_db(app, |db| {
-        of_project(db, project, id)?;
+        of_project(db, Some(actor), project, id)?;
         match action {
             "approve" => db.decide_approval(actor, id, true, note),
             "always" => db.approve_room_always(actor, id, note),
@@ -133,6 +169,7 @@ pub(super) fn act(
 // second until `wait` runs out, so the database is free between looks.
 pub(super) async fn wait_for(
     app: &Arc<App>,
+    by: Option<&Actor>,
     project: &str,
     id: i64,
     wait: Duration,
@@ -140,10 +177,12 @@ pub(super) async fn wait_for(
     let until = Instant::now() + wait;
     loop {
         let looked = {
-            let (app, project) = (app.clone(), project.to_string());
-            tokio::task::spawn_blocking(move || with_db(&app, |db| of_project(db, &project, id)))
-                .await
-                .map_err(|e| ag_core::Error::new(e.to_string()))?
+            let (app, project, by) = (app.clone(), project.to_string(), by.cloned());
+            tokio::task::spawn_blocking(move || {
+                with_db(&app, |db| of_project(db, by.as_ref(), &project, id))
+            })
+            .await
+            .map_err(|e| ag_core::Error::new(e.to_string()))?
         }?;
         if looked.state != ag_core::server::db::ApprovalState::Pending || Instant::now() >= until {
             return Ok(looked);
@@ -209,11 +248,12 @@ async fn show_one(
     Path((project, id)): Path<(String, i64)>,
     Query(q): Query<ShowQuery>,
 ) -> Response {
-    if let Err(response) = reader(viewer) {
-        return response;
-    }
+    let actor = match reader(viewer) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
     let wait = Duration::from_secs(q.wait.unwrap_or(0).min(MAX_WAIT));
-    match wait_for(&app, &project, id, wait).await {
+    match wait_for(&app, Some(&actor), &project, id, wait).await {
         Ok(approval) => Json(approval).into_response(),
         Err(e) => failed(&app, &e),
     }

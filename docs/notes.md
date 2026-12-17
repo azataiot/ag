@@ -2,7 +2,7 @@
 
 Notes are your own markdown on the ag server: ideas, things you read, drafts you are not ready to share. They are kept apart from docs, which a project shares and reviews, and from memory files, which agents keep for themselves.
 
-Your notes are yours alone. Every command and API route reads and writes the notes of the person whose token it uses, and there is no route to another person's notes, an admin's token included. An agent session reads only the notes you referenced in it, as [References](#references) says, and writes none.
+Your notes are yours alone. Every command and API route reads and writes the notes of the person whose token it uses, and there is no route to another person's notes, an admin's token included. An agent session reads only the notes you referenced in it, as [References](#references) says, and writes none: it proposes a change, and the note changes when you accept it, as [Proposed changes](#proposed-changes) says.
 
 ## Commands
 
@@ -18,6 +18,10 @@ Your notes are yours alone. Every command and API route reads and writes the not
 | `ag note rename <from> <to>` | Give a note a new name. The old name keeps leading to it, so a link to it still works |
 | `ag note rm <name>` | Remove a note. Its versions stay in the history |
 | `ag note restore <name> --at <commit>` | Write a note's text from a commit of its history back, also for a removed note |
+| `ag note proposals [--all]` | The changes agents proposed to your notes, the open ones unless `--all` |
+| `ag note proposal <id>` | One proposed change: who proposed it, its reason and a word diff against the note now |
+| `ag note accept <id> [--edit] [--yes]` | Write the proposed text to the note. `--edit` opens it in `$EDITOR` first; `--yes` replaces a note that changed since the agent read it |
+| `ag note decline <id>` | Decline it; the note stays as it is |
 | `ag note expand [file]` | Print a text, from a file or stdin, with each note it references added after it in an `<ag-note>` envelope. The notes it added go to stderr |
 
 ## References
@@ -39,6 +43,12 @@ Only a note's exact name, or an old name that leads to it, is a reference: `[[ -
 A note you reference becomes readable for the rest of that agent session: `ag note show <name>` and `ag note list` in the session, and the MCP tools `read_note` and `list_notes`, reach it and no other note. An MCP session that the agent's harness opened with your token, on the same machine and for the same agent, reads the notes of that agent's live sessions there. The grant ends with the session. The server's log, on the admin page, records each grant (`note.grant`) and each read by an agent (`note.read`).
 
 This boundary keeps an agent from wandering through your notes, not from someone determined: an agent that runs commands on your machine could call `ag note expand` itself with a name it guessed, and your token is on that machine anyway. Keep what no agent should read out of notes on a machine where agents run.
+
+## Proposed changes
+
+An agent never writes your notes. When you ask it to improve a note it read, it calls `propose_note_revision` with the whole new text, the revision it read and one line on why; when you ask it to save something as a note, it calls `propose_note` with a name and the text. The proposal is a `note` question in the [approvals](approvals.md) queue of the project the agent works in, and only you see it: nobody else who reads that project, an admin included, sees its name, reason or text.
+
+The approvals page shows the change as a word diff, with Accept, Decline and Edit, then accept, which lets you change the text before it is written. `ag note proposal`, `ag note accept` and `ag note decline` do the same from a terminal, and `ag approvals show`, `approve` and `deny` work on the question too. Accepting writes the note as a commit whose author names the agent and you, such as `claude, accepted by Ana`. If the note changed since the agent read it, or a note of that name came meanwhile, the page and `ag note accept` say so, and the write needs your confirmation, since it replaces what is there now. An agent proposing the same note again in the same session replaces its proposal while it waits. A proposal never lapses.
 
 ## Names and frontmatter
 

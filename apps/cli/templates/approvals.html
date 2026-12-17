@@ -90,7 +90,35 @@
 {%- if let Some(answer) = a.answer %}
 <span class="snippet" dir="auto">{{ a.badge.label }} by {{ answer }}</span>
 {%- endif %}
-{%- if a.may_decide %}
+{%- if let Some(change) = a.note %}
+<pre class="approval-subject note-diff" dir="auto"><code>{% for (class, words) in change.pieces %}{% if *class == "removed" %}<del>{{ words }}</del>{% else if *class == "added" %}<ins>{{ words }}</ins>{% else %}{{ words }}{% endif %}{% endfor %}</code></pre>
+{%- if change.changed %}
+<span class="snippet">The note changed since the agent read it: accepting replaces what is there now.</span>
+{%- endif %}
+{%- endif %}
+{%- if a.may_decide && a.kind == "note" %}
+<form method="post" action="/approvals/{{ a.id }}/approve" class="decide">
+<label class="sr-only" for="ag_note-{{ a.id }}">Note</label>
+<input id="ag_note-{{ a.id }}" name="note" maxlength="1000" placeholder="Note (optional)" autocomplete="off">
+{%- if let Some(change) = a.note %}{% if change.changed %}
+<label class="check"><input type="checkbox" name="confirm" value="1"> Replace it</label>
+{%- endif %}{% endif %}
+<button type="submit" title="Accept (A, then Enter)">Accept</button>
+<button type="submit" class="quiet" formaction="/approvals/{{ a.id }}/deny" data-deny title="Decline (D, then Enter)">Decline</button>
+</form>
+{%- if let Some(change) = a.note %}
+<details><summary>Edit, then accept</summary>
+<form method="post" action="/approvals/{{ a.id }}/edit" class="compose">
+<div class="field"><label for="ag_text-{{ a.id }}">The note's new text</label>
+<textarea id="ag_text-{{ a.id }}" name="text" autocomplete="off" dir="auto">{{ change.text }}</textarea></div>
+{%- if change.changed %}
+<div class="field"><label class="check"><input type="checkbox" name="confirm" value="1"> Replace the note as it is now</label></div>
+{%- endif %}
+<div class="actions"><button type="submit">Accept with these changes</button></div>
+</form>
+</details>
+{%- endif %}
+{%- else if a.may_decide %}
 <form method="post" action="/approvals/{{ a.id }}/approve" class="decide">
 <label class="sr-only" for="ag_note-{{ a.id }}">Note</label>
 <input id="ag_note-{{ a.id }}" name="note" maxlength="1000" placeholder="Note (optional)" autocomplete="off">

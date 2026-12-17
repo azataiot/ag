@@ -647,9 +647,9 @@ async fn approval_call(
             ttl: None,
             consume: false,
         };
-        let (work, project) = (app.clone(), project.clone());
+        let (work, project, asker) = (app.clone(), project.clone(), actor.clone());
         let asked = tokio::task::spawn_blocking(move || {
-            approvals::with_db(&work, |db| db.ask_approval(&actor, &project, &ask))
+            approvals::with_db(&work, |db| db.ask_approval(&asker, &project, &ask))
         })
         .await
         .map_err(|e| ag_core::Error::new(e.to_string()))??;
@@ -657,7 +657,7 @@ async fn approval_call(
     } else {
         need(args.approval, "approval")?
     };
-    to_value(approvals::wait_for(&app, &project, id, wait).await?)
+    to_value(approvals::wait_for(&app, Some(&actor), &project, id, wait).await?)
 }
 
 fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value> {
@@ -783,6 +783,28 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
         "list_notes" => to_value(json!({
             "notes": super::notes::granted_rows(app, &actor, &[])?,
         })),
+        "propose_note_revision" => to_value(super::note_proposals::propose(
+            app,
+            &actor,
+            &need(args.name, "name")?,
+            &ag_core::remote::NewNoteProposal {
+                project: need(args.project.clone(), "project")?,
+                text: need(args.text, "text")?,
+                base: Some(need(args.base, "base")?),
+                reason: need(args.reason, "reason")?,
+            },
+        )?),
+        "propose_note" => to_value(super::note_proposals::propose(
+            app,
+            &actor,
+            &need(args.name, "name")?,
+            &ag_core::remote::NewNoteProposal {
+                project: need(args.project.clone(), "project")?,
+                text: need(args.text, "text")?,
+                base: None,
+                reason: need(args.reason, "reason")?,
+            },
+        )?),
         "list_tasks" => {
             let mut found = tasks::list(app, &Viewer(Some(actor)), project, args.state.as_deref())?;
             let wanted = super::tags::filter_tags(app, args.tags.as_deref().unwrap_or_default())?;
@@ -1115,7 +1137,7 @@ const TAG_FILTER: &str = r#""tags": {"type": "array", "items": {"type": "string"
 const PROJECT: &str = r#""project": {"type": "string", "description": "The project's name. Leave it out for the person's own docs or memory."}"#;
 const DOC: &str = r#""doc": {"type": "string", "description": "The doc's name, as list_docs or search gives it."}"#;
 
-const TOOLS: [Tool; 45] = [
+const TOOLS: [Tool; 47] = [
     (
         "whoami",
         "Who this connection acts as: the person, and the agent and machine when it is an agent session.",
@@ -1230,7 +1252,7 @@ const TOOLS: [Tool; 45] = [
     ),
     (
         "read_note",
-        "One of your person's notes, as it is now: its text, revision, title and source. You may read only the notes your person referenced as [[name]] in a prompt of this session; list_notes names them. A note changes only when your person changes it.",
+        "One of your person's notes, as it is now: its text, revision, title and source. You may read only the notes your person referenced as [[name]] in a prompt of this session; list_notes names them. A note changes only when your person changes it or accepts a change you proposed with propose_note_revision.",
         true,
         r#""name": {"type": "string", "description": "The note's name, as it was referenced or as list_notes gives it."}"#,
         &["name"],
@@ -1241,6 +1263,20 @@ const TOOLS: [Tool; 45] = [
         true,
         "",
         &[],
+    ),
+    (
+        "propose_note_revision",
+        "Propose new text for one of your person's notes that this session may read: the whole new markdown, the revision you read and a one-line reason. You never write a note: the proposal waits in your person's approvals queue, they see it as a diff and accept, edit or decline it, and only then does the note change. Proposing the same note again, while it waits, replaces your proposal.",
+        false,
+        r#""project": {"type": "string", "description": "The project you work in, where the question waits."}, "name": {"type": "string", "description": "The note's name, as read_note gives it."}, "text": {"type": "string", "description": "The note's whole new markdown, its frontmatter included."}, "base": {"type": "string", "description": "The revision read_note gave you."}, "reason": {"type": "string", "description": "One line: what the change does and why."}"#,
+        &["project", "name", "text", "base", "reason"],
+    ),
+    (
+        "propose_note",
+        "Propose a new note for your person, such as when they ask you to save a prompt as a note. It waits in their approvals queue until they accept, edit or decline it.",
+        false,
+        r#""project": {"type": "string", "description": "The project you work in, where the question waits."}, "name": {"type": "string", "description": "1 to 60 lowercase letters, digits and hyphens, such as review-prompt."}, "text": {"type": "string", "description": "The note's markdown; frontmatter may give title, source, source_author, tags and projects."}, "reason": {"type": "string", "description": "One line: why your person wants this note."}"#,
+        &["project", "name", "text", "reason"],
     ),
     (
         "list_tasks",

@@ -20,7 +20,7 @@ use axum::routing::{delete, get, post};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-mod approvals;
+pub(super) mod approvals;
 mod data;
 pub(in crate::serve) use data::tags_of;
 pub(super) mod feedback;
@@ -29,6 +29,7 @@ mod kit;
 mod mail;
 mod mcp;
 pub(super) mod memory;
+pub(super) mod note_proposals;
 pub(super) mod notes;
 mod notify;
 mod review;
@@ -69,6 +70,7 @@ pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
         .route(&at("/search"), get(find));
     let router = memory::mount(router, &at);
     let router = notes::mount(router, &at);
+    let router = note_proposals::mount(router, &at);
     let router = kit::mount(router, &at);
     let router = data::mount(router, &at);
     let router = hub::mount(router, &at);
