@@ -113,6 +113,13 @@ theirs to claim. The lead of a mail room also claims, takes over, releases,
 hands off and finishes its crew's tasks, even those of a session that stopped;
 see the `crew-lead` skill. A refusal names who may act on a task.
 
+## Tags
+
+`ag tags` lists the tags; put them on with `ag docs tag <doc> +macos -rust`,
+`ag tasks tag <n> +macos`, or `tags: [macos]` in a doc's frontmatter. Use only
+tags the list has: a person adds them, and a write with any other name is
+refused with the closest one. An alias is saved as its tag.
+
 ## Skills
 
 The server is the one place a skill is written. A hub skill can go to every

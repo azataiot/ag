@@ -36,6 +36,7 @@ pub mod secrets;
 pub mod server;
 pub mod sheets;
 pub mod skills;
+pub mod tags;
 pub mod ui_feedback;
 pub mod update;
 pub mod user_settings;

@@ -20,6 +20,7 @@ mod secrets_cmd;
 mod serve;
 mod server_cmd;
 mod shell;
+mod tags_cmd;
 mod tasks_cmd;
 mod vault_cmd;
 mod view;
@@ -205,6 +206,11 @@ enum Command {
     },
     /// The agent sessions that work now, and where: their project, worktree and branch
     Sessions,
+    /// Tags, such as #macos, that docs and tasks carry across projects
+    Tags {
+        #[command(subcommand)]
+        action: Option<tags_cmd::TagsAction>,
+    },
     /// The tasks on the ag server: add, claim, hand off and finish them
     Tasks {
         #[command(subcommand)]
@@ -701,6 +707,9 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
     if let Command::Sessions = cli.command {
         return Ok(remote_cmd::sessions()?.into());
     }
+    if let Command::Tags { action } = cli.command {
+        return Ok(tags_cmd::run(action)?.into());
+    }
     if let Command::Tasks { action } = cli.command {
         return Ok(tasks_cmd::run(&std::env::current_dir()?, action)?.into());
     }
@@ -782,6 +791,7 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         | Command::Server { .. }
         | Command::Remote { .. }
         | Command::Sessions
+        | Command::Tags { .. }
         | Command::Tasks { .. }
         | Command::Approvals { .. }
         | Command::Feedback { .. }

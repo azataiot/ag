@@ -3,7 +3,7 @@
 // it, and a hand-off opens it again for the one it names, so the board
 // always shows who works on what, and the steps say how it got there.
 
-use super::{Db, Level, now, sql};
+use super::{Db, Level, Tagged, now, sql};
 use crate::server::Actor;
 use crate::{Error, Result};
 use rusqlite::{OptionalExtension, Row, params};
@@ -70,6 +70,9 @@ pub struct Task {
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done_at: Option<i64>,
+    // Its tags, such as `macos`, in the order they were written.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,6 +175,7 @@ fn task_row(row: &Row) -> rusqlite::Result<Task> {
         handed_to: row.get(12)?,
         note: row.get(13)?,
         done_at: row.get(14)?,
+        tags: Vec::new(),
     })
 }
 
@@ -228,11 +232,57 @@ impl Db {
     }
 
     pub fn task(&self, id: i64) -> Result<Task> {
-        self.conn
+        let mut task = self
+            .conn
             .query_row(&format!("{TASK_SELECT} WHERE t.id = ?1"), [id], task_row)
             .optional()
             .map_err(sql)?
-            .ok_or_else(|| Error::not_found(format!("no task {id}")))
+            .ok_or_else(|| Error::not_found(format!("no task {id}")))?;
+        task.tags = self.item_tags("task", &task.project, &id.to_string())?;
+        Ok(task)
+    }
+
+    // Fills in the tags of tasks read from a list.
+    fn with_tags(&self, mut tasks: Vec<Task>) -> Result<Vec<Task>> {
+        if tasks.is_empty() {
+            return Ok(tasks);
+        }
+        let mut tags = self.all_task_tags()?;
+        for task in &mut tasks {
+            task.tags = tags.remove(&task.id).unwrap_or_default();
+        }
+        Ok(tasks)
+    }
+
+    // Sets a task's tags, checked as every tag write is: the task keeps a
+    // tag it had even when that tag is retired now. The task's steps say
+    // what changed.
+    pub fn set_task_tags(&self, by: &Actor, id: i64, wanted: &[String]) -> Result<Tagged> {
+        let task = self.task(id)?;
+        let tags = self.check_tags(by, wanted, &task.tags)?;
+        let item = id.to_string();
+        let changed = self.put_item_tags("task", &task.project, &item, &tags)?;
+        if changed {
+            let shown = |list: &[String]| {
+                list.iter()
+                    .map(|t| format!("#{t}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            let note = if tags.is_empty() {
+                "no tags".to_string()
+            } else {
+                shown(&tags)
+            };
+            self.conn
+                .execute(
+                    "UPDATE tasks SET updated_at = ?2 WHERE id = ?1",
+                    params![id, now()],
+                )
+                .map_err(sql)?;
+            self.task_step(by, id, "tag", Some(&note))?;
+        }
+        Ok(Tagged { tags, changed })
     }
 
     // The tasks of some projects, or of all when `projects` is None, the
@@ -253,7 +303,7 @@ impl Db {
                 found.push(task);
             }
         }
-        Ok(found)
+        self.with_tags(found)
     }
 
     // At most `limit` tasks whose title or text holds every word of
@@ -286,7 +336,7 @@ impl Db {
                 }
             }
         }
-        Ok(found)
+        self.with_tags(found)
     }
 
     pub fn task_steps(&self, id: i64) -> Result<Vec<TaskStep>> {

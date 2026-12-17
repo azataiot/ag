@@ -27,6 +27,18 @@ pub enum TasksAction {
         /// What to do, and how to tell it is done
         #[arg(long, default_value = "")]
         body: String,
+        /// A tag to put on it, such as macos; repeat it for more
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Put tags on a task and take some off: `ag tasks tag 42 +macos -rust`
+    Tag {
+        id: i64,
+        /// +name puts a tag on, -name takes one off; a bare name puts it on
+        #[arg(required = true, allow_hyphen_values = true)]
+        tags: Vec<String>,
         #[arg(long)]
         project: Option<String>,
     },
@@ -129,13 +141,25 @@ pub fn run(cwd: &Path, action: TasksAction) -> Result<Vec<String>> {
         TasksAction::Add {
             title,
             body,
+            tags,
             project,
         } => {
             let project = project.or_else(|| here(cwd)).ok_or_else(|| {
                 Error::invalid("name the task's project with --project, or run this in a project")
             })?;
-            let task = remote.add_task(&project, &title, &body)?;
+            let task = remote.add_task(&project, &title, &body, &tags)?;
             vec![format!("added task {} to {}", task.id, task.project)]
+        }
+        TasksAction::Tag { id, tags, project } => {
+            let (tags, project, _) = crate::tags_cmd::split_flags(tags, project, false)?;
+            let change = ag_core::tags::Change::parse(&tags)?;
+            let project = project_of(&remote, id, project)?;
+            let tagged = remote.tag_task(&project, id, &change.add, &change.remove)?;
+            vec![tags_line(
+                &format!("task {id}"),
+                &tagged.tags,
+                tagged.changed,
+            )]
         }
         TasksAction::Show { id, project } => {
             let project = project_of(&remote, id, project)?;
@@ -202,11 +226,29 @@ pub(crate) fn line(task: &Task) -> String {
         (_, Some(holder), _) => holder.clone(),
         _ => "-".to_string(),
     };
+    let tags: String = task.tags.iter().map(|t| format!(" #{t}")).collect();
     format!(
-        "{}\t{}\t{}\t{}\t{who}",
+        "{}\t{}\t{}\t{}{tags}\t{who}",
         task.id,
         task.state.as_str(),
         task.project,
         task.title
     )
+}
+
+// "task 42: #macos #rust", or that nothing changed.
+pub(crate) fn tags_line(what: &str, tags: &[String], changed: bool) -> String {
+    let shown = if tags.is_empty() {
+        "no tags".to_string()
+    } else {
+        tags.iter()
+            .map(|t| format!("#{t}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    if changed {
+        format!("{what}: {shown}")
+    } else {
+        format!("{what}: {shown} (unchanged)")
+    }
 }

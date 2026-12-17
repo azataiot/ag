@@ -2388,6 +2388,154 @@ fn an_agent_hands_a_task_to_a_person() {
 }
 
 #[test]
+fn a_person_keeps_the_tags_and_agents_use_them() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let token_of = |name: &str| {
+        let added = text(&ag(&["person", "add", name]));
+        added.lines().nth(1).unwrap().to_string()
+    };
+    let (ana, sam) = (token_of("Ana"), token_of("Sam"));
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+
+    // Ana's agent works on dev; Sam works himself on lab.
+    let run = |machine: &str, args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut command = sb.command(env!("CARGO_BIN_EXE_ag"), machine, &sb.root, args);
+        if machine == "dev" {
+            command.env("CLAUDE_CODE_SESSION_ID", "c-1");
+        }
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for (machine, token) in [("dev", &ana), ("lab", &sam)] {
+        text(&run(
+            machine,
+            &["remote", "set", &server.base, "--machine", machine],
+            "",
+        ));
+        text(&run(machine, &["remote", "login"], &format!("{token}\n")));
+    }
+    let failed = |out: std::process::Output| {
+        assert!(!out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stderr).to_string()
+    };
+
+    // A person adds tags; names are normalized on the way in.
+    let added = text(&run(
+        "lab",
+        &["tags", "add", "#MacOS", "Apple's desktop system"],
+        "",
+    ));
+    assert!(added.contains("#macos"), "{added}");
+    text(&run(
+        "lab",
+        &["tags", "add", "rust", "The Rust language"],
+        "",
+    ));
+    text(&run("lab", &["tags", "alias", "osx", "macos"], ""));
+    let listed = text(&run("dev", &["tags"], ""));
+    assert!(
+        listed.contains("#macos\tApple's desktop system  (aliases: #osx)"),
+        "{listed}"
+    );
+    assert!(listed.contains("#rust\tThe Rust language"), "{listed}");
+    // An agent never adds a tag itself, and a bad name is refused.
+    assert!(failed(run("dev", &["tags", "add", "linux", "Linux"], "")).contains("agent"));
+    assert!(failed(run("lab", &["tags", "add", "a_b!", "x"], "")).contains("not a tag name"));
+
+    // Tags on a task: an alias saves the tag, an unknown one names the closest.
+    let added = text(&run(
+        "dev",
+        &[
+            "tasks",
+            "add",
+            "Fix the dock",
+            "--project",
+            "demo",
+            "--tag",
+            "osx",
+        ],
+        "",
+    ));
+    assert_eq!(added.trim(), "added task 1 to demo");
+    let tagged = text(&run("dev", &["tasks", "tag", "1", "+rust"], ""));
+    assert_eq!(tagged.trim(), "task 1: #macos #rust");
+    let wrong = failed(run("dev", &["tasks", "tag", "1", "+macso"], ""));
+    assert!(
+        wrong.contains("#macso is not a tag; #macos is the closest one"),
+        "{wrong}"
+    );
+    let untagged = text(&run("dev", &["tasks", "tag", "1", "-rust"], ""));
+    assert_eq!(untagged.trim(), "task 1: #macos");
+    let shown = text(&run("dev", &["tasks", "list", "--project", "demo"], ""));
+    assert!(shown.contains("Fix the dock #macos"), "{shown}");
+
+    // Tags on a doc: written to its frontmatter, checked on every write.
+    text(&run(
+        "dev",
+        &["docs", "put", "dock", "-", "--project", "demo"],
+        "---\ntitle: Dock\ntags: [OSX, rust]\n---\n\n# Dock\n",
+    ));
+    let doc = std::fs::read_to_string(data_dir.join("projects/demo/docs/dock/index.md")).unwrap();
+    assert!(doc.contains("tags: [macos, rust]"), "{doc}");
+    let refused = failed(run(
+        "dev",
+        &["docs", "put", "dock", "-", "--project", "demo"],
+        "---\ntitle: Dock\ntags: [windows]\n---\n\n# Dock\n",
+    ));
+    assert!(refused.contains("#windows is not a tag"), "{refused}");
+    let tagged = text(&run(
+        "dev",
+        &["docs", "tag", "dock", "-rust", "--project", "demo"],
+        "",
+    ));
+    assert_eq!(tagged.trim(), "dock: #macos");
+
+    // A rename moves every item and keeps the old name as an alias.
+    let renamed = text(&run("lab", &["tags", "rename", "macos", "mac"], ""));
+    assert!(renamed.contains("#macos"), "{renamed}");
+    let doc = std::fs::read_to_string(data_dir.join("projects/demo/docs/dock/index.md")).unwrap();
+    assert!(doc.contains("tags: [mac]"), "{doc}");
+    let shown = text(&run("dev", &["tasks", "show", "1"], ""));
+    assert!(shown.contains("#mac"), "{shown}");
+    let shown = text(&run("dev", &["tags", "show", "mac"], ""));
+    assert!(
+        shown.contains("#osx") && shown.contains("#macos"),
+        "{shown}"
+    );
+
+    // A retired tag stays on items that have it, but goes on no new one.
+    text(&run("lab", &["tags", "retire", "rust"], ""));
+    text(&run(
+        "dev",
+        &["tasks", "add", "Ship it", "--project", "demo"],
+        "",
+    ));
+    let retired = failed(run("dev", &["tasks", "tag", "2", "+rust"], ""));
+    assert!(retired.contains("retired"), "{retired}");
+}
+
+#[test]
 fn a_runner_takes_a_run_over_the_api() {
     let sb = Sandbox::new();
     let data_dir = sb.root.join("server-data");

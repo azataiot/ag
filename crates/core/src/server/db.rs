@@ -16,6 +16,7 @@ mod place;
 mod runs;
 mod secrets;
 mod skill_syncs;
+mod tags;
 mod tasks;
 
 pub use access::{Grant, Level, Reach};
@@ -52,6 +53,7 @@ pub use secrets::{
     SecretVersion, SecretsOfEnv, encode as encode_ciphertext, in_use,
 };
 pub use skill_syncs::SkillSync;
+pub use tags::{Tag, TagState, Tagged};
 pub use tasks::{Task, TaskFilter, TaskState, TaskStep};
 
 use super::actor::{self, Actor, AgentSeat};
@@ -62,7 +64,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 17;
+const VERSION: i64 = 18;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -598,8 +600,85 @@ CREATE TABLE room_log (
 CREATE INDEX room_log_room ON room_log(room_id, state, id);
 ";
 
+// Version 18: tags. A tag is a global name such as #macos, with a one-line
+// description; an alias points another name at it. Tasks, and later sheets
+// and pages, carry tags in `item_tags`; a doc carries them in its own
+// frontmatter. An agent proposes a new tag as an approval of kind `tag`,
+// and every session that proposed or joined it is kept with its reason.
+// The approvals table is made again to widen its kinds, also by `note`,
+// so the next kind needs no rebuild.
+const TAGS: &str = "
+CREATE TABLE tags (
+    name TEXT PRIMARY KEY,
+    description TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL CHECK (state IN ('approved', 'pending', 'retired')),
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE tag_aliases (
+    alias TEXT PRIMARY KEY,
+    tag TEXT NOT NULL REFERENCES tags(name) ON DELETE CASCADE,
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX tag_aliases_tag ON tag_aliases(tag);
+CREATE TABLE item_tags (
+    kind TEXT NOT NULL CHECK (kind IN ('task', 'sheet', 'page')),
+    project TEXT NOT NULL,
+    item TEXT NOT NULL,
+    tag TEXT NOT NULL REFERENCES tags(name) ON DELETE CASCADE,
+    position INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (kind, project, item, tag)
+);
+CREATE INDEX item_tags_tag ON item_tags(tag);
+CREATE TABLE tag_proposals (
+    id INTEGER PRIMARY KEY,
+    tag TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'declined')),
+    created_at INTEGER NOT NULL,
+    decided_by TEXT,
+    decided_at INTEGER,
+    outcome TEXT
+);
+CREATE UNIQUE INDEX tag_proposals_open ON tag_proposals(tag) WHERE state = 'pending';
+CREATE TABLE tag_proposal_sessions (
+    proposal_id INTEGER NOT NULL REFERENCES tag_proposals(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    approval_id INTEGER,
+    reason TEXT NOT NULL,
+    joined_at INTEGER NOT NULL,
+    PRIMARY KEY (proposal_id, session_id)
+);
+CREATE TABLE approvals_next (
+    id INTEGER PRIMARY KEY,
+    project TEXT NOT NULL,
+    kind TEXT NOT NULL
+        CHECK (kind IN ('secret', 'merge', 'step', 'skill', 'room', 'tag', 'note')),
+    subject TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    asked_by TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'denied', 'used')),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    decided_by TEXT,
+    decider_id INTEGER REFERENCES people(id),
+    decided_at INTEGER,
+    note TEXT,
+    used_at INTEGER
+);
+INSERT INTO approvals_next SELECT * FROM approvals;
+DROP TABLE approvals;
+ALTER TABLE approvals_next RENAME TO approvals;
+CREATE INDEX approvals_state ON approvals(state, project);
+CREATE INDEX approvals_session ON approvals(session_id, kind);
+";
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 17] = [
+const STEPS: [&str; 18] = [
     SCHEMA,
     ACCESS,
     PLACE,
@@ -617,6 +696,7 @@ const STEPS: [&str; 17] = [
     ROOM_APPROVALS,
     MAIL_NUMBERS,
     ROOM_LOG,
+    TAGS,
 ];
 
 pub struct Db {

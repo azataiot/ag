@@ -20,6 +20,7 @@
 | `ag docs get`, `ag docs put` | Print a doc's text, or write it whole. `--base` refuses a write over a newer edit. `ag docs get --legacy` reads an old store's copy |
 | `ag review <doc>` | Wait for the next round of comments, or answer the round with `--done` |
 | `ag brief <address>` | Print what an agent needs to join the work on a doc or a sheet |
+| `ag docs tag <doc> +T -T` | Put tags on a doc and take some off |
 | `ag docs check` | Check the typed questions and mermaid diagrams of a doc or of Markdown files (`--path`). `ag docs fold` points to `ag server fold` |
 | `ag sheets set`, `list`, `get` | Write, list and print tables with tabs |
 | `ag pages add`, `list` | Add and list HTML pages |
@@ -45,7 +46,8 @@
 | `ag secrets expiry` | Show, set or clear when a secret stops working (`--expires DATE`, `--expires-in 90d`, `--never`). `set` takes `--expires` and `--expires-in` too. See [Expiry](secrets.md#expiry) |
 | `ag secrets allow`, `disallow` | Let this project use a global secret, or stop it. The list is your own on the ag server, never in the repo |
 | `ag serve` | Gone: the web view is `ag server start`'s. It exits with status 2 and says what to run instead |
-| `ag tasks list`, `add`, `show`, `claim`, `release`, `hand`, `done`, `reopen` | The tasks on the ag server: who works on what, and hand-offs between agents and people. See [The ag server](server.md) |
+| `ag tags`, `add`, `describe`, `alias`, `unalias`, `rename`, `retire` | The server's tags, which docs and tasks carry. A person keeps the list. See [Tags](documents.md#tags) |
+| `ag tasks list`, `add`, `show`, `tag`, `claim`, `release`, `hand`, `done`, `reopen` | The tasks on the ag server: who works on what, and hand-offs between agents and people. See [The ag server](server.md) |
 | `ag approvals list`, `show`, `wait`, `approve`, `deny`, `ask`, `rules` | The questions agents ask people on the ag server before risky steps, merges and guarded secrets, and the rules that decide what asks. See [Approvals](approvals.md) |
 | `ag feedback send`, `list`, `show`, `handle`, `dismiss`, `reopen` | Feedback on ag itself: agents report a bug, a missing command or wrong docs, and people mark it handled. See [Feedback](feedback.md) |
 | `ag mail send`, `inbox`, `read`, `reply`, `done`, `wait`, `watch`, `notify`, `room`, `channel`, `hooks`, `bridge`, `import` | Rooms, channels and task messages between people and agents on the ag server. See [Mail](mail.md) |
