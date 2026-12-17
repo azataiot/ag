@@ -25,7 +25,7 @@
 | `ag pages add`, `list` | Add and list HTML pages |
 | `ag data push`, `add`, `pull`, `list` | Datasets and models on a Xet hub |
 | `ag data hub` | Print the ag server's hub for datasets, or as an admin set it with `--endpoint`, `--namespace`, `--token-name` and `--second-copy true\|false`. See [Datasets](datasets.md#the-hub-on-an-ag-server) |
-| `ag memory link`, `list`, `read`, `restore` | Memory notes on the ag server, which `ag memory link` keeps the agent's folder in. `restore` copies a machine's Codex notes back into an empty folder |
+| `ag memory link`, `list`, `read`, `restore` | Memory files on the ag server, which `ag memory link` keeps the agent's folder in. `restore` copies a machine's Codex memory files back into an empty folder |
 | `ag skills list`, `link`, `install` | Skills of the ag server's hub and of this project |
 | `ag skills check [path]` | Check each skill's SKILL.md: its frontmatter, name and description. Fails on an error |
 | `ag skills new <name> -d <description>` | Write a new skill with its SKILL.md. `--global` for a hub skill, `--project` for another project |

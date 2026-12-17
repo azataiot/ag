@@ -1,5 +1,5 @@
 // The ag server as an MCP server, over Streamable HTTP at `/mcp`: search,
-// docs, comments, review rounds, memory notes and skills, as tools an agent
+// docs, comments, review rounds, memory files and skills, as tools an agent
 // calls.
 //
 // An agent's MCP client sends a token as a bearer header. A person's token
@@ -20,7 +20,7 @@ use super::approvals;
 use super::feedback;
 use super::hub::{self as skill_hub, Outcome};
 use super::kit;
-use super::memory::{self, NoteWrite};
+use super::memory::{self, MemoryWrite};
 use super::review::{self, NewComment, NewReply, Target};
 use super::runs;
 use super::tasks::{self, NewTask, TaskAction};
@@ -28,7 +28,7 @@ use super::{
     DocWrite, SearchQuery, doc_list, doc_text, found, put_doc, scope_of, set_doc_state, writer,
 };
 use crate::serve::{App, Shared, Viewer};
-use ag_core::notes;
+use ag_core::memory::files;
 use ag_core::server::Actor;
 use ag_core::server::db::{
     ApprovalKind, FeedbackVia, Level, NewApproval, NewFeedback, NewRun, NewSession, SecretScope,
@@ -203,7 +203,7 @@ async fn handle(
             "capabilities": {"tools": {"listChanged": false}},
             "serverInfo": {"name": "ag", "version": env!("CARGO_PKG_VERSION")},
             "instructions": format!(
-                "The ag server holds docs, their review comments and agents' memory notes. \
+                "The ag server holds docs, their review comments and agents' memory files. \
                  You act as {actor}. Read a doc before you write it, and pass the revision \
                  you read as `base`, so a newer edit is never overwritten. A doc without \
                  `project` is the person's own."
@@ -730,15 +730,15 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
         )?),
         "finish_review" => to_value(review::answer(app, actor, &target()?)?),
         "read_memory" => match args.path {
-            Some(path) => to_value(notes::read(&app.home, scope_of(project), &path)?),
-            None => to_value(notes::list(&app.home, scope_of(project))?),
+            Some(path) => to_value(files::read(&app.home, scope_of(project), &path)?),
+            None => to_value(files::list(&app.home, scope_of(project))?),
         },
         "write_memory" => to_value(memory::put(
             app,
             Viewer(Some(actor)),
             project,
             &need(args.path, "path")?,
-            &NoteWrite {
+            &MemoryWrite {
                 text: need(args.text, "text")?,
                 base: args.base,
             },
@@ -1116,14 +1116,14 @@ const TOOLS: [Tool; 40] = [
     ),
     (
         "read_memory",
-        "Agents' memory notes: every markdown note of a project's memory, or of the person's own, or one note by its path.",
+        "Agents' memory files: every markdown file of a project's memory, or of the person's own, or one file by its path.",
         true,
-        r#"PROJECT, "path": {"type": "string", "description": "One note, such as claude/plan.md. Leave it out for all."}"#,
+        r#"PROJECT, "path": {"type": "string", "description": "One file, such as claude/plan.md. Leave it out for all."}"#,
         &[],
     ),
     (
         "write_memory",
-        "Write one memory note's whole markdown. Pass `base`: the revision you read, or \"new\".",
+        "Write one memory file's whole markdown. Pass `base`: the revision you read, or \"new\".",
         false,
         r#"PROJECT, "path": {"type": "string", "description": "Such as codex/notes.md: parts of letters, digits, . _ and -, ending in .md."}, "text": {"type": "string"}, "base": {"type": "string"}"#,
         &["path", "text"],

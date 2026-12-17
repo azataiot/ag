@@ -1,29 +1,29 @@
-// Agents' memory notes written through the server's API, so that a machine
+// Agents' memory files written through the server's API, so that a machine
 // with no store keeps its agents' memory on the server. The answer is the
 // server's own, which it builds from this type.
 
-use super::{Remote, notes_path};
+use super::{Remote, memory_path};
 use crate::Result;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NoteWritten {
+pub struct MemoryWritten {
     pub revision: String,
     pub created: bool,
     pub changed: bool,
 }
 
 impl Remote {
-    // Writes one note whole. `base` is the revision the text was based on,
-    // or "new" for a note that must not be there yet, so a note another
+    // Writes one memory file whole. `base` is the revision the text was based on,
+    // or "new" for a memory file that must not be there yet, so a memory file another
     // machine changed meanwhile is refused as a conflict, never overwritten.
-    pub fn put_note(
+    pub fn put_memory_file(
         &self,
         project: Option<&str>,
         path: &str,
         text: &str,
         base: Option<&str>,
-    ) -> Result<NoteWritten> {
+    ) -> Result<MemoryWritten> {
         #[derive(Serialize)]
         struct Body<'a> {
             text: &'a str,
@@ -32,7 +32,7 @@ impl Remote {
         }
         self.send(
             "PUT",
-            &notes_path(project, Some(path))?,
+            &memory_path(project, Some(path))?,
             &Body { text, base },
         )
     }

@@ -1,5 +1,5 @@
-// The agents' memory in the browser. The Memory page lists the notes of the
-// user scope and of each project the viewer reads; a note opens with its
+// The agents' memory in the browser. The Memory page lists the memory files of the
+// user scope and of each project the viewer reads; a memory file opens with its
 // text, its history and a form that edits it. A past version opens from the
 // history, and can be saved again as the current one.
 //
@@ -11,11 +11,11 @@
 // own `memory/` folder: the API reads and writes it for anyone who signs
 // in, and so does this page.
 
-use super::api::memory::{self as memory_api, NoteWrite};
+use super::api::memory::{self as memory_api, MemoryWrite};
 use super::{App, Shared, Viewer, blocking, home_crumb, render, same_origin};
 use crate::view::{self, Ago, Crumb, Layout};
 use ag_core::docs::Scope;
-use ag_core::notes;
+use ag_core::memory::files;
 use ag_core::server::db::Level;
 use askama::Template;
 use axum::extract::{Form, Path, Query, State};
@@ -36,37 +36,37 @@ fn scope_of(project: Option<&str>) -> Scope<'_> {
     }
 }
 
-// A note's page. The path holds only letters, digits, `._-` and `/`.
-fn note_href(project: Option<&str>, path: &str) -> String {
+// A memory file's page. The path holds only letters, digits, `._-` and `/`.
+fn file_href(project: Option<&str>, path: &str) -> String {
     match project {
         Some(p) => format!("/p/{p}/memory/{path}"),
         None => format!("/u/memory/{path}"),
     }
 }
 
-struct NoteRow {
+struct FileRow {
     path: String,
     href: String,
     snippet: String,
 }
 
-struct ProjectNotes {
+struct ProjectFiles {
     name: String,
-    notes: Vec<NoteRow>,
+    files: Vec<FileRow>,
 }
 
 #[derive(Template)]
 #[template(path = "memory.html")]
 struct MemoryPage {
     layout: Layout,
-    own: Vec<NoteRow>,
-    projects: Vec<ProjectNotes>,
-    // Projects the viewer reads that hold no notes yet.
+    own: Vec<FileRow>,
+    projects: Vec<ProjectFiles>,
+    // Projects the viewer reads that hold no memory files yet.
     empty: Vec<String>,
     unread: Vec<String>,
 }
 
-// The first line of a note that says something: a heading or a sentence.
+// The first line of a memory file that says something: a heading or a sentence.
 fn snippet(text: &str) -> String {
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     let mut first = lines.next().unwrap_or_default();
@@ -83,21 +83,21 @@ fn snippet(text: &str) -> String {
     }
 }
 
-fn rows(app: &App, project: Option<&str>, unread: &mut Vec<String>) -> Vec<NoteRow> {
-    let found = match notes::list(&app.home, scope_of(project)) {
+fn rows(app: &App, project: Option<&str>, unread: &mut Vec<String>) -> Vec<FileRow> {
+    let found = match files::list(&app.home, scope_of(project)) {
         Ok(found) => found,
         Err(e) => {
             unread.push(super::shown(&app.home, &e.to_string()));
             return Vec::new();
         }
     };
-    let label = project.unwrap_or("notes outside projects");
+    let label = project.unwrap_or("memory files outside projects");
     unread.extend(found.skipped.iter().map(|s| format!("{label}: {s}")));
     found
-        .notes
+        .files
         .into_iter()
-        .map(|n| NoteRow {
-            href: note_href(project, &n.path),
+        .map(|n| FileRow {
+            href: file_href(project, &n.path),
             snippet: snippet(&n.text),
             path: n.path,
         })
@@ -119,11 +119,11 @@ pub(super) async fn index(State(app): Shared, viewer: Viewer) -> Response {
         let mut projects = Vec::new();
         let mut empty = Vec::new();
         for name in names {
-            let notes = rows(&app, Some(&name), &mut unread);
-            if notes.is_empty() {
+            let files = rows(&app, Some(&name), &mut unread);
+            if files.is_empty() {
                 empty.push(name);
             } else {
-                projects.push(ProjectNotes { name, notes });
+                projects.push(ProjectFiles { name, files });
             }
         }
         let layout =
@@ -149,13 +149,13 @@ struct Change {
 }
 
 #[derive(Template)]
-#[template(path = "memory-note.html")]
-struct NotePage {
+#[template(path = "memory-file.html")]
+struct FilePage {
     layout: Layout,
     project: Option<String>,
     path: String,
     href: String,
-    // The note as it reads now, or at the commit that `at` names.
+    // The memory file as it reads now, or at the commit that `at` names.
     html: String,
     at: Option<Change>,
     history: Vec<Change>,
@@ -183,9 +183,9 @@ fn what(subject: &str) -> String {
 
 fn changes(app: &App, project: Option<&str>, path: &str) -> ag_core::Result<Vec<Change>> {
     let now = view::now();
-    let href = note_href(project, path);
+    let href = file_href(project, path);
     Ok(
-        notes::history(&app.home, scope_of(project), path, HISTORY_SHOWN)?
+        files::history(&app.home, scope_of(project), path, HISTORY_SHOWN)?
             .into_iter()
             .map(|c| Change {
                 short: c.commit.chars().take(7).collect(),
@@ -199,7 +199,7 @@ fn changes(app: &App, project: Option<&str>, path: &str) -> ag_core::Result<Vec<
     )
 }
 
-// The page of a note. With a draft, the edit form opens holding it, under
+// The page of a memory file. With a draft, the edit form opens holding it, under
 // the reason it was refused.
 fn render_note(
     app: &App,
@@ -215,7 +215,7 @@ fn render_note(
         (None, Ok(_)) => true,
     };
     let scope = scope_of(project);
-    let current = match notes::read(&app.home, scope, path) {
+    let current = match files::read(&app.home, scope, path) {
         Ok(note) => note,
         Err(e) => return app.fail_error(&e),
     };
@@ -224,9 +224,9 @@ fn render_note(
         Err(e) => return app.fail_error(&e),
     };
     let (shown, at) = match at {
-        Some(commit) => match notes::read_at(&app.home, scope, path, commit) {
+        Some(commit) => match files::read_at(&app.home, scope, path, commit) {
             Ok(old) => {
-                let href = format!("{}?at={commit}", note_href(project, path));
+                let href = format!("{}?at={commit}", file_href(project, path));
                 let change = match history.iter().find(|c| c.commit.starts_with(commit)) {
                     Some(c) => Change {
                         commit: c.commit.clone(),
@@ -239,7 +239,7 @@ fn render_note(
                         },
                         href,
                     },
-                    // A commit of the store that did not change this note.
+                    // A commit of the store that did not change this memory file.
                     None => Change {
                         commit: commit.to_string(),
                         short: commit.chars().take(7).collect(),
@@ -266,17 +266,17 @@ fn render_note(
     match project {
         Some(p) => crumbs.push(Crumb::link(p, format!("/memory#p-{p}"))),
         None => crumbs.push(Crumb::link(
-            "Notes outside projects",
+            "Memory files outside projects",
             "/memory#own".to_string(),
         )),
     }
     crumbs.push(Crumb::here(path));
     let layout = Layout::new(path, crumbs).with_section("memory");
-    let mut response = render(NotePage {
+    let mut response = render(FilePage {
         layout,
         project: project.map(str::to_string),
         path: path.to_string(),
-        href: note_href(project, path),
+        href: file_href(project, path),
         html: ag_core::docs::render_markdown(&shown),
         at,
         history,
@@ -307,7 +307,7 @@ pub(super) async fn note(
 #[derive(Deserialize)]
 pub(super) struct EditForm {
     text: String,
-    // The revision of the note the form opened with.
+    // The revision of the memory file the form opened with.
     #[serde(default)]
     base: String,
 }
@@ -322,30 +322,30 @@ pub(super) async fn save(
     if !same_origin(&headers, &app.listen) {
         return (
             StatusCode::FORBIDDEN,
-            "Notes are written only from this site's own pages.",
+            "Memory files are written only from this site's own pages.",
         )
             .into_response();
     }
     blocking(move || {
         if viewer.0.is_none() {
-            return app.fail(StatusCode::UNAUTHORIZED, "sign in to write notes");
+            return app.fail(StatusCode::UNAUTHORIZED, "sign in to write memory files");
         }
         let project = parts.get("project").map(String::as_str);
         let path = parts.get("path").map(String::as_str).unwrap_or_default();
         // A browser sends a textarea's lines with CRLF.
         let text = form.text.replace("\r\n", "\n");
-        let input = NoteWrite {
+        let input = MemoryWrite {
             text: text.clone(),
             base: Some(form.base.clone()).filter(|b| !b.is_empty()),
         };
         if input.base.is_none() {
             return app.fail(
                 StatusCode::BAD_REQUEST,
-                "the form names no version it was based on: open the note again",
+                "the form names no version it was based on: open the memory file again",
             );
         }
         match memory_api::put(&app, viewer.clone(), project, path, &input) {
-            Ok(_) => Redirect::to(&note_href(project, path)).into_response(),
+            Ok(_) => Redirect::to(&file_href(project, path)).into_response(),
             Err(e) => {
                 let status = match e.kind() {
                     ag_core::ErrorKind::Conflict => StatusCode::CONFLICT,

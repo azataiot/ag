@@ -1,5 +1,5 @@
 // Agent memory on a machine that uses an ag server. The server keeps every
-// note; this machine keeps a copy in the a3t home, which is then only a
+// memory file; this machine keeps a copy in the a3t home, which is then only a
 // cache, and links the agent's own folder to that copy, as a store's
 // `ag memory link` did. The session-start hook writes back what changed on
 // this machine and then fetches what other machines wrote. The stop hook
@@ -11,25 +11,25 @@
 // or Grok folder that a store already linked into the a3t home counts as
 // linked too, and so does Codex when the store's config registered it.
 //
-// Claude's notes are a project's: `claude/` in the project's memory on the
+// Claude's memory files are a project's: `claude/` in the project's memory on the
 // server. Codex and Grok keep one folder for each machine in the person's
 // own memory: `codex/<machine>/` and `grok/<machine>/`. Codex keeps its
 // folder as its own git repository, so it is not linked: its markdown goes
 // to the server from that folder, one way, and nothing is fetched into it.
 //
-// Each write names the revision the note had when this machine last saw it
-// on the server, so a note another machine changed meanwhile is never
-// overwritten. When both sides changed a note, both are kept: the server's
-// text takes the note's place, and this machine's goes next to it as a
-// conflict note, which is written to the server too. The revisions live in
+// Each write names the revision the memory file had when this machine last saw it
+// on the server, so a memory file another machine changed meanwhile is never
+// overwritten. When both sides changed a memory file, both are kept: the server's
+// text takes the memory file's place, and this machine's goes next to it as a
+// conflict file, which is written to the server too. The revisions live in
 // a small file beside the cache folder, outside the folder the agent sees.
 //
-// The API has no delete, so a note removed on this machine stays on the
+// The API has no delete, so a memory file removed on this machine stays on the
 // server, and is not fetched again until it changes there.
 
 use super::{Agent, COPY_SKIP, LinkState, is_link, link_state, native, store_dir};
 use crate::docs::revision;
-use crate::notes::{MAX_NOTE, MAX_NOTES, Note, note_path};
+use crate::memory::files::{MAX_FILE, MAX_FILES, MemoryFile, file_path};
 use crate::remote::Remote;
 use crate::{Error, ErrorKind, Home, Project, Result};
 use std::collections::BTreeMap;
@@ -39,7 +39,7 @@ use std::time::{Duration, SystemTime};
 // The agents this machine keeps on the server, in the client folder.
 const REGISTRY: &str = "memory.toml";
 const REGISTRY_START: &str = "# The agents whose memory this machine keeps on the ag server.\n# `ag memory link <agent>` adds one.\n";
-// When the stop hook last wrote a project's notes back, in the project's
+// When the stop hook last wrote a project's memory files back, in the project's
 // folder for files that stay on this machine.
 const STAMP: &str = "memory-written";
 const STOP_INTERVAL: Duration = Duration::from_secs(300);
@@ -98,9 +98,9 @@ struct Target {
     agent: Agent,
     // The project for Claude; none for the person's own memory.
     project: Option<String>,
-    // The notes' place on the server: `claude`, `codex/<machine>`.
+    // The memory files' place on the server: `claude`, `codex/<machine>`.
     prefix: String,
-    // Where this machine's notes are: the cache folder that the agent's
+    // Where this machine's memory files are: the cache folder that the agent's
     // folder links to, or Codex's own folder.
     dir: PathBuf,
     // The revisions the server last held, beside the cache folder.
@@ -148,13 +148,13 @@ impl Target {
         self.agent.name()
     }
 
-    // A note's path on the server.
+    // A memory file's path on the server.
     fn full(&self, rel: &str) -> String {
         format!("{}/{rel}", self.prefix)
     }
 
     // The revisions as this machine last saw them. A cache folder that is
-    // gone takes its revisions with it, so its notes are fetched again.
+    // gone takes its revisions with it, so its memory files are fetched again.
     fn load(&self) -> Revisions {
         if !self.dir.is_dir() {
             return Revisions::new();
@@ -175,7 +175,7 @@ impl Target {
     }
 }
 
-// A note's path inside the agent's folder, and the revision of its text
+// A memory file's path inside the agent's folder, and the revision of its text
 // on the server.
 type Revisions = BTreeMap<String, String>;
 
@@ -221,7 +221,7 @@ fn targets(home: &Home, remote: &Remote, project: &Project) -> (Vec<Target>, Vec
                 )),
             },
             LinkState::RealFolder | LinkState::LinkedElsewhere(_) => lines.push(format!(
-                "ag: {} memory at {} is not linked to {}: run `ag memory link {}` to bring its notes in",
+                "ag: {} memory at {} is not linked to {}: run `ag memory link {}` to bring its memory files in",
                 agent.name(),
                 native.display(),
                 target.dir.display(),
@@ -240,8 +240,8 @@ fn link_missing(native: &Path, cache: &Path) -> Result<()> {
     std::os::unix::fs::symlink(cache, native).map_err(|e| Error::io(native, e))
 }
 
-// The session-start hook's part: each agent's changed notes are written
-// back, then the server's notes are fetched into the cache. A hook never
+// The session-start hook's part: each agent's changed memory files are written
+// back, then the server's memory files are fetched into the cache. A hook never
 // fails a session, so every problem is a line.
 pub fn session_start(home: &Home, remote: &Remote, project: &Project) -> Vec<String> {
     let (targets, mut lines) = targets(home, remote, project);
@@ -258,8 +258,8 @@ pub fn session_start(home: &Home, remote: &Remote, project: &Project) -> Vec<Str
     lines
 }
 
-// The stop hook's part: changed notes are written back, at most once in
-// five minutes for each project. Notes that wait go at a later stop or at
+// The stop hook's part: changed memory files are written back, at most once in
+// five minutes for each project. Memory files that wait go at a later stop or at
 // the next session start, which always writes back.
 pub fn stop(home: &Home, remote: &Remote, project: &Project) -> Vec<String> {
     let (targets, mut lines) = targets(home, remote, project);
@@ -288,7 +288,7 @@ fn cannot(remote: &Remote, target: &Target, e: &Error) -> String {
 
 // `ag memory link` on a machine that uses an ag server: the agent's folder
 // is linked to the cache (Codex's is only registered), the agent is
-// listed in memory.toml, and its notes go to the server at once.
+// listed in memory.toml, and its memory files go to the server at once.
 pub fn link(
     home: &Home,
     remote: &Remote,
@@ -319,7 +319,7 @@ pub fn link(
     let mut said = Vec::new();
     match round(remote, &target, true, &mut said) {
         Ok(written) => lines.push(format!(
-            "{} memory: {written} note(s) written to {}",
+            "{} memory: {written} file(s) written to {}",
             agent.name(),
             remote.url
         )),
@@ -335,7 +335,7 @@ pub fn link(
     Ok(lines)
 }
 
-// `ag memory restore`: copies the Codex notes that another machine wrote
+// `ag memory restore`: copies the Codex memory files that another machine wrote
 // to the server into this machine's empty Codex folder, for a new machine.
 // Claude and Grok link their folder to the cache, which the session start
 // fills from the server, so they need no restore. The agent's own state,
@@ -361,7 +361,7 @@ pub fn restore(remote: &Remote, agent: Agent, machine: &str) -> Result<String> {
         .collect();
     if !present.is_empty() {
         return Err(Error::new(format!(
-            "{} already holds {} note(s), so restore would mix two memories. Move them away first",
+            "{} already holds {} file(s), so restore would mix two memories. Move them away first",
             target.display(),
             present.len()
         )));
@@ -370,25 +370,25 @@ pub fn restore(remote: &Remote, agent: Agent, machine: &str) -> Result<String> {
         super::refuse_open_files(&target)?;
     }
     let start = format!("codex/{machine}/");
-    let listed = remote.notes(None)?;
-    let notes: Vec<(&str, &Note)> = listed
-        .notes
+    let listed = remote.memory_files(None)?;
+    let found: Vec<(&str, &MemoryFile)> = listed
+        .files
         .iter()
         .filter_map(|n| Some((n.path.strip_prefix(&start)?, n)))
         .collect();
-    if notes.is_empty() {
+    if found.is_empty() {
         return Err(Error::not_found(format!(
-            "the ag server at {} holds no codex notes of {machine}",
+            "the ag server at {} holds no codex memory files of {machine}",
             remote.url
         )));
     }
     // Every path is checked before the first write.
-    let files: Vec<(PathBuf, &Note)> = notes
+    let files: Vec<(PathBuf, &MemoryFile)> = found
         .iter()
         .map(|(rel, note)| Ok((inside(&target, rel)?, *note)))
         .collect::<Result<_>>()?;
     for (file, note) in &files {
-        write_note(file, &note.text)?;
+        write_file(file, &note.text)?;
     }
     let mut lines = format!(
         "codex memory: {} file(s) restored from {machine}",
@@ -401,15 +401,15 @@ pub fn restore(remote: &Remote, agent: Agent, machine: &str) -> Result<String> {
         .count();
     if left_out > 0 {
         lines.push_str(&format!(
-            "; the server left out {left_out} note(s) of {machine}"
+            "; the server left out {left_out} file(s) of {machine}"
         ));
     }
     Ok(lines)
 }
 
-// One round for one agent: changed notes are written back, then, with
-// `fetch`, the server's notes come into the cache. A conflict note made
-// on the way is written back in the same round. The count is the notes
+// One round for one agent: changed memory files are written back, then, with
+// `fetch`, the server's memory files come into the cache. A conflict file made
+// on the way is written back in the same round. The count is the memory files
 // written to the server.
 fn round(remote: &Remote, target: &Target, fetch: bool, lines: &mut Vec<String>) -> Result<usize> {
     let mut revisions = target.load();
@@ -418,7 +418,7 @@ fn round(remote: &Remote, target: &Target, fetch: bool, lines: &mut Vec<String>)
         if fetch && !target.one_way {
             pull(remote, target, &mut revisions, lines)?;
         }
-        // Conflict notes from the rounds above, screened as any note.
+        // Conflict memory files from the rounds above, screened as any memory file.
         if pending(target, &revisions) {
             written += push(remote, target, &mut revisions, lines)?;
         }
@@ -431,10 +431,10 @@ fn round(remote: &Remote, target: &Target, fetch: bool, lines: &mut Vec<String>)
     Ok(written)
 }
 
-// The markdown notes of the agent's folder, as paths inside it: hidden
+// The markdown memory files of the agent's folder, as paths inside it: hidden
 // files, links and Codex's own folders are left out, as the server leaves
 // out hidden files and links.
-fn local_notes(target: &Target) -> Result<Vec<String>> {
+fn local_files(target: &Target) -> Result<Vec<String>> {
     fn go(base: &Path, dir: &Path, skip: &[&str], out: &mut Vec<String>) -> Result<()> {
         let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
@@ -468,32 +468,32 @@ fn local_notes(target: &Target) -> Result<Vec<String>> {
     Ok(out)
 }
 
-// Whether any note differs from what the server last held.
+// Whether any memory file differs from what the server last held.
 fn pending(target: &Target, revisions: &Revisions) -> bool {
-    local_notes(target).is_ok_and(|notes| {
-        notes.iter().take(MAX_NOTES).any(|rel| {
+    local_files(target).is_ok_and(|files| {
+        files.iter().take(MAX_FILES).any(|rel| {
             std::fs::read_to_string(target.dir.join(rel))
                 .is_ok_and(|text| revisions.get(rel) != Some(&revision(&text)))
         })
     })
 }
 
-// A note as this machine holds it, or why it cannot go to the server.
+// A memory file as this machine holds it, or why it cannot go to the server.
 fn sendable(target: &Target, rel: &str) -> std::result::Result<String, String> {
-    note_path(&target.full(rel)).map_err(|e| e.to_string())?;
+    file_path(&target.full(rel)).map_err(|e| e.to_string())?;
     let file = target.dir.join(rel);
     let size = std::fs::metadata(&file).map_err(|e| e.to_string())?.len();
-    if size > MAX_NOTE {
+    if size > MAX_FILE {
         return Err(format!(
             "it is larger than the server's {} KiB",
-            MAX_NOTE / 1024
+            MAX_FILE / 1024
         ));
     }
     std::fs::read_to_string(&file).map_err(|_| "it is not UTF-8 text".to_string())
 }
 
-// Writes back each note that changed since the server last held it. A
-// note the server refuses, or one with credential-shaped text, is skipped
+// Writes back each memory file that changed since the server last held it. A
+// memory file the server refuses, or one with credential-shaped text, is skipped
 // with a line. Anything else stops the round: the server cannot be
 // reached, or does not take this machine.
 fn push(
@@ -502,22 +502,22 @@ fn push(
     revisions: &mut Revisions,
     lines: &mut Vec<String>,
 ) -> Result<usize> {
-    let notes = local_notes(target)?;
-    if notes.len() > MAX_NOTES {
+    let files = local_files(target)?;
+    if files.len() > MAX_FILES {
         lines.push(format!(
-            "ag: {} memory holds {} notes and the server keeps at most {MAX_NOTES}, so {} were not sent",
+            "ag: {} memory holds {} memory files and the server keeps at most {MAX_FILES}, so {} were not sent",
             target.name(),
-            notes.len(),
-            notes.len() - MAX_NOTES
+            files.len(),
+            files.len() - MAX_FILES
         ));
     }
     let mut written = 0;
-    for rel in notes.iter().take(MAX_NOTES) {
+    for rel in files.iter().take(MAX_FILES) {
         let text = match sendable(target, rel) {
             Ok(text) => text,
             Err(why) => {
                 lines.push(format!(
-                    "ag: {} memory note {rel} was not sent: {why}",
+                    "ag: {} memory file {rel} was not sent: {why}",
                     target.name()
                 ));
                 continue;
@@ -531,7 +531,7 @@ fn push(
         if !hits.is_empty() {
             let at: Vec<String> = hits.iter().map(|n| n.to_string()).collect();
             lines.push(format!(
-                "ag: {} memory note {rel} holds credential-shaped text on line {}, so it was not sent: remove it",
+                "ag: {} memory file {rel} holds credential-shaped text on line {}, so it was not sent: remove it",
                 target.name(),
                 at.join(", ")
             ));
@@ -539,7 +539,7 @@ fn push(
         }
         let full = target.full(rel);
         let base = base.as_deref().unwrap_or("new");
-        match remote.put_note(target.project(), &full, &text, Some(base)) {
+        match remote.put_memory_file(target.project(), &full, &text, Some(base)) {
             Ok(done) => {
                 revisions.insert(rel.clone(), done.revision);
                 written += 1;
@@ -548,7 +548,7 @@ fn push(
                 written += settle(remote, target, rel, &text, revisions, lines)?;
             }
             Err(e) if e.kind() == ErrorKind::Invalid => lines.push(format!(
-                "ag: {} memory note {rel} was not sent: the server refused it: {e}",
+                "ag: {} memory file {rel} was not sent: the server refused it: {e}",
                 target.name()
             )),
             Err(e) => return Err(e),
@@ -557,7 +557,7 @@ fn push(
     Ok(written)
 }
 
-// A write the server refused because its note changed there too, or is
+// A write the server refused because its memory file changed there too, or is
 // no longer there. Neither side is lost.
 fn settle(
     remote: &Remote,
@@ -568,11 +568,11 @@ fn settle(
     lines: &mut Vec<String>,
 ) -> Result<usize> {
     let full = target.full(rel);
-    let theirs = match remote.note(target.project(), &full) {
+    let theirs = match remote.memory_file(target.project(), &full) {
         Ok(note) => note,
         // Gone from the server, so this machine's text is new there.
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            return match remote.put_note(target.project(), &full, ours, Some("new")) {
+            return match remote.put_memory_file(target.project(), &full, ours, Some("new")) {
                 Ok(done) => {
                     revisions.insert(rel.to_string(), done.revision);
                     Ok(1)
@@ -593,18 +593,18 @@ fn settle(
         // stays; the server's is kept there beside it.
         let kept = conflict_name(rel, "server");
         let kept_full = target.full(&kept);
-        if note_path(&kept_full).is_err() {
+        if file_path(&kept_full).is_err() {
             lines.push(format!(
-                "ag: {} memory note {rel} changed on the server too, and its path is too long to keep both: it was not sent",
+                "ag: {} memory file {rel} changed on the server too, and its path is too long to keep both: it was not sent",
                 target.name()
             ));
             return Ok(0);
         }
-        remote.put_note(target.project(), &kept_full, &theirs.text, Some("new"))?;
-        let done = remote.put_note(target.project(), &full, ours, Some(&theirs.revision))?;
+        remote.put_memory_file(target.project(), &kept_full, &theirs.text, Some("new"))?;
+        let done = remote.put_memory_file(target.project(), &full, ours, Some(&theirs.revision))?;
         revisions.insert(rel.to_string(), done.revision);
         lines.push(format!(
-            "ag: {} memory note {rel} changed on the server too; kept the server's there as {kept_full} and wrote this machine's",
+            "ag: {} memory file {rel} changed on the server too; kept the server's there as {kept_full} and wrote this machine's",
             target.name()
         ));
         return Ok(1);
@@ -613,24 +613,24 @@ fn settle(
     Ok(0)
 }
 
-// Both sides changed a note in the cache: the server's text takes its
+// Both sides changed a memory file in the cache: the server's text takes its
 // place and this machine's goes next to it, to be written back as a new
-// note.
+// memory file.
 fn keep_both(
     target: &Target,
     rel: &str,
     ours: &str,
-    theirs: &Note,
+    theirs: &MemoryFile,
     revisions: &mut Revisions,
     lines: &mut Vec<String>,
 ) -> Result<()> {
     let kept = conflict_name(rel, &target.machine);
     let kept_file = inside(&target.dir, &kept)?;
-    write_note(&kept_file, ours)?;
-    write_note(&inside(&target.dir, rel)?, &theirs.text)?;
+    write_file(&kept_file, ours)?;
+    write_file(&inside(&target.dir, rel)?, &theirs.text)?;
     revisions.insert(rel.to_string(), theirs.revision.clone());
     lines.push(format!(
-        "ag: {} memory note {rel} changed on the server too; took the server's and kept yours at {}",
+        "ag: {} memory file {rel} changed on the server too; took the server's and kept yours at {}",
         target.name(),
         kept_file.display()
     ));
@@ -644,13 +644,13 @@ fn conflict_name(rel: &str, who: &str) -> String {
     format!("{stem}.conflict-{who}-{at}.md")
 }
 
-// A note's file in the cache, refusing a link anywhere on the way, so a
-// note from the server never lands outside the agent's folder.
+// A memory file's place in the cache, refusing a link anywhere on the way, so a
+// memory file from the server never lands outside the agent's folder.
 fn inside(dir: &Path, rel: &str) -> Result<PathBuf> {
     let mut at = dir.to_path_buf();
     for part in rel.split('/') {
         crate::docs::check_part(part)
-            .map_err(|_| Error::invalid(format!("{rel:?} is not a note path")))?;
+            .map_err(|_| Error::invalid(format!("{rel:?} is not a memory file path")))?;
         at.push(part);
         if is_link(&at) {
             return Err(Error::permission(format!(
@@ -662,14 +662,14 @@ fn inside(dir: &Path, rel: &str) -> Result<PathBuf> {
     Ok(at)
 }
 
-fn write_note(file: &Path, text: &str) -> Result<()> {
+fn write_file(file: &Path, text: &str) -> Result<()> {
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
     }
     crate::fs_util::write_atomic(file, text.as_bytes(), None, true)
 }
 
-// Brings the server's notes of the agent into the cache. A note changed
+// Brings the server's memory files of the agent into the cache. A memory file changed
 // only on the server replaces the cache's; one this machine removed is not
 // fetched again until it changes on the server.
 fn pull(
@@ -678,12 +678,12 @@ fn pull(
     revisions: &mut Revisions,
     lines: &mut Vec<String>,
 ) -> Result<()> {
-    let listed = remote.notes(target.project())?;
+    let listed = remote.memory_files(target.project())?;
     let start = format!("{}/", target.prefix);
     for skipped in listed.skipped.iter().filter(|s| s.starts_with(&start)) {
-        lines.push(format!("ag: the server left out the memory note {skipped}"));
+        lines.push(format!("ag: the server left out the memory file {skipped}"));
     }
-    for theirs in &listed.notes {
+    for theirs in &listed.files {
         let Some(rel) = theirs.path.strip_prefix(&start) else {
             continue;
         };
@@ -691,7 +691,7 @@ fn pull(
             Ok(file) => file,
             Err(e) => {
                 lines.push(format!(
-                    "ag: {} memory note {rel} was not fetched: {e}",
+                    "ag: {} memory file {rel} was not fetched: {e}",
                     target.name()
                 ));
                 continue;
@@ -702,7 +702,7 @@ fn pull(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => {
                 lines.push(format!(
-                    "ag: {} memory note {rel} was not fetched: {}",
+                    "ag: {} memory file {rel} was not fetched: {}",
                     target.name(),
                     Error::io(&file, e)
                 ));
@@ -713,7 +713,7 @@ fn pull(
         match ours {
             None if known.as_deref() == Some(theirs.revision.as_str()) => {}
             None => {
-                write_note(&file, &theirs.text)?;
+                write_file(&file, &theirs.text)?;
                 revisions.insert(rel.to_string(), theirs.revision.clone());
             }
             Some(ours) => {
@@ -721,7 +721,7 @@ fn pull(
                 if held == theirs.revision {
                     revisions.insert(rel.to_string(), theirs.revision.clone());
                 } else if known.as_deref() == Some(held.as_str()) {
-                    write_note(&file, &theirs.text)?;
+                    write_file(&file, &theirs.text)?;
                     revisions.insert(rel.to_string(), theirs.revision.clone());
                 } else {
                     keep_both(target, rel, &ours, theirs, revisions, lines)?;
@@ -732,7 +732,7 @@ fn pull(
     Ok(())
 }
 
-// Stop fires after every answer, so it writes each project's notes back at
+// Stop fires after every answer, so it writes each project's memory files back at
 // most once in the interval. The stamp sits in the project's folder for
 // files that stay on this machine, which exists without a store.
 fn due(home: &Home, project: &str) -> bool {
@@ -756,15 +756,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_conflict_note_sits_beside_its_note() {
+    fn a_conflict_file_sits_beside_its_file() {
         let kept = conflict_name("topics/plan.md", "dev");
         assert!(kept.starts_with("topics/plan.conflict-dev-"), "{kept}");
         assert!(kept.ends_with(".md"), "{kept}");
-        assert!(note_path(&format!("claude/{kept}")).is_ok(), "{kept}");
+        assert!(file_path(&format!("claude/{kept}")).is_ok(), "{kept}");
     }
 
     #[test]
-    fn a_note_from_the_server_is_never_written_through_a_link() {
+    fn a_memory_file_from_the_server_is_never_written_through_a_link() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("claude");
         let outside = tmp.path().join("outside");

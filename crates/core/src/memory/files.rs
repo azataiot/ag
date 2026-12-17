@@ -1,36 +1,38 @@
 // The memory that agents keep as markdown: `memory/` for the user and
 // `projects/<name>/memory/` for a project, as a store lays them out. The ag
-// server reads and writes these notes for an agent that has no store, so
+// server reads and writes these memory files for an agent that has no store, so
 // an agent on one machine reads what an agent on another wrote.
 
 use crate::docs::{Base, Scope, check_part, revision};
 use crate::{Error, Home, Result};
 use std::path::{Path, PathBuf};
 
-// A note is read whole, so one large file cannot fill an answer.
-pub(crate) const MAX_NOTE: u64 = 256 * 1024;
-pub(crate) const MAX_NOTES: usize = 500;
+// A memory file is read whole, so one large file cannot fill an answer.
+pub(crate) const MAX_FILE: u64 = 256 * 1024;
+pub(crate) const MAX_FILES: usize = 500;
 const MAX_DEPTH: usize = 6;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct Note {
-    // The note's path inside the memory folder, with `/` between parts.
+pub struct MemoryFile {
+    // The memory file's path inside the memory folder, with `/` between parts.
     pub path: String,
     pub revision: String,
     pub text: String,
 }
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
-pub struct Notes {
-    pub notes: Vec<Note>,
-    // Notes left out, with why: too large, unreadable, or past the limit.
+pub struct MemoryFiles {
+    // Named `notes` on the wire, so older clients and servers still read it.
+    #[serde(rename = "notes")]
+    pub files: Vec<MemoryFile>,
+    // Memory files left out, with why: too large, unreadable, or past the limit.
     #[serde(default)]
     pub skipped: Vec<String>,
 }
 
 #[derive(Debug)]
 pub struct Written {
-    // The file the note is in, for the history.
+    // The memory file on disk, for the history.
     pub file: PathBuf,
     pub created: bool,
     pub changed: bool,
@@ -51,8 +53,8 @@ fn memory_dir(home: &Home, scope: Scope) -> Result<PathBuf> {
     }
 }
 
-// A note's path: markdown, in folders whose names a doc could have.
-pub(crate) fn note_path(path: &str) -> Result<Vec<&str>> {
+// A memory file's path: markdown, in folders whose names a doc could have.
+pub(crate) fn file_path(path: &str) -> Result<Vec<&str>> {
     let parts: Vec<&str> = path.split('/').collect();
     if parts.len() > MAX_DEPTH {
         return Err(Error::invalid(format!(
@@ -62,7 +64,7 @@ pub(crate) fn note_path(path: &str) -> Result<Vec<&str>> {
     for part in &parts {
         check_part(part).map_err(|_| {
             Error::invalid(format!(
-                "{path:?} is not a note path: use parts of letters, digits, . _ and -, joined by /"
+                "{path:?} is not a memory file path: use parts of letters, digits, . _ and -, joined by /"
             ))
         })?;
     }
@@ -74,18 +76,18 @@ pub(crate) fn note_path(path: &str) -> Result<Vec<&str>> {
     Ok(parts)
 }
 
-pub fn list(home: &Home, scope: Scope) -> Result<Notes> {
+pub fn list(home: &Home, scope: Scope) -> Result<MemoryFiles> {
     let root = memory_dir(home, scope)?;
-    let mut notes = Notes::default();
+    let mut found = MemoryFiles::default();
     if !crate::docs::real_dir(&root)? {
-        return Ok(notes);
+        return Ok(found);
     }
-    walk(&root, &root, 0, &mut notes)?;
-    notes.notes.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(notes)
+    walk(&root, &root, 0, &mut found)?;
+    found.files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(found)
 }
 
-fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Notes) -> Result<()> {
+fn walk(root: &Path, dir: &Path, depth: usize, out: &mut MemoryFiles) -> Result<()> {
     let shown = |path: &Path| {
         path.strip_prefix(root)
             .unwrap_or(path)
@@ -119,17 +121,17 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Notes) -> Result<()> {
         if !kind.is_file() || !name.ends_with(".md") {
             continue;
         }
-        if out.notes.len() >= MAX_NOTES {
+        if out.files.len() >= MAX_FILES {
             out.skipped
-                .push(format!("{}: past {MAX_NOTES} notes", shown(&path)));
+                .push(format!("{}: past {MAX_FILES} memory files", shown(&path)));
             continue;
         }
         match entry.metadata() {
-            Ok(m) if m.len() > MAX_NOTE => {
+            Ok(m) if m.len() > MAX_FILE => {
                 out.skipped.push(format!(
                     "{}: larger than {} KiB",
                     shown(&path),
-                    MAX_NOTE / 1024
+                    MAX_FILE / 1024
                 ));
                 continue;
             }
@@ -140,7 +142,7 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Notes) -> Result<()> {
             _ => {}
         }
         match std::fs::read_to_string(&path) {
-            Ok(text) => out.notes.push(Note {
+            Ok(text) => out.files.push(MemoryFile {
                 path: shown(&path),
                 revision: revision(&text),
                 text,
@@ -151,24 +153,24 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Notes) -> Result<()> {
     Ok(())
 }
 
-pub fn read(home: &Home, scope: Scope, path: &str) -> Result<Note> {
-    let parts = note_path(path)?;
+pub fn read(home: &Home, scope: Scope, path: &str) -> Result<MemoryFile> {
+    let parts = file_path(path)?;
     let file = resolve(&memory_dir(home, scope)?, &parts)?;
     let text = match std::fs::read_to_string(&file) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(Error::not_found(format!("no note {path}")));
+            return Err(Error::not_found(format!("no memory file {path}")));
         }
         Err(e) => return Err(Error::io(&file, e)),
     };
-    Ok(Note {
+    Ok(MemoryFile {
         path: path.to_string(),
         revision: revision(&text),
         text,
     })
 }
 
-// The file of a note, refusing a symlink anywhere on the way, so a write
+// A memory file on disk, refusing a symlink anywhere on the way, so a write
 // never lands outside the memory folder.
 fn resolve(root: &Path, parts: &[&str]) -> Result<PathBuf> {
     let mut at = root.to_path_buf();
@@ -191,11 +193,11 @@ fn resolve(root: &Path, parts: &[&str]) -> Result<PathBuf> {
 }
 
 pub fn put(home: &Home, scope: Scope, path: &str, text: &str, base: Base) -> Result<Written> {
-    let parts = note_path(path)?;
-    if text.len() as u64 > MAX_NOTE {
+    let parts = file_path(path)?;
+    if text.len() as u64 > MAX_FILE {
         return Err(Error::invalid(format!(
-            "a note holds at most {} KiB",
-            MAX_NOTE / 1024
+            "a memory file holds at most {} KiB",
+            MAX_FILE / 1024
         )));
     }
     let file = resolve(&memory_dir(home, scope)?, &parts)?;
@@ -241,9 +243,9 @@ pub fn put(home: &Home, scope: Scope, path: &str, text: &str, base: Base) -> Res
     })
 }
 
-// A note's file from the store's root, as git names it.
+// A memory file's path from the store's root, as git names it.
 fn relative(home: &Home, scope: Scope, path: &str) -> Result<String> {
-    let parts = note_path(path)?;
+    let parts = file_path(path)?;
     let file = memory_dir(home, scope)?.join(parts.join("/"));
     Ok(file
         .strip_prefix(&home.root)
@@ -252,7 +254,7 @@ fn relative(home: &Home, scope: Scope, path: &str) -> Result<String> {
         .replace('\\', "/"))
 }
 
-// Who changed a note and when, the newest first, from the git history that
+// Who changed a memory file and when, the newest first, from the git history that
 // an ag server keeps of its writes.
 pub fn history(
     home: &Home,
@@ -289,8 +291,8 @@ pub fn history(
         .collect())
 }
 
-// A note as it was at a commit of its history.
-pub fn read_at(home: &Home, scope: Scope, path: &str, commit: &str) -> Result<Note> {
+// A memory file as it was at a commit of its history.
+pub fn read_at(home: &Home, scope: Scope, path: &str, commit: &str) -> Result<MemoryFile> {
     let ok = (7..=64).contains(&commit.len()) && commit.bytes().all(|b| b.is_ascii_hexdigit());
     if !ok {
         return Err(Error::invalid(format!("{commit:?} is not a commit")));
@@ -298,10 +300,12 @@ pub fn read_at(home: &Home, scope: Scope, path: &str, commit: &str) -> Result<No
     let file = relative(home, scope, path)?;
     let bytes = crate::git::blob(&home.root, commit, &file)
         .map_err(|_| Error::not_found(format!("no commit {commit} in the history")))?
-        .ok_or_else(|| Error::not_found(format!("the note {path} was not there at {commit}")))?;
+        .ok_or_else(|| {
+            Error::not_found(format!("the memory file {path} was not there at {commit}"))
+        })?;
     let text = String::from_utf8(bytes)
         .map_err(|_| Error::invalid(format!("{path} at {commit} is not text")))?;
-    Ok(Note {
+    Ok(MemoryFile {
         path: path.to_string(),
         revision: revision(&text),
         text,
@@ -322,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn a_note_is_written_once_per_revision_and_listed() {
+    fn a_memory_file_is_written_once_per_revision_and_listed() {
         let (_tmp, home) = home();
         let scope = Scope::Project("demo");
         let first = put(&home, scope, "claude/plan.md", "Ship Friday.\n", Base::New).unwrap();
@@ -341,9 +345,9 @@ mod tests {
         assert!(!second.created && second.changed);
         std::fs::write(home.project("demo").join("memory/claude/state.db"), "x").unwrap();
         let listed = list(&home, scope).unwrap();
-        assert_eq!(listed.notes.len(), 1);
-        assert_eq!(listed.notes[0].path, "claude/plan.md");
-        assert_eq!(listed.notes[0].text, "Ship the 18th.\n");
+        assert_eq!(listed.files.len(), 1);
+        assert_eq!(listed.files[0].path, "claude/plan.md");
+        assert_eq!(listed.files[0].text, "Ship the 18th.\n");
         assert_eq!(
             read(&home, scope, "claude/plan.md").unwrap().revision,
             second.revision
@@ -351,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn a_note_stays_markdown_inside_its_memory_folder() {
+    fn a_memory_file_stays_markdown_inside_its_memory_folder() {
         let (_tmp, home) = home();
         for bad in [
             "../x.md",
@@ -376,12 +380,12 @@ mod tests {
             let refused = put(&home, Scope::User, "linked/x.md", "x", Base::Any);
             assert_eq!(refused.unwrap_err().kind(), crate::ErrorKind::Permission);
             assert!(!outside.join("x.md").exists());
-            assert!(list(&home, Scope::User).unwrap().notes.is_empty());
+            assert!(list(&home, Scope::User).unwrap().files.is_empty());
         }
     }
 
     #[test]
-    fn a_note_has_a_history_and_old_versions_from_git() {
+    fn a_memory_file_has_a_history_and_old_versions_from_git() {
         let (_tmp, home) = home();
         let root = home.root.clone();
         crate::git::run(&root, &["init", "--quiet"]).unwrap();

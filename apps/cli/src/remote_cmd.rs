@@ -633,7 +633,7 @@ fn not_on_server(
     ))
 }
 
-// `ag memory` on a machine that uses a server: the memory notes the server
+// `ag memory` on a machine that uses a server: the memory files the server
 // holds for the person and for this project.
 pub fn memory(remote: &Remote, cwd: &Path, action: MemoryAction) -> Result<Vec<String>> {
     match action {
@@ -641,12 +641,12 @@ pub fn memory(remote: &Remote, cwd: &Path, action: MemoryAction) -> Result<Vec<S
             let here = ag_core::Project::find_optional(cwd)?.map(|p| p.name);
             let mut lines = Vec::new();
             for project in std::iter::once(None).chain(here.map(Some)) {
-                let found = remote.notes(project.as_deref())?;
+                let found = remote.memory_files(project.as_deref())?;
                 let label = project.as_deref().unwrap_or("user");
-                let count = found.notes.len();
+                let count = found.files.len();
                 let plural = if count == 1 { "" } else { "s" };
-                lines.push(format!("{label}: {count} note{plural}"));
-                lines.extend(found.notes.iter().map(|n| format!("  {}", n.path)));
+                lines.push(format!("{label}: {count} file{plural}"));
+                lines.extend(found.files.iter().map(|n| format!("  {}", n.path)));
                 lines.extend(found.skipped.iter().map(|s| format!("  left out: {s}")));
             }
             Ok(lines)
@@ -657,12 +657,12 @@ pub fn memory(remote: &Remote, cwd: &Path, action: MemoryAction) -> Result<Vec<S
             project,
         } => {
             let project = doc_project(cwd, user, project.as_deref())?;
-            let note = remote.note(project.as_deref(), &path)?;
-            print!("{}", note.text);
+            let file = remote.memory_file(project.as_deref(), &path)?;
+            print!("{}", file.text);
             Ok(Vec::new())
         }
         MemoryAction::Show { .. } => Err(Error::invalid(
-            "the ag server keeps memory as notes, not per agent folder: list them with `ag memory list` and print one with `ag memory read <path>`",
+            "the ag server keeps memory as files, not per agent folder: list them with `ag memory list` and print one with `ag memory read <path>`",
         )),
         MemoryAction::Restore { agent, machine } => Ok(vec![ag_core::memory::served::restore(
             remote,
@@ -670,7 +670,7 @@ pub fn memory(remote: &Remote, cwd: &Path, action: MemoryAction) -> Result<Vec<S
             &machine,
         )?]),
         // The agent's folder links to this machine's cache of the server's
-        // notes, and needs no store.
+        // memory files, and needs no store.
         MemoryAction::Link { agent, adopt_link } => {
             let agent = ag_core::memory::Agent::parse(&agent)?;
             let home = ag_core::Home::locate()?;

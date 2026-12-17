@@ -3,34 +3,34 @@
 {% block content %}
 <div class="head">
 <h1>Memory</h1>
-<p class="sub">The notes agents keep as Markdown: yours, and each project's you can read. Open a note to read it, see who changed it and when, or edit it.</p>
+<p class="sub">The files agents keep as Markdown: yours, and each project's you can read. Open one to read it, see who changed it and when, or edit it.</p>
 </div>
 {%- if !unread.is_empty() %}
 <p class="calm">Left out, since it could not be read: {% for u in unread %}{% if !loop.first %}; {% endif %}{{ u }}{% endfor %}.</p>
 {%- endif %}
 
 <section aria-labelledby="own" id="own">
-<div class="sec"><h2 id="h-own">Notes outside projects</h2>{% if !own.is_empty() %}<span class="count">{{ own.len() }}</span>{% endif %}</div>
+<div class="sec"><h2 id="h-own">Memory files outside projects</h2>{% if !own.is_empty() %}<span class="count">{{ own.len() }}</span>{% endif %}</div>
 {% if own.is_empty() %}
-<p class="calm">No notes of your own yet. Agents write them with MCP's <code>write_memory</code>, or <code>PUT /api/v1/u/memory/&lt;path&gt;</code>.</p>
+<p class="calm">No memory files of your own yet. Agents write them with MCP's <code>write_memory</code>, or <code>PUT /api/v1/u/memory/&lt;path&gt;</code>.</p>
 {% else %}
-<ul class="list">{% for n in own %}{% call note_row(n) %}{% endcall %}{% endfor %}</ul>
+<ul class="list">{% for n in own %}{% call file_row(n) %}{% endcall %}{% endfor %}</ul>
 {% endif %}
 </section>
 
 {% for p in projects %}
 <section aria-labelledby="h-{{ p.name }}" id="p-{{ p.name }}">
-<div class="sec"><h2 id="h-{{ p.name }}"><a href="/p/{{ p.name }}">{{ p.name }}</a></h2><span class="count">{{ p.notes.len() }}</span></div>
-<ul class="list">{% for n in p.notes %}{% call note_row(n) %}{% endcall %}{% endfor %}</ul>
+<div class="sec"><h2 id="h-{{ p.name }}"><a href="/p/{{ p.name }}">{{ p.name }}</a></h2><span class="count">{{ p.files.len() }}</span></div>
+<ul class="list">{% for n in p.files %}{% call file_row(n) %}{% endcall %}{% endfor %}</ul>
 </section>
 {% endfor %}
 {%- if !empty.is_empty() %}
-<p class="calm">No notes yet in {% for p in empty %}{% if !loop.first %}, {% endif %}<a href="/p/{{ p }}">{{ p }}</a>{% endfor %}.</p>
+<p class="calm">No memory files yet in {% for p in empty %}{% if !loop.first %}, {% endif %}<a href="/p/{{ p }}">{{ p }}</a>{% endfor %}.</p>
 {%- endif %}
 {% endblock %}
 
-{% macro note_row(n) %}
-<li><div class="row" data-ui-key="memory-note" data-ui-item="{{ n.href }}">
+{% macro file_row(n) %}
+<li><div class="row" data-ui-key="memory-file" data-ui-item="{{ n.href }}">
 <span class="row-main">
 <a class="row-title" dir="auto" href="{{ n.href }}">{{ n.path }}</a>
 {%- if !n.snippet.is_empty() %}

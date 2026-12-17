@@ -1,12 +1,12 @@
 ---
 name: ag
-description: How to work with ag, the shared server for agents' docs, memory, tasks, skills, rules, approvals and runs. Use whenever a project has ag.toml or this machine uses an ag server, when you read or write a doc, memory note, task or skill through ag, or before a risky step that may need a person's yes.
+description: How to work with ag, the shared server for agents' docs, memory, tasks, skills, rules, approvals and runs. Use whenever a project has ag.toml or this machine uses an ag server, when you read or write a doc, memory file, task or skill through ag, or before a risky step that may need a person's yes.
 ---
 
 # Working with ag
 
 ag keeps what agents and people share in one place: docs with review comments,
-memory notes, tasks, skills, rules, approvals and runs, on an ag server
+memory files, tasks, skills, rules, approvals and runs, on an ag server
 (`ag remote status` names it). The server is the source of truth and every
 write is recorded with who made it: "claude, started by Ana, on dev".
 
@@ -100,7 +100,7 @@ agent-token <agent>`, which they run) and `AG_MACHINE` in your environment
 
 ## Memory
 
-Notes that outlive a session: `read_memory`, `write_memory` (path such as
+Memory files that outlive a session: `read_memory`, `write_memory` (path such as
 `claude/plan.md`) or `ag memory`. Keep what the next session needs: decisions,
 where the work stands, what was ruled out. No secrets.
 

@@ -484,7 +484,7 @@
       { label: "Mail", hint: "G M", icon: "→", href: "/mail", words: "mail rooms channels messages inbox agents" },
       { label: "Feedback", hint: "G F", icon: "→", href: "/feedback", words: "feedback reports bugs missing docs agents ag" },
       { label: "Skills", hint: "G K", icon: "→", href: "/skills", words: "skills hub global install edit" },
-      { label: "Memory", hint: "G Y", icon: "→", href: "/memory", words: "memory notes agents history edit" },
+      { label: "Memory", hint: "G Y", icon: "→", href: "/memory", words: "memory files agents history edit" },
       { label: "Agents", icon: "→", href: "/agents", words: "agents sessions working machines harness" },
       { label: "All docs", hint: "G S", icon: "→", href: "/search", words: "search find" }
     ];
