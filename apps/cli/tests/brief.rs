@@ -283,7 +283,7 @@ fn a_brief_of_a_sheet_names_its_tabs_in_order_and_the_file_of_each() {
 #[test]
 fn a_brief_with_no_web_address_leaves_out_the_address_line() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     write(
         &docs_dir(&s).join("plan/index.md"),
         "---\ntitle: plan\n---\n\nx\n",

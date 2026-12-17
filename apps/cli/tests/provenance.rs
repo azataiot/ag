@@ -60,7 +60,7 @@ fn plan_page(s: &Sandbox) -> String {
 #[test]
 fn doctor_names_the_agent_variable_and_never_its_value() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let doctor = |vars: &[(&str, &str)]| {
         let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "alpha", &s.root, &["doctor"]);
         for (name, value) in vars {
@@ -560,7 +560,7 @@ fn copied(element: &str, key: &str) -> Option<String> {
 #[test]
 fn the_path_row_names_the_doc_file_in_the_store() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let docs = docs_dir(&s, "alpha");
     write(
         &docs.join("plan/index.md"),
@@ -723,7 +723,7 @@ fn a_doc_with_no_record_shows_the_plain_summary() {
 #[test]
 fn recorded_values_are_escaped_in_the_summary_and_the_title() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let docs = docs_dir(&s, "alpha");
     write(
         &docs.join("plan/index.md"),
@@ -979,7 +979,7 @@ fn the_uncommitted_count_holds_when_git_hides_untracked_files() {
 #[test]
 fn a_folder_doc_serves_no_file_under_its_provenance_folder() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let spec = docs_dir(&s, "alpha").join("spec");
     write(&spec.join("index.md"), "---\ntitle: spec\n---\n\nA spec.\n");
     write(&spec.join("chart.png"), "png");
@@ -1019,7 +1019,7 @@ fn a_home_that_is_no_folder_keeps_only_the_worktree_name() {
 #[test]
 fn one_worktree_with_two_projects_writes_a_record_for_each() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let repo = s.root.join("work");
     write(
         &repo.join("apps/one/az.toml"),

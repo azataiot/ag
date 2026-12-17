@@ -107,7 +107,7 @@ fn init_starts_the_project_skill_list_links_its_skills_and_says_how_to_write_the
 #[test]
 fn init_without_az_toml_names_the_missing_file() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     let empty = s.root.join("empty");
     std::fs::create_dir_all(&empty).unwrap();
     let out = s.az("east", &empty, &["init"]);
@@ -320,7 +320,7 @@ fn sync_pushes_when_the_branch_has_two_merge_entries() {
 #[test]
 fn search_finds_a_doc_by_its_project_and_its_status() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     let east = s.a3t_home("east");
     write(
         &east.join("projects/orchard/docs/trees/index.md"),
@@ -339,7 +339,7 @@ fn search_finds_a_doc_by_its_project_and_its_status() {
 #[test]
 fn search_leaves_finished_docs_out_unless_asked_and_filters_by_type_and_disposition() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     let east = s.a3t_home("east");
     let doc = |name: &str, front: &str, body: &str| {
         write(
@@ -392,7 +392,7 @@ fn search_leaves_finished_docs_out_unless_asked_and_filters_by_type_and_disposit
 #[test]
 fn search_does_not_open_an_index_that_is_a_symlink() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     let east = s.a3t_home("east");
     write(&east.join("projects/p/docs/a/index.md"), "zebra\n");
     let outside = s.root.join("outside.db");
@@ -406,7 +406,7 @@ fn search_does_not_open_an_index_that_is_a_symlink() {
 #[test]
 fn searches_at_the_same_time_on_a_cold_index_all_succeed() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     let east = s.a3t_home("east");
     for i in 0..400 {
         write(
@@ -864,7 +864,7 @@ fn doctor_reports_clones_pending_changes_and_the_link() {
 #[test]
 fn a_project_name_that_leaves_the_projects_folder_is_refused() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     for name in ["../escape", "..", "a/b", "/abs"] {
         let repo = s.repo(
             &format!("bad{}", name.len()),
@@ -3070,7 +3070,7 @@ fn a_push_is_told_to_the_web_host_also_after_a_sync_that_could_not_write_git_con
 #[test]
 fn a_shared_web_address_that_is_not_an_origin_is_an_error() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     let settings = s.a3t_home("east").join("user/settings.toml");
     for value in ["42", "\"https://a3t.example/away?x=1\""] {
         write(&settings, &format!("web_url = {value}\n"));

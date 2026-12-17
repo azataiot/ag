@@ -205,7 +205,7 @@ fn fold_commits_the_synced_text_and_leaves_a_local_edit_to_the_screen() {
 #[test]
 fn doctor_and_the_session_hook_name_a_flat_doc() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let repo = s.repo("myapp", A3T);
     write(&docs_dir(&s, "alpha").join("stray.md"), "x\n");
     write(&s.a3t_home("alpha").join("user/docs/loose.md"), "x\n");
@@ -656,7 +656,7 @@ fn thousands_of_held_files_never_exceed_the_argument_length() {
 #[test]
 fn doctor_names_a_comment_or_record_folder_that_a_failed_fold_left() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let docs = docs_dir(&s, "alpha");
     write(&docs.join("plan/index.md"), "x\n");
     event(&docs.join("plan.comments"), "c-20261204T090000000-a");
@@ -703,7 +703,7 @@ fn tool_folders_in_a_doc_never_reach_git() {
 #[test]
 fn search_reads_the_index_of_a_doc_and_no_other_file() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let doc = docs_dir(&s, "alpha").join("report");
     write(
         &doc.join("index.md"),

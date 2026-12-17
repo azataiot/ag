@@ -23,7 +23,7 @@ fn agent_folders(s: &Sandbox, names: &[&str]) {
 #[test]
 fn skills_install_links_each_hub_skill_into_each_agent_folder() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     let home = user_home(&s);
     write(&hub(&s).join("alpha/SKILL.md"), SKILL);
     agent_folders(&s, &[".claude", ".codex", ".gemini", ".grok"]);
@@ -57,7 +57,7 @@ fn skills_install_links_each_hub_skill_into_each_agent_folder() {
 #[test]
 fn skills_install_reports_a_name_conflict_and_leaves_it_alone() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     let home = user_home(&s);
     write(&hub(&s).join("alpha/SKILL.md"), SKILL);
     write(&hub(&s).join("beta/SKILL.md"), "---\nname: beta\n---\n");
@@ -110,7 +110,7 @@ fn skills_install_reports_a_name_conflict_and_leaves_it_alone() {
 #[test]
 fn skills_install_removes_the_link_of_a_skill_that_left_the_hub() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     let home = user_home(&s);
     write(&hub(&s).join("alpha/SKILL.md"), SKILL);
     agent_folders(&s, &[".claude", ".codex"]);
@@ -140,7 +140,7 @@ fn skills_install_removes_the_link_of_a_skill_that_left_the_hub() {
 #[test]
 fn skills_install_skips_an_agent_that_is_not_installed() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     let home = user_home(&s);
     write(&hub(&s).join("alpha/SKILL.md"), SKILL);
     agent_folders(&s, &[".claude"]);
@@ -184,7 +184,7 @@ fn session_start_links_the_hub_skills_for_each_agent() {
 #[test]
 fn a_folder_that_fails_is_named_and_the_other_folder_is_still_linked() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     let home = user_home(&s);
     write(&hub(&s).join("alpha/SKILL.md"), SKILL);
     agent_folders(&s, &[".claude", ".codex"]);
@@ -202,7 +202,7 @@ fn a_folder_that_fails_is_named_and_the_other_folder_is_still_linked() {
 #[test]
 fn doctor_names_a_global_skills_folder_that_is_a_symlink() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     let home = user_home(&s);
     write(&hub(&s).join("alpha/SKILL.md"), SKILL);
     agent_folders(&s, &[".claude"]);
@@ -226,7 +226,7 @@ fn doctor_names_a_global_skills_folder_that_is_a_symlink() {
 #[test]
 fn skills_check_names_each_problem_and_fails_on_an_error() {
     let s = Sandbox::new();
-    s.setup("east");
+    s.cache("east");
     write(
         &hub(&s).join("review/SKILL.md"),
         "---\nname: review\ndescription: Reviews a diff for bugs when the user asks.\n---\nRead the diff.\n",

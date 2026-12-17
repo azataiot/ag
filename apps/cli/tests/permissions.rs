@@ -46,7 +46,7 @@ fn writable_roots(path: &Path) -> Vec<String> {
 #[test]
 fn install_claude_adds_the_entries_and_keeps_the_owners_rules() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let file = user_file(&s, ".claude/settings.json");
     write(
         &file,
@@ -98,7 +98,7 @@ fn install_claude_adds_the_entries_and_keeps_the_owners_rules() {
 #[test]
 fn install_twice_changes_nothing_the_second_time() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let args = ["hooks", "install", "--all", "--permissions"];
     assert_ok(&s.az("alpha", &s.root, &args));
     let files = [
@@ -135,7 +135,7 @@ fn install_twice_changes_nothing_the_second_time() {
 #[test]
 fn install_refuses_a_settings_file_that_is_not_json_and_writes_nothing() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     for (agent, path, text) in [
         ("claude", ".claude/settings.json", "{ not json"),
         ("claude", ".claude/settings.json", "{\"permissions\": []}"),
@@ -176,7 +176,7 @@ fn install_refuses_a_settings_file_that_is_not_json_and_writes_nothing() {
 #[test]
 fn install_codex_adds_the_root_to_an_existing_sandbox_table_and_keeps_comments() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let file = user_file(&s, ".codex/config.toml");
     let before = "# my settings\nmodel = \"x\"\n\n[sandbox_workspace_write]\n# reach the network\nnetwork_access = true\n\n[features]\nmemories = true\n";
     write(&file, before);
@@ -223,7 +223,7 @@ fn install_codex_adds_the_root_to_an_existing_sandbox_table_and_keeps_comments()
 #[test]
 fn install_codex_keeps_crlf_and_a_missing_last_newline() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let file = user_file(&s, ".codex/config.toml");
     write(
         &file,
@@ -247,7 +247,7 @@ fn install_codex_keeps_crlf_and_a_missing_last_newline() {
 #[test]
 fn install_codex_skips_a_header_inside_a_string() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let file = user_file(&s, ".codex/config.toml");
     let before = "notes = \"\"\"\n[sandbox_workspace_write]\n\"\"\"\n\n[sandbox_workspace_write]\nnetwork_access = true\n";
     write(&file, before);
@@ -264,7 +264,7 @@ fn install_codex_skips_a_header_inside_a_string() {
 #[test]
 fn install_refuses_a_link_to_a_missing_file() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let file = user_file(&s, ".codex/config.toml");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let target = s.root.join("dotfiles/missing.toml");
@@ -286,7 +286,7 @@ fn install_refuses_a_link_to_a_missing_file() {
 #[test]
 fn a_refusal_in_any_agent_writes_nothing_for_any_agent() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let claude = user_file(&s, ".claude/settings.json");
     write(&claude, "{\"hooks\": []}");
     let out = s.az(
@@ -334,7 +334,7 @@ fn install_refuses_a_store_path_with_a_pattern_character() {
 #[test]
 fn install_codex_adds_the_sandbox_table_when_it_is_missing() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let file = user_file(&s, ".codex/config.toml");
     assert_ok(&s.az(
         "alpha",
@@ -358,7 +358,7 @@ fn install_codex_adds_the_sandbox_table_when_it_is_missing() {
 #[test]
 fn install_writes_through_a_linked_settings_file() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let real = s.root.join("dotfiles/claude-settings.json");
     write(&real, "{\"theme\": \"auto\"}\n");
     let file = user_file(&s, ".claude/settings.json");
@@ -377,7 +377,7 @@ fn install_writes_through_a_linked_settings_file() {
 #[test]
 fn doctor_names_the_agent_whose_permissions_are_missing() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let before = stdout(&s.az("alpha", &s.root, &["doctor"]));
     assert!(
         before.contains(
@@ -407,7 +407,7 @@ fn doctor_names_the_agent_whose_permissions_are_missing() {
 #[test]
 fn hooks_install_without_a_flag_writes_no_permission_rules() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     assert_ok(&s.az("alpha", &s.root, &["hooks", "install", "--all"]));
     let settings = json(&user_file(&s, ".claude/settings.json"));
     assert!(settings.get("permissions").is_none(), "{settings}");
@@ -430,7 +430,7 @@ fn hooks_install_without_a_flag_writes_no_permission_rules() {
 #[test]
 fn hooks_install_with_rules_links_the_rules_as_rules_install_does() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let source = s.a3t_home("alpha").join("user/AGENTS.md");
     write(&source, "# Rules\n");
     std::fs::create_dir_all(user_file(&s, ".codex")).unwrap();
@@ -447,7 +447,7 @@ fn hooks_install_with_rules_links_the_rules_as_rules_install_does() {
 #[test]
 fn install_codex_owns_its_rules_file_and_leaves_the_owners_file_alone() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let mine = user_file(&s, ".codex/rules/default.rules");
     let text = "prefix_rule(pattern=[\"git\", \"push\"], decision=\"allow\")\n";
     write(&mine, text);
@@ -507,7 +507,7 @@ fn install_codex_owns_its_rules_file_and_leaves_the_owners_file_alone() {
 #[test]
 fn a_rules_link_that_cannot_be_made_stops_every_write() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let out = s.az(
         "alpha",
         &s.root,
@@ -521,7 +521,7 @@ fn a_rules_link_that_cannot_be_made_stops_every_write() {
 #[test]
 fn two_names_for_one_file_are_judged_as_one_file() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let shared = s.root.join("dotfiles/shared");
     write(&shared, "");
     std::fs::create_dir_all(user_file(&s, ".codex")).unwrap();
@@ -563,7 +563,7 @@ fn a_pattern_character_above_the_home_folder_is_no_problem() {
 #[test]
 fn install_codex_keeps_each_line_end_as_it_was() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let file = user_file(&s, ".codex/config.toml");
     write(
         &file,
@@ -585,7 +585,7 @@ fn install_codex_keeps_each_line_end_as_it_was() {
 #[test]
 fn a_rules_file_whose_first_line_only_starts_like_ours_is_the_owners() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     assert_ok(&s.az(
         "alpha",
         &s.root,
@@ -614,7 +614,7 @@ fn a_rules_file_whose_first_line_only_starts_like_ours_is_the_owners() {
 #[test]
 fn two_agents_that_share_a_folder_are_refused() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     std::fs::create_dir_all(user_file(&s, ".codex")).unwrap();
     std::os::unix::fs::symlink(user_file(&s, ".codex"), user_file(&s, ".grok")).unwrap();
     let out = s.az(
@@ -631,7 +631,7 @@ fn two_agents_that_share_a_folder_are_refused() {
 #[test]
 fn settings_that_are_one_file_for_two_agents_are_refused() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let shared = s.root.join("dotfiles/hooks.json");
     write(&shared, "{}\n");
     for name in [".claude/settings.json", ".codex/hooks.json"] {
@@ -647,7 +647,7 @@ fn settings_that_are_one_file_for_two_agents_are_refused() {
 #[test]
 fn settings_that_are_the_rules_link_are_refused() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     write(&s.a3t_home("alpha").join("user/AGENTS.md"), "# Rules\n");
     let rules = user_file(&s, ".claude/CLAUDE.md");
     write(&rules, "");
@@ -665,7 +665,7 @@ fn settings_that_are_the_rules_link_are_refused() {
 #[test]
 fn a_new_sandbox_table_keeps_a_missing_last_newline() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let file = user_file(&s, ".codex/config.toml");
     write(&file, "model = \"x\"");
     assert_ok(&s.az(
@@ -681,6 +681,8 @@ fn a_new_sandbox_table_keeps_a_missing_last_newline() {
 #[test]
 fn doctor_warns_when_a_writable_root_reaches_the_vault() {
     let s = Sandbox::new();
+    // The vault must exist for its path to resolve on macOS, where the temp
+    // folder is behind a link, so this still needs a store.
     s.setup("alpha");
     let store = s.a3t_home("alpha");
     let vault = store.join("vault").display().to_string();
@@ -709,7 +711,7 @@ fn doctor_warns_when_a_writable_root_reaches_the_vault() {
 #[test]
 fn a_link_to_a_missing_folder_stops_every_write() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let rules = user_file(&s, ".codex/rules");
     std::fs::create_dir_all(rules.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(s.root.join("dotfiles/missing"), &rules).unwrap();
@@ -736,7 +738,7 @@ fn a_link_to_a_missing_folder_stops_every_write() {
 #[test]
 fn codex_home_names_the_profile_that_install_and_doctor_use() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let profile = s.root.join("profile");
     std::fs::create_dir_all(&profile).unwrap();
     write(&s.a3t_home("alpha").join("user/AGENTS.md"), "# Rules\n");
@@ -775,7 +777,7 @@ fn codex_home_names_the_profile_that_install_and_doctor_use() {
 #[test]
 fn a_codex_permissions_profile_is_refused_and_named_by_doctor() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let file = user_file(&s, ".codex/config.toml");
     let text = "default_permissions = \":workspace\"\n";
     write(&file, text);
@@ -826,7 +828,7 @@ fn turned_off_hooks_stop_the_permissions_and_show_in_doctor() {
         ),
     ] {
         let s = Sandbox::new();
-        s.setup("alpha");
+        s.cache("alpha");
         let file = user_file(&s, path);
         write(&file, text);
 
@@ -853,7 +855,7 @@ fn turned_off_hooks_stop_the_permissions_and_show_in_doctor() {
 #[test]
 fn claude_config_dir_names_the_profile_that_install_and_doctor_use() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let profile = s.root.join("claude-work");
     std::fs::create_dir_all(&profile).unwrap();
     write(&s.a3t_home("alpha").join("user/AGENTS.md"), "# Rules\n");
@@ -921,7 +923,7 @@ fn a_store_folder_that_links_into_the_vault_is_refused() {
 #[test]
 fn a_rules_link_onto_its_own_source_is_refused() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let user = s.a3t_home("alpha").join("user");
     let source = user.join("AGENTS.md");
     write(&source, "# Rules\n");
@@ -949,7 +951,7 @@ fn a_rules_link_onto_its_own_source_is_refused() {
 #[test]
 fn doctor_guides_the_owner_to_trust_the_codex_hooks() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let out = s.az("alpha", &s.root, &["hooks", "install", "codex"]);
     assert_ok(&out);
     assert!(
@@ -985,7 +987,7 @@ fn doctor_guides_the_owner_to_trust_the_codex_hooks() {
 #[test]
 fn install_claude_emits_exact_ask_rules_for_zero_arg_secret_rotate() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    s.cache("alpha");
     let file = user_file(&s, ".claude/settings.json");
 
     assert_ok(&s.az(
