@@ -22,6 +22,7 @@ pub mod kit;
 pub mod legacy;
 pub mod memory;
 pub mod migrate;
+pub mod notes;
 pub mod pages;
 pub mod permissions_install;
 pub mod project;

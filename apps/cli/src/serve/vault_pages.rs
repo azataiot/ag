@@ -309,7 +309,11 @@ fn device_row(d: &Device, now: i64) -> DeviceRow {
 // An event names a project first in its target ("app/run-3", "app#a2",
 // "app@room"), or a person, a device or a runner. Events of a project the
 // viewer does not read stay off the page.
-fn event_shown(target: &str, reach: &Reach, projects: &[String]) -> bool {
+// A person's notes are theirs alone: their writes show to them only.
+fn event_shown(target: &str, reach: &Reach, projects: &[String], me: i64) -> bool {
+    if let Some(rest) = target.strip_prefix("notes/") {
+        return rest.split('/').next() == Some(me.to_string().as_str());
+    }
     let head = target
         .split(['/', '#', '@'])
         .next()
@@ -387,7 +391,7 @@ fn admin_page(app: &App, viewer: &Viewer) -> ag_core::Result<AdminPage> {
     let events = db
         .events(EVENTS_SHOWN * 2)?
         .into_iter()
-        .filter(|e| event_shown(&e.target, &reach, &projects))
+        .filter(|e| event_shown(&e.target, &reach, &projects, actor.person_id))
         .take(EVENTS_SHOWN)
         .map(|e| EventRow {
             actor: e.actor,
@@ -532,8 +536,10 @@ mod tests {
     fn events_name_their_project_first() {
         let projects = vec!["app".to_string()];
         let reach = Reach::everything();
-        assert!(event_shown("app/run-3", &reach, &projects));
-        assert!(event_shown("app#a2", &reach, &projects));
-        assert!(event_shown("Ana/east", &reach, &projects));
+        assert!(event_shown("app/run-3", &reach, &projects, 1));
+        assert!(event_shown("app#a2", &reach, &projects, 1));
+        assert!(event_shown("Ana/east", &reach, &projects, 1));
+        assert!(event_shown("notes/1/plan/index.md", &reach, &projects, 1));
+        assert!(!event_shown("notes/2/plan/index.md", &reach, &projects, 1));
     }
 }

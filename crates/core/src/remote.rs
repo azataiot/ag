@@ -27,6 +27,7 @@ mod data;
 mod hub_settings;
 mod mail;
 mod memory;
+mod notes;
 mod notify;
 mod vault;
 pub use data::{
@@ -35,6 +36,7 @@ pub use data::{
 };
 pub use mail::OpenedMail;
 pub use memory::MemoryWritten;
+pub use notes::{NoteRenamed, NoteWritten};
 pub use vault::{Rotated, Stale};
 
 pub const HOME_ENV: &str = "AG_CLIENT_HOME";

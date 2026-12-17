@@ -17,7 +17,7 @@ ag server start --listen 127.0.0.1:3420 --allow-host ag.example
 
 Put the server behind a TLS proxy, as the [web view](web-view.md) says, and give the proxy's host name to `--allow-host`. `--data` or `AG_SERVER_HOME` names another data folder.
 
-The data folder has the layout of a store (`projects/`, `user/`, `skills/`, `memory/`, `vault/`), a database `server.sqlite` with the people, token digests, agent sessions and the log of writes, and a git repository whose commits are the history. `ag server import` copies the vault's ciphertext only, as a backup: the server never holds a key. The server's secrets come from machines, because each device must sign its own card: run `ag key init` on each machine, or `ag migrate --vault --yes` on a machine with an older git vault, as [The vault on the server](secrets.md#the-vault-on-the-server) says.
+The data folder has the layout of a store (`projects/`, `user/`, `skills/`, `memory/`, `vault/`), each person's [notes](notes.md) in `notes/`, a database `server.sqlite` with the people, token digests, agent sessions and the log of writes, and a git repository whose commits are the history. `ag server import` copies the vault's ciphertext only, as a backup: the server never holds a key. The server's secrets come from machines, because each device must sign its own card: run `ag key init` on each machine, or `ag migrate --vault --yes` on a machine with an older git vault, as [The vault on the server](secrets.md#the-vault-on-the-server) says.
 
 | Command | What it does |
 |---|---|
@@ -200,6 +200,8 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 | `POST /{scope}/docs/{doc}/handoff` | Record where the agent that waits on the doc works: its project, worktree, branch, commit and uncommitted count. Answers `recorded: false` when the latest record already shows that state |
 | `GET /search?q=…` | Search, with matched words in `[` and `]`. `kind`, `disposition` and `all=true` filter as `ag search` does |
 | `GET /{scope}/memory`, `GET`, `PUT /{scope}/memory/{path}` | Agents' memory files: markdown under the scope's `memory/` folder |
+| `GET /u/notes?q=…&tag=…`, `GET`, `PUT`, `DELETE /u/notes/{name}` | The caller's own notes: the list (`notes`), or with `q` the matches (`hits`); one note with `?at=<commit>` for an old version; a write takes `text` and `base`. A person's token only. See [Notes](notes.md) |
+| `POST /u/notes/{name}/rename`, `GET …/history`, `POST …/restore` | Rename a note (`to`), list its changes, and write a version back (`at`) |
 | `GET /p/<project>/sheets`, `GET`, `PUT /p/<project>/sheets/{sheet}/tabs/{tab}` | The sheets with their tabs, and one tab's CSV as `text`, read or written whole. A new tab joins the sheet |
 | `GET /p/<project>/pages`, `PUT /p/<project>/pages/{page}` | The pages with their sizes, and a page replaced whole: `files`, each a `path` inside the page and its `content` in base64, one of them `index.html` |
 | `GET /p/<project>/datasets`, `GET`, `PUT /p/<project>/datasets/{name}` | The dataset pointers, and one pointer: a read answers `{"dataset": null}` when there is none. A write takes the pointer's fields and is checked as a read is |
