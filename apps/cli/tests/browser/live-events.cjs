@@ -21,7 +21,7 @@ async function check() {
     await page.waitForURL(base + "/");
     await page.waitForSelector("main[data-live]");
     // The sidebar comes from the stream.
-    await page.waitForFunction(() => window.agConsole && window.agConsole.nav && window.agConsole.nav.server);
+    await page.waitForFunction(() => window.agConsole && window.agConsole.nav && window.agConsole.nav.counts);
     await page.evaluate(() => { window.__sameLoad = true; });
 
     const wrote = await fetch(base + "/api/v1/p/demo/docs/roadmap", {

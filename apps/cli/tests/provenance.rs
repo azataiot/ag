@@ -1011,30 +1011,40 @@ fn one_worktree_with_two_projects_writes_a_record_for_each() {
 #[test]
 fn a_doc_asked_in_another_case_keeps_its_history_and_its_path() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    let docs = docs_dir(&s, "alpha");
-    write(
-        &docs.join("plan/index.md"),
-        "---\ntitle: plan\n---\n\nOne.\n",
-    );
-    assert_ok(&s.az("alpha", &s.root, &["sync"]));
-    write(
-        &docs.join("plan/index.md"),
+    let server = s.server_seeded(|data| {
+        write(
+            &data.join("projects/myapp/docs/plan/index.md"),
+            "---\ntitle: plan\n---\n\nOne.\n",
+        );
+    });
+    s.connect(&server, "alpha");
+    s.cache("alpha");
+    let put = s.az_input(
+        "alpha",
+        &s.root,
+        &["docs", "put", "plan", "-", "--project", "myapp"],
         "---\ntitle: plan\n---\n\nTwo.\n",
     );
-    assert_ok(&s.az("alpha", &s.root, &["sync"]));
-    if !docs.join("PLAN/index.md").exists() {
+    assert_ok(&put);
+    let (_, html) = server.get("/p/myapp/docs/plan");
+    let element = details(&html);
+    let path = shown(element, "Path");
+    assert!(element.contains(&row("Revisions", "2")), "{element}");
+    if !server
+        .data
+        .join("projects/myapp/docs/PLAN/index.md")
+        .exists()
+    {
         return;
     }
-    let path = "~/.a3t/projects/myapp/docs/plan/index.md";
     for page in ["/p/myapp/docs/PLAN", "/p/MYAPP/docs/PLAN"] {
-        let html = page_of(&s, "alpha", page);
+        let (_, html) = server.get(page);
         let element = details(&html);
         assert!(
             element.contains(&row("Revisions", "2")),
             "{page}: {element}"
         );
         assert_eq!(shown(element, "Path"), path, "{page}: {element}");
-        assert_eq!(copied(element, "Path").as_deref(), Some(path), "{page}");
+        assert_eq!(copied(element, "Path"), Some(path.clone()), "{page}");
     }
 }
