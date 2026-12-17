@@ -681,7 +681,9 @@ fn a_new_sandbox_table_keeps_a_missing_last_newline() {
 #[test]
 fn doctor_warns_when_a_writable_root_reaches_the_vault() {
     let s = Sandbox::new();
-    s.cache("alpha");
+    // The vault must exist for its path to resolve on macOS, where the temp
+    // folder is behind a link, so this still needs a store.
+    s.setup("alpha");
     let store = s.a3t_home("alpha");
     let vault = store.join("vault").display().to_string();
     let parent = store.parent().unwrap().display().to_string();

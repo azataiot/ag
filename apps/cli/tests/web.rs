@@ -2052,12 +2052,12 @@ fn an_unreadable_user_docs_folder_is_reported_and_not_called_empty() {
         return;
     }
     let s = Sandbox::new();
-    let data = s.server_data();
-    let home = data.data.clone();
+    s.setup("alpha");
+    let home = s.a3t_home("alpha");
     user_doc(&home, "handoff", "[myapp]", "x");
     let user_docs = home.join("user/docs");
     std::fs::set_permissions(&user_docs, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let server = on_server(&s, &data);
+    let server = serve(&s, "alpha");
     let (_, empty_index) = get(&server, "/");
     std::fs::set_permissions(&user_docs, std::fs::Permissions::from_mode(0o755)).unwrap();
     doc(&home, "myapp", "plan-x", "plan", "draft", "x");
@@ -2125,12 +2125,12 @@ fn a_doc_or_a_folder_the_server_cannot_read_is_named() {
         return;
     }
     let s = Sandbox::new();
-    let data = s.server_data();
-    let home = data.data.clone();
+    s.setup("alpha");
+    let home = s.a3t_home("alpha");
     doc(&home, "myapp", "plan-x", "plan", "awaiting_approval", "x");
     let file = home.join("projects/myapp/docs/plan-x/index.md");
     let project = home.join("projects/myapp");
-    let server = on_server(&s, &data);
+    let server = serve(&s, "alpha");
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
     let (_, unreadable_doc) = get(&server, "/");
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -2195,13 +2195,13 @@ fn a_filter_over_a_partial_read_does_not_claim_no_match() {
         return;
     }
     let s = Sandbox::new();
-    let data = s.server_data();
-    let home = data.data.clone();
+    s.setup("alpha");
+    let home = s.a3t_home("alpha");
     doc(&home, "myapp", "plan-x", "plan", "draft", "x");
     doc(&home, "myapp", "plan-y", "note", "done", "x");
     user_doc(&home, "handoff", "[myapp]", "x");
     let user_docs = home.join("user/docs");
-    let server = on_server(&s, &data);
+    let server = serve(&s, "alpha");
     std::fs::set_permissions(&user_docs, std::fs::Permissions::from_mode(0o000)).unwrap();
     let (_, page) = get(&server, "/p/myapp?status=active");
     std::fs::set_permissions(&user_docs, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -2273,8 +2273,8 @@ fn a_symlinked_event_file_or_an_unenterable_doc_folder_is_named() {
         return;
     }
     let s = Sandbox::new();
-    let data = s.server_data();
-    let home = data.data.clone();
+    s.setup("alpha");
+    let home = s.a3t_home("alpha");
     doc(&home, "myapp", "plan-x", "plan", "draft", "x");
     let events = home.join("projects/myapp/docs/plan-x/comments");
     std::fs::create_dir_all(&events).unwrap();
@@ -2284,7 +2284,7 @@ fn a_symlinked_event_file_or_an_unenterable_doc_folder_is_named() {
         &book.join("index.md"),
         "---\ntitle: Book\nstatus: awaiting_approval\n---\n",
     );
-    let server = on_server(&s, &data);
+    let server = serve(&s, "alpha");
     std::fs::set_permissions(&book, std::fs::Permissions::from_mode(0o600)).unwrap();
     let (_, index) = get(&server, "/");
     std::fs::set_permissions(&book, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -2303,13 +2303,13 @@ fn an_unreadable_linked_user_doc_is_named_under_a_filter() {
         return;
     }
     let s = Sandbox::new();
-    let data = s.server_data();
-    let home = data.data.clone();
+    s.setup("alpha");
+    let home = s.a3t_home("alpha");
     doc(&home, "myapp", "plan-x", "plan", "draft", "x");
     doc(&home, "myapp", "plan-y", "note", "done", "x");
     user_doc(&home, "handoff", "[myapp]", "x");
     let file = home.join("user/docs/handoff/index.md");
-    let server = on_server(&s, &data);
+    let server = serve(&s, "alpha");
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
     let (_, page) = get(&server, "/p/myapp?status=active");
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -2372,12 +2372,12 @@ fn an_unenterable_comments_folder_is_not_a_doc() {
         return;
     }
     let s = Sandbox::new();
-    let data = s.server_data();
-    let home = data.data.clone();
+    s.setup("alpha");
+    let home = s.a3t_home("alpha");
     doc(&home, "myapp", "plan-x", "plan", "draft", "x");
     let events = home.join("projects/myapp/docs/plan-x/comments");
     std::fs::create_dir_all(&events).unwrap();
-    let server = on_server(&s, &data);
+    let server = serve(&s, "alpha");
     std::fs::set_permissions(&events, std::fs::Permissions::from_mode(0o000)).unwrap();
     let (_, index) = get(&server, "/");
     let (_, project) = get(&server, "/p/myapp");
