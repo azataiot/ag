@@ -1,4 +1,5 @@
 use crate::agent::Detected;
+use crate::notes::refs::NoteCopy;
 use crate::secrets::stamp;
 use crate::ui_feedback::UiTarget;
 use crate::{Error, Result};
@@ -77,12 +78,20 @@ pub enum Event {
         ui_target: Option<Box<UiTarget>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         imported_from: Option<String>,
+        // The person's notes the text references, copied when it was
+        // written: see `notes::refs::NoteCopy`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<NoteCopy>,
     },
     Edit {
         to: String,
         at: String,
         author: String,
         body: String,
+        // The person's notes the text references, copied when it was
+        // written: see `notes::refs::NoteCopy`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<NoteCopy>,
     },
     Delete {
         to: String,
@@ -101,6 +110,10 @@ pub enum Event {
         body: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         imported_from: Option<String>,
+        // The person's notes the text references, copied when it was
+        // written: see `notes::refs::NoteCopy`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<NoteCopy>,
     },
     // The owner's Send: the review round an agent waits for, with the
     // threads open at that moment and the doc's git blob it was read at.
@@ -158,6 +171,8 @@ pub struct Thread {
     pub sent_in_round: bool,
     pub status: String,
     pub replies: Vec<Reply>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<NoteCopy>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,6 +183,8 @@ pub struct Reply {
     pub status: String,
     pub body: String,
     pub imported_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<NoteCopy>,
 }
 
 impl Thread {
@@ -381,6 +398,7 @@ pub fn load(dir: &Path) -> Result<Loaded> {
             section,
             intent,
             ui_target,
+            notes,
             ..
         } = event
         {
@@ -400,15 +418,19 @@ pub fn load(dir: &Path) -> Result<Loaded> {
                 sent_in_round: false,
                 status: "open".to_string(),
                 replies: Vec::new(),
+                notes: notes.clone(),
             });
         }
     }
     let mut deleted = std::collections::HashSet::new();
     for event in &events {
         match event {
-            Event::Edit { to, body, .. } => {
+            Event::Edit {
+                to, body, notes, ..
+            } => {
                 if let Some(t) = threads.iter_mut().find(|t| &t.id == to) {
                     t.body = body.clone();
+                    t.notes = notes.clone();
                     t.edited = true;
                 }
             }
@@ -423,6 +445,7 @@ pub fn load(dir: &Path) -> Result<Loaded> {
                 status,
                 body,
                 imported_from,
+                notes,
                 ..
             } => {
                 if let Some(t) = threads.iter_mut().find(|t| &t.id == to) {
@@ -434,6 +457,7 @@ pub fn load(dir: &Path) -> Result<Loaded> {
                         status: status.clone(),
                         body: body.clone(),
                         imported_from: imported_from.clone(),
+                        notes: notes.clone(),
                     });
                 }
             }
@@ -586,6 +610,19 @@ pub fn add_anchored(
     body: &str,
     anchor: Anchor,
 ) -> Result<String> {
+    add_noted(dir, id, author, quote, body, anchor, Vec::new())
+}
+
+// A comment that carries copies of the notes its text references.
+pub fn add_noted(
+    dir: &Path,
+    id: &str,
+    author: &str,
+    quote: &str,
+    body: &str,
+    anchor: Anchor,
+    notes: Vec<NoteCopy>,
+) -> Result<String> {
     check_id(id)?;
     if body.trim().is_empty() {
         return Err(Error::invalid("a comment needs a text"));
@@ -612,6 +649,7 @@ pub fn add_anchored(
         intent: anchor.intent.clone(),
         ui_target: anchor.ui_target.clone(),
         imported_from: None,
+        notes,
     };
     if !try_write_event(dir, &path, &event)? {
         return check_existing_comment(&path, id, body, &anchor);
@@ -628,6 +666,17 @@ pub(crate) fn event_nonce() -> String {
 }
 
 pub fn edit(dir: &Path, to: &str, author: &str, body: &str) -> Result<()> {
+    edit_noted(dir, to, author, body, Vec::new())
+}
+
+// An edit replaces the comment's note copies with those of its new text.
+pub fn edit_noted(
+    dir: &Path,
+    to: &str,
+    author: &str,
+    body: &str,
+    notes: Vec<NoteCopy>,
+) -> Result<()> {
     check_id(to)?;
     if body.trim().is_empty() {
         return Err(Error::new("a comment needs a text"));
@@ -665,6 +714,7 @@ pub fn edit(dir: &Path, to: &str, author: &str, body: &str) -> Result<()> {
             at,
             author: author.to_string(),
             body: body.to_string(),
+            notes,
         },
     )
 }
@@ -715,6 +765,19 @@ pub fn reply(
     status: &str,
     body: &str,
 ) -> Result<()> {
+    reply_noted(dir, to, author, by, status, body, Vec::new())
+}
+
+// A reply that carries copies of the notes its text references.
+pub fn reply_noted(
+    dir: &Path,
+    to: &str,
+    author: &str,
+    by: Option<&Detected>,
+    status: &str,
+    body: &str,
+    notes: Vec<NoteCopy>,
+) -> Result<()> {
     check_id(to)?;
     if !STATUSES.contains(&status) {
         return Err(Error::invalid(format!(
@@ -748,6 +811,7 @@ pub fn reply(
             status: status.to_string(),
             body: body.to_string(),
             imported_from: None,
+            notes,
         },
     )
 }
@@ -959,8 +1023,10 @@ mod tests {
                     status: "open".to_string(),
                     body: String::new(),
                     imported_from: None,
+                    notes: Vec::new(),
                 })
                 .collect(),
+            notes: Vec::new(),
         }
     }
 
@@ -1025,6 +1091,7 @@ mod tests {
             intent: None,
             ui_target: None,
             imported_from: Some("other-tool".to_string()),
+            notes: Vec::new(),
         };
         let text = serde_json::to_string(&event).unwrap();
         assert!(text.contains(r#""imported_from":"other-tool""#), "{text}");

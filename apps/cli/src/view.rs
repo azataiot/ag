@@ -342,6 +342,40 @@ pub struct ReplyView {
     pub when: Option<Ago>,
     pub status: Option<Badge>,
     pub body: String,
+    pub notes: Vec<NoteChip>,
+}
+
+// A source as a link when it is a web address, else as text.
+pub fn source_href(source: &str) -> Option<String> {
+    let url = url::Url::parse(source.trim()).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| url.to_string())
+}
+
+// A note copied into a message or a comment, shown as a chip that opens
+// the copy's text.
+pub struct NoteChip {
+    pub reference: String,
+    pub title: String,
+    pub owner: String,
+    pub revision: String,
+    pub source: String,
+    pub source_href: Option<String>,
+    pub html: String,
+}
+
+impl NoteChip {
+    // `prefix` keeps the ids in the rendered text apart from the page's.
+    pub fn of(copy: &ag_core::notes::refs::NoteCopy, prefix: &str) -> NoteChip {
+        NoteChip {
+            html: ag_core::docs::render_mail(&copy.text, &format!("{prefix}n{}", copy.name)),
+            reference: format!("[[{}]]", copy.referenced),
+            source_href: source_href(&copy.source),
+            title: copy.title.clone(),
+            owner: copy.owner.clone(),
+            revision: copy.revision.chars().take(7).collect(),
+            source: copy.source.clone(),
+        }
+    }
 }
 
 pub struct ThreadView {
@@ -364,6 +398,7 @@ pub struct ThreadView {
     pub can_edit: bool,
     pub body: String,
     pub replies: Vec<ReplyView>,
+    pub notes: Vec<NoteChip>,
 }
 
 pub fn thread_view(now: i64, owner: &str, t: &Thread) -> ThreadView {
@@ -393,10 +428,21 @@ pub fn thread_view(now: i64, owner: &str, t: &Thread) -> ThreadView {
         edited: t.edited,
         can_edit: !t.sent_in_round && t.author == owner,
         body: t.body.clone(),
+        notes: t
+            .notes
+            .iter()
+            .map(|n| NoteChip::of(n, &format!("c{}", t.id)))
+            .collect(),
         replies: t
             .replies
             .iter()
-            .map(|r| ReplyView {
+            .enumerate()
+            .map(|(i, r)| ReplyView {
+                notes: r
+                    .notes
+                    .iter()
+                    .map(|n| NoteChip::of(n, &format!("c{}r{i}", t.id)))
+                    .collect(),
                 who: reply_person(r),
                 when: ago_stamp(now, &r.at),
                 status: (r.status != "open")

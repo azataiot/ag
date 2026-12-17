@@ -143,7 +143,16 @@ pub(super) fn add_comment(
     let author = actor.comment_author();
     let doc = docs::find(&app.home, target.scope(), &target.doc)?;
     let dir = doc.comments_dir();
-    let id = comments::add(&dir, &id, &author, &input.quote, &input.body)?;
+    let notes = super::notes::copies(&app.home, &actor, &input.body)?;
+    let id = comments::add_noted(
+        &dir,
+        &id,
+        &author,
+        &input.quote,
+        &input.body,
+        comments::Anchor::default(),
+        notes,
+    )?;
     app.wrote(&Viewer(Some(actor)), "comment.add", &dir);
     Ok(Added { id, author })
 }
@@ -187,7 +196,16 @@ pub(super) fn reply_to(
     let by = actor.detected();
     let doc = docs::find(&app.home, target.scope(), &target.doc)?;
     let dir = doc.comments_dir();
-    comments::reply(&dir, &to, &author, by.as_ref(), &input.status, &input.body)?;
+    let notes = super::notes::copies(&app.home, &actor, &input.body)?;
+    comments::reply_noted(
+        &dir,
+        &to,
+        &author,
+        by.as_ref(),
+        &input.status,
+        &input.body,
+        notes,
+    )?;
     app.wrote(&Viewer(Some(actor)), "comment.reply", &dir);
     Ok(Added { id: to, author })
 }

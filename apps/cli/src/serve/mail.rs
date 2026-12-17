@@ -11,7 +11,7 @@ mod threads;
 
 use super::api::notes as notes_api;
 use super::{App, Shared, Viewer, blocking, home_crumb, project_crumb, render, same_origin};
-use crate::view::{self, Ago, Badge, Crumb, Layout};
+use crate::view::{self, Ago, Badge, Crumb, Layout, NoteChip};
 use ag_core::ErrorKind;
 use ag_core::docs;
 use ag_core::server::Actor;
@@ -91,7 +91,7 @@ pub(super) struct MessageRow {
     // The messages it quotes or forwards, copied for its readers.
     quoted: Vec<Quoted>,
     // The sender's notes it referenced, as copied when it was sent.
-    notes: Vec<NoteShown>,
+    notes: Vec<NoteChip>,
     // It asks the viewer questions they may answer here.
     asks: bool,
     // How many questions it asks the viewer, in any room.
@@ -138,15 +138,6 @@ pub(super) struct Quoted {
 
 // A note a message referenced, as its sender's copy: a chip that opens the
 // text it had when the message was sent.
-pub(super) struct NoteShown {
-    reference: String,
-    title: String,
-    owner: String,
-    revision: String,
-    source: String,
-    source_href: Option<String>,
-    html: String,
-}
 
 // One conversation in the list: a message and the replies to it.
 pub(super) struct ThreadRow {
@@ -1438,19 +1429,11 @@ fn quoted(
 }
 
 // The copies of the sender's notes one message carries.
-fn noted(db: &Db, by: &Actor, project: &str, m: &MessageRow) -> ag_core::Result<Vec<NoteShown>> {
+fn noted(db: &Db, by: &Actor, project: &str, m: &MessageRow) -> ag_core::Result<Vec<NoteChip>> {
     Ok(db
         .mail_notes(by, project, m.id)?
-        .into_iter()
-        .map(|n| NoteShown {
-            html: docs::render_mail(&n.text, &format!("m{}n{}", m.id, n.name)),
-            reference: format!("[[{}]]", n.referenced),
-            source_href: super::notes_page::source_href(&n.source),
-            title: n.title,
-            owner: n.owner,
-            revision: n.revision.chars().take(7).collect(),
-            source: n.source,
-        })
+        .iter()
+        .map(|n| NoteChip::of(n, &format!("m{}", m.id)))
         .collect())
 }
 

@@ -49,3 +49,17 @@
 {% macro older(older, last) %}
 <div class="older" id="docs-older" data-last="{{ last }}">{% if let Some(href) = older %}<a href="{{ href }}" rel="next" data-older="docs-list">Load older</a>{% endif %}</div>
 {% endmacro %}
+
+{% macro note_chips(notes, when) %}
+<div class="mail-notes" aria-label="Notes copied here">
+{%- for n in notes %}
+<details class="mail-note">
+<summary class="chip" dir="auto"><code>{{ n.reference }}</code>{% if !n.title.is_empty() %} {{ n.title }}{% endif %}</summary>
+<div class="mail-note-body">
+<p class="mail-muted">{{ n.owner }}'s note, copied when this was {{ when }} (version {{ n.revision }}){% if let Some(h) = n.source_href %}. Source: <a href="{{ h }}" rel="noopener noreferrer" target="_blank" dir="auto">{{ n.source }}</a>{% else if !n.source.is_empty() %}. Source: <span dir="auto">{{ n.source }}</span>{% endif %}</p>
+<div class="prose mail-prose" dir="auto">{{ n.html|safe }}</div>
+</div>
+</details>
+{%- endfor %}
+</div>
+{% endmacro %}

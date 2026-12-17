@@ -208,12 +208,14 @@
 {% if !t.quote.is_empty() %}<blockquote class="quote{% if t.intent == "delete" %} is-strike{% endif %}" dir="auto">{{ t.quote }}</blockquote>{% endif %}
 {% if let Some((href, label)) = t.target_link %}<p><a href="{{ href }}">{{ label }}</a></p>{% endif %}
 <p class="say" dir="auto">{{ t.body }}</p>
+{% if !t.notes.is_empty() %}{% call m::note_chips(t.notes.as_slice(), "written") %}{% endcall %}{% endif %}
 {% if !t.replies.is_empty() %}
 <div class="replies">
 {% for r in t.replies %}
 <div class="reply">
 {% call m::who(r.who, r.when) %}{% endcall %}
 {% if !r.body.is_empty() %}<p class="say" dir="auto">{{ r.body }}</p>{% endif %}
+{% if !r.notes.is_empty() %}{% call m::note_chips(r.notes.as_slice(), "written") %}{% endcall %}{% endif %}
 {% if let Some(b) = r.status %}<p class="turn">marked {% call m::badge(b) %}{% endcall %}</p>{% endif %}
 </div>
 {% endfor %}
@@ -275,12 +277,14 @@
 {% if !t.quote.is_empty() %}<blockquote class="quote" dir="auto">{{ t.quote }}</blockquote>{% endif %}
 {% if let Some((href, label)) = t.target_link %}<p><a href="{{ href }}">{{ label }}</a></p>{% endif %}
 <p class="say" dir="auto">{{ t.body }}</p>
+{% if !t.notes.is_empty() %}{% call m::note_chips(t.notes.as_slice(), "written") %}{% endcall %}{% endif %}
 {% if !t.replies.is_empty() %}
 <div class="replies">
 {% for r in t.replies %}
 <div class="reply">
 {% call m::who(r.who, r.when) %}{% endcall %}
 {% if !r.body.is_empty() %}<p class="say" dir="auto">{{ r.body }}</p>{% endif %}
+{% if !r.notes.is_empty() %}{% call m::note_chips(r.notes.as_slice(), "written") %}{% endcall %}{% endif %}
 {% if let Some(b) = r.status %}<p class="turn">marked {% call m::badge(b) %}{% endcall %}</p>{% endif %}
 </div>
 {% endfor %}
