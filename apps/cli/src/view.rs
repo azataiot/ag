@@ -96,10 +96,10 @@ pub fn doc_prompt(title: &str, project: Option<&str>, name: &str) -> String {
     };
     [
         format!("Join the work on the ag doc \"{}\" {place}.", plain(title)),
-        "ag keeps docs, comments and review rounds in a git store. The ag command reads it (az on an older install)."
+        "ag keeps docs, comments and review rounds on an ag server. The ag command reaches it (az on an older install)."
             .to_string(),
-        format!("1. Run `ag sync`, then `ag brief {}`.", route.path()),
-        "2. Read the doc file and the open comments that the brief names.".to_string(),
+        format!("1. Run `ag brief {}`.", route.path()),
+        "2. Fetch the doc with the command that the brief names, and read the open comments it lists.".to_string(),
         "3. Tell me in three lines what the doc asks for and what you will do first.".to_string(),
         PROMPT_END.to_string(),
     ]
@@ -116,9 +116,9 @@ pub fn sheet_prompt(title: &str, project: &str, name: &str) -> String {
             "Join the work on the ag sheet \"{}\" in project {project}.",
             plain(title)
         ),
-        "ag keeps docs, sheets and pages in a git store. The ag command reads it (az on an older install).".to_string(),
-        format!("1. Run `ag sync`, then `ag brief {}`.", route.path()),
-        "2. Read the tab files that the brief names.".to_string(),
+        "ag keeps docs, sheets and pages on an ag server. The ag command reaches it (az on an older install).".to_string(),
+        format!("1. Run `ag brief {}`.", route.path()),
+        "2. Fetch the tabs with the command that the brief names.".to_string(),
         "3. Tell me in three lines what the sheet holds and what you will do first.".to_string(),
         PROMPT_END.to_string(),
     ]

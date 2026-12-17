@@ -313,13 +313,7 @@ pub fn link(
     } else {
         let checkout = project.map(|p| p.root.as_path());
         let native = native(agent, checkout)?;
-        lines.push(super::link_folder(
-            agent,
-            &native,
-            &target.dir,
-            adopt_link,
-            &|_| Ok(()),
-        )?);
+        lines.push(super::link_folder(agent, &native, &target.dir, adopt_link)?);
     }
     register(agent)?;
     let mut said = Vec::new();
@@ -338,6 +332,78 @@ pub fn link(
         said.into_iter()
             .map(|l| l.strip_prefix("ag: ").map(str::to_string).unwrap_or(l)),
     );
+    Ok(lines)
+}
+
+// `ag memory restore`: copies the Codex notes that another machine wrote
+// to the server into this machine's empty Codex folder, for a new machine.
+// Claude and Grok link their folder to the cache, which the session start
+// fills from the server, so they need no restore. The agent's own state,
+// such as Codex's git baseline, is left to the agent, which builds it again.
+pub fn restore(remote: &Remote, agent: Agent, machine: &str) -> Result<String> {
+    if agent != Agent::Codex {
+        return Err(Error::invalid(format!(
+            "{} memory links to this machine's cache, which each session start fills from the server, so it needs no restore",
+            agent.name()
+        )));
+    }
+    crate::docs::check_part(machine)?;
+    let target = native(agent, None)?;
+    if is_link(&target) {
+        return Err(Error::new(format!(
+            "{} is a symlink: restore writes only into a real folder",
+            target.display()
+        )));
+    }
+    let present: Vec<PathBuf> = super::walk(&target, &COPY_SKIP)?
+        .into_iter()
+        .filter(|f| super::is_markdown(f))
+        .collect();
+    if !present.is_empty() {
+        return Err(Error::new(format!(
+            "{} already holds {} note(s), so restore would mix two memories. Move them away first",
+            target.display(),
+            present.len()
+        )));
+    }
+    if target.is_dir() {
+        super::refuse_open_files(&target)?;
+    }
+    let start = format!("codex/{machine}/");
+    let listed = remote.notes(None)?;
+    let notes: Vec<(&str, &Note)> = listed
+        .notes
+        .iter()
+        .filter_map(|n| Some((n.path.strip_prefix(&start)?, n)))
+        .collect();
+    if notes.is_empty() {
+        return Err(Error::not_found(format!(
+            "the ag server at {} holds no codex notes of {machine}",
+            remote.url
+        )));
+    }
+    // Every path is checked before the first write.
+    let files: Vec<(PathBuf, &Note)> = notes
+        .iter()
+        .map(|(rel, note)| Ok((inside(&target, rel)?, *note)))
+        .collect::<Result<_>>()?;
+    for (file, note) in &files {
+        write_note(file, &note.text)?;
+    }
+    let mut lines = format!(
+        "codex memory: {} file(s) restored from {machine}",
+        files.len()
+    );
+    let left_out = listed
+        .skipped
+        .iter()
+        .filter(|s| s.starts_with(&start))
+        .count();
+    if left_out > 0 {
+        lines.push_str(&format!(
+            "; the server left out {left_out} note(s) of {machine}"
+        ));
+    }
     Ok(lines)
 }
 

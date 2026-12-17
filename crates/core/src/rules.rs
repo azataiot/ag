@@ -1,30 +1,18 @@
 use crate::hooks_install::Agent;
-use crate::store_link::StoreLink;
-use crate::{Error, Home, Project, Result};
+use crate::{Error, Home, Result};
 use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "AGENTS.md";
 
-const LINK: StoreLink = StoreLink {
-    store_name: FILE,
-    link_name: FILE,
-    subject: "the rules",
-    verb: "are",
-};
-
+// A project's rules in a home: a server's data folder, the mirror of its
+// copy on a machine, or an old store.
 pub fn store_file(home: &Home, project: &str) -> PathBuf {
-    LINK.store_file(home, project)
+    home.project(project).join(FILE)
 }
 
+// The link an old store made at the root of a repo, through ./a3t.
 pub fn target() -> PathBuf {
-    LINK.target()
-}
-
-// Links the project's rules from the store into the repo. A repo with its
-// own rules file keeps it.
-// False when the store holds no rules for the project.
-pub fn link(home: &Home, project: &Project) -> Result<bool> {
-    LINK.link(home, project)
+    crate::init::stored_link(FILE)
 }
 
 const BACKUP_SUFFIX: &str = ".before-a3t";
@@ -73,8 +61,7 @@ fn global_step(home: &Home, agent: Agent, user_home: &Path) -> Result<GlobalStep
     let source = global_source(home);
     if !std::fs::symlink_metadata(&source).is_ok_and(|m| m.is_file()) {
         return Err(Error::new(format!(
-            "the store holds no user/{FILE} at {}, so no rules are linked",
-            source.display()
+            "the ag server holds no global rules (user/{FILE}), so no rules are linked: write them with `ag rules put --global <file>`"
         )));
     }
     let link = global_target(agent, user_home);
@@ -120,7 +107,7 @@ pub fn check_global(home: &Home, agent: Agent, user_home: &Path) -> Result<()> {
 }
 
 // Links the global rules to the place one agent reads. A link that ag made to
-// a store's or a mirror's rules is replaced in place. Any other file or link
+// an old store's or a mirror's rules is replaced in place. Any other file or link
 // that is in the way moves to a backup beside it, and an older backup is
 // never replaced. An agent with no config folder is not installed, so it is
 // skipped.

@@ -33,16 +33,12 @@ pub mod screen;
 pub mod search;
 pub mod secrets;
 pub mod server;
-pub mod setup;
 pub mod sheets;
 pub mod skills;
-pub mod store_link;
-pub mod sync;
 pub mod ui_feedback;
 pub mod update;
 pub mod user_settings;
 pub mod worktree;
-pub mod worktree_include;
 
 pub use error::{Error, ErrorKind, Result};
 pub use home::Home;

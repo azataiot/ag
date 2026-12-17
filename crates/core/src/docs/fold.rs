@@ -52,27 +52,6 @@ pub fn flat_docs(home: &Home, scope: Scope) -> Result<Vec<String>> {
     Ok(out)
 }
 
-// The flat docs of the whole store, for `ag doctor`.
-pub fn all_flat_docs(home: &Home) -> Result<Vec<String>> {
-    let mut out = Vec::new();
-    for project in scopes(home)? {
-        out.extend(flat_docs(home, scope_of(&project))?);
-    }
-    Ok(out)
-}
-
-pub fn flat_doc_line(path: &str) -> String {
-    if path.ends_with(".md") {
-        return format!("flat doc: {path} is no doc. Run `ag docs fold` to make it a folder");
-    }
-    let (doc, kind) = path
-        .rsplit_once('.')
-        .map_or((path, ""), |(doc, kind)| (doc, kind));
-    format!(
-        "flat doc: {path} belongs to no doc. Move it to {doc}/{kind}/ by hand, or remove it if {doc}/{kind}/ already holds it"
-    )
-}
-
 // One flat doc and the folders that belong to it.
 struct Flat {
     name: String,
@@ -85,24 +64,14 @@ struct Flat {
 // into it. Every target is checked before the first move. Each scope gets
 // one commit, which moves what git holds and leaves a local edit to the
 // next sync and its screen.
-pub fn fold(home: &Home) -> Result<Vec<String>> {
-    fold_with(home, &|message| {
-        if !crate::git::succeeds(&home.root, &["diff", "--cached", "--quiet"]) {
-            crate::git::run(&home.root, &["commit", "--quiet", "-m", message])?;
-        }
-        Ok(())
-    })
-}
-
-// The fold, with the commit of each scope's moves left to `commit`: a store
-// commits what git already held, as its owner; the server records every
-// move in its history, as itself.
+// The fold, with the commit of each scope's moves left to `commit`: the
+// server records every move in its history, as itself.
 pub fn fold_with(home: &Home, commit: &dyn Fn(&str) -> Result<()>) -> Result<Vec<String>> {
-    let _turn = crate::sync::take_turn(&home.root)?;
+    let _turn = super::take_turn(&home.root)?;
     let in_git = home.root.join(".git").exists();
     if in_git && !crate::git::succeeds(&home.root, &["diff", "--cached", "--quiet"]) {
         return Err(Error::new(
-            "the store has staged changes. Run `ag sync` first, then fold",
+            "the folder has staged changes: commit or unstage them first, then fold",
         ));
     }
     let mut plan = Vec::new();

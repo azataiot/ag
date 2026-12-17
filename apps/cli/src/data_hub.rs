@@ -1,16 +1,13 @@
-// The hub that datasets and models go to. With an ag server it is the
-// server's, one for the whole team, since it names the team's namespace on
-// the hub; anyone reads it and an admin changes it with `ag data hub`.
-// Without a server it is in this machine's config.toml, as `ag setup`
-// wrote it.
+// The hub that datasets and models go to. It is the ag server's, one for
+// the whole team, since it names the team's namespace on the hub; anyone
+// reads it and an admin changes it with `ag data hub`.
 //
 // It lives apart from data_cmd so that the datasets commands can change
 // without touching where their hub comes from.
 
-use ag_core::remote::Remote;
+use ag_core::Result;
 use ag_core::server::db::{HubChange, HubSettings};
-use ag_core::user_settings::{HubAccess, UserSettings};
-use ag_core::{Error, Result};
+use ag_core::user_settings::HubAccess;
 use clap::Args;
 
 #[derive(Args)]
@@ -40,22 +37,16 @@ impl HubArgs {
     }
 }
 
-// What `ag data` reaches the hub with: the server's settings when this
-// machine uses one, otherwise this machine's config.toml.
+// What `ag data` reaches the hub with: the server's settings.
 pub fn hub_access() -> Result<HubAccess> {
-    match Remote::configured()? {
-        Some(remote) => remote.hub_settings()?.access(),
-        None => UserSettings::load()?.hub(),
-    }
+    crate::remote_cmd::require("datasets live")?
+        .hub_settings()?
+        .access()
 }
 
 // `ag data hub`: prints the server's hub settings, or sets the ones given.
 pub fn run(args: HubArgs) -> Result<Vec<String>> {
-    let remote = Remote::configured()?.ok_or_else(|| {
-        Error::new(
-            "the hub settings live on the ag server, and this machine uses none: run `ag remote set <url>`, or without a server set them with `ag setup --hub-endpoint <url> --hub-namespace <name> --hub-token <secret name>`",
-        )
-    })?;
+    let remote = crate::remote_cmd::require("the hub settings live")?;
     let change = args.change();
     if change.is_empty() {
         return Ok(shown(&remote.hub_settings()?));

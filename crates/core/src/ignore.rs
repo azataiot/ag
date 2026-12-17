@@ -1,17 +1,7 @@
-use crate::{Error, Home, Result, git};
+use crate::{Error, Result, git};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-// Anchored to the repo root: a bare `a3t` would also hide `projects/a3t/`
-// inside the store, and `a3t/` would not match the link, which is a file.
-pub const GLOBAL_ENTRY: &str = "/a3t";
-
-pub fn ensure_global_entry() -> Result<PathBuf> {
-    let path = excludes_file()?;
-    ensure_lines(&path, &[GLOBAL_ENTRY], false)?;
-    Ok(path)
-}
 
 // A clone's own .gitignore must not be a symlink, because a3t would write
 // through it. The user's global ignore file may be one, which is their choice.
@@ -49,71 +39,6 @@ pub fn ensure_lines(path: &Path, wanted: &[&str], refuse_symlink: bool) -> Resul
         writeln!(file, "{line}")?;
     }
     Ok(true)
-}
-
-// The user's own ignore file, kept in the store so that one edit reaches every
-// machine. It has no dot in its name: git would apply a `.gitignore` in the
-// store to the store's own paths.
-pub fn store_file(home: &Home) -> PathBuf {
-    home.root.join("user").join("gitignore")
-}
-
-fn rules_of(text: &str) -> impl Iterator<Item = &str> {
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-}
-
-// Points git's global ignore at the file in the store. The first machine
-// gives its own file to the store. A later machine stops when it holds a
-// rule that the store lacks, unless `drop` says to lose it.
-// None when git reads the store file already.
-pub fn use_store_file(home: &Home, drop: bool) -> Result<Option<PathBuf>> {
-    let stored = store_file(home);
-    let current = excludes_file()?;
-    if current == stored {
-        return Ok(None);
-    }
-    let local = match std::fs::read_to_string(&current) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => {
-            return Err(Error::new(format!(
-                "cannot read {}: {e}",
-                current.display()
-            )));
-        }
-    };
-    match std::fs::read_to_string(&stored) {
-        Ok(shared) => {
-            let missing: Vec<&str> = rules_of(&local)
-                .filter(|rule| !rules_of(&shared).any(|s| s == *rule))
-                .collect();
-            if !missing.is_empty() && !drop {
-                return Err(Error::new(format!(
-                    "{} holds rules that {} lacks:\n  {}\nAdd them to the store file, or pass --drop to lose them on this machine",
-                    current.display(),
-                    stored.display(),
-                    missing.join("\n  ")
-                )));
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if let Some(parent) = stored.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(&stored, &local)?;
-        }
-        Err(e) => return Err(Error::new(format!("cannot read {}: {e}", stored.display()))),
-    }
-    let done = Command::new("git")
-        .args(["config", "--global", "core.excludesFile"])
-        .arg(&stored)
-        .status()?;
-    if !done.success() {
-        return Err(Error::new("git config --global core.excludesFile failed"));
-    }
-    Ok(Some(stored))
 }
 
 // Git reads $XDG_CONFIG_HOME/git/ignore, else ~/.config/git/ignore, when

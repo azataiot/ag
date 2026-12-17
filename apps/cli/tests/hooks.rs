@@ -7,59 +7,93 @@ const A3T: &str = "[project]\nname = \"myapp\"\nstore = \"a3t\"\n";
 const OTHER: &str = "[project]\nname = \"myapp\"\nstore = \"other-tool\"\n";
 const NO_KEY: &str = "[project]\nname = \"myapp\"\n";
 
-fn remote_files(home: &Path) -> String {
-    git(home, &["fetch", "-q", "origin"]);
-    git(home, &["ls-tree", "-r", "--name-only", "FETCH_HEAD"])
+// A server with these projects and their rules, and the machine alpha that
+// uses it. A project with no rules has an empty text.
+fn serve(s: &Sandbox, projects: &[(&str, &str)]) -> TestServer {
+    let server = s.server_seeded(|data| {
+        for (name, rules) in projects {
+            let dir = data.join("projects").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            if !rules.is_empty() {
+                write(&dir.join("AGENTS.md"), rules);
+            }
+        }
+    });
+    s.connect(&server, "alpha");
+    s.cache("alpha");
+    server
 }
 
-fn pending(home: &Path) -> String {
-    git(home, &["status", "--porcelain", "-uall"])
+// This machine's copy of a project's rules on the server.
+fn served_rules(s: &Sandbox, project: &str) -> PathBuf {
+    s.root
+        .join(format!("home/ag-alpha/mirror/projects/{project}/AGENTS.md"))
+}
+
+#[test]
+fn the_session_hooks_do_nothing_without_a_server() {
+    let s = Sandbox::new();
+    s.cache("alpha");
+    let repo = s.repo("myapp", A3T);
+    for event in ["session-start", "stop"] {
+        let out = s.az("alpha", &repo, &["hook", event]);
+        assert_ok(&out);
+        assert_eq!(stdout(&out), "", "{event}");
+        assert_eq!(stderr(&out), "", "{event}");
+    }
+    assert!(std::fs::symlink_metadata(repo.join("a3t")).is_err());
 }
 
 #[test]
 fn session_start_does_nothing_in_a_repo_that_a3t_does_not_own() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    let _server = serve(&s, &[("myapp", "# Rules\n")]);
     for (name, toml) in [("one", NO_KEY), ("two", OTHER)] {
         let repo = s.repo(name, toml);
-        write(&s.a3t_home("alpha").join("projects/note.md"), "pending\n");
-        let out = s.az("alpha", &repo, &["hook", "session-start"]);
-        assert_ok(&out);
-        assert_eq!(stdout(&out), "", "{name}");
-        assert_eq!(stderr(&out), "", "{name}");
+        for event in ["session-start", "stop"] {
+            let out = s.az("alpha", &repo, &["hook", event]);
+            assert_ok(&out);
+            assert_eq!(stdout(&out), "", "{name} {event}");
+            assert_eq!(stderr(&out), "", "{name} {event}");
+        }
         assert!(
             std::fs::symlink_metadata(repo.join("a3t")).is_err(),
             "{name}"
         );
-        assert!(pending(&s.a3t_home("alpha")).contains("note.md"), "{name}");
+        assert!(
+            std::fs::symlink_metadata(repo.join("AGENTS.md")).is_err(),
+            "{name}"
+        );
     }
 }
 
 #[test]
-fn session_start_links_the_project_and_its_rules_and_syncs() {
+fn session_start_links_the_project_and_its_rules() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    let _server = serve(&s, &[("myapp", "# Rules\n")]);
     let repo = s.repo("myapp", A3T);
-    let home = s.a3t_home("alpha");
-    write(&home.join("projects/myapp/AGENTS.md"), "# Rules\n");
 
     let out = s.az("alpha", &repo, &["hook", "session-start"]);
     assert_ok(&out);
-    assert_eq!(stdout(&out), "", "{}", stdout(&out));
+    assert_eq!(
+        stdout(&out),
+        "ag: AGENTS.md: linked from the server",
+        "{}",
+        stdout(&out)
+    );
     assert_eq!(
         std::fs::read_link(repo.join("a3t")).unwrap(),
-        home.join("projects/myapp")
+        s.a3t_home("alpha").join("projects/myapp")
     );
     assert_eq!(
         std::fs::read_link(repo.join("AGENTS.md")).unwrap(),
-        PathBuf::from("a3t/AGENTS.md")
+        served_rules(&s, "myapp")
     );
     assert_eq!(
         std::fs::read_to_string(repo.join("AGENTS.md")).unwrap(),
         "# Rules\n"
     );
     assert_eq!(s.git(&repo, &["status", "--porcelain"]), "?? az.toml");
-    assert!(remote_files(&home).contains("projects/myapp/AGENTS.md"));
 
     let again = s.az("alpha", &repo, &["hook", "session-start"]);
     assert_ok(&again);
@@ -69,7 +103,7 @@ fn session_start_links_the_project_and_its_rules_and_syncs() {
 #[test]
 fn session_start_links_the_folder_that_the_hook_input_names() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    let _server = serve(&s, &[("myapp", "")]);
     let start = s.repo("start", A3T);
     let session = s.repo("session", A3T);
     let input = format!(
@@ -90,7 +124,7 @@ fn session_start_links_the_folder_that_the_hook_input_names() {
 #[test]
 fn session_start_uses_the_start_folder_when_the_input_names_no_usable_folder() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    let _server = serve(&s, &[("myapp", "")]);
     let start = s.repo("start", A3T);
     let session = s.repo("session", A3T);
     let missing = s.root.join("missing");
@@ -120,7 +154,7 @@ fn session_start_uses_the_start_folder_when_the_input_names_no_usable_folder() {
 #[test]
 fn session_start_does_not_wait_for_an_input_that_never_closes() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    let _server = serve(&s, &[("myapp", "")]);
     let start = s.repo("start", A3T);
     let mut child = s
         .command(
@@ -142,9 +176,9 @@ fn session_start_does_not_wait_for_an_input_that_never_closes() {
 }
 
 #[test]
-fn session_start_names_the_store_folder_for_the_file_pane_when_asked() {
+fn session_start_names_the_cache_folder_for_the_file_pane_when_asked() {
     let s = Sandbox::new();
-    s.cache("alpha");
+    let _server = serve(&s, &[("myapp", "")]);
     let repo = s.repo("myapp", A3T);
     let out = s.az(
         "alpha",
@@ -163,7 +197,7 @@ fn session_start_names_the_store_folder_for_the_file_pane_when_asked() {
 #[test]
 fn a_store_value_of_another_tool_is_not_a3ts_and_doctor_shows_it() {
     let s = Sandbox::new();
-    s.cache("alpha");
+    let _server = serve(&s, &[("myapp", "")]);
     let repo = s.repo("myapp", "[project]\nname = \"myapp\"\nstore = \"a3\"\n");
     let out = s.az("alpha", &repo, &["hook", "session-start"]);
     assert_ok(&out);
@@ -181,15 +215,12 @@ fn a_store_value_of_another_tool_is_not_a3ts_and_doctor_shows_it() {
 #[test]
 fn a_store_key_that_is_not_text_is_an_error() {
     let s = Sandbox::new();
-    s.cache("alpha");
+    let _server = serve(&s, &[("myapp", "")]);
     let repo = s.repo("myapp", "[project]\nname = \"myapp\"\nstore = 3\n");
     let out = s.az("alpha", &repo, &["hook", "session-start"]);
     assert_ok(&out);
-    assert!(
-        stdout(&out).contains("store must be text"),
-        "{}",
-        stdout(&out)
-    );
+    let said = stdout(&out);
+    assert_eq!(said.matches("store must be text").count(), 1, "{said}");
     assert!(std::fs::symlink_metadata(repo.join("a3t")).is_err());
     // A key that cannot be read never opens the key folder.
     let guard = s.az_input("alpha", &repo, &["guard"], &guard_input(&s, &repo));
@@ -199,7 +230,7 @@ fn a_store_key_that_is_not_text_is_an_error() {
 #[test]
 fn a_hook_outside_any_project_is_silent() {
     let s = Sandbox::new();
-    s.cache("alpha");
+    let _server = serve(&s, &[]);
     let dir = s.root.join("plain");
     std::fs::create_dir_all(&dir).unwrap();
     for event in ["session-start", "stop"] {
@@ -208,126 +239,6 @@ fn a_hook_outside_any_project_is_silent() {
         assert_eq!(stdout(&out), "");
         assert_eq!(stderr(&out), "");
     }
-}
-
-#[test]
-fn a_sync_conflict_at_session_start_is_one_line_and_the_session_goes_on() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    s.setup("beta");
-    let repo = s.repo("myapp", A3T);
-    let doc = "projects/myapp/docs/note/index.md";
-    write(&s.a3t_home("beta").join(doc), "beta\n");
-    assert_ok(&s.az("beta", &s.root, &["sync"]));
-    write(&s.a3t_home("alpha").join(doc), "alpha\n");
-
-    let out = s.az("alpha", &repo, &["hook", "session-start"]);
-    assert_ok(&out);
-    let text = stdout(&out);
-    assert_eq!(text.lines().count(), 1, "{text}");
-    assert!(
-        text.contains("conflict in") && text.contains("note/index.md"),
-        "{text}"
-    );
-    assert_eq!(
-        std::fs::read_to_string(s.a3t_home("alpha").join(doc)).unwrap(),
-        "alpha\n"
-    );
-}
-
-#[test]
-fn a_session_hook_syncs_its_own_project_and_leaves_the_others() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let repo = s.repo("myapp", A3T);
-    let home = s.a3t_home("alpha");
-    write(&home.join("projects/myapp/docs/mine/index.md"), "mine\n");
-    write(&home.join("projects/other/docs/draft/index.md"), "half\n");
-
-    let out = s.az("alpha", &repo, &["hook", "session-start"]);
-    assert_ok(&out);
-    assert_eq!(stdout(&out), "", "{}", stdout(&out));
-    let remote = remote_files(&home);
-    assert!(
-        remote.contains("projects/myapp/docs/mine/index.md"),
-        "{remote}"
-    );
-    assert!(!remote.contains("projects/other/"), "{remote}");
-    assert_eq!(
-        std::fs::read_to_string(home.join("projects/other/docs/draft/index.md")).unwrap(),
-        "half\n"
-    );
-
-    // A plain sync takes every project.
-    assert_ok(&s.az("alpha", &s.root, &["sync"]));
-    assert!(remote_files(&home).contains("projects/other/docs/draft/index.md"));
-}
-
-#[test]
-fn a_session_hook_pulls_around_a_draft_in_another_project() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    s.setup("beta");
-    let repo = s.repo("myapp", A3T);
-    let theirs = "projects/other/docs/note/index.md";
-    let draft = "projects/other/docs/draft/index.md";
-    write(&s.a3t_home("beta").join(theirs), "beta\n");
-    assert_ok(&s.az("beta", &s.root, &["sync"]));
-    let alpha = s.a3t_home("alpha");
-    write(&alpha.join(draft), "half\n");
-    write(&alpha.join("projects/myapp/docs/mine/index.md"), "mine\n");
-
-    let out = s.az("alpha", &repo, &["hook", "session-start"]);
-    assert_ok(&out);
-    assert_eq!(stdout(&out), "", "{}", stdout(&out));
-    let remote = remote_files(&alpha);
-    assert!(
-        remote.contains("projects/myapp/docs/mine/index.md"),
-        "{remote}"
-    );
-    assert!(!remote.contains(draft), "{remote}");
-    assert_eq!(
-        std::fs::read_to_string(alpha.join(theirs)).unwrap(),
-        "beta\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(alpha.join(draft)).unwrap(),
-        "half\n"
-    );
-}
-
-#[test]
-fn stop_syncs_once_inside_five_minutes() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let repo = s.repo("myapp", A3T);
-    let home = s.a3t_home("alpha");
-    write(&home.join("projects/myapp/docs/one/index.md"), "one\n");
-    assert_ok(&s.az("alpha", &repo, &["hook", "stop"]));
-    assert!(remote_files(&home).contains("docs/one/index.md"));
-
-    write(&home.join("projects/myapp/docs/two/index.md"), "two\n");
-    assert_ok(&s.az("alpha", &repo, &["hook", "stop"]));
-    assert!(pending(&home).contains("docs/two/"));
-    assert!(!remote_files(&home).contains("docs/two/index.md"));
-}
-
-#[test]
-fn stop_syncs_the_project_of_the_folder_that_the_hook_input_names() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let repo = s.repo("myapp", A3T);
-    let start = s.root.join("plain");
-    std::fs::create_dir_all(&start).unwrap();
-    let home = s.a3t_home("alpha");
-    write(&home.join("projects/myapp/docs/one.md"), "one\n");
-    let input = format!(
-        "{{\"hook_event_name\":\"Stop\",\"cwd\":\"{}\"}}",
-        repo.display()
-    );
-
-    assert_ok(&s.az_input("alpha", &start, &["hook", "stop"], &input));
-    assert!(remote_files(&home).contains("docs/one.md"));
 }
 
 // A machine set to use an ag server, with or without a token yet. The
@@ -342,52 +253,42 @@ fn with_server(s: &Sandbox, cwd: &Path, args: &[&str], token: bool) -> std::proc
 }
 
 #[test]
-fn the_session_hooks_do_not_sync_the_store_when_a_server_is_set() {
-    for token in [true, false] {
-        let s = Sandbox::new();
-        s.setup("alpha");
-        let repo = s.repo("myapp", A3T);
-        let home = s.a3t_home("alpha");
-        write(&home.join("projects/myapp/docs/one/index.md"), "one\n");
-        let pushed = s.git(&home, &["ls-remote", "origin"]);
-        for event in ["session-start", "stop"] {
-            let out = with_server(&s, &repo, &["hook", event], token);
-            assert_ok(&out);
-            assert!(!stdout(&out).contains("sync"), "{token} {event}: {out:?}");
-        }
-        assert!(pending(&home).contains("docs/one/"), "{token}");
-        assert_eq!(s.git(&home, &["ls-remote", "origin"]), pushed, "{token}");
-        // The project is still linked, from the store as before.
-        assert_eq!(
-            std::fs::read_link(repo.join("a3t")).unwrap(),
-            home.join("projects/myapp")
-        );
+fn the_session_hooks_go_on_when_the_server_does_not_answer() {
+    let s = Sandbox::new();
+    s.cache("alpha");
+    let repo = s.repo("myapp", A3T);
+    for event in ["session-start", "stop"] {
+        assert_ok(&with_server(&s, &repo, &["hook", event], true));
     }
+    // The project is still linked to this machine's cache.
+    assert_eq!(
+        std::fs::read_link(repo.join("a3t")).unwrap(),
+        s.a3t_home("alpha").join("projects/myapp")
+    );
 }
 
 #[test]
-fn stop_does_nothing_in_a_repo_that_a3t_does_not_own() {
+fn a_session_hook_with_no_token_yet_says_so_in_one_line() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    let repo = s.repo("myapp", NO_KEY);
-    let home = s.a3t_home("alpha");
-    write(&home.join("projects/myapp/docs/one/index.md"), "one\n");
-    assert_ok(&s.az("alpha", &repo, &["hook", "stop"]));
-    assert!(pending(&home).contains("docs/one/"));
+    s.cache("alpha");
+    let repo = s.repo("myapp", A3T);
+    for event in ["session-start", "stop"] {
+        let out = with_server(&s, &repo, &["hook", event], false);
+        assert_ok(&out);
+        let said = stdout(&out);
+        assert_eq!(said.lines().count(), 1, "{event}: {said}");
+        assert!(said.contains("ag remote login"), "{event}: {said}");
+    }
 }
 
 #[test]
 fn the_rules_link_leaves_a_real_file_and_a_tracked_file_alone() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
+    let _server = serve(&s, &[("real", "server\n"), ("tracked", "server\n")]);
 
     let real = s.repo("real", "[project]\nname = \"real\"\nstore = \"a3t\"\n");
-    write(&home.join("projects/real/AGENTS.md"), "store\n");
     write(&real.join("AGENTS.md"), "mine\n");
-    let out = s.az("alpha", &real, &["hook", "session-start"]);
-    assert_ok(&out);
-    assert!(stdout(&out).contains("AGENTS.md"), "{}", stdout(&out));
+    assert_ok(&s.az("alpha", &real, &["hook", "session-start"]));
     assert_eq!(
         std::fs::read_to_string(real.join("AGENTS.md")).unwrap(),
         "mine\n"
@@ -402,30 +303,24 @@ fn the_rules_link_leaves_a_real_file_and_a_tracked_file_alone() {
         "tracked",
         "[project]\nname = \"tracked\"\nstore = \"a3t\"\n",
     );
-    write(&home.join("projects/tracked/AGENTS.md"), "store\n");
     write(&tracked.join("AGENTS.md"), "mine\n");
     s.git(&tracked, &["add", "AGENTS.md"]);
     s.git(&tracked, &["commit", "-q", "-m", "rules"]);
     std::fs::remove_file(tracked.join("AGENTS.md")).unwrap();
     let out = s.az("alpha", &tracked, &["hook", "session-start"]);
     assert_ok(&out);
-    assert!(stdout(&out).contains("tracks"), "{}", stdout(&out));
     assert!(std::fs::symlink_metadata(tracked.join("AGENTS.md")).is_err());
 }
 
 #[test]
 fn init_links_the_rules_too() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    let _server = serve(&s, &[("myapp", "# Rules\n")]);
     let repo = s.repo("myapp", NO_KEY);
-    write(
-        &s.a3t_home("alpha").join("projects/myapp/AGENTS.md"),
-        "# Rules\n",
-    );
     assert_ok(&s.az("alpha", &repo, &["init"]));
     assert_eq!(
         std::fs::read_link(repo.join("AGENTS.md")).unwrap(),
-        PathBuf::from("a3t/AGENTS.md")
+        served_rules(&s, "myapp")
     );
 }
 
@@ -723,32 +618,11 @@ fn guard_answers_agy_with_a_deny_decision() {
 }
 
 #[test]
-fn session_start_syncs_the_rules_past_a_global_ignore_of_their_name() {
+fn session_start_names_an_a3t_folder_it_cannot_link_and_still_links_the_rules() {
     let s = Sandbox::new();
-    write(Path::new(&s.remote("global-ignore")), "AGENTS.md\n");
-    s.setup("alpha");
+    let _server = serve(&s, &[("myapp", "# Rules\n")]);
     let repo = s.repo("myapp", A3T);
-    let home = s.a3t_home("alpha");
-    write(&home.join("projects/myapp/AGENTS.md"), "# Rules\n");
-
-    assert_ok(&s.az("alpha", &repo, &["hook", "session-start"]));
-    assert!(
-        remote_files(&home).contains("projects/myapp/AGENTS.md"),
-        "{}",
-        remote_files(&home)
-    );
-}
-
-#[test]
-fn session_start_links_no_rules_through_a_folder_that_init_refused() {
-    let s = Sandbox::new();
-    s.cache("alpha");
-    let repo = s.repo("myapp", A3T);
-    write(
-        &s.a3t_home("alpha").join("projects/myapp/AGENTS.md"),
-        "# Rules\n",
-    );
-    write(&repo.join("a3t/AGENTS.md"), "# Not the store\n");
+    write(&repo.join("a3t/AGENTS.md"), "# Not the cache\n");
 
     let out = s.az("alpha", &repo, &["hook", "session-start"]);
     assert_ok(&out);
@@ -757,23 +631,9 @@ fn session_start_links_no_rules_through_a_folder_that_init_refused() {
         "{}",
         stdout(&out)
     );
-    assert!(std::fs::symlink_metadata(repo.join("AGENTS.md")).is_err());
-}
-
-#[test]
-fn session_start_links_rules_that_arrive_in_its_own_sync() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    s.setup("beta");
-    let repo = s.repo("myapp", A3T);
-    let beta = s.a3t_home("beta");
-    write(&beta.join("projects/myapp/AGENTS.md"), "# Rules\n");
-    assert_ok(&s.az("beta", &repo, &["sync"]));
-
-    assert_ok(&s.az("alpha", &repo, &["hook", "session-start"]));
     assert_eq!(
-        std::fs::read_to_string(repo.join("AGENTS.md")).unwrap(),
-        "# Rules\n"
+        std::fs::read_link(repo.join("AGENTS.md")).unwrap(),
+        served_rules(&s, "myapp")
     );
 }
 
@@ -800,28 +660,6 @@ fn hooks_install_keeps_the_file_mode_and_follows_no_planted_link() {
         std::fs::read_to_string(&file)
             .unwrap()
             .contains("a3t-guard")
-    );
-}
-
-#[test]
-fn sync_adds_the_rules_exception_to_a_store_from_before_it() {
-    let s = Sandbox::new();
-    write(Path::new(&s.remote("global-ignore")), "AGENTS.md\n");
-    s.setup("alpha");
-    let repo = s.repo("myapp", A3T);
-    let home = s.a3t_home("alpha");
-    let ignore = std::fs::read_to_string(home.join(".gitignore")).unwrap();
-    write(
-        &home.join(".gitignore"),
-        &ignore.replace("!/projects/*/AGENTS.md\n", ""),
-    );
-    write(&home.join("projects/myapp/AGENTS.md"), "# Rules\n");
-
-    assert_ok(&s.az("alpha", &repo, &["sync"]));
-    assert!(
-        remote_files(&home).contains("projects/myapp/AGENTS.md"),
-        "{}",
-        remote_files(&home)
     );
 }
 

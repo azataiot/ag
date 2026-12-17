@@ -220,7 +220,7 @@ async fn read_dataset(State(app): Shared, viewer: Viewer, Path(parts): Parts) ->
     }
     blocking(move || {
         let (project, name) = (part(&parts, "project"), part(&parts, "dataset"));
-        match datasets::Pointers::pointer(&app.home, &project, &name) {
+        match datasets::find(&app.home, &project, &name) {
             Ok(dataset) => Json(DatasetFound { dataset }).into_response(),
             Err(e) => failed(&app, &e),
         }
@@ -275,15 +275,13 @@ async fn answer_brief(app: Arc<App>, viewer: Viewer, route: Route) -> Response {
     if let Err(response) = reader(viewer) {
         return response;
     }
-    blocking(
-        move || match brief::of_route(&app.home, &route, brief::Seen::Server) {
-            Ok(found) => Json(BriefLines {
-                lines: found.lines.iter().map(|l| shown(&app.home, l)).collect(),
-                warnings: found.warnings.iter().map(|w| shown(&app.home, w)).collect(),
-            })
-            .into_response(),
-            Err(e) => failed(&app, &e),
-        },
-    )
+    blocking(move || match brief::of_route(&app.home, &route) {
+        Ok(found) => Json(BriefLines {
+            lines: found.lines.iter().map(|l| shown(&app.home, l)).collect(),
+            warnings: found.warnings.iter().map(|w| shown(&app.home, w)).collect(),
+        })
+        .into_response(),
+        Err(e) => failed(&app, &e),
+    })
     .await
 }

@@ -769,6 +769,9 @@ struct SearchQuery {
     limit: Option<usize>,
     #[serde(default)]
     kind: Option<String>,
+    // Only docs with this `disposition:`, finished ones too.
+    #[serde(default)]
+    disposition: Option<String>,
     // Finished docs too.
     #[serde(default)]
     all: bool,
@@ -801,7 +804,7 @@ async fn find(State(app): Shared, viewer: Viewer, Query(query): Query<SearchQuer
 fn found(app: &App, viewer: &Viewer, query: &SearchQuery) -> ag_core::Result<Vec<Found>> {
     let filter = search::Filter {
         kind: query.kind.clone(),
-        disposition: None,
+        disposition: query.disposition.clone(),
         all: query.all,
         hidden: app.reach(viewer)?.hidden(),
     };

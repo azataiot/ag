@@ -1,25 +1,24 @@
 use crate::secrets_cmd::Outcome;
-use ag_core::{
-    Home, Project, Result, hook, hooks_install, memory, permissions_install, rules, skills,
-};
+use ag_core::{Home, Project, Result, hook, hooks_install, permissions_install, rules, skills};
 use clap::Subcommand;
 use std::path::Path;
 
 #[derive(Subcommand)]
 pub enum HookEvent {
-    /// Link the project, its rules and its skills, then sync
+    /// Link the project, its rules and its skills from the ag server, and
+    /// fetch its memory
     SessionStart {
-        /// Ask the Claude desktop app to grant the store folder
+        /// Ask the Claude desktop app to grant the cache folder
         #[arg(long)]
         file_pane_hint: bool,
     },
-    /// Sync, at most once in five minutes
+    /// Say where the session works now, and send changed memory notes
     Stop,
 }
 
 #[derive(Subcommand)]
 pub enum RulesAction {
-    /// Link user/AGENTS.md for one agent: claude, codex, agy, grok or pi
+    /// Link the global rules for one agent: claude, codex, agy, grok or pi
     Install {
         agent: Option<String>,
         /// Every agent
@@ -60,7 +59,7 @@ pub enum HooksAction {
         /// Every agent
         #[arg(long)]
         all: bool,
-        /// Also the permission rules for the store and az
+        /// Also the permission rules for this machine's cache and ag
         #[arg(long)]
         permissions: bool,
         /// Also the link to the global rules file, as `ag rules install`
@@ -71,16 +70,18 @@ pub enum HooksAction {
 
 #[derive(Subcommand)]
 pub enum MemoryAction {
-    /// Give an agent's memory folder a home in the store, or on the ag server: claude, codex or grok
+    /// Give an agent's memory folder a home on the ag server: claude, codex or grok
     Link {
         agent: String,
         /// Also take over a folder that links somewhere else
         #[arg(long)]
         adopt_link: bool,
     },
-    /// Agent memory folders in the store
+    /// The memory notes on the ag server, yours and this project's
     List,
-    /// Print an agent's markdown notes
+    /// Gone: the ag server keeps memory as notes. It says to use
+    /// `ag memory list` and `ag memory read`
+    #[command(hide = true)]
     Show {
         agent: String,
         #[arg(long)]
@@ -96,7 +97,7 @@ pub enum MemoryAction {
         #[arg(long)]
         project: Option<String>,
     },
-    /// Copy a machine's notes from the store into an empty agent folder
+    /// Copy a machine's Codex notes from the ag server into an empty Codex folder
     Restore {
         agent: String,
         /// The machine whose notes to copy
@@ -205,61 +206,47 @@ impl SkillsAction {
 }
 
 // A hook must never fail a session, so every problem is a line and the exit
-// code stays 0.
+// code stays 0. With no ag server there is nothing to link or tell, and the
+// hooks say nothing.
 pub fn run_hook(event: &HookEvent) -> Outcome {
-    let input = hook_input();
-    let located = Home::locate().and_then(|home| {
-        let start = std::env::current_dir()?;
-        Ok((home, hook::session_folder(&input, start)))
-    });
-    // A machine that uses an ag server starts the agent's session there,
-    // and may have no store at all.
-    let remote = ag_core::remote::Remote::configured();
-    let mut lines = match (&remote, event) {
-        (Ok(Some(remote)), HookEvent::SessionStart { .. }) => {
-            let mut lines = crate::remote_cmd::register(remote);
-            // Rules and skills come from the server, store or no store.
-            let here = std::env::current_dir()
-                .map(|start| hook::session_folder(&input, start))
-                .unwrap_or_default();
-            lines.extend(hook::server_links(remote, &here));
-            lines.extend(crate::remote_cmd::place(remote, &here));
-            lines
+    let remote = match ag_core::remote::Remote::configured() {
+        Ok(Some(remote)) => remote,
+        Ok(None) => return Vec::new().into(),
+        Err(e) => {
+            return Outcome {
+                lines: vec![format!("ag: {e}")],
+                code: 0,
+            };
         }
-        (Ok(Some(remote)), HookEvent::Stop) => {
-            let here = std::env::current_dir()
-                .map(|start| hook::session_folder(&input, start))
-                .unwrap_or_default();
-            crate::remote_cmd::place(remote, &here)
-        }
-        (Err(e), _) => vec![format!("ag: {e}")],
-        _ => Vec::new(),
     };
-    // A server that is set but cannot be read, such as one with no token
-    // yet, still counts: the server, not git, is then the source of truth,
-    // so the hooks do not sync the store.
-    let uses_server = !matches!(remote, Ok(None));
-    // With a server, the a3t home needs no store: it is this machine's
-    // cache, where the ./a3t link points and the agents' memory is kept.
-    let served = remote.as_ref().ok().and_then(Option::as_ref);
-    lines.extend(match (located, event) {
-        (Err(_), _) if uses_server => Vec::new(),
-        (Err(e), _) => vec![format!("a3t: {e}")],
-        (Ok((home, cwd)), HookEvent::SessionStart { file_pane_hint }) => {
-            let mut lines = hook::session_start_with(&home, &cwd, *file_pane_hint, uses_server);
-            if let Some(remote) = served {
-                lines.extend(hook::server_memory_start(&home, remote, &cwd));
+    let input = hook_input();
+    let here = std::env::current_dir()
+        .map(|start| hook::session_folder(&input, start))
+        .unwrap_or_default();
+    // The a3t home is this machine's cache, where the ./a3t link points and
+    // the agents' memory is kept.
+    let home = Home::locate();
+    let mut lines = Vec::new();
+    match event {
+        HookEvent::SessionStart { file_pane_hint } => {
+            lines.extend(crate::remote_cmd::register(&remote));
+            lines.extend(hook::server_links(&remote, &here));
+            lines.extend(crate::remote_cmd::place(&remote, &here));
+            match &home {
+                Ok(home) => {
+                    lines.extend(hook::session_start(home, &here, *file_pane_hint));
+                    lines.extend(hook::server_memory_start(home, &remote, &here));
+                }
+                Err(e) => lines.push(format!("ag: {e}")),
             }
-            lines
         }
-        (Ok((home, cwd)), HookEvent::Stop) => {
-            let mut lines = hook::stop(&home, &cwd, uses_server);
-            if let Some(remote) = served {
-                lines.extend(hook::server_memory_stop(&home, remote, &cwd));
+        HookEvent::Stop => {
+            lines.extend(crate::remote_cmd::place(&remote, &here));
+            if let Ok(home) = &home {
+                lines.extend(hook::server_memory_stop(home, &remote, &here));
             }
-            lines
         }
-    });
+    }
     Outcome { lines, code: 0 }
 }
 
@@ -281,6 +268,8 @@ fn hook_input() -> Vec<u8> {
         .unwrap_or_default()
 }
 
+// The permission rules are for this machine's cache; the global rules are
+// the ag server's, linked from this machine's copy, fetched fresh first.
 pub fn hooks(home: &Home, action: HooksAction) -> Result<Vec<String>> {
     let HooksAction::Install {
         agent,
@@ -290,6 +279,13 @@ pub fn hooks(home: &Home, action: HooksAction) -> Result<Vec<String>> {
     } = action;
     let user_home = ag_core::home::user_home()?;
     let agents = chosen_agents(agent, all)?;
+    let mirror = if link_rules {
+        let remote = crate::remote_cmd::require("the global rules live")?;
+        remote.fetch_kit(None)?;
+        Some(remote.mirror())
+    } else {
+        None
+    };
     // Every change is judged before the first write, so a refusal
     // leaves each agent as it was.
     let mut edits = hooks_install::Edits::default();
@@ -303,11 +299,11 @@ pub fn hooks(home: &Home, action: HooksAction) -> Result<Vec<String>> {
                 &mut edits, home, agent, &user_home,
             )?);
         }
-        if link_rules {
-            rules::check_global(home, agent, &user_home)?;
+        if let Some(mirror) = &mirror {
+            rules::check_global(mirror, agent, &user_home)?;
         }
     }
-    for &agent in agents.iter().filter(|_| link_rules) {
+    for &agent in agents.iter().filter(|_| mirror.is_some()) {
         let target = rules::global_target(agent, &user_home);
         if edits.touches(&target) {
             return Err(ag_core::Error::new(format!(
@@ -317,98 +313,22 @@ pub fn hooks(home: &Home, action: HooksAction) -> Result<Vec<String>> {
         }
     }
     edits.write()?;
-    if link_rules {
+    if let Some(mirror) = &mirror {
         for &agent in &agents {
-            lines.push(rules::install_global(home, agent, &user_home)?);
+            lines.push(rules::install_global(mirror, agent, &user_home)?);
         }
     }
     Ok(lines)
 }
 
-pub fn rules(home: &Home, cwd: &Path, action: RulesAction) -> Result<Vec<String>> {
-    let (agent, all) = match action {
-        RulesAction::Install { agent, all } => (agent, all),
-        other => return crate::rules_cmd::local(home, cwd, other),
-    };
+// `ag rules install`: links the global rules from `mirror`, this machine's
+// copy of the server's.
+pub fn install_rules(mirror: &Home, agent: Option<String>, all: bool) -> Result<Vec<String>> {
     let user_home = ag_core::home::user_home()?;
     chosen_agents(agent, all)?
         .into_iter()
-        .map(|agent| rules::install_global(home, agent, &user_home))
+        .map(|agent| rules::install_global(mirror, agent, &user_home))
         .collect()
-}
-
-pub fn memory(home: &Home, cwd: &Path, action: MemoryAction) -> Result<Vec<String>> {
-    let project = Project::find(cwd).ok();
-    let name = project.as_ref().map(|p| p.name.clone());
-    match action {
-        MemoryAction::Link { agent, adopt_link } => {
-            let agent = memory::Agent::parse(&agent)?;
-            let root = project.as_ref().map(|p| p.root.clone());
-            Ok(vec![memory::link(
-                home,
-                agent,
-                root.as_deref(),
-                name.as_deref(),
-                adopt_link,
-            )?])
-        }
-        MemoryAction::List => {
-            let machine = home.settings()?.machine;
-            Ok(memory::folders(home)?
-                .into_iter()
-                .map(|f| {
-                    let here = [memory::Agent::Codex, memory::Agent::Grok]
-                        .into_iter()
-                        .any(|a| {
-                            memory::native(a, None)
-                                .ok()
-                                .is_some_and(|n| std::fs::read_link(n).is_ok_and(|t| t == f.path))
-                                || (a == memory::Agent::Codex
-                                    && f.label == format!("codex/{machine}")
-                                    && memory::copy_registered(home, a))
-                        });
-                    format!(
-                        "{}: {} markdown file(s){}",
-                        f.label,
-                        f.markdown,
-                        if here { ", linked here" } else { "" }
-                    )
-                })
-                .collect())
-        }
-        MemoryAction::Show {
-            agent,
-            project,
-            machine,
-        } => {
-            let agent = memory::Agent::parse(&agent)?;
-            let project = match agent {
-                memory::Agent::Claude => project.or(name),
-                _ => project,
-            };
-            let text = memory::show(home, agent, project.as_deref(), machine.as_deref())?;
-            std::io::Write::write_all(&mut std::io::stdout(), text.as_bytes())?;
-            Ok(vec![])
-        }
-        MemoryAction::Read {
-            path,
-            user,
-            project,
-        } => {
-            let project = crate::docs_cmd::doc_project(cwd, user, project.as_deref())?;
-            let scope = project
-                .as_deref()
-                .map_or(ag_core::docs::Scope::User, ag_core::docs::Scope::Project);
-            let note = ag_core::notes::read(home, scope, &path)?;
-            std::io::Write::write_all(&mut std::io::stdout(), note.text.as_bytes())?;
-            Ok(vec![])
-        }
-        MemoryAction::Restore { agent, machine } => Ok(vec![memory::restore(
-            home,
-            memory::Agent::parse(&agent)?,
-            &machine,
-        )?]),
-    }
 }
 
 pub fn skills(home: &Home, cwd: &Path, action: SkillsAction) -> Result<Vec<String>> {
@@ -428,37 +348,43 @@ pub fn skills(home: &Home, cwd: &Path, action: SkillsAction) -> Result<Vec<Strin
 }
 
 // Fails when any skill has an error, so a script or a hook can stop on it.
+// `home` is this machine's copy of the server's skills.
 fn check_skills(home: &Home, cwd: &Path, path: Option<std::path::PathBuf>) -> Result<Vec<String>> {
-    let (lines, failed) = match path {
-        Some(path) => {
-            let path = cwd.join(path);
-            let found = skills::found_at(&path);
-            if found.is_empty() {
-                return Err(ag_core::Error::not_found(format!(
-                    "{} holds no skill: a skill is a folder with a SKILL.md",
-                    path.display()
-                )));
-            }
-            let mut lines = Vec::new();
-            let mut failed = false;
-            for skill in &found {
-                let report = skills::check(skill);
-                failed |= !report.ok();
-                let shown = skill.join("SKILL.md").display().to_string();
-                lines.extend(report.lines(&shown));
-            }
-            if lines.is_empty() {
-                lines.push(format!("skills: {} checked, no problem", found.len()));
-            }
-            (lines, failed)
-        }
-        None => {
-            let project = Project::find_optional(cwd)?;
-            skills::check_all(home, project.as_ref().map(|p| p.name.as_str()))
-        }
-    };
+    if let Some(path) = path {
+        return check_skill_path(cwd, &path);
+    }
+    let project = Project::find_optional(cwd)?;
+    let (lines, failed) = skills::check_all(home, project.as_ref().map(|p| p.name.as_str()));
     if failed {
         return Err(ag_core::Error::invalid(lines.join("\n")));
+    }
+    Ok(lines)
+}
+
+// `ag skills check <path>`: skills in a folder of this machine, which needs
+// no server.
+pub fn check_skill_path(cwd: &Path, path: &Path) -> Result<Vec<String>> {
+    let path = cwd.join(path);
+    let found = skills::found_at(&path);
+    if found.is_empty() {
+        return Err(ag_core::Error::not_found(format!(
+            "{} holds no skill: a skill is a folder with a SKILL.md",
+            path.display()
+        )));
+    }
+    let mut lines = Vec::new();
+    let mut failed = false;
+    for skill in &found {
+        let report = skills::check(skill);
+        failed |= !report.ok();
+        let shown = skill.join("SKILL.md").display().to_string();
+        lines.extend(report.lines(&shown));
+    }
+    if failed {
+        return Err(ag_core::Error::invalid(lines.join("\n")));
+    }
+    if lines.is_empty() {
+        lines.push(format!("skills: {} checked, no problem", found.len()));
     }
     Ok(lines)
 }

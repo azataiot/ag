@@ -1,7 +1,6 @@
 use crate::secrets_cmd;
-use ag_core::docs::Listed;
 use ag_core::remote::Remote;
-use ag_core::{Home, Project, Result, datasets, pages, sheets};
+use ag_core::{Project, Result, datasets, pages};
 use clap::{Args, Subcommand};
 use std::path::{Path, PathBuf};
 
@@ -80,42 +79,7 @@ pub enum PagesAction {
     List,
 }
 
-pub fn sheets(home: &Home, cwd: &Path, action: SheetsAction) -> Result<Vec<String>> {
-    let project = Project::find(cwd)?;
-    match action {
-        SheetsAction::Set { name, tab, file } => {
-            let csv = std::fs::read_to_string(&file)
-                .map_err(|e| ag_core::Error::new(format!("{}: {e}", file.display())))?;
-            sheets::set(home, &project.name, &name, &tab, &csv)?;
-            Ok(vec![format!("{name}: tab {tab} written")])
-        }
-        SheetsAction::List => Ok(warned(sheets::list(home, &project.name)?)
-            .into_iter()
-            .map(|s| format!("{}: {}", s.name, s.tabs.join(", ")))
-            .collect()),
-        SheetsAction::Get { name, tab } => {
-            let csv = sheets::read_tab(home, &project.name, &name, &tab)?;
-            std::io::Write::write_all(&mut std::io::stdout(), csv.as_bytes())?;
-            Ok(vec![])
-        }
-    }
-}
-
-pub fn pages(home: &Home, cwd: &Path, action: PagesAction) -> Result<Vec<String>> {
-    let project = Project::find(cwd)?;
-    match action {
-        PagesAction::Add { name, path } => {
-            pages::add(home, &project.name, &name, &path)?;
-            Ok(vec![format!("{name}: added")])
-        }
-        PagesAction::List => Ok(warned(pages::list(home, &project.name)?)
-            .into_iter()
-            .map(|p| format!("{} {} bytes", p.name, p.bytes))
-            .collect()),
-    }
-}
-
-// `ag sheets` on a machine with an ag server: the sheets are the server's.
+// `ag sheets`: the sheets are the ag server's.
 pub fn sheets_served(remote: &Remote, cwd: &Path, action: SheetsAction) -> Result<Vec<String>> {
     let project = Project::find(cwd)?;
     match action {
@@ -142,7 +106,7 @@ pub fn sheets_served(remote: &Remote, cwd: &Path, action: SheetsAction) -> Resul
     }
 }
 
-// `ag pages` on a machine with an ag server: the page's files are read here
+// `ag pages`: the page's files are read here
 // and sent whole, and the server replaces the page with them.
 pub fn pages_served(remote: &Remote, cwd: &Path, action: PagesAction) -> Result<Vec<String>> {
     let project = Project::find(cwd)?;
@@ -171,22 +135,7 @@ fn warn_server(unreadable: &[String]) {
     }
 }
 
-pub fn data(home: &Home, cwd: &Path, action: DataAction) -> Result<Vec<String>> {
-    let project = Project::find(cwd)?;
-    if let DataAction::List = action {
-        let machine = home.settings()?.machine;
-        let listing = datasets::list(home, &project.name)?;
-        return Ok(dataset_lines(
-            listing.datasets,
-            listing.unreadable,
-            &machine,
-            "fix or remove its file in the store",
-        ));
-    }
-    hub_work(home, &project, action)
-}
-
-// `ag data` on a machine with an ag server: the pointers are the server's,
+// `ag data`: the pointers are the ag server's,
 // and the hub work runs here, on the machine's own files.
 pub fn data_served(remote: &Remote, cwd: &Path, action: DataAction) -> Result<Vec<String>> {
     let project = Project::find(cwd)?;
@@ -237,8 +186,8 @@ fn dataset_lines(
         .collect()
 }
 
-// The hub and its token. The hub settings are the ag server's when the
-// machine has one; the token is read through the vault.
+// The hub and its token. The hub settings are the ag server's; the token
+// is read through the vault.
 fn hub(project: &Project) -> Result<datasets::Hub> {
     let access = crate::data_hub::hub_access()?;
     let token_name = access.token_name.clone();
@@ -311,11 +260,4 @@ fn hub_work(
         DataAction::List => unreachable!("listed by the caller"),
         DataAction::Hub(_) => unreachable!("handled in main, with no project"),
     }
-}
-
-fn warned<T>(listing: Listed<T>) -> Vec<T> {
-    for bad in &listing.unreadable {
-        eprintln!("a3t: cannot read {bad}");
-    }
-    listing.items
 }

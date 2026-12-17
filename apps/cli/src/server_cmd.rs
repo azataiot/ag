@@ -38,7 +38,7 @@ pub enum ServerAction {
         #[arg(long, conflicts_with = "docs")]
         person: Option<String>,
     },
-    /// Make each flat doc that an import brought in a folder, as `ag docs fold` does in a store
+    /// Make each flat doc that an import brought in a folder
     Fold,
     /// List every doc status, and with --apply bring each into the fixed set, old free text kept as _status
     Statuses {

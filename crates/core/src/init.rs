@@ -4,22 +4,19 @@ use std::path::{Path, PathBuf};
 
 pub const LINK_NAME: &str = "a3t";
 
+// A link at the root of a repo through ./a3t to a file of the project's
+// folder, as an old store made for its rules and worktree include file.
+pub fn stored_link(name: &str) -> PathBuf {
+    PathBuf::from(LINK_NAME).join(name)
+}
+
 // What `ag init` writes as a new project's skills.toml.
 pub const MANIFEST_START: &str = "# Hub skills this project's repo gets on top of the global ones.\n# `ag skills enable <skill>` adds one.\ninstall = []\n";
 
 // Makes the project's folder in the a3t home and links it into the repo as
-// ./a3t. A machine that uses an ag server (`server`) needs no store: the
-// folder is then only this machine's cache, as for the agents' memory.
-pub fn init(home: &Home, project: &Project, server: bool) -> Result<PathBuf> {
-    if !server {
-        home.settings()?;
-        if !home.root.join(".git").exists() {
-            return Err(Error::new(format!(
-                "{} has no store clone: run `ag setup` again",
-                home.root.display()
-            )));
-        }
-    }
+// ./a3t. The shared data lives on the ag server: the folder is only this
+// machine's cache, as for the agents' memory.
+pub fn init(home: &Home, project: &Project) -> Result<PathBuf> {
     let projects = home.projects();
     let dir = home.project(&project.name);
     for path in [&projects, &dir] {

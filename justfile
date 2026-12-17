@@ -62,13 +62,12 @@ private-words:
 
 check: lint test private-words
 
-# Bring this Mac to the current main: pull, build, install the agent hooks, sync the store
+# Bring this Mac to the current main: pull, build, install the agent hooks, link the rules
 update:
     git pull --ff-only
     just install
     ag hooks install --all
     -ag hooks install --all --permissions
-    ag sync
     -ag rules install --all
     ag init
     ag doctor

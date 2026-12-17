@@ -1,14 +1,21 @@
 use crate::init::LINK_NAME;
-use crate::{Home, Project, git};
+use crate::remote::Remote;
+use crate::{Home, Project};
 use std::path::{Path, PathBuf};
 
 // Hands each line to `emit` as soon as it is known, so a check that is slow
 // shows after the last line printed instead of hiding every line.
 pub fn report(home: &Home, cwd: &Path, emit: &mut dyn FnMut(String)) {
     let mut lines = Out(emit);
-    lines.push(format!("home: {}", home.root.display()));
-    lines.push(repo_line("store", &home.root));
-    lines.push(repo_line("vault", &home.vault()));
+    let remote = match Remote::configured() {
+        Ok(remote) => remote,
+        Err(e) => {
+            lines.push(format!("server: {e}"));
+            None
+        }
+    };
+    lines.push(server_line(remote.as_ref()));
+    lines.push(format!("cache: {}", home.root.display()));
     lines.push(match Project::find(cwd) {
         Ok(project) => {
             let link = project.root.join(LINK_NAME);
@@ -34,35 +41,23 @@ pub fn report(home: &Home, cwd: &Path, emit: &mut dyn FnMut(String)) {
         }
         Err(e) => format!("project: {e}"),
     });
+    lines.extend(store_line(cwd));
     if let Some(note) = Project::find(cwd).ok().and_then(|p| p.file_notice()) {
         lines.push(format!("project file: {note}"));
     }
     if let Some(note) = Project::find(cwd).ok().and_then(|p| p.allow_list_notice()) {
         lines.push(format!("secrets: {note}"));
     }
-    if let Some(problem) = crate::docs::user_scope_problem(home) {
-        lines.push(format!("user docs: {problem}"));
-    }
-    match crate::docs::all_flat_docs(home) {
-        Ok(flat) => lines.extend(flat.iter().map(|p| crate::docs::flat_doc_line(p))),
-        Err(e) => lines.push(format!("flat docs: {e}")),
-    }
-    lines.extend(store_line(cwd));
-    lines.extend(root_link_lines(home, cwd));
-    // A machine that uses an ag server links its rules from the server's
-    // copy, so that copy is what the rules lines check.
-    let mirror = crate::remote::Remote::configured()
-        .ok()
-        .flatten()
-        .map(|r| r.mirror());
-    lines.extend(rules_line(home, mirror.as_ref(), cwd));
-    lines.extend(crate::worktree_include::doctor_line(home, cwd));
-    lines.extend(global_rules_lines(
-        mirror.as_ref().unwrap_or(home),
-        mirror.is_some(),
-    ));
-    if let Ok(user_home) = crate::home::user_home() {
-        lines.extend(crate::skills::global_status(home, &user_home));
+    // The rules and the skills are linked from this machine's copy of the
+    // server's, so that copy is what these lines check.
+    let mirror = remote.as_ref().map(Remote::mirror);
+    lines.extend(root_link_lines(home, mirror.as_ref(), cwd));
+    if let Some(mirror) = &mirror {
+        lines.extend(rules_line(mirror, cwd));
+        lines.extend(global_rules_lines(mirror));
+        if let Ok(user_home) = crate::home::user_home() {
+            lines.extend(crate::skills::global_status(mirror, &user_home));
+        }
     }
     lines.extend(hook_lines());
     if let Ok(user_home) = crate::home::user_home() {
@@ -72,11 +67,46 @@ pub fn report(home: &Home, cwd: &Path, emit: &mut dyn FnMut(String)) {
     if let Ok(path) = crate::ignore::excludes_file() {
         lines.push(format!("global ignore: {}", path.display()));
     }
-    lines.extend(memory_lines(home, cwd));
-    lines.extend(dataset_lines(home, cwd));
-    lines.extend(local_line(home, cwd));
-    lines.extend(secret_name_lines(cwd));
-    lines.extend(machine_key_line(home));
+    if let Some(remote) = &remote {
+        lines.extend(memory_lines(home, remote, cwd));
+        lines.extend(dataset_lines(remote, cwd));
+        lines.extend(secret_name_lines(remote, cwd));
+        lines.push(crate::secrets::keys::identity_line());
+        lines.extend(device_line(remote));
+    }
+}
+
+// Whether the server answers, and as whom: every shared command needs it.
+fn server_line(remote: Option<&Remote>) -> String {
+    let Some(remote) = remote else {
+        return "server: none. Set one with `ag remote set <url>`, or run `ag server init` on this machine".to_string();
+    };
+    match remote.whoami() {
+        Ok(who) => format!(
+            "server: {} as {}, machine {}",
+            remote.url, who.actor, remote.machine
+        ),
+        Err(e) => format!("server: {} does not answer: {e}", remote.url),
+    }
+}
+
+// This machine's device on the ag server, once it has a signing key: the
+// device that secrets are sealed to.
+fn device_line(remote: &Remote) -> Option<String> {
+    use crate::secrets::cache::Vault;
+    crate::secrets::device::own_signer().ok()?;
+    let found = Vault::open(remote).and_then(|vault| {
+        let trust = vault.trust()?;
+        let device = vault.this_device(&trust.devices)?;
+        Ok((device.id, device.label(), trust.live.contains(&device.id)))
+    });
+    Some(match found {
+        Ok((id, label, true)) => format!("device: {label} (device {id}), trusted"),
+        Ok((id, label, false)) => format!(
+            "device: {label} (device {id}), not trusted yet: run `ag devices trust` on a trusted machine"
+        ),
+        Err(e) => format!("device: {e}"),
+    })
 }
 
 struct Out<'a>(&'a mut dyn FnMut(String));
@@ -93,75 +123,32 @@ impl Out<'_> {
     }
 }
 
-// Only a machine that uses an ag server, or an old store's vault, has a
-// machine key. The web server has neither, and gets no line.
-fn machine_key_line(home: &Home) -> Option<String> {
-    let server = matches!(crate::remote::Remote::configured(), Ok(Some(_)));
-    let old_vault = home.settings().is_ok_and(|s| s.remotes.vault.is_some());
-    (server || old_vault).then(crate::secrets::keys::identity_line)
-}
-
-// No other machine holds a copy of this folder, so its size is worth a look.
-fn local_line(home: &Home, cwd: &Path) -> Option<String> {
-    use crate::home::LOCAL_FOLDER;
-    let project = Project::find(cwd).ok()?;
-    let dir = home.project(&project.name).join(LOCAL_FOLDER);
-    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-        return None;
-    }
-    let (mut files, mut bytes) = (0u64, 0u64);
-    let mut pending = vec![dir];
-    while let Some(folder) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&folder) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
-                continue;
-            };
-            if meta.is_dir() {
-                pending.push(entry.path());
-            } else {
-                files += 1;
-                bytes += meta.len();
-            }
-        }
-    }
-    Some(format!(
-        "{LOCAL_FOLDER}: ./{LINK_NAME}/{LOCAL_FOLDER} holds {files} file(s), {bytes} bytes, on this machine only"
-    ))
-}
-
-fn store_line(cwd: &Path) -> Option<String> {
-    match Project::find(cwd).ok()?.store() {
-        Ok(crate::Store::Other(Some(value))) => {
-            Some(format!("store: {value:?}, ag does not act in this repo"))
-        }
-        Ok(_) => None,
-        Err(e) => Some(format!("store: {e}")),
-    }
-}
-
 // A link at the root of a repo that leads out of the repo and out of the
-// store is often left over from another tool. A link that no longer resolves
-// counts too.
-fn root_link_lines(home: &Home, cwd: &Path) -> Vec<String> {
+// cache is often left over from another tool. A link into this machine's
+// copy of the server's rules and skills is ag's own. A link that no longer
+// resolves counts too.
+fn root_link_lines(home: &Home, mirror: Option<&Home>, cwd: &Path) -> Vec<String> {
     let Ok(project) = Project::find(cwd) else {
         return Vec::new();
     };
     let Ok(entries) = std::fs::read_dir(&project.root) else {
         return Vec::new();
     };
-    let bases: Vec<PathBuf> = [&project.root, &home.root]
-        .into_iter()
-        .flat_map(|base| {
-            [
-                base.clone(),
-                std::fs::canonicalize(base).unwrap_or_default(),
-            ]
-        })
-        .filter(|base| base.is_absolute())
-        .collect();
+    let bases: Vec<PathBuf> = [
+        Some(&project.root),
+        Some(&home.root),
+        mirror.map(|m| &m.root),
+    ]
+    .into_iter()
+    .flatten()
+    .flat_map(|base| {
+        [
+            base.clone(),
+            std::fs::canonicalize(base).unwrap_or_default(),
+        ]
+    })
+    .filter(|base| base.is_absolute())
+    .collect();
     let mut links: Vec<(String, PathBuf)> = entries
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_symlink()))
@@ -178,7 +165,7 @@ fn root_link_lines(home: &Home, cwd: &Path) -> Vec<String> {
         .into_iter()
         .map(|(name, target)| {
             format!(
-                "root link: ./{name} points outside the repo and the store, to {}",
+                "root link: ./{name} points outside the repo and the cache, to {}",
                 target.display()
             )
         })
@@ -201,38 +188,27 @@ fn lexical(path: &Path) -> PathBuf {
     out
 }
 
-fn rules_line(home: &Home, mirror: Option<&Home>, cwd: &Path) -> Option<String> {
-    use crate::rules::{FILE, store_file, target};
+fn rules_line(mirror: &Home, cwd: &Path) -> Option<String> {
+    use crate::rules::{FILE, store_file};
     let project = Project::find(cwd).ok()?;
-    if let Some(mirror) = mirror {
-        let source = store_file(mirror, &project.name);
-        if !source.is_file() {
-            return None;
-        }
-        let linked = std::fs::read_link(project.root.join(FILE)).is_ok_and(|t| t == source);
-        return Some(if linked {
-            format!("rules: ./{FILE} links to the server's rules")
-        } else {
-            format!("rules: the server holds {FILE}, but ./{FILE} is no link to it. Run `ag init`")
-        });
-    }
-    if !store_file(home, &project.name).is_file() {
+    let source = store_file(mirror, &project.name);
+    if !source.is_file() {
         return None;
     }
-    let linked = std::fs::read_link(project.root.join(FILE)).is_ok_and(|t| t == target());
+    let linked = std::fs::read_link(project.root.join(FILE)).is_ok_and(|t| t == source);
     Some(if linked {
-        format!("rules: ./{FILE} links to the store")
+        format!("rules: ./{FILE} links to the server's rules")
     } else {
-        format!("rules: the store holds {FILE}, but ./{FILE} is no link to it. Run `ag init`")
+        format!("rules: the server holds {FILE}, but ./{FILE} is no link to it. Run `ag init`")
     })
 }
 
-// A store with no global rules file does not use the feature, so it gets no line.
-// With a server, `home` is the mirror that holds the server's rules.
-fn global_rules_lines(home: &Home, from_server: bool) -> Vec<String> {
+// A server with no global rules does not use the feature, so it gets no
+// line. `mirror` is this machine's copy of the server's rules.
+fn global_rules_lines(mirror: &Home) -> Vec<String> {
     use crate::hooks_install::AGENTS;
     use crate::rules::{SMALLEST_AGENT_LIMIT, global_linked, global_source};
-    let Ok(meta) = std::fs::metadata(global_source(home)) else {
+    let Ok(meta) = std::fs::metadata(global_source(mirror)) else {
         return Vec::new();
     };
     let Ok(user_home) = crate::home::user_home() else {
@@ -242,12 +218,8 @@ fn global_rules_lines(home: &Home, from_server: bool) -> Vec<String> {
         .into_iter()
         .map(|agent| {
             let name = agent.name();
-            if global_linked(home, agent, &user_home) {
-                if from_server {
-                    format!("{name} rules: linked from the server")
-                } else {
-                    format!("{name} rules: linked to the store")
-                }
+            if global_linked(mirror, agent, &user_home) {
+                format!("{name} rules: linked from the server")
             } else {
                 format!("{name} rules: not linked, run `ag rules install {name}`")
             }
@@ -321,15 +293,21 @@ fn agent_lines() -> Vec<String> {
     lines
 }
 
-// The names of the project's secrets on the ag server, never a value. A
-// machine with no server has no secrets, and gets no line.
-fn secret_name_lines(cwd: &Path) -> Vec<String> {
+fn store_line(cwd: &Path) -> Option<String> {
+    match Project::find(cwd).ok()?.store() {
+        Ok(crate::Store::Other(Some(value))) => {
+            Some(format!("store: {value:?}, ag does not act in this repo"))
+        }
+        Ok(_) => None,
+        Err(e) => Some(format!("store: {e}")),
+    }
+}
+
+// The names of the project's secrets on the ag server, never a value.
+fn secret_name_lines(remote: &Remote, cwd: &Path) -> Vec<String> {
     use crate::server::db::{SecretKind, in_use};
     use std::collections::{BTreeMap, BTreeSet};
     let Ok(project) = Project::find(cwd) else {
-        return Vec::new();
-    };
-    let Some(remote) = crate::remote::Remote::configured().ok().flatten() else {
         return Vec::new();
     };
     let listed = match remote.list_secrets(Some(&project.name), None) {
@@ -360,50 +338,30 @@ fn secret_name_lines(cwd: &Path) -> Vec<String> {
     )]
 }
 
-fn dataset_lines(home: &Home, cwd: &Path) -> Vec<String> {
-    use crate::datasets::{Dataset, list};
+// The pointers are the server's, and the kept copies that this machine
+// holds are checked here.
+fn dataset_lines(remote: &Remote, cwd: &Path) -> Vec<String> {
+    use crate::datasets::Dataset;
     let Ok(project) = Project::find(cwd) else {
         return Vec::new();
     };
-    // With an ag server the pointers are the server's, and the kept copies
-    // that this machine holds are checked here all the same.
-    if let Some(remote) = crate::remote::Remote::configured().ok().flatten() {
-        return match remote.datasets(&project.name) {
-            Ok(listing) => {
-                let found = listing
-                    .datasets
-                    .into_iter()
-                    .map(|e| Dataset {
-                        name: e.name,
-                        ..e.dataset
-                    })
-                    .collect::<Vec<_>>();
-                kept_copy_lines(
-                    &found,
-                    &listing.unreadable,
-                    &remote.machine,
-                    "fix or remove its file on the ag server",
-                )
-            }
-            Err(e) => vec![format!("datasets: {e}")],
-        };
-    }
-    let Ok(settings) = home.settings() else {
-        return Vec::new();
-    };
-    // Before ag init there is no project folder, and doctor already says so.
-    if std::fs::symlink_metadata(home.project(&project.name))
-        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-    {
-        return Vec::new();
-    }
-    match list(home, &project.name) {
-        Ok(listing) => kept_copy_lines(
-            &listing.datasets,
-            &listing.unreadable,
-            &settings.machine,
-            "fix or remove its file in the store",
-        ),
+    match remote.datasets(&project.name) {
+        Ok(listing) => {
+            let found = listing
+                .datasets
+                .into_iter()
+                .map(|e| Dataset {
+                    name: e.name,
+                    ..e.dataset
+                })
+                .collect::<Vec<_>>();
+            kept_copy_lines(
+                &found,
+                &listing.unreadable,
+                &remote.machine,
+                "fix or remove its file on the ag server",
+            )
+        }
         Err(e) => vec![format!("datasets: {e}")],
     }
 }
@@ -433,49 +391,33 @@ fn kept_copy_lines(
         .collect()
 }
 
-fn memory_lines(home: &Home, cwd: &Path) -> Vec<String> {
-    use crate::memory::{Agent, LinkState, copy_registered, link_state, native, store_dir};
-    let Ok(machine) = home.settings().map(|s| s.machine) else {
-        return Vec::new();
-    };
+// Claude's and Grok's memory folders link to this machine's cache of the
+// server's notes; Codex's folder is sent to the server as it is.
+fn memory_lines(home: &Home, remote: &Remote, cwd: &Path) -> Vec<String> {
+    use crate::memory::{Agent, LinkState, link_state, native, served, store_dir};
     let project = Project::find(cwd).ok();
     let mut out = Vec::new();
-    for agent in [Agent::Claude, Agent::Codex, Agent::Grok] {
+    if served::registered().is_ok_and(|agents| agents.contains(&Agent::Codex)) {
+        out.push("codex memory: sent to the server at each session start and stop".to_string());
+    }
+    for agent in [Agent::Claude, Agent::Grok] {
         let checkout = project.as_ref().map(|p| p.root.as_path());
         let name = project.as_ref().map(|p| p.name.as_str());
         let (Ok(native), Ok(target)) = (
             native(agent, checkout),
-            store_dir(home, agent, name, &machine),
+            store_dir(home, agent, name, &remote.machine),
         ) else {
             continue;
         };
-        let state = if agent == Agent::Codex && copy_registered(home, agent) {
-            "linked, copied on every sync".to_string()
-        } else {
-            match link_state(&native, &target) {
-                LinkState::Linked => "linked".to_string(),
-                LinkState::LinkedElsewhere(t) => format!("links to {}", t.display()),
-                LinkState::RealFolder => {
-                    format!("not linked, run `ag memory link {}`", agent.name())
-                }
-                LinkState::Missing => continue,
+        let state = match link_state(&native, &target) {
+            LinkState::Linked => "linked".to_string(),
+            LinkState::LinkedElsewhere(t) => format!("links to {}", t.display()),
+            LinkState::RealFolder => {
+                format!("not linked, run `ag memory link {}`", agent.name())
             }
+            LinkState::Missing => continue,
         };
         out.push(format!("{} memory: {state}", agent.name()));
     }
     out
-}
-
-fn repo_line(label: &str, repo: &Path) -> String {
-    if !repo.join(".git").exists() {
-        return format!("{label}: missing at {}", repo.display());
-    }
-    let origin = git::origin(repo).unwrap_or_else(|| "no origin".to_string());
-    let pending = git::run(repo, &["status", "--porcelain"])
-        .map(|s| s.lines().count())
-        .unwrap_or(0);
-    format!(
-        "{label}: {} from {origin}, {pending} pending change(s)",
-        repo.display()
-    )
 }

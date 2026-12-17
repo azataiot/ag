@@ -123,7 +123,7 @@ fn file(home: &Home, project: &str, name: &str) -> Result<PathBuf> {
 
 // None only when no pointer exists. A pointer that cannot be read or does
 // not hold a valid pin is an error, so no command takes it for a new dataset.
-fn find(home: &Home, project: &str, name: &str) -> Result<Option<Dataset>> {
+pub fn find(home: &Home, project: &str, name: &str) -> Result<Option<Dataset>> {
     let path = file(home, project, name)?;
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -146,39 +146,15 @@ pub fn load(home: &Home, project: &str, name: &str) -> Result<Dataset> {
         .ok_or_else(|| Error::new(format!("{project} has no dataset {name:?}")))
 }
 
-// Where the pointers of a project are kept: the store on this machine, or
-// an ag server. The hub work of a push, an add or a pull runs on this
-// machine either way, since it needs the local files; only the pointer is
-// read and written through this.
+// Where the pointers of a project are kept: the ag server. The hub work of
+// a push, an add or a pull runs on this machine, since it needs the local
+// files; only the pointer is read and written through this.
 pub trait Pointers {
     // None only when no pointer exists, as `find` answers.
     fn pointer(&self, project: &str, name: &str) -> Result<Option<Dataset>>;
     fn save_pointer(&self, project: &str, d: &Dataset) -> Result<()>;
     // The name a kept copy records as the machine that holds it.
     fn machine(&self) -> Result<String>;
-    // The source itself, when it is a file in a doc folder of the store,
-    // which stays in place and so is the kept copy of its push.
-    fn kept_in_place(&self, _source: &Path) -> Option<PathBuf> {
-        None
-    }
-}
-
-impl Pointers for Home {
-    fn pointer(&self, project: &str, name: &str) -> Result<Option<Dataset>> {
-        find(self, project, name)
-    }
-
-    fn save_pointer(&self, project: &str, d: &Dataset) -> Result<()> {
-        save(self, project, d)
-    }
-
-    fn machine(&self) -> Result<String> {
-        Ok(self.settings()?.machine)
-    }
-
-    fn kept_in_place(&self, source: &Path) -> Option<PathBuf> {
-        doc_file(self, source)
-    }
 }
 
 fn load_from(store: &dyn Pointers, project: &str, name: &str) -> Result<Dataset> {
@@ -557,26 +533,6 @@ fn keep_record(
     }
 }
 
-// A file in a doc folder stays in place, so the source of its push is the
-// kept copy, and sync leaves it out of git. The path is canonical, as the
-// screen of sync compares it so.
-fn doc_file(home: &Home, source: &Path) -> Option<PathBuf> {
-    let root = home.root.canonicalize().ok()?;
-    let source = source.canonicalize().ok()?;
-    let parts: Vec<String> = source
-        .strip_prefix(&root)
-        .ok()?
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().to_string())
-        .collect();
-    let in_doc = match parts.as_slice() {
-        [p, _, d, _, _, ..] if p == "projects" && d == "docs" => true,
-        [u, d, _, _, ..] => u == "user" && d == "docs",
-        _ => false,
-    };
-    in_doc.then_some(source)
-}
-
 pub fn push(
     store: &dyn Pointers,
     hub: &Hub,
@@ -624,15 +580,6 @@ pub fn push(
             )));
         }
         Some(file)
-    };
-    let in_doc = KeepArg {
-        path: store.kept_in_place(&source),
-        note: None,
-        any: false,
-    };
-    let keep = match (&keep.path, &keep.note, &in_doc.path) {
-        (None, None, Some(_)) => &in_doc,
-        _ => keep,
     };
     let keep = keep_record(keep, &machine, hub, Some(&source))?;
     let repo = existing

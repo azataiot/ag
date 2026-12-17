@@ -536,6 +536,17 @@ fn an_unknown_host_name_is_refused() {
     assert_eq!(resp.status().as_u16(), 421);
 }
 
+// A server with the project myapp, and the machine alpha that uses it with
+// a checkout of myapp: the server's data folder is where alpha's sheets and
+// pages land.
+fn served_myapp(s: &Sandbox) -> (Server, std::path::PathBuf, std::path::PathBuf) {
+    let data = s.server_data();
+    std::fs::create_dir_all(data.data.join("projects/myapp")).unwrap();
+    let server = on_server_for(s, &data, "alpha");
+    let repo = myapp_repo(s, "alpha");
+    (server, data.data, repo)
+}
+
 fn myapp_repo(s: &Sandbox, machine: &str) -> std::path::PathBuf {
     let repo = s.repo(&format!("work-{machine}"), "[project]\nname = \"myapp\"\n");
     assert_ok(&s.az(machine, &repo, &["init"]));
@@ -577,8 +588,7 @@ const TRICKY_CSV: &str =
 #[test]
 fn sheets_keep_tab_order_and_return_the_exact_csv() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    let repo = myapp_repo(&s, "alpha");
+    let (_server, _home, repo) = served_myapp(&s);
     write(&s.root.join("results.csv"), "run,loss\n1,0.5\n");
     write(&s.root.join("params.csv"), TRICKY_CSV);
     let results = s.root.join("results.csv").display().to_string();
@@ -822,8 +832,7 @@ fn a_malformed_sheet_returns_500_while_a_missing_sheet_returns_404() {
 #[test]
 fn a_single_html_file_becomes_a_page_and_a_replace_drops_old_files() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    let repo = myapp_repo(&s, "alpha");
+    let (_server, home, repo) = served_myapp(&s);
     let src = s.root.join("dir");
     write(&src.join("index.html"), "<p>v1</p>");
     write(&src.join("old.css"), "p{}");
@@ -833,7 +842,7 @@ fn a_single_html_file_becomes_a_page_and_a_replace_drops_old_files() {
     let one_arg = one.display().to_string();
     assert_ok(&s.az("alpha", &repo, &["pages", "add", "p1", &src_arg]));
     assert_ok(&s.az("alpha", &repo, &["pages", "add", "p1", &one_arg]));
-    let page = s.a3t_home("alpha").join("projects/myapp/pages/p1");
+    let page = home.join("projects/myapp/pages/p1");
     assert_eq!(
         std::fs::read_to_string(page.join("index.html")).unwrap(),
         "<p>v2</p>"
@@ -853,8 +862,7 @@ fn a_single_html_file_becomes_a_page_and_a_replace_drops_old_files() {
 #[test]
 fn a_missing_page_source_is_named_in_the_error() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    let repo = myapp_repo(&s, "alpha");
+    let (_server, _home, repo) = served_myapp(&s);
     let gone = s.root.join("gone.html");
     let gone_arg = gone.display().to_string();
     let out = s.az("alpha", &repo, &["pages", "add", "p1", &gone_arg]);
@@ -865,8 +873,7 @@ fn a_missing_page_source_is_named_in_the_error() {
 #[test]
 fn a_missing_sheet_tab_file_is_named_in_the_error() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    let repo = myapp_repo(&s, "alpha");
+    let (_server, _home, repo) = served_myapp(&s);
     let gone = s.root.join("gone.csv");
     let gone_arg = gone.display().to_string();
     let out = s.az(
@@ -908,9 +915,8 @@ fn the_project_page_lists_docs_sheets_and_pages() {
 #[test]
 fn two_machines_add_different_sheets_and_pages_without_conflict() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    s.setup("beta");
-    let alpha = myapp_repo(&s, "alpha");
+    let (server, _home, alpha) = served_myapp(&s);
+    s.connect(server.test(), "beta");
     let beta = myapp_repo(&s, "beta");
     write(&s.root.join("a.csv"), "a\n1\n");
     write(&s.root.join("p.html"), "<p>p</p>");
@@ -922,15 +928,12 @@ fn two_machines_add_different_sheets_and_pages_without_conflict() {
         &["sheets", "set", "from-alpha", "--tab", "t", &a],
     ));
     assert_ok(&s.az("alpha", &alpha, &["pages", "add", "page-alpha", &p]));
-    assert_ok(&s.az("alpha", &s.root, &["sync"]));
     assert_ok(&s.az(
         "beta",
         &beta,
         &["sheets", "set", "from-beta", "--tab", "t", &a],
     ));
     assert_ok(&s.az("beta", &beta, &["pages", "add", "page-beta", &p]));
-    assert_ok(&s.az("beta", &s.root, &["sync"]));
-    assert_ok(&s.az("alpha", &s.root, &["sync"]));
     let sheets = stdout(&s.az("alpha", &alpha, &["sheets", "list"]));
     assert!(
         sheets.contains("from-alpha") && sheets.contains("from-beta"),
@@ -946,9 +949,7 @@ fn two_machines_add_different_sheets_and_pages_without_conflict() {
 #[test]
 fn sheet_and_page_writes_refuse_links_case_twins_and_unservable_names() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    let repo = myapp_repo(&s, "alpha");
-    let home = s.a3t_home("alpha");
+    let (_server, home, repo) = served_myapp(&s);
     write(&s.root.join("a.csv"), "a\n1\n");
     let a = s.root.join("a.csv").display().to_string();
     assert_ok(&s.az(
@@ -1015,18 +1016,6 @@ fn sheet_and_page_writes_refuse_links_case_twins_and_unservable_names() {
         );
         assert!(!out.status.success());
     }
-
-    let inside = home.join("projects/myapp/pages/Chart");
-    let out = s.az(
-        "alpha",
-        &repo,
-        &["pages", "add", "Chart", &inside.display().to_string()],
-    );
-    assert!(!out.status.success());
-    assert_eq!(
-        std::fs::read_to_string(inside.join("index.html")).unwrap(),
-        "<p>p</p>"
-    );
 }
 
 #[test]
@@ -1038,9 +1027,8 @@ fn a_failed_tab_update_keeps_the_old_csv() {
         return;
     }
     let s = Sandbox::new();
-    s.setup("alpha");
-    let repo = myapp_repo(&s, "alpha");
-    let dir = s.a3t_home("alpha").join("projects/myapp/sheets/runs");
+    let (_server, home, repo) = served_myapp(&s);
+    let dir = home.join("projects/myapp/sheets/runs");
     write(&s.root.join("a.csv"), "old\n");
     let a = s.root.join("a.csv").display().to_string();
     assert_ok(&s.az("alpha", &repo, &["sheets", "set", "runs", "--tab", "t", &a]));
@@ -1188,35 +1176,6 @@ fn a_symlinked_user_folder_is_never_read() {
     let (code, html) = get(&server, "/u/docs/secret");
     assert_eq!(code, 404);
     assert!(!html.contains("Outside."));
-
-    // The store's own commands refuse the same link, and doctor names it.
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
-    std::os::unix::fs::symlink(&outside, home.join("user")).unwrap();
-    let out = s.az("alpha", &s.root, &["comments", "secret", "--user"]);
-    assert!(!out.status.success());
-    let doctor = stdout(&s.az("alpha", &s.root, &["doctor"]));
-    assert!(
-        doctor.contains("user docs:") && doctor.contains("symlink"),
-        "{doctor}"
-    );
-
-    std::fs::remove_file(home.join("user")).unwrap();
-    std::os::unix::fs::symlink(s.root.join("gone"), home.join("user")).unwrap();
-    let doctor = stdout(&s.az("alpha", &s.root, &["doctor"]));
-    assert!(
-        doctor.contains("user docs:") && doctor.contains("symlink"),
-        "dangling: {doctor}"
-    );
-
-    std::fs::remove_file(home.join("user")).unwrap();
-    std::fs::create_dir_all(home.join("user")).unwrap();
-    std::os::unix::fs::symlink(outside.join("docs"), home.join("user/docs")).unwrap();
-    let doctor = stdout(&s.az("alpha", &s.root, &["doctor"]));
-    assert!(
-        doctor.contains("user docs:") && doctor.contains("symlink"),
-        "{doctor}"
-    );
 }
 
 #[test]
@@ -1234,18 +1193,6 @@ fn a_comment_after_the_projects_list_is_not_a_project_name() {
     let server = on_server(&s, &data);
     let (_, gamma) = get(&server, "/p/gamma");
     assert!(gamma.contains("/u/docs/handoff"), "{gamma}");
-}
-
-#[test]
-fn doctor_names_a_user_docs_path_that_is_a_file() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    write(&s.a3t_home("alpha").join("user/docs"), "not a folder\n");
-    let doctor = stdout(&s.az("alpha", &s.root, &["doctor"]));
-    assert!(
-        doctor.contains("user docs:") && doctor.contains("not a folder"),
-        "{doctor}"
-    );
 }
 
 #[test]
@@ -2030,9 +1977,7 @@ fn a_name_that_differs_only_in_case_from_an_unreadable_one_is_refused() {
         return;
     }
     let s = Sandbox::new();
-    s.setup("alpha");
-    let repo = myapp_repo(&s, "alpha");
-    let home = s.a3t_home("alpha");
+    let (_server, home, repo) = served_myapp(&s);
     let page = s.root.join("page.html");
     write(&page, "<p>p</p>");
     let page_arg = page.display().to_string();
@@ -3679,10 +3624,10 @@ fn prompt_of(html: &str) -> String {
 fn project_prompt(title: &str) -> String {
     [
         format!("Join the work on the ag doc \"{title}\" in project myapp."),
-        "ag keeps docs, comments and review rounds in a git store. The ag command reads it (az on an older install)."
+        "ag keeps docs, comments and review rounds on an ag server. The ag command reaches it (az on an older install)."
             .to_string(),
-        "1. Run `ag sync`, then `ag brief /p/myapp/docs/plan`.".to_string(),
-        "2. Read the doc file and the open comments that the brief names.".to_string(),
+        "1. Run `ag brief /p/myapp/docs/plan`.".to_string(),
+        "2. Fetch the doc with the command that the brief names, and read the open comments it lists.".to_string(),
         "3. Tell me in three lines what the doc asks for and what you will do first.".to_string(),
         "If neither ag nor az is there, or it has no brief command, stop and tell me.".to_string(),
     ]
@@ -3740,18 +3685,18 @@ fn a_user_doc_and_a_sheet_carry_their_own_prompt() {
     let server = on_server(&s, &data);
     let user = [
         "Join the work on the ag doc \"UI feedback\" in my user docs.",
-        "ag keeps docs, comments and review rounds in a git store. The ag command reads it (az on an older install).",
-        "1. Run `ag sync`, then `ag brief /u/docs/ui-feedback`.",
-        "2. Read the doc file and the open comments that the brief names.",
+        "ag keeps docs, comments and review rounds on an ag server. The ag command reaches it (az on an older install).",
+        "1. Run `ag brief /u/docs/ui-feedback`.",
+        "2. Fetch the doc with the command that the brief names, and read the open comments it lists.",
         "3. Tell me in three lines what the doc asks for and what you will do first.",
         "If neither ag nor az is there, or it has no brief command, stop and tell me.",
     ]
     .join("\n");
     let runs = [
         "Join the work on the ag sheet \"Runs\" in project myapp.",
-        "ag keeps docs, sheets and pages in a git store. The ag command reads it (az on an older install).",
-        "1. Run `ag sync`, then `ag brief /p/myapp/sheets/runs`.",
-        "2. Read the tab files that the brief names.",
+        "ag keeps docs, sheets and pages on an ag server. The ag command reaches it (az on an older install).",
+        "1. Run `ag brief /p/myapp/sheets/runs`.",
+        "2. Fetch the tabs with the command that the brief names.",
         "3. Tell me in three lines what the sheet holds and what you will do first.",
         "If neither ag nor az is there, or it has no brief command, stop and tell me.",
     ]
@@ -4109,9 +4054,8 @@ fn typed_questions_validate_and_guide_both_scopes() {
 }
 
 #[test]
-fn docs_check_finds_broken_diagrams_in_a_folder_and_a_sync_warns_of_them() {
+fn docs_check_finds_broken_diagrams_in_a_folder_without_a_server() {
     let s = Sandbox::new();
-    s.setup("alpha");
     let repo = s.root.join("repo");
     write(
         &repo.join("notes/good.md"),
@@ -4147,29 +4091,6 @@ fn docs_check_finds_broken_diagrams_in_a_folder_and_a_sync_warns_of_them() {
     assert_eq!(
         stdout(&good).trim(),
         "notes/good.md: 0 questions and 1 mermaid diagrams checked"
-    );
-
-    // A doc written as a file still syncs, and the sync says what is wrong.
-    doc(
-        &s.a3t_home("alpha"),
-        "myapp",
-        "flow",
-        "plan",
-        "draft",
-        "```mermaid\npie title Pets\n  \"Dogs\" 386\n```",
-    );
-    let synced = s.az("alpha", &s.root, &["sync"]);
-    assert_ok(&synced);
-    let said = stdout(&synced);
-    assert!(
-        said.contains(
-            "warning: myapp/flow: mermaid diagram 1 (line 2 of the diagram, line 9 of the doc)"
-        ),
-        "{said}"
-    );
-    assert!(
-        said.contains("ag docs check --project myapp flow"),
-        "{said}"
     );
 }
 

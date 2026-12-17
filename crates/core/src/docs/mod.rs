@@ -10,14 +10,15 @@ mod status;
 #[cfg(test)]
 mod tests;
 
-pub use fold::{all_flat_docs, flat_doc_line, flat_docs, fold, fold_with};
+pub use fold::{flat_docs, fold_with};
 pub(crate) use frontmatter::{FINISHED, FINISHED_DISPOSITIONS, FINISHED_WORK};
 pub use frontmatter::{
     body, frontmatter, is_finished, review_subject, same_value, set_status_if_in_review,
 };
+pub(crate) use history::take_turn;
 pub use history::{
-    History, blob, changed_at, commit_times, content_id, doc_folder_key, history, read_blob,
-    revision_text,
+    COMMIT_PREFIX, History, blob, changed_at, commit_times, content_id, doc_folder_key, history,
+    read_blob, revision_text,
 };
 pub use mail_questions::{
     ANSWERS_FENCE, AnswerSheet, MailAnswer, answer_body, answers_from_form, answers_in,
@@ -33,7 +34,7 @@ pub use render::{
     mermaid_blocks, render, render_diff_block, render_mail, render_mail_questions, render_markdown,
     render_rich,
 };
-pub use route::{Route, url};
+pub use route::Route;
 pub use status::{
     Change as StatusChange, Field, OLD_STATUS, STATUSES, WORK, check as check_status, is_status,
     is_work, migrate as migrate_status, migrated as migrated_status, plan as plan_status,
@@ -550,12 +551,6 @@ fn list_field(doc: &Doc, key: &str) -> Vec<String> {
         .map(|p| p.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
         .filter(|p| !p.is_empty())
         .collect()
-}
-
-// A doctor line when the user scope cannot be read safely, none when it is
-// fine or absent.
-pub fn user_scope_problem(home: &Home) -> Option<String> {
-    docs(home, Scope::User).err().map(|e| e.to_string())
 }
 
 pub fn read(doc: &Doc) -> Result<String> {

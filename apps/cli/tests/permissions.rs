@@ -33,6 +33,17 @@ fn store_roots(s: &Sandbox) -> Vec<String> {
         .collect()
 }
 
+// A server whose global rules are "# Rules\n", and the machine alpha that
+// uses it. The rules link to this machine's copy of them, which the
+// install fetches: the path this returns.
+fn rules_server(s: &Sandbox) -> (TestServer, PathBuf) {
+    let server = s.server_seeded(|data| write(&data.join("user/AGENTS.md"), "# Rules\n"));
+    s.connect(&server, "alpha");
+    s.cache("alpha");
+    let source = s.root.join("home/ag-alpha/mirror/user/AGENTS.md");
+    (server, source)
+}
+
 fn writable_roots(path: &Path) -> Vec<String> {
     let table: toml::Table = std::fs::read_to_string(path).unwrap().parse().unwrap();
     table["sandbox_workspace_write"]["writable_roots"]
@@ -430,9 +441,7 @@ fn hooks_install_without_a_flag_writes_no_permission_rules() {
 #[test]
 fn hooks_install_with_rules_links_the_rules_as_rules_install_does() {
     let s = Sandbox::new();
-    s.cache("alpha");
-    let source = s.a3t_home("alpha").join("user/AGENTS.md");
-    write(&source, "# Rules\n");
+    let (_server, source) = rules_server(&s);
     std::fs::create_dir_all(user_file(&s, ".codex")).unwrap();
 
     assert_ok(&s.az("alpha", &s.root, &["hooks", "install", "codex", "--rules"]));
@@ -507,6 +516,8 @@ fn install_codex_owns_its_rules_file_and_leaves_the_owners_file_alone() {
 #[test]
 fn a_rules_link_that_cannot_be_made_stops_every_write() {
     let s = Sandbox::new();
+    let server = s.server();
+    s.connect(&server, "alpha");
     s.cache("alpha");
     let out = s.az(
         "alpha",
@@ -647,8 +658,7 @@ fn settings_that_are_one_file_for_two_agents_are_refused() {
 #[test]
 fn settings_that_are_the_rules_link_are_refused() {
     let s = Sandbox::new();
-    s.cache("alpha");
-    write(&s.a3t_home("alpha").join("user/AGENTS.md"), "# Rules\n");
+    let (_server, _source) = rules_server(&s);
     let rules = user_file(&s, ".claude/CLAUDE.md");
     write(&rules, "");
     std::os::unix::fs::symlink(&rules, user_file(&s, ".claude/settings.json")).unwrap();
@@ -682,9 +692,9 @@ fn a_new_sandbox_table_keeps_a_missing_last_newline() {
 fn doctor_warns_when_a_writable_root_reaches_the_vault() {
     let s = Sandbox::new();
     // The vault must exist for its path to resolve on macOS, where the temp
-    // folder is behind a link, so this still needs a store.
-    s.setup("alpha");
-    let store = s.a3t_home("alpha");
+    // folder is behind a link.
+    let store = s.cache("alpha");
+    std::fs::create_dir_all(store.join("vault")).unwrap();
     let vault = store.join("vault").display().to_string();
     let parent = store.parent().unwrap().display().to_string();
     for root in [store_root(&s), vault, parent] {
@@ -738,10 +748,9 @@ fn a_link_to_a_missing_folder_stops_every_write() {
 #[test]
 fn codex_home_names_the_profile_that_install_and_doctor_use() {
     let s = Sandbox::new();
-    s.cache("alpha");
+    let (_server, source) = rules_server(&s);
     let profile = s.root.join("profile");
     std::fs::create_dir_all(&profile).unwrap();
-    write(&s.a3t_home("alpha").join("user/AGENTS.md"), "# Rules\n");
     let az = |args: &[&str]| {
         s.command(env!("CARGO_BIN_EXE_ag"), "alpha", &s.root, args)
             .env("CODEX_HOME", &profile)
@@ -764,7 +773,7 @@ fn codex_home_names_the_profile_that_install_and_doctor_use() {
     assert!(profile.join("rules/a3t.rules").is_file());
     assert_eq!(
         std::fs::read_link(profile.join("AGENTS.md")).unwrap(),
-        s.a3t_home("alpha").join("user/AGENTS.md")
+        source
     );
     assert!(
         std::fs::symlink_metadata(user_file(&s, ".codex")).is_err(),
@@ -855,10 +864,9 @@ fn turned_off_hooks_stop_the_permissions_and_show_in_doctor() {
 #[test]
 fn claude_config_dir_names_the_profile_that_install_and_doctor_use() {
     let s = Sandbox::new();
-    s.cache("alpha");
+    let (_server, source) = rules_server(&s);
     let profile = s.root.join("claude-work");
     std::fs::create_dir_all(&profile).unwrap();
-    write(&s.a3t_home("alpha").join("user/AGENTS.md"), "# Rules\n");
     let az = |args: &[&str]| {
         s.command(env!("CARGO_BIN_EXE_ag"), "alpha", &s.root, args)
             .env("CLAUDE_CONFIG_DIR", &profile)
@@ -880,7 +888,7 @@ fn claude_config_dir_names_the_profile_that_install_and_doctor_use() {
     );
     assert_eq!(
         std::fs::read_link(profile.join("CLAUDE.md")).unwrap(),
-        s.a3t_home("alpha").join("user/AGENTS.md")
+        source
     );
     assert!(
         std::fs::symlink_metadata(user_file(&s, ".claude")).is_err(),
@@ -898,8 +906,8 @@ fn claude_config_dir_names_the_profile_that_install_and_doctor_use() {
 #[test]
 fn a_store_folder_that_links_into_the_vault_is_refused() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    let store = s.a3t_home("alpha");
+    let store = s.cache("alpha");
+    std::fs::create_dir_all(store.join("vault")).unwrap();
     let skills = store.join("skills");
     if skills.exists() {
         std::fs::remove_dir_all(&skills).unwrap();
@@ -923,9 +931,10 @@ fn a_store_folder_that_links_into_the_vault_is_refused() {
 #[test]
 fn a_rules_link_onto_its_own_source_is_refused() {
     let s = Sandbox::new();
-    s.cache("alpha");
-    let user = s.a3t_home("alpha").join("user");
-    let source = user.join("AGENTS.md");
+    let (_server, source) = rules_server(&s);
+    let user = source.parent().unwrap().to_path_buf();
+    // The install fetches the rules before it links them; the folder is
+    // there before, as an agent's own folder would be.
     write(&source, "# Rules\n");
 
     let out = s

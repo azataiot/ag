@@ -6,24 +6,42 @@ use std::process::Output;
 
 const COMMENT_ID: &str = "c-20261204T090000000-a";
 
-fn docs_dir(s: &Sandbox, machine: &str) -> PathBuf {
+// A machine's cache, which the pages of `page_of` serve.
+fn cached_docs(s: &Sandbox, machine: &str) -> PathBuf {
     s.a3t_home(machine).join("projects/myapp/docs")
 }
 
-fn commented_plan(s: &Sandbox, machine: &str) -> PathBuf {
-    s.setup(machine);
-    let docs = docs_dir(s, machine);
-    write(
-        &docs.join("plan/index.md"),
-        "---\ntitle: plan\nstatus: awaiting_approval\n---\n\nShip it.\n",
-    );
-    write(
-        &docs.join(format!("plan/comments/{COMMENT_ID}.json")),
-        &format!(
-            r#"{{"kind":"comment","id":"{COMMENT_ID}","at":"20261204T090000.000Z","author":"sam","quote":"","body":"Which week?"}}"#
-        ),
-    );
-    s.repo(&format!("work-{machine}"), "[project]\nname = \"myapp\"\n")
+// myapp's docs in the server's data folder.
+fn docs_dir(server: &TestServer) -> PathBuf {
+    server.data.join("projects/myapp/docs")
+}
+
+const PLAN: &str = "---\ntitle: plan\nstatus: awaiting_approval\n---\n\nShip it.\n";
+
+// A server that holds myapp's plan in review, with Sam's comment when asked,
+// and the machine alpha that uses it.
+fn plan_server(s: &Sandbox, comment: bool) -> TestServer {
+    let server = s.server_seeded(|data| {
+        let docs = data.join("projects/myapp/docs");
+        write(&docs.join("plan/index.md"), PLAN);
+        if comment {
+            write(
+                &docs.join(format!("plan/comments/{COMMENT_ID}.json")),
+                &format!(
+                    r#"{{"kind":"comment","id":"{COMMENT_ID}","at":"20261204T090000.000Z","author":"sam","quote":"","body":"Which week?"}}"#
+                ),
+            );
+        }
+    });
+    s.connect(&server, "alpha");
+    s.cache("alpha");
+    server
+}
+
+fn commented_plan(s: &Sandbox) -> (TestServer, PathBuf) {
+    let server = plan_server(s, true);
+    let repo = s.repo("work-alpha", "[project]\nname = \"myapp\"\n");
+    (server, repo)
 }
 
 fn reply_with(s: &Sandbox, repo: &Path, vars: &[(&str, &str)], text: &str) -> Output {
@@ -41,8 +59,8 @@ fn reply_with(s: &Sandbox, repo: &Path, vars: &[(&str, &str)], text: &str) -> Ou
     cmd.output().unwrap()
 }
 
-fn reply_events(s: &Sandbox) -> Vec<serde_json::Value> {
-    let dir = docs_dir(s, "alpha").join("plan/comments");
+fn reply_events(server: &TestServer) -> Vec<serde_json::Value> {
+    let dir = docs_dir(server).join("plan/comments");
     let mut events: Vec<serde_json::Value> = std::fs::read_dir(dir)
         .unwrap()
         .flatten()
@@ -53,8 +71,10 @@ fn reply_events(s: &Sandbox) -> Vec<serde_json::Value> {
     events
 }
 
-fn plan_page(s: &Sandbox) -> String {
-    page_of(s, "alpha", "/p/myapp/docs/plan")
+fn plan_page(server: &TestServer) -> String {
+    let (status, html) = server.get("/p/myapp/docs/plan");
+    assert_eq!(status, 200, "{html}");
+    html
 }
 
 #[test]
@@ -96,7 +116,7 @@ fn doctor_names_the_agent_variable_and_never_its_value() {
 #[test]
 fn a_reply_from_claude_reads_claude_on_its_machine() {
     let s = Sandbox::new();
-    let repo = commented_plan(&s, "alpha");
+    let (server, repo) = commented_plan(&s);
     let session = "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9";
     assert_ok(&reply_with(
         &s,
@@ -104,12 +124,12 @@ fn a_reply_from_claude_reads_claude_on_its_machine() {
         &[("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", session)],
         "Week 2.",
     ));
-    let events = reply_events(&s);
+    let events = reply_events(&server);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["author"], "agent@alpha");
     assert_eq!(events[0]["agent"], "claude");
     assert_eq!(events[0]["session"], session);
-    let html = plan_page(&s);
+    let html = plan_page(&server);
     assert!(html.contains("<b>claude on alpha</b>"), "{html}");
     let listed = stdout(&s.az("alpha", &repo, &["comments", "plan"]));
     assert!(
@@ -119,9 +139,9 @@ fn a_reply_from_claude_reads_claude_on_its_machine() {
 }
 
 #[test]
-fn a_reply_with_no_agent_variable_reads_agent_on_its_machine() {
+fn a_reply_with_no_agent_variable_is_the_persons() {
     let s = Sandbox::new();
-    let repo = commented_plan(&s, "alpha");
+    let (server, repo) = commented_plan(&s);
     assert_ok(&s.az(
         "alpha",
         &repo,
@@ -129,20 +149,23 @@ fn a_reply_with_no_agent_variable_reads_agent_on_its_machine() {
             "comments", "plan", "reply", COMMENT_ID, "--status", "done", "Week 2.",
         ],
     ));
-    let events = reply_events(&s);
+    let events = reply_events(&server);
     assert_eq!(events.len(), 1);
     assert!(events[0].get("agent").is_none(), "{}", events[0]);
     assert!(events[0].get("session").is_none(), "{}", events[0]);
-    let html = plan_page(&s);
-    assert!(html.contains("<b>Agent on alpha</b>"), "{html}");
+    // With no agent to open a session for, the server takes the reply for
+    // the person whose token this machine holds.
+    assert_eq!(events[0]["author"], "Ana", "{}", events[0]);
+    let html = plan_page(&server);
+    assert!(html.contains("<b>Ana</b>"), "{html}");
     let listed = stdout(&s.az("alpha", &repo, &["comments", "plan"]));
-    assert!(listed.contains("agent@alpha (done): Week 2."), "{listed}");
+    assert!(listed.contains("Ana (done): Week 2."), "{listed}");
 }
 
 #[test]
-fn a3t_agent_overrides_every_detected_agent() {
+fn a3t_agent_overrides_every_detected_agent_and_names_no_session() {
     let s = Sandbox::new();
-    let repo = commented_plan(&s, "alpha");
+    let (server, repo) = commented_plan(&s);
     assert_ok(&reply_with(
         &s,
         &repo,
@@ -156,16 +179,19 @@ fn a3t_agent_overrides_every_detected_agent() {
         ],
         "Week 2.",
     ));
-    let events = reply_events(&s);
-    assert_eq!(events[0]["agent"], "mybot");
+    // The named agent wins over every detected one, and as it names no
+    // session of its own the server opens none: the reply is the person's.
+    let events = reply_events(&server);
+    assert!(events[0].get("agent").is_none(), "{}", events[0]);
     assert!(events[0].get("session").is_none(), "{}", events[0]);
-    assert!(plan_page(&s).contains("<b>mybot on alpha</b>"));
+    assert_eq!(events[0]["author"], "Ana", "{}", events[0]);
+    assert!(!plan_page(&server).contains("on alpha</b>"));
 }
 
 #[test]
 fn a_codex_variable_wins_over_an_inherited_claude_variable() {
     let s = Sandbox::new();
-    let repo = commented_plan(&s, "alpha");
+    let (server, repo) = commented_plan(&s);
     assert_ok(&reply_with(
         &s,
         &repo,
@@ -176,17 +202,17 @@ fn a_codex_variable_wins_over_an_inherited_claude_variable() {
         ],
         "Week 2.",
     ));
-    let events = reply_events(&s);
+    let events = reply_events(&server);
     assert_eq!(events[0]["agent"], "codex");
     assert_eq!(events[0]["session"], "thread-1");
-    assert!(plan_page(&s).contains("<b>codex on alpha</b>"));
+    assert!(plan_page(&server).contains("<b>codex on alpha</b>"));
 }
 
 #[test]
 fn an_old_reply_keeps_its_label_and_an_imported_reply_names_its_source() {
     let s = Sandbox::new();
-    commented_plan(&s, "alpha");
-    let events = docs_dir(&s, "alpha").join("plan/comments");
+    let (server, _repo) = commented_plan(&s);
+    let events = docs_dir(&server).join("plan/comments");
     let reply = |file: &str, at: &str, author: &str, extra: &str| {
         write(
             &events.join(format!("{COMMENT_ID}.reply.{file}.json")),
@@ -203,7 +229,7 @@ fn an_old_reply_keeps_its_label_and_an_imported_reply_names_its_source() {
         r#","imported_from":"other-tool""#,
     );
     reply("3", "20261204T100200.000Z", "sam", "");
-    let html = plan_page(&s);
+    let html = plan_page(&server);
     assert!(html.contains("<b>Agent on west</b>"), "{html}");
     assert!(
         html.contains("<b>claude-0a1b2c3d (other-tool)</b>"),
@@ -216,9 +242,9 @@ fn an_old_reply_keeps_its_label_and_an_imported_reply_names_its_source() {
 #[test]
 fn an_event_with_an_unknown_field_still_reads() {
     let s = Sandbox::new();
-    let repo = commented_plan(&s, "alpha");
+    let (server, repo) = commented_plan(&s);
     write(
-        &docs_dir(&s, "alpha").join(format!("plan/comments/{COMMENT_ID}.reply.1.json")),
+        &docs_dir(&server).join(format!("plan/comments/{COMMENT_ID}.reply.1.json")),
         &format!(
             r#"{{"kind":"reply","to":"{COMMENT_ID}","at":"20261204T100000.000Z","author":"agent@west","agent":"codex","session":"thread-1","mood":"calm","status":"done","body":"Later field."}}"#
         ),
@@ -231,7 +257,7 @@ fn an_event_with_an_unknown_field_still_reads() {
         "{}",
         stdout(&out)
     );
-    let html = plan_page(&s);
+    let html = plan_page(&server);
     assert!(html.contains("<b>codex on west</b>"), "{html}");
 }
 
@@ -239,21 +265,16 @@ const SESSION: &str = "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9";
 const CLAUDE: [(&str, &str); 2] = [("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", SESSION)];
 
 // A repo of project myapp on branch feature-x with one commit, and a plan
-// in review that the store already holds.
-fn repo_in_review(s: &Sandbox, dir: &Path) -> PathBuf {
-    s.setup("alpha");
+// in review that the server already holds.
+fn repo_in_review(s: &Sandbox, dir: &Path) -> (TestServer, PathBuf) {
+    let server = plan_server(s, false);
     write(&dir.join("az.toml"), "[project]\nname = \"myapp\"\n");
     s.git(dir, &["init", "--quiet"]);
     assert_ok(&s.az("alpha", dir, &["init"]));
     s.git(dir, &["add", "az.toml"]);
     s.git(dir, &["commit", "--quiet", "-m", "start"]);
     s.git(dir, &["checkout", "--quiet", "-b", "feature-x"]);
-    write(
-        &docs_dir(s, "alpha").join("plan/index.md"),
-        "---\ntitle: plan\nstatus: awaiting_approval\n---\n\nShip it.\n",
-    );
-    assert_ok(&s.az("alpha", &s.root, &["sync"]));
-    dir.to_path_buf()
+    (server, dir.to_path_buf())
 }
 
 fn review(s: &Sandbox, cwd: &Path, doc: &str, vars: &[(&str, &str)]) -> Output {
@@ -303,7 +324,7 @@ fn row(key: &str, value: &str) -> String {
 #[test]
 fn review_records_branch_commit_and_uncommitted_count() {
     let s = Sandbox::new();
-    let repo = repo_in_review(&s, &s.root.join("work"));
+    let (server, repo) = repo_in_review(&s, &s.root.join("work"));
     write(
         &repo.join("az.toml"),
         "[project]\nname = \"myapp\"\n# edit\n",
@@ -311,7 +332,7 @@ fn review_records_branch_commit_and_uncommitted_count() {
     write(&repo.join("a.txt"), "a\n");
     write(&repo.join("b.txt"), "b\n");
     review(&s, &repo, "plan", &CLAUDE);
-    let docs = docs_dir(&s, "alpha");
+    let docs = docs_dir(&server);
     let found = records(&docs.join("plan/provenance"));
     assert_eq!(found.len(), 1, "{found:?}");
     let r = &found[0].1;
@@ -331,21 +352,18 @@ fn review_records_branch_commit_and_uncommitted_count() {
         s.git(&docs, &["hash-object", "--", "plan/index.md"])
             .as_str()
     );
-    let pushed = git(
-        &s.root.join("store.git"),
-        &["ls-tree", "-r", "--name-only", "main"],
-    );
+    let kept = git(&server.data, &["ls-files", "projects/myapp/docs/plan"]);
     assert!(
-        pushed.contains("projects/myapp/docs/plan/provenance/"),
-        "{pushed}"
+        kept.contains("projects/myapp/docs/plan/provenance/"),
+        "{kept}"
     );
 }
 
 #[test]
 fn a_second_review_with_no_change_writes_no_record() {
     let s = Sandbox::new();
-    let repo = repo_in_review(&s, &s.root.join("work"));
-    let dir = docs_dir(&s, "alpha").join("plan/provenance");
+    let (server, repo) = repo_in_review(&s, &s.root.join("work"));
+    let dir = docs_dir(&server).join("plan/provenance");
     review(&s, &repo, "plan", &CLAUDE);
     review(&s, &repo, "plan", &CLAUDE);
     assert_eq!(records(&dir).len(), 1);
@@ -359,7 +377,7 @@ fn a_second_review_with_no_change_writes_no_record() {
 #[test]
 fn a_worktree_under_home_shows_with_a_tilde() {
     let s = Sandbox::new();
-    let main = repo_in_review(&s, &s.root.join("home/Developer/myapp"));
+    let (server, main) = repo_in_review(&s, &s.root.join("home/Developer/myapp"));
     s.git(&main, &["checkout", "--quiet", "main"]);
     s.git(
         &main,
@@ -373,7 +391,7 @@ fn a_worktree_under_home_shows_with_a_tilde() {
     );
     let tree = s.root.join("home/Developer/myapp-wt/feature-x");
     review(&s, &tree, "plan", &CLAUDE);
-    let found = records(&docs_dir(&s, "alpha").join("plan/provenance"));
+    let found = records(&docs_dir(&server).join("plan/provenance"));
     assert_eq!(found.len(), 1);
     let (text, r) = &found[0];
     assert_eq!(r["worktree"], "~/Developer/myapp-wt/feature-x");
@@ -388,8 +406,8 @@ fn a_worktree_under_home_shows_with_a_tilde() {
 #[test]
 fn the_doc_list_and_the_comments_skip_the_provenance_folder() {
     let s = Sandbox::new();
-    let repo = repo_in_review(&s, &s.root.join("work"));
-    let docs = docs_dir(&s, "alpha");
+    let (server, repo) = repo_in_review(&s, &s.root.join("work"));
+    let docs = docs_dir(&server);
     write(
         &docs.join("spec/index.md"),
         "---\ntitle: spec\nstatus: awaiting_approval\n---\n\nA spec.\n",
@@ -403,13 +421,13 @@ fn the_doc_list_and_the_comments_skip_the_provenance_folder() {
         assert_ok(&out);
         assert_eq!(stderr(&out), "", "{doc}");
     }
-    let project = page_of(&s, "alpha", "/p/myapp");
+    let (_, project) = server.get("/p/myapp");
     assert!(
         project.contains("/p/myapp/docs/plan\"") && project.contains("/p/myapp/docs/spec\""),
         "{project}"
     );
     assert!(!project.contains("provenance"), "{project}");
-    let spec = page_of(&s, "alpha", "/p/myapp/docs/spec");
+    let (_, spec) = server.get("/p/myapp/docs/spec");
     assert!(
         summary(&spec).starts_with("Details · claude on alpha · feature-x @ "),
         "{spec}"
@@ -434,9 +452,9 @@ fn summary(html: &str) -> String {
 #[test]
 fn metadata_lives_in_the_details_panel() {
     let s = Sandbox::new();
-    let repo = repo_in_review(&s, &s.root.join("work"));
+    let (server, repo) = repo_in_review(&s, &s.root.join("work"));
     review(&s, &repo, "plan", &CLAUDE);
-    let html = plan_page(&s);
+    let html = plan_page(&server);
     let panel = html
         .split_once("data-panel=\"details\"")
         .unwrap()
@@ -450,13 +468,13 @@ fn metadata_lives_in_the_details_panel() {
 #[test]
 fn details_show_the_latest_record_and_mark_a_changed_doc() {
     let s = Sandbox::new();
-    let repo = repo_in_review(&s, &s.root.join("work"));
+    let (server, repo) = repo_in_review(&s, &s.root.join("work"));
     review(&s, &repo, "plan", &[("CODEX_THREAD_ID", "thread-1")]);
     write(&repo.join("a.txt"), "a\n");
     write(&repo.join("b.txt"), "b\n");
     review(&s, &repo, "plan", &CLAUDE);
     let commit = s.git(&repo, &["rev-parse", "HEAD"]);
-    let html = plan_page(&s);
+    let html = plan_page(&server);
     let folded = format!(
         "Details · claude on alpha · feature-x @ {} · 2 uncommitted",
         &commit[..12]
@@ -501,10 +519,10 @@ fn details_show_the_latest_record_and_mark_a_changed_doc() {
     assert_eq!(keys(element), rows, "{element}");
     assert!(!html.contains("codex on alpha"), "{html}");
     write(
-        &docs_dir(&s, "alpha").join("plan/index.md"),
+        &docs_dir(&server).join("plan/index.md"),
         "---\ntitle: plan\nstatus: awaiting_approval\n---\n\nShip it later.\n",
     );
-    let changed = plan_page(&s);
+    let changed = plan_page(&server);
     assert_eq!(summary(&changed), format!("{folded} · doc changed"));
     assert_eq!(keys(details(&changed)), rows, "{changed}");
 }
@@ -561,7 +579,7 @@ fn copied(element: &str, key: &str) -> Option<String> {
 fn the_path_row_names_the_doc_file_in_the_store() {
     let s = Sandbox::new();
     s.cache("alpha");
-    let docs = docs_dir(&s, "alpha");
+    let docs = cached_docs(&s, "alpha");
     write(
         &docs.join("plan/index.md"),
         "---\ntitle: plan\n---\n\nOne.\n",
@@ -604,9 +622,9 @@ fn the_path_row_names_the_doc_file_in_the_store() {
 #[test]
 fn copy_buttons_sit_on_the_path_and_the_worktree_rows_only() {
     let s = Sandbox::new();
-    let repo = repo_in_review(&s, &s.root.join("work"));
+    let (server, repo) = repo_in_review(&s, &s.root.join("work"));
     review(&s, &repo, "plan", &CLAUDE);
-    let html = plan_page(&s);
+    let html = plan_page(&server);
     let element = details(&html);
     let with_copy: Vec<&str> = keys(element)
         .into_iter()
@@ -655,7 +673,7 @@ fn copy_buttons_sit_on_the_path_and_the_worktree_rows_only() {
         ],
     );
     review(&s, &linked, "plan", &CLAUDE);
-    let html = plan_page(&s);
+    let html = plan_page(&server);
     let element = details(&html);
     let worktree = std::fs::canonicalize(&linked)
         .unwrap()
@@ -668,14 +686,14 @@ fn copy_buttons_sit_on_the_path_and_the_worktree_rows_only() {
 #[test]
 fn the_summary_names_agent_host_branch_commit_and_uncommitted_count() {
     let s = Sandbox::new();
-    let repo = repo_in_review(&s, &s.root.join("work"));
+    let (server, repo) = repo_in_review(&s, &s.root.join("work"));
     for file in ["a.txt", "b.txt", "c.txt"] {
         write(&repo.join(file), "x\n");
     }
     review(&s, &repo, "plan", &[("CODEX_THREAD_ID", "thread-1")]);
     let commit = s.git(&repo, &["rev-parse", "HEAD"]);
     assert_eq!(
-        summary(&plan_page(&s)),
+        summary(&plan_page(&server)),
         format!(
             "Details · codex on alpha · feature-x @ {} · 3 uncommitted",
             &commit[..12]
@@ -694,7 +712,7 @@ fn the_summary_names_agent_host_branch_commit_and_uncommitted_count() {
     );
     review(&s, &clean, "plan", &CLAUDE);
     assert_eq!(
-        summary(&plan_page(&s)),
+        summary(&plan_page(&server)),
         format!("Details · claude on alpha · {}", &commit[..12])
     );
 }
@@ -728,7 +746,7 @@ fn a_doc_with_no_record_shows_the_plain_summary() {
 fn recorded_values_are_escaped_in_the_summary_and_the_title() {
     let s = Sandbox::new();
     s.cache("alpha");
-    let docs = docs_dir(&s, "alpha");
+    let docs = cached_docs(&s, "alpha");
     write(
         &docs.join("plan/index.md"),
         "---\ntitle: plan\n---\n\nOne.\n",
@@ -737,7 +755,7 @@ fn recorded_values_are_escaped_in_the_summary_and_the_title() {
         &docs.join("plan/provenance/record.1.json"),
         r#"{"at":"20261204T100000.000Z","agent":"<i>bot</i>","session":"s\"><script>x()</script>","machine":"e&st","user":"u<s>","worktree":"~/a\"<b>&c","branch":"feat<b>\"x\"&y","commit":"0123456789abcdef","uncommitted":1,"blob":"none"}"#,
     );
-    let html = plan_page(&s);
+    let html = page_of(&s, "alpha", "/p/myapp/docs/plan");
     for raw in [
         "<i>bot",
         "<b>\"x",
@@ -789,10 +807,10 @@ fn unescape(text: &str) -> String {
 #[test]
 fn a_round_answer_names_its_agent() {
     let s = Sandbox::new();
-    let repo = commented_plan(&s, "alpha");
+    let (server, repo) = commented_plan(&s);
     let round = "s-20261204T090100000-a";
     write(
-        &docs_dir(&s, "alpha").join(format!("plan/comments/{round}.json")),
+        &docs_dir(&server).join(format!("plan/comments/{round}.json")),
         &format!(
             r#"{{"kind":"round","id":"{round}","at":"20261204T090100.000Z","author":"sam","comments":["{COMMENT_ID}"],"blob":"0123"}}"#
         ),
@@ -807,7 +825,7 @@ fn a_round_answer_names_its_agent() {
         cmd.env(name, value);
     }
     assert_ok(&cmd.output().unwrap());
-    let answer = std::fs::read_dir(docs_dir(&s, "alpha").join("plan/comments"))
+    let answer = std::fs::read_dir(docs_dir(&server).join("plan/comments"))
         .unwrap()
         .flatten()
         .find(|e| e.file_name().to_string_lossy().contains(".answer."))
@@ -817,13 +835,13 @@ fn a_round_answer_names_its_agent() {
     assert_eq!(event["author"], "agent@alpha");
     assert_eq!(event["agent"], "claude");
     assert_eq!(event["session"], SESSION);
-    assert!(!docs_dir(&s, "alpha").join("plan/provenance").exists());
+    assert!(!docs_dir(&server).join("plan/provenance").exists());
 }
 
 #[test]
 fn a_worktree_with_no_home_folder_keeps_only_its_name() {
     let s = Sandbox::new();
-    let main = repo_in_review(&s, &s.root.join("home/Developer/myapp"));
+    let (server, main) = repo_in_review(&s, &s.root.join("home/Developer/myapp"));
     s.git(&main, &["checkout", "--quiet", "main"]);
     s.git(
         &main,
@@ -844,7 +862,7 @@ fn a_worktree_with_no_home_folder_keeps_only_its_name() {
     );
     cmd.env_remove("HOME");
     assert_ok(&cmd.output().unwrap());
-    let found = records(&docs_dir(&s, "alpha").join("plan/provenance"));
+    let found = records(&docs_dir(&server).join("plan/provenance"));
     assert_eq!(found.len(), 1);
     let (text, r) = &found[0];
     assert_eq!(r["worktree"], "feature-x");
@@ -856,8 +874,8 @@ fn a_worktree_with_no_home_folder_keeps_only_its_name() {
 #[test]
 fn a_review_from_another_branch_at_the_same_commit_writes_a_record() {
     let s = Sandbox::new();
-    let repo = repo_in_review(&s, &s.root.join("work"));
-    let dir = docs_dir(&s, "alpha").join("plan/provenance");
+    let (server, repo) = repo_in_review(&s, &s.root.join("work"));
+    let dir = docs_dir(&server).join("plan/provenance");
     review(&s, &repo, "plan", &CLAUDE);
     s.git(&repo, &["checkout", "--quiet", "-b", "feature-y"]);
     review(&s, &repo, "plan", &CLAUDE);
@@ -869,9 +887,10 @@ fn a_review_from_another_branch_at_the_same_commit_writes_a_record() {
 #[test]
 fn a_review_from_another_machine_with_no_session_writes_a_record() {
     let s = Sandbox::new();
-    let repo = repo_in_review(&s, &s.root.join("work"));
+    let (server, repo) = repo_in_review(&s, &s.root.join("work"));
     review(&s, &repo, "plan", &[]);
-    s.setup("beta");
+    s.connect(&server, "beta");
+    s.cache("beta");
     let mut cmd = s.command(
         env!("CARGO_BIN_EXE_ag"),
         "beta",
@@ -880,10 +899,7 @@ fn a_review_from_another_machine_with_no_session_writes_a_record() {
     );
     let out = cmd.output().unwrap();
     assert_ok(&out);
-    let found = records(
-        &s.a3t_home("beta")
-            .join("projects/myapp/docs/plan/provenance"),
-    );
+    let found = records(&docs_dir(&server).join("plan/provenance"));
     assert_eq!(found.len(), 2, "{found:?}");
     let machines: Vec<&str> = found
         .iter()
@@ -898,7 +914,7 @@ fn a_review_from_another_machine_with_no_session_writes_a_record() {
 #[test]
 fn the_uncommitted_count_holds_when_git_hides_untracked_files() {
     let s = Sandbox::new();
-    let repo = repo_in_review(&s, &s.root.join("work"));
+    let (server, repo) = repo_in_review(&s, &s.root.join("work"));
     s.git(&repo, &["config", "status.showUntrackedFiles", "no"]);
     write(
         &repo.join("az.toml"),
@@ -907,7 +923,7 @@ fn the_uncommitted_count_holds_when_git_hides_untracked_files() {
     write(&repo.join("notes/a.txt"), "a\n");
     write(&repo.join("notes/b.txt"), "b\n");
     review(&s, &repo, "plan", &CLAUDE);
-    let found = records(&docs_dir(&s, "alpha").join("plan/provenance"));
+    let found = records(&docs_dir(&server).join("plan/provenance"));
     assert_eq!(found[0].1["uncommitted"], 3, "{found:?}");
 }
 
@@ -915,7 +931,7 @@ fn the_uncommitted_count_holds_when_git_hides_untracked_files() {
 fn a_folder_doc_serves_no_file_under_its_provenance_folder() {
     let s = Sandbox::new();
     s.cache("alpha");
-    let spec = docs_dir(&s, "alpha").join("spec");
+    let spec = cached_docs(&s, "alpha").join("spec");
     write(&spec.join("index.md"), "---\ntitle: spec\n---\n\nA spec.\n");
     write(&spec.join("chart.png"), "png");
     write(&spec.join("provenance/chart.png"), "png");
@@ -933,7 +949,7 @@ fn a_folder_doc_serves_no_file_under_its_provenance_folder() {
 #[test]
 fn a_home_that_is_no_folder_keeps_only_the_worktree_name() {
     let s = Sandbox::new();
-    let repo = repo_in_review(&s, &s.root.join("home/Developer/myapp"));
+    let (server, repo) = repo_in_review(&s, &s.root.join("home/Developer/myapp"));
     let mut cmd = s.command(
         env!("CARGO_BIN_EXE_ag"),
         "alpha",
@@ -942,7 +958,7 @@ fn a_home_that_is_no_folder_keeps_only_the_worktree_name() {
     );
     cmd.env("HOME", "/dev/null");
     assert_ok(&cmd.output().unwrap());
-    let found = records(&docs_dir(&s, "alpha").join("plan/provenance"));
+    let found = records(&docs_dir(&server).join("plan/provenance"));
     assert_eq!(found.len(), 1);
     let (text, r) = &found[0];
     assert_eq!(r["worktree"], "myapp");
@@ -954,6 +970,16 @@ fn a_home_that_is_no_folder_keeps_only_the_worktree_name() {
 #[test]
 fn one_worktree_with_two_projects_writes_a_record_for_each() {
     let s = Sandbox::new();
+    let server = s.server_seeded(|data| {
+        for name in ["myapp", "otherapp"] {
+            std::fs::create_dir_all(data.join("projects").join(name)).unwrap();
+        }
+        write(
+            &data.join("user/docs/handoff/index.md"),
+            "---\ntitle: handoff\nstatus: awaiting_approval\n---\n\nx\n",
+        );
+    });
+    s.connect(&server, "alpha");
     s.cache("alpha");
     let repo = s.root.join("work");
     write(
@@ -967,10 +993,6 @@ fn one_worktree_with_two_projects_writes_a_record_for_each() {
     s.git(&repo, &["init", "--quiet"]);
     s.git(&repo, &["add", "."]);
     s.git(&repo, &["commit", "--quiet", "-m", "start"]);
-    write(
-        &s.a3t_home("alpha").join("user/docs/handoff/index.md"),
-        "---\ntitle: handoff\nstatus: awaiting_approval\n---\n\nx\n",
-    );
     for dir in ["apps/one", "apps/two"] {
         let mut cmd = s.command(
             env!("CARGO_BIN_EXE_ag"),
@@ -991,13 +1013,13 @@ fn one_worktree_with_two_projects_writes_a_record_for_each() {
         }
         assert_ok(&cmd.output().unwrap());
     }
-    let found = records(&s.a3t_home("alpha").join("user/docs/handoff/provenance"));
+    let found = records(&server.data.join("user/docs/handoff/provenance"));
     let projects: Vec<&str> = found
         .iter()
         .map(|(_, r)| r["project"].as_str().unwrap())
         .collect();
     assert_eq!(projects, ["myapp", "otherapp"], "{found:?}");
-    let html = page_of(&s, "alpha", "/u/docs/handoff");
+    let (_, html) = server.get("/u/docs/handoff");
     assert!(
         summary(&html).starts_with("Details · claude on alpha · "),
         "{html}"
@@ -1011,14 +1033,7 @@ fn one_worktree_with_two_projects_writes_a_record_for_each() {
 #[test]
 fn a_doc_asked_in_another_case_keeps_its_history_and_its_path() {
     let s = Sandbox::new();
-    let server = s.server_seeded(|data| {
-        write(
-            &data.join("projects/myapp/docs/plan/index.md"),
-            "---\ntitle: plan\n---\n\nOne.\n",
-        );
-    });
-    s.connect(&server, "alpha");
-    s.cache("alpha");
+    let server = plan_server(&s, false);
     let put = s.az_input(
         "alpha",
         &s.root,
@@ -1030,11 +1045,7 @@ fn a_doc_asked_in_another_case_keeps_its_history_and_its_path() {
     let element = details(&html);
     let path = shown(element, "Path");
     assert!(element.contains(&row("Revisions", "2")), "{element}");
-    if !server
-        .data
-        .join("projects/myapp/docs/PLAN/index.md")
-        .exists()
-    {
+    if !docs_dir(&server).join("PLAN/index.md").exists() {
         return;
     }
     for page in ["/p/myapp/docs/PLAN", "/p/MYAPP/docs/PLAN"] {
