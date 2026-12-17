@@ -1,7 +1,8 @@
 // Tags over the API: the vocabulary, which a person shapes, and the tags
 // on docs and tasks, which anyone who may write the item changes. Tags are
 // global, so the vocabulary routes sit outside every project; the routes
-// that tag a doc or a task sit under its project and need writing there.
+// that tag a doc, a task, a sheet or a page sit under its project and need
+// writing there.
 //
 // A doc keeps its tags in its own frontmatter, `tags: [macos, rust]`, so a
 // write of its text is checked here too, before it is saved, and a rename
@@ -39,6 +40,8 @@ pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Ro
         .route(&at("/p/{project}/docs/{doc}/tags"), put(project_doc))
         .route(&at("/u/docs/{doc}/tags"), put(user_doc))
         .route(&at("/p/{project}/tasks/{id}/tags"), put(task))
+        .route(&at("/p/{project}/sheets/{sheet}/tags"), put(sheet))
+        .route(&at("/p/{project}/pages/{page}/tags"), put(page))
 }
 
 fn with_db<T>(app: &App, work: impl FnOnce(&Db) -> ag_core::Result<T>) -> ag_core::Result<T> {
@@ -346,8 +349,45 @@ pub(in crate::serve) fn tag_task(
     })
 }
 
-/// Every tag, each with how many docs and tasks carry it in the projects
-/// the viewer reads: docs from the search index, tasks from the server.
+/// The tags a filter names, each as the tag it stands for: an alias gives
+/// its tag. An item passes when it carries every one.
+pub(in crate::serve) fn filter_tags(app: &App, names: &[String]) -> ag_core::Result<Vec<String>> {
+    with_db(app, |db| db.search_tags(names))
+}
+
+/// Changes the tags of a sheet or a page, which must be there: its tags
+/// live in the server's `item_tags`, by the name it is stored under.
+pub(in crate::serve) fn tag_item(
+    app: &App,
+    actor: &Actor,
+    project: &str,
+    kind: &str,
+    name: &str,
+    change: &TagChange,
+) -> ag_core::Result<Tagged> {
+    let name = match kind {
+        "sheet" => ag_core::sheets::find(&app.home, project, name)?.name,
+        "page" => ag_core::pages::list(&app.home, project)?
+            .items
+            .into_iter()
+            .find(|p| p.name == name)
+            .map(|p| p.name)
+            .ok_or_else(|| ag_core::Error::not_found(format!("{project} has no page {name:?}")))?,
+        _ => {
+            return Err(ag_core::Error::invalid(
+                "tags go on a doc, a task, a sheet or a page",
+            ));
+        }
+    };
+    with_db(app, |db| {
+        let had = db.item_tags(kind, project, &name)?;
+        db.set_item_tags(actor, kind, project, &name, &change.apply(&had))
+    })
+}
+
+/// Every tag, each with how many docs, tasks, sheets and pages carry it in
+/// the projects the viewer reads: docs from the search index, the rest
+/// from the server.
 pub(in crate::serve) fn list_tags(app: &App, viewer: &Viewer) -> ag_core::Result<Vec<Tag>> {
     let reach = app.reach(viewer)?;
     let docs = ag_core::search::tag_counts(&app.home)?;
@@ -360,13 +400,18 @@ pub(in crate::serve) fn list_tags(app: &App, viewer: &Viewer) -> ag_core::Result
             })
             .map(|(_, _, n)| n)
             .sum();
-        tag.tasks = items
-            .iter()
-            .filter(|(kind, project, name, _)| {
-                kind == "task" && name == &tag.name && reach.reads(project)
-            })
-            .map(|(_, _, _, n)| n)
-            .sum();
+        let carried = |of: &str| -> usize {
+            items
+                .iter()
+                .filter(|(kind, project, name, _)| {
+                    kind == of && name == &tag.name && reach.reads(project)
+                })
+                .map(|(_, _, _, n)| n)
+                .sum()
+        };
+        tag.tasks = carried("task");
+        tag.sheets = carried("sheet");
+        tag.pages = carried("page");
     }
     Ok(tags)
 }
@@ -589,6 +634,48 @@ async fn task(
     };
     blocking(
         move || match tag_task(&app, &actor, &project, id, &change) {
+            Ok(tagged) => Json(tagged).into_response(),
+            Err(e) => failed(&app, &e),
+        },
+    )
+    .await
+}
+
+async fn sheet(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path((project, name)): Path<(String, String)>,
+    Json(change): Json<TagChange>,
+) -> Response {
+    item(app, viewer, headers, project, "sheet", name, change).await
+}
+
+async fn page(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path((project, name)): Path<(String, String)>,
+    Json(change): Json<TagChange>,
+) -> Response {
+    item(app, viewer, headers, project, "page", name, change).await
+}
+
+async fn item(
+    app: Arc<App>,
+    viewer: Viewer,
+    headers: HeaderMap,
+    project: String,
+    kind: &'static str,
+    name: String,
+    change: TagChange,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(
+        move || match tag_item(&app, &actor, &project, kind, &name, &change) {
             Ok(tagged) => Json(tagged).into_response(),
             Err(e) => failed(&app, &e),
         },

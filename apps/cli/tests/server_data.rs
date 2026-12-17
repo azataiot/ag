@@ -163,6 +163,139 @@ fn pages_of_a_file_and_of_a_folder_go_to_the_server() {
 
 // The API itself refuses a page file that would land outside the page.
 #[test]
+fn sheets_and_pages_carry_tags_and_agents_filter_by_them() {
+    let sb = Sandbox::new();
+    let (server, repo) = setup(&sb);
+    ok(&sb.az("dev", &repo, &["tags", "add", "finance", "Money matters"]));
+    write(&sb.root.join("q1.csv"), "item,cost\nrent,100\n");
+    write(&sb.root.join("report.html"), "<h1>Report</h1>\n");
+    let q1 = sb.root.join("q1.csv").display().to_string();
+    let report = sb.root.join("report.html").display().to_string();
+    ok(&sb.az(
+        "dev",
+        &repo,
+        &["sheets", "set", "budget", "--tab", "q1", &q1],
+    ));
+    ok(&sb.az("dev", &repo, &["pages", "add", "report", &report]));
+
+    // `ag sheets tag` and `ag pages tag` keep the tags in the server row.
+    assert_eq!(
+        ok(&sb.az("dev", &repo, &["sheets", "tag", "budget", "+finance"])),
+        "sheet budget: #finance"
+    );
+    assert_eq!(
+        ok(&sb.az("dev", &repo, &["pages", "tag", "report", "finance"])),
+        "page report: #finance"
+    );
+    let wrong = sb.az("dev", &repo, &["sheets", "tag", "budget", "+fiance"]);
+    assert!(!wrong.status.success());
+    assert!(
+        stderr(&wrong).contains("#fiance is not a tag"),
+        "{}",
+        stderr(&wrong)
+    );
+    assert_eq!(
+        ok(&sb.az("dev", &repo, &["sheets", "list"])),
+        "budget: q1  #finance"
+    );
+    assert_eq!(
+        ok(&sb.az("dev", &repo, &["pages", "list"])),
+        "report 16 bytes  #finance"
+    );
+    let tags = ok(&sb.az("dev", &repo, &["tags"]));
+    assert!(tags.contains("1 sheet, 1 page"), "{tags}");
+
+    // The web view shows them as chips, and a tag search finds them.
+    let project = served_page(&server, "/p/demo");
+    assert!(
+        project.contains("data-tag-href=\"/search?q=%23finance\""),
+        "{project}"
+    );
+    let sheet = served_page(&server, "/p/demo/sheets/budget");
+    assert!(
+        sheet.contains("<a class=\"tag-chip\" href=\"/search?q=%23finance\""),
+        "{sheet}"
+    );
+    let found = served_page(&server, "/search?q=%23finance");
+    assert!(found.contains("Sheets and pages"), "{found}");
+    assert!(found.contains("href=\"/p/demo/sheets/budget\""), "{found}");
+    assert!(found.contains("/p/demo/pages/report/"), "{found}");
+    assert!(
+        found.contains("0 docs, 0 tasks, 1 sheet, 1 page"),
+        "{found}"
+    );
+
+    // MCP: tag_item takes a sheet or a page; list_docs and list_tasks
+    // keep only the items that carry every tag asked for.
+    let tool = |name: &str, arguments: serde_json::Value| -> serde_json::Value {
+        let body = serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}});
+        let mut response = ureq::post(&format!("{}/mcp?machine=dev", server.base))
+            .header("Authorization", &format!("Bearer {}", server.token))
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .send(body.to_string())
+            .unwrap();
+        serde_json::from_str(&response.body_mut().read_to_string().unwrap()).unwrap()
+    };
+    let untagged = tool(
+        "tag_item",
+        serde_json::json!({"project": "demo", "page": "report", "remove": ["finance"]}),
+    );
+    assert_eq!(
+        untagged["result"]["structuredContent"]["tags"],
+        serde_json::json!([]),
+        "{untagged}"
+    );
+    assert_eq!(
+        ok(&sb.az("dev", &repo, &["pages", "list"])),
+        "report 16 bytes"
+    );
+    for (title, tag) in [("Pay rent", Some("finance")), ("Water plants", None)] {
+        let mut args = vec!["tasks", "add", title, "--project", "demo"];
+        if let Some(tag) = tag {
+            args.extend(["--tag", tag]);
+        }
+        ok(&sb.az("dev", &repo, &args));
+    }
+    let tasks = tool(
+        "list_tasks",
+        serde_json::json!({"project": "demo", "tags": ["finance"]}),
+    );
+    let items = tasks["result"]["structuredContent"]["items"]
+        .as_array()
+        .unwrap();
+    assert_eq!(items.len(), 1, "{tasks}");
+    assert_eq!(items[0]["title"], "Pay rent", "{tasks}");
+    for (name, front) in [("ledger", "tags: [finance]\n"), ("notes", "")] {
+        let doc = sb.root.join(format!("{name}.md"));
+        write(
+            &doc,
+            &format!("---\ntitle: {name}\n{front}---\n\n# {name}\n"),
+        );
+        ok(&sb.az(
+            "dev",
+            &repo,
+            &[
+                "docs",
+                "put",
+                name,
+                doc.to_str().unwrap(),
+                "--project",
+                "demo",
+            ],
+        ));
+    }
+    let docs = tool(
+        "list_docs",
+        serde_json::json!({"project": "demo", "tags": ["finance"]}),
+    );
+    let text = docs.to_string();
+    assert!(text.contains("ledger"), "{docs}");
+    assert!(!text.contains("notes"), "{docs}");
+}
+
+#[test]
 fn the_server_refuses_a_page_path_that_leaves_the_page() {
     let sb = Sandbox::new();
     let (server, _repo) = setup(&sb);

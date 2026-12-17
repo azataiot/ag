@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% import "macros.html" as m %}
 {% block main_class %} class="console tags-page" data-live{% endblock %}
-{% macro counts(docs, tasks) %}<span class="dot-sep">{{ docs }} {% if docs == 1 %}doc{% else %}docs{% endif %}, {{ tasks }} {% if tasks == 1 %}task{% else %}tasks{% endif %}</span>{% endmacro %}
+{% macro counts(text) %}<span class="dot-sep">{{ text }}</span>{% endmacro %}
 {% block content %}
 <div class="head">
 <h1>Tags</h1>
@@ -17,7 +17,7 @@
 <li id="tag-{{ t.chip.name }}"><div class="row">
 <span class="row-main">
 <span class="row-title">{% call m::tag_links(std::slice::from_ref(t.chip)) %}{% endcall %} <span dir="auto">{{ t.chip.description }}</span></span>
-<span class="row-meta">{% call counts(t.docs, t.tasks) %}{% endcall %}{% if !t.aliases.is_empty() %}<span class="dot-sep">aliases: {% for a in t.aliases %}{% if !loop.first %}, {% endif %}#{{ a }}{% endfor %}</span>{% endif %}<span class="dot-sep" dir="auto">{{ t.created_by }}</span><span class="dot-sep" title="{{ t.when.full }}">{{ t.when.short }}</span></span>
+<span class="row-meta">{% call counts(t.counts) %}{% endcall %}{% if !t.aliases.is_empty() %}<span class="dot-sep">aliases: {% for a in t.aliases %}{% if !loop.first %}, {% endif %}#{{ a }}{% endfor %}</span>{% endif %}<span class="dot-sep" dir="auto">{{ t.created_by }}</span><span class="dot-sep" title="{{ t.when.full }}">{{ t.when.short }}</span></span>
 </span>
 </div></li>
 {% endfor %}</ul>
@@ -33,7 +33,7 @@
 <li id="tag-{{ p.chip.name }}"><div class="row">
 <span class="row-main">
 <span class="row-title">{% call m::tag_links(std::slice::from_ref(p.chip)) %}{% endcall %} <span class="calm">waits on a person's approval</span></span>
-<span class="row-meta"><a href="/p/{{ p.project }}">{{ p.project }}</a>{% call counts(p.docs, p.tasks) %}{% endcall %}<a class="dot-sep" href="/approvals#a{{ p.approval }}">Decide on the approvals page</a></span>
+<span class="row-meta"><a href="/p/{{ p.project }}">{{ p.project }}</a>{% call counts(p.counts) %}{% endcall %}<a class="dot-sep" href="/approvals#a{{ p.approval }}">Decide on the approvals page</a></span>
 <ul class="tag-reasons">{% for r in p.reasons %}<li><span dir="auto">{{ r.reason }}</span> <span class="calm">· {{ r.by }}, <span title="{{ r.when.full }}">{{ r.when.short }}</span></span></li>{% endfor %}</ul>
 </span>
 </div></li>
@@ -49,7 +49,7 @@
 <li id="tag-{{ t.chip.name }}"><div class="row">
 <span class="row-main">
 <span class="row-title">{% call m::tag_links(std::slice::from_ref(t.chip)) %}{% endcall %} <span dir="auto">{{ t.chip.description }}</span></span>
-<span class="row-meta">{% call counts(t.docs, t.tasks) %}{% endcall %}<span class="dot-sep" title="{{ t.when.full }}">{{ t.when.short }}</span></span>
+<span class="row-meta">{% call counts(t.counts) %}{% endcall %}<span class="dot-sep" title="{{ t.when.full }}">{{ t.when.short }}</span></span>
 </span>
 </div></li>
 {% endfor %}</ul>

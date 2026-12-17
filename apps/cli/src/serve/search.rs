@@ -87,15 +87,16 @@ struct SearchPage {
     named: Vec<NamedTag>,
     // The tasks that hold the words, or carry the tags.
     tasks: Vec<super::board::TaskRow>,
+    // The sheets and pages that carry the tags, for a search of tags alone.
+    items: Vec<SearchRow>,
 }
 
 // A `#name` of the search, as the head of the results says it.
 struct NamedTag {
     name: String,
     description: String,
-    // How many docs and tasks the viewer may read carry it.
-    docs: usize,
-    tasks: usize,
+    // How many items the viewer may read carry it, as "2 docs, 1 task".
+    counts: String,
     pending: bool,
     // No tag or alias has this name, so nothing carries it.
     unknown: bool,
@@ -118,16 +119,14 @@ fn named_tags(app: &App, viewer: &Viewer, q: &str) -> Vec<NamedTag> {
             Some(t) => NamedTag {
                 name: t.name.clone(),
                 description: t.description.clone(),
-                docs: t.docs,
-                tasks: t.tasks,
+                counts: view::carried(t.docs, t.tasks, t.sheets, t.pages),
                 pending: t.state == TagState::Pending,
                 unknown: false,
             },
             None => NamedTag {
                 name,
                 description: String::new(),
-                docs: 0,
-                tasks: 0,
+                counts: String::new(),
                 pending: false,
                 unknown: true,
             },
@@ -157,6 +156,55 @@ fn task_rows(app: &App, viewer: &Viewer, q: &str) -> Vec<super::board::TaskRow> 
         .collect()
 }
 
+// The sheets and pages of the projects the viewer reads that carry every
+// tag of a search of tags alone; they hold no words the index searches.
+fn tagged_items(app: &App, viewer: &Viewer, q: &str) -> Vec<SearchRow> {
+    let (words, names) = search::query_tags(q);
+    if !words.trim().is_empty() || names.is_empty() || viewer.0.is_none() {
+        return Vec::new();
+    }
+    let Ok(reach) = app.reach(viewer) else {
+        return Vec::new();
+    };
+    let found = {
+        let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(tags) = db.search_tags(&names) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for kind in ["sheet", "page"] {
+            for (project, name) in db.items_with_tags(kind, &tags).unwrap_or_default() {
+                let carried = db.item_tags(kind, &project, &name).unwrap_or_default();
+                found.push((kind, project, name, carried));
+            }
+        }
+        found
+    };
+    let look = app.tag_look();
+    let pages_base = app
+        .pages_host
+        .as_deref()
+        .map(super::pages::pages_origin)
+        .unwrap_or_default();
+    found
+        .into_iter()
+        .filter(|(_, project, _, _)| reach.reads(project))
+        .map(|(kind, project, name, carried)| SearchRow {
+            href: match kind {
+                "sheet" => format!("/p/{project}/sheets/{name}"),
+                _ => format!("{pages_base}/p/{project}/pages/{name}/"),
+            },
+            title: name,
+            place: project,
+            kind: view::kind(kind),
+            tags: look.chips(&carried),
+            status: None,
+            work: None,
+            snippet: Vec::new(),
+        })
+        .collect()
+}
+
 fn row(h: search::Hit, look: &view::TagLook) -> SearchRow {
     SearchRow {
         place: h.place(),
@@ -181,17 +229,18 @@ pub(super) async fn search_page(
         Ok(found) => found,
         Err(e) => return app.fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
-    let (named, tasks, look) = {
+    let (named, tasks, items, look) = {
         let app = app.clone();
         let q = q.clone();
         let searched = !q.is_empty() && !legacy_only;
         tokio::task::spawn_blocking(move || {
             if !searched {
-                return (Vec::new(), Vec::new(), view::TagLook::default());
+                return (Vec::new(), Vec::new(), Vec::new(), view::TagLook::default());
             }
             (
                 named_tags(&app, &viewer, &q),
                 task_rows(&app, &viewer, &q),
+                tagged_items(&app, &viewer, &q),
                 app.tag_look(),
             )
         })
@@ -208,6 +257,7 @@ pub(super) async fn search_page(
         has_legacy: !app.legacy.is_empty(),
         named,
         tasks,
+        items,
     })
 }
 

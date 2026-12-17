@@ -22,8 +22,8 @@
 | `ag brief <address>` | Print what an agent needs to join the work on a doc or a sheet |
 | `ag docs tag <doc> +T -T` | Put tags on a doc and take some off |
 | `ag docs check` | Check the typed questions and mermaid diagrams of a doc or of Markdown files (`--path`). `ag docs fold` points to `ag server fold` |
-| `ag sheets set`, `list`, `get` | Write, list and print tables with tabs |
-| `ag pages add`, `list` | Add and list HTML pages |
+| `ag sheets set`, `list`, `get`, `tag` | Write, list and print tables with tabs, and tag them |
+| `ag pages add`, `list`, `tag` | Add, list and tag HTML pages |
 | `ag data push`, `add`, `pull`, `list` | Datasets and models on a Xet hub |
 | `ag data hub` | Print the ag server's hub for datasets, or as an admin set it with `--endpoint`, `--namespace`, `--token-name` and `--second-copy true\|false`. See [Datasets](datasets.md#the-hub-on-an-ag-server) |
 | `ag memory link`, `list`, `read`, `restore` | Memory files on the ag server, which `ag memory link` keeps the agent's folder in. `restore` copies a machine's Codex memory files back into an empty folder |

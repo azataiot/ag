@@ -49,6 +49,17 @@ pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Ro
 
 type Parts = Path<BTreeMap<String, String>>;
 
+// The tags of a project's sheets or pages, by name. A list still shows
+// when the database cannot be read, only without its tags.
+pub(in crate::serve) fn tags_of(
+    app: &App,
+    kind: &str,
+    project: &str,
+) -> std::collections::HashMap<String, Vec<String>> {
+    let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
+    db.project_item_tags(kind, project).unwrap_or_default()
+}
+
 fn part(parts: &BTreeMap<String, String>, key: &str) -> String {
     parts.get(key).cloned().unwrap_or_default()
 }
@@ -66,19 +77,23 @@ async fn sheet_list(State(app): Shared, viewer: Viewer, Path(parts): Parts) -> R
     blocking(move || {
         let project = part(&parts, "project");
         match sheets::list(&app.home, &project) {
-            Ok(listed) => Json(SheetList {
-                sheets: listed
-                    .items
-                    .into_iter()
-                    .map(|s| SheetEntry {
-                        name: s.name,
-                        title: s.title,
-                        tabs: s.tabs,
-                    })
-                    .collect(),
-                unreadable: unreadable(&app, listed.unreadable),
-            })
-            .into_response(),
+            Ok(listed) => {
+                let mut tags = tags_of(&app, "sheet", &project);
+                Json(SheetList {
+                    sheets: listed
+                        .items
+                        .into_iter()
+                        .map(|s| SheetEntry {
+                            tags: tags.remove(&s.name).unwrap_or_default(),
+                            name: s.name,
+                            title: s.title,
+                            tabs: s.tabs,
+                        })
+                        .collect(),
+                    unreadable: unreadable(&app, listed.unreadable),
+                })
+                .into_response()
+            }
             Err(e) => failed(&app, &e),
         }
     })
@@ -141,18 +156,22 @@ async fn page_list(State(app): Shared, viewer: Viewer, Path(parts): Parts) -> Re
     blocking(move || {
         let project = part(&parts, "project");
         match pages::list(&app.home, &project) {
-            Ok(listed) => Json(PageList {
-                pages: listed
-                    .items
-                    .into_iter()
-                    .map(|p| PageEntry {
-                        name: p.name,
-                        bytes: p.bytes,
-                    })
-                    .collect(),
-                unreadable: unreadable(&app, listed.unreadable),
-            })
-            .into_response(),
+            Ok(listed) => {
+                let mut tags = tags_of(&app, "page", &project);
+                Json(PageList {
+                    pages: listed
+                        .items
+                        .into_iter()
+                        .map(|p| PageEntry {
+                            tags: tags.remove(&p.name).unwrap_or_default(),
+                            name: p.name,
+                            bytes: p.bytes,
+                        })
+                        .collect(),
+                    unreadable: unreadable(&app, listed.unreadable),
+                })
+                .into_response()
+            }
             Err(e) => failed(&app, &e),
         }
     })
@@ -181,7 +200,15 @@ async fn write_page(
         match pages::add_files(&app.home, &project, &page, &files) {
             Ok(dir) => {
                 app.wrote(&Viewer(Some(actor)), "page.write", &dir);
-                Json(PageEntry { name: page, bytes }).into_response()
+                let tags = tags_of(&app, "page", &project)
+                    .remove(&page)
+                    .unwrap_or_default();
+                Json(PageEntry {
+                    name: page,
+                    bytes,
+                    tags,
+                })
+                .into_response()
             }
             Err(e) => failed(&app, &e),
         }

@@ -4,6 +4,7 @@
 
 use super::{Remote, doc_path, encode, scope_path};
 use crate::Result;
+use crate::docs::check_part;
 use crate::server::db::{Approval, Proposed, Tag, TagProposal, Tagged};
 use crate::tags::normalize;
 use serde::{Deserialize, Serialize};
@@ -116,6 +117,31 @@ impl Remote {
         remove: &[String],
     ) -> Result<Tagged> {
         let path = format!("{}/tasks/{id}/tags", scope_path(Some(project))?);
+        self.send("PUT", &path, &Change { add, remove })
+    }
+
+    // Puts tags on a sheet or a page and takes some off.
+    pub fn tag_sheet(
+        &self,
+        project: &str,
+        sheet: &str,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<Tagged> {
+        check_part(sheet)?;
+        let path = format!("{}/sheets/{sheet}/tags", scope_path(Some(project))?);
+        self.send("PUT", &path, &Change { add, remove })
+    }
+
+    pub fn tag_page(
+        &self,
+        project: &str,
+        page: &str,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<Tagged> {
+        check_part(page)?;
+        let path = format!("{}/pages/{page}/tags", scope_path(Some(project))?);
         self.send("PUT", &path, &Change { add, remove })
     }
 

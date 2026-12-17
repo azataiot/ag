@@ -29,7 +29,7 @@
 <ul class="tag-heads" aria-label="Tags in this search">
 {%- for t in named %}
 <li>{% if t.unknown %}<span class="tag-chip">#{{ t.name }}</span> <span class="calm">is not a tag, so nothing carries it. <a href="/tags">See the tags</a>.</span>
-{%- else %}<a class="tag-chip{% if t.pending %} pending{% endif %}" href="/tags#tag-{{ t.name }}">#{{ t.name }}</a> <span dir="auto">{{ t.description }}</span> <span class="calm">{{ t.docs }} {% if t.docs == 1 %}doc{% else %}docs{% endif %}, {{ t.tasks }} {% if t.tasks == 1 %}task{% else %}tasks{% endif %}{% if t.pending %}, waits on a person's approval{% endif %}</span>{% endif %}</li>
+{%- else %}<a class="tag-chip{% if t.pending %} pending{% endif %}" href="/tags#tag-{{ t.name }}">#{{ t.name }}</a> <span dir="auto">{{ t.description }}</span> <span class="calm">{{ t.counts }}{% if t.pending %}, waits on a person's approval{% endif %}</span>{% endif %}</li>
 {%- endfor %}
 </ul>
 {% endif %}
@@ -47,6 +47,12 @@
 <section aria-label="Tasks">
 <div class="sec"><h2>Tasks</h2><span class="count">{{ tasks.len() }}</span></div>
 <ul class="list">{% for t in tasks %}{% call w::task_row(t) %}{% endcall %}{% endfor %}</ul>
+</section>
+{% endif %}
+{% if !items.is_empty() %}
+<section aria-label="Sheets and pages">
+<div class="sec"><h2>Sheets and pages</h2><span class="count">{{ items.len() }}</span></div>
+<ul class="list">{% for h in items %}{% call hit(h) %}{% endcall %}{% endfor %}</ul>
 </section>
 {% endif %}
 {% endif %}

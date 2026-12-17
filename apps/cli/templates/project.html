@@ -36,9 +36,9 @@
 <div class="sec"><h2>Sheets</h2><span class="count">{{ sheets.len() }}</span></div>
 <ul class="list">
 {% for s in sheets %}
-<li><a class="row" href="/p/{{ name }}/sheets/{{ s.name }}" data-ui-key="sheet-row" data-ui-item="{{ s.name }}" data-ui-label="{{ s.title }}">
+<li><a class="row" href="/p/{{ name }}/sheets/{{ s.sheet.name }}" data-ui-key="sheet-row" data-ui-item="{{ s.sheet.name }}" data-ui-label="{{ s.sheet.title }}">
 <span class="kind k1" aria-hidden="true">▦</span>
-<span class="row-main"><span class="row-title">{{ s.title }}</span><span class="row-meta">{{ s.tabs.len() }} {% if s.tabs.len() == 1 %}tab{% else %}tabs{% endif %}<span class="dot-sep">{{ s.tabs.join(", ") }}</span></span></span>
+<span class="row-main"><span class="row-title">{{ s.sheet.title }}</span><span class="row-meta">{{ s.sheet.tabs.len() }} {% if s.sheet.tabs.len() == 1 %}tab{% else %}tabs{% endif %}<span class="dot-sep">{{ s.sheet.tabs.join(", ") }}</span>{% call m::tag_spans(s.tags) %}{% endcall %}</span></span>
 <span class="row-side"><span class="chev" aria-hidden="true"></span></span>
 </a></li>
 {% endfor %}
@@ -51,9 +51,9 @@
 <div class="sec"><h2>Pages</h2><span class="count">{{ pages.len() }}</span></div>
 <ul class="list">
 {% for p in pages %}
-<li><a class="row" href="{{ pages_base }}/p/{{ name }}/pages/{{ p.name }}/" data-ui-key="page-row" data-ui-item="{{ p.name }}" data-ui-label="{{ p.name }}">
+<li><a class="row" href="{{ pages_base }}/p/{{ name }}/pages/{{ p.page.name }}/" data-ui-key="page-row" data-ui-item="{{ p.page.name }}" data-ui-label="{{ p.page.name }}">
 <span class="kind k4" aria-hidden="true">◳</span>
-<span class="row-main"><span class="row-title">{{ p.name }}</span><span class="row-meta">HTML page<span class="dot-sep">{{ p.bytes.div_ceil(1024) }} KB</span></span></span>
+<span class="row-main"><span class="row-title">{{ p.page.name }}</span><span class="row-meta">HTML page<span class="dot-sep">{{ p.page.bytes.div_ceil(1024) }} KB</span>{% call m::tag_spans(p.tags) %}{% endcall %}</span></span>
 <span class="row-side"><span class="chev" aria-hidden="true"></span></span>
 </a></li>
 {% endfor %}

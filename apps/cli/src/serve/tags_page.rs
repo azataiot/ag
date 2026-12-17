@@ -1,5 +1,5 @@
-// The Tags page: every tag in use with what it is for, how many docs and
-// tasks the viewer may read carry it, and its aliases; then the tags that
+// The Tags page: every tag in use with what it is for, how many docs,
+// tasks, sheets and pages the viewer may read carry it, and its aliases; then the tags that
 // agents proposed and that wait on a person, with their reasons; then the
 // retired ones. A person adds and changes tags with `ag tags`, and decides
 // a proposal on the approvals page.
@@ -13,8 +13,8 @@ use axum::response::Response;
 
 struct TagView {
     chip: TagChip,
-    docs: usize,
-    tasks: usize,
+    // How many items the viewer may read carry it, as "2 docs, 1 task".
+    counts: String,
     aliases: Vec<String>,
     created_by: String,
     when: Ago,
@@ -32,8 +32,7 @@ struct ProposalView {
     approval: i64,
     reasons: Vec<ReasonView>,
     // Items that carry it already, from the sessions on the proposal.
-    docs: usize,
-    tasks: usize,
+    counts: String,
 }
 
 #[derive(Template)]
@@ -54,8 +53,7 @@ fn tag_view(now: i64, t: Tag) -> TagView {
             name: t.name,
             description: t.description,
         },
-        docs: t.docs,
-        tasks: t.tasks,
+        counts: view::carried(t.docs, t.tasks, t.sheets, t.pages),
         aliases: t.aliases,
         created_by: t.created_by,
         when: view::ago(now, t.updated_at),
@@ -105,8 +103,10 @@ fn render_page(app: &App, viewer: &Viewer) -> Response {
                     name: p.tag,
                     pending: true,
                 },
-                docs: counted.map_or(0, |t| t.docs),
-                tasks: counted.map_or(0, |t| t.tasks),
+                counts: counted.map_or_else(
+                    || view::carried(0, 0, 0, 0),
+                    |t| view::carried(t.docs, t.tasks, t.sheets, t.pages),
+                ),
                 project: p.project,
                 approval: p.approval,
                 reasons: p

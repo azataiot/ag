@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 mod approvals;
 mod data;
+pub(in crate::serve) use data::tags_of;
 pub(super) mod feedback;
 pub(super) mod hub;
 mod kit;
