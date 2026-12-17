@@ -447,8 +447,9 @@ impl MetaField {
     }
 }
 
-// The web host is another machine, so the page names the doc file from the
-// home folder of the owner and never shows the absolute path of the host.
+// The web host is another machine, so the page names the doc file where a
+// machine of the owner keeps its copy, ~/.ag/mirror/docs, and never shows
+// the absolute path of the host.
 pub fn path_row(store: &std::path::Path, doc: &std::path::Path) -> Option<MetaField> {
     let rel = doc.strip_prefix(store).ok()?;
     let parts: Vec<String> = rel
@@ -457,7 +458,7 @@ pub fn path_row(store: &std::path::Path, doc: &std::path::Path) -> Option<MetaFi
         .collect();
     Some(MetaField::copyable(
         "Path",
-        format!("~/.a3t/{}", parts.join("/")),
+        format!("~/.ag/mirror/docs/{}", parts.join("/")),
     ))
 }
 

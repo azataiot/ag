@@ -712,7 +712,7 @@ fn copy_from(
 // The settings, each layer over the one before: the defaults, w3's user
 // file, the `[wt]` table of ag's user settings, the project file's legacy
 // `[w3]` table, its `[git.worktree]` table, the W3_* variables, the
-// A3T_WT_* variables, and the flags.
+// AG_WT_* variables (or their former names A3T_WT_*), and the flags.
 fn settings(flags: Layer, cwd: &Path) -> Result<Settings, String> {
     let legacy_user = config::legacy_user_file(
         std::env::var("XDG_CONFIG_HOME").ok().as_deref(),
@@ -725,7 +725,7 @@ fn settings(flags: Layer, cwd: &Path) -> Result<Settings, String> {
         Ok(path) => config::load_ag_user_file(&path)?,
         Err(_) => Layer::default(),
     };
-    let (legacy_repo, repo) = match config::repo_file(cwd) {
+    let (legacy_repo, repo) = match config::repo_file(cwd)? {
         Some(path) => (
             config::load_repo_file(&path)?,
             config::load_git_worktree(&path)?,
@@ -733,7 +733,7 @@ fn settings(flags: Layer, cwd: &Path) -> Result<Settings, String> {
         None => (Layer::default(), Layer::default()),
     };
     let legacy_env = config::from_env(&config::LEGACY_ENV, |name| std::env::var(name).ok())?;
-    let env = config::from_env(&config::ENV, |name| std::env::var(name).ok())?;
+    let env = config::from_env(&config::ENV, ag_core::env::var)?;
     Ok(config::resolve(&[
         legacy_user,
         user,

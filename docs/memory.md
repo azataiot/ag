@@ -13,8 +13,8 @@ Agent memory lives on the ag server, as notes under its `memory/` folders, which
 
 | Agent | Folder of the agent | Notes on the server | How |
 |---|---|---|---|
-| Claude | `~/.claude/projects/<checkout>/memory` | `claude/…` in the project's memory | a link to a cache in `~/.a3t` |
-| Grok | `~/.grok/memory-v2` | `grok/<machine>/…` in your own memory | a link to a cache in `~/.a3t` |
+| Claude | `~/.claude/projects/<checkout>/memory` | `claude/…` in the project's memory | a link to a cache in `~/.ag/store` |
+| Grok | `~/.grok/memory-v2` | `grok/<machine>/…` in your own memory | a link to a cache in `~/.ag/store` |
 | Codex | `~/.codex/memories` | `codex/<machine>/…` in your own memory | sent one way from its folder |
 
 The session hooks write the agent's notes to the server and fetch what other machines wrote. See [Agent memory on a server machine](server.md#agent-memory-on-a-server-machine).

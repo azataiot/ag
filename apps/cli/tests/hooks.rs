@@ -41,7 +41,7 @@ fn the_session_hooks_do_nothing_without_a_server() {
         assert_eq!(stdout(&out), "", "{event}");
         assert_eq!(stderr(&out), "", "{event}");
     }
-    assert!(std::fs::symlink_metadata(repo.join("a3t")).is_err());
+    assert!(std::fs::symlink_metadata(repo.join(".ag")).is_err());
 }
 
 #[test]
@@ -57,7 +57,7 @@ fn session_start_does_nothing_in_a_repo_that_a3t_does_not_own() {
             assert_eq!(stderr(&out), "", "{name} {event}");
         }
         assert!(
-            std::fs::symlink_metadata(repo.join("a3t")).is_err(),
+            std::fs::symlink_metadata(repo.join(".ag")).is_err(),
             "{name}"
         );
         assert!(
@@ -82,8 +82,8 @@ fn session_start_links_the_project_and_its_rules() {
         stdout(&out)
     );
     assert_eq!(
-        std::fs::read_link(repo.join("a3t")).unwrap(),
-        s.a3t_home("alpha").join("projects/myapp")
+        std::fs::read_link(repo.join(".ag")).unwrap(),
+        s.cache_home("alpha").join("projects/myapp")
     );
     assert_eq!(
         std::fs::read_link(repo.join("AGENTS.md")).unwrap(),
@@ -93,11 +93,38 @@ fn session_start_links_the_project_and_its_rules() {
         std::fs::read_to_string(repo.join("AGENTS.md")).unwrap(),
         "# Rules\n"
     );
-    assert_eq!(s.git(&repo, &["status", "--porcelain"]), "?? az.toml");
+    assert_eq!(s.git(&repo, &["status", "--porcelain"]), "?? ag.toml");
 
     let again = s.az("alpha", &repo, &["hook", "session-start"]);
     assert_ok(&again);
     assert_eq!(stdout(&again), "");
+}
+
+#[test]
+fn session_start_replaces_the_former_link_and_takes_the_new_store_name() {
+    let s = Sandbox::new();
+    let _server = serve(&s, &[("myapp", "")]);
+    let repo = s.repo("myapp", "[project]\nname = \"myapp\"\nstore = \"ag\"\n");
+    let old = s.root.join("old-cache/projects/myapp");
+    std::fs::create_dir_all(&old).unwrap();
+    std::os::unix::fs::symlink(&old, repo.join("a3t")).unwrap();
+
+    let out = s.az("alpha", &repo, &["hook", "session-start"]);
+    assert_ok(&out);
+    assert!(!stdout(&out).contains("failed"), "{}", stdout(&out));
+    assert_eq!(
+        std::fs::read_link(repo.join(".ag")).unwrap(),
+        s.cache_home("alpha").join("projects/myapp")
+    );
+    assert!(std::fs::symlink_metadata(repo.join("a3t")).is_err());
+    assert!(old.is_dir(), "only the link goes");
+    let status = s.git(&repo, &["status", "--porcelain"]);
+    assert_eq!(status, "?? ag.toml", "{status}");
+
+    // A folder named a3t is not ag's link, so it stays.
+    std::fs::create_dir_all(repo.join("a3t")).unwrap();
+    assert_ok(&s.az("alpha", &repo, &["hook", "session-start"]));
+    assert!(repo.join("a3t").is_dir());
 }
 
 #[test]
@@ -115,10 +142,10 @@ fn session_start_links_the_folder_that_the_hook_input_names() {
     assert_ok(&out);
     assert_eq!(stdout(&out), "", "{}", stdout(&out));
     assert_eq!(
-        std::fs::read_link(session.join("a3t")).unwrap(),
-        s.a3t_home("alpha").join("projects/myapp")
+        std::fs::read_link(session.join(".ag")).unwrap(),
+        s.cache_home("alpha").join("projects/myapp")
     );
-    assert!(std::fs::symlink_metadata(start.join("a3t")).is_err());
+    assert!(std::fs::symlink_metadata(start.join(".ag")).is_err());
 }
 
 #[test]
@@ -133,21 +160,21 @@ fn session_start_uses_the_start_folder_when_the_input_names_no_usable_folder() {
         "not json".to_string(),
         "{\"cwd\":\"../session\"}".to_string(),
         format!("{{\"cwd\":\"{}\"}}", missing.display()),
-        format!("{{\"cwd\":\"{}\"}}", start.join("az.toml").display()),
+        format!("{{\"cwd\":\"{}\"}}", start.join("ag.toml").display()),
         "{\"cwd\":3}".to_string(),
     ] {
         let out = s.az_input("alpha", &start, &["hook", "session-start"], &input);
         assert_ok(&out);
         assert_eq!(stdout(&out), "", "{input}: {}", stdout(&out));
         assert!(
-            std::fs::symlink_metadata(start.join("a3t")).is_ok(),
+            std::fs::symlink_metadata(start.join(".ag")).is_ok(),
             "{input}"
         );
         assert!(
-            std::fs::symlink_metadata(session.join("a3t")).is_err(),
+            std::fs::symlink_metadata(session.join(".ag")).is_err(),
             "{input}"
         );
-        std::fs::remove_file(start.join("a3t")).unwrap();
+        std::fs::remove_file(start.join(".ag")).unwrap();
     }
 }
 
@@ -172,7 +199,7 @@ fn session_start_does_not_wait_for_an_input_that_never_closes() {
     let out = child.wait_with_output().unwrap();
     drop(open);
     assert_ok(&out);
-    assert!(std::fs::symlink_metadata(start.join("a3t")).is_ok());
+    assert!(std::fs::symlink_metadata(start.join(".ag")).is_ok());
 }
 
 #[test]
@@ -186,7 +213,7 @@ fn session_start_names_the_cache_folder_for_the_file_pane_when_asked() {
         &["hook", "session-start", "--file-pane-hint"],
     );
     assert_ok(&out);
-    let projects = s.a3t_home("alpha").join("projects");
+    let projects = s.cache_home("alpha").join("projects");
     assert!(
         stdout(&out).contains(&projects.display().to_string()),
         "{}",
@@ -202,7 +229,7 @@ fn a_store_value_of_another_tool_is_not_a3ts_and_doctor_shows_it() {
     let out = s.az("alpha", &repo, &["hook", "session-start"]);
     assert_ok(&out);
     assert_eq!(stdout(&out), "");
-    assert!(std::fs::symlink_metadata(repo.join("a3t")).is_err());
+    assert!(std::fs::symlink_metadata(repo.join(".ag")).is_err());
     let guard = s.az_input("alpha", &repo, &["guard"], &guard_input(&s, &repo));
     assert_eq!(guard.status.code(), Some(2));
     let doctor = stdout(&s.az("alpha", &repo, &["doctor"]));
@@ -221,7 +248,7 @@ fn a_store_key_that_is_not_text_is_an_error() {
     assert_ok(&out);
     let said = stdout(&out);
     assert_eq!(said.matches("store must be text").count(), 1, "{said}");
-    assert!(std::fs::symlink_metadata(repo.join("a3t")).is_err());
+    assert!(std::fs::symlink_metadata(repo.join(".ag")).is_err());
     // A key that cannot be read never opens the key folder.
     let guard = s.az_input("alpha", &repo, &["guard"], &guard_input(&s, &repo));
     assert_eq!(guard.status.code(), Some(2));
@@ -262,8 +289,8 @@ fn the_session_hooks_go_on_when_the_server_does_not_answer() {
     }
     // The project is still linked to this machine's cache.
     assert_eq!(
-        std::fs::read_link(repo.join("a3t")).unwrap(),
-        s.a3t_home("alpha").join("projects/myapp")
+        std::fs::read_link(repo.join(".ag")).unwrap(),
+        s.cache_home("alpha").join("projects/myapp")
     );
 }
 
@@ -386,7 +413,7 @@ fn hooks_install_claude_adds_three_entries_and_keeps_every_other_line() {
     let after = std::fs::read_to_string(&file).unwrap();
     let added: Vec<String> = commands(&after)
         .into_iter()
-        .filter(|c| c.contains("# a3t-"))
+        .filter(|c| c.contains("# ag-hook-") || c.contains("# ag-guard"))
         .collect();
     assert_eq!(added.len(), 3, "{after}");
     assert!(
@@ -443,7 +470,7 @@ fn hooks_install_grok_appends_one_block_and_changes_no_other_line() {
     assert_ok(&s.az("alpha", &s.root, &["hooks", "install", "grok"]));
     let after = std::fs::read_to_string(&file).unwrap();
     assert!(after.starts_with(before), "{after}");
-    assert_eq!(after.matches("# a3t-guard").count(), 1, "{after}");
+    assert_eq!(after.matches("# ag-guard").count(), 1, "{after}");
     assert!(
         after[before.len()..].contains("[[hooks.PreToolUse]]"),
         "{after}"
@@ -464,7 +491,7 @@ fn hooks_install_agy_keeps_the_other_guard() {
     assert_ok(&s.az("alpha", &s.root, &["hooks", "install", "agy"]));
     let after = std::fs::read_to_string(&file).unwrap();
     assert!(after.contains("\"other-tool-guard\""), "{after}");
-    assert!(after.contains("\"a3t-guard\""), "{after}");
+    assert!(after.contains("\"ag-guard\""), "{after}");
     assert!(after.contains("run_command|read_file"), "{after}");
 }
 
@@ -622,12 +649,12 @@ fn session_start_names_an_a3t_folder_it_cannot_link_and_still_links_the_rules() 
     let s = Sandbox::new();
     let _server = serve(&s, &[("myapp", "# Rules\n")]);
     let repo = s.repo("myapp", A3T);
-    write(&repo.join("a3t/AGENTS.md"), "# Not the cache\n");
+    write(&repo.join(".ag/AGENTS.md"), "# Not the cache\n");
 
     let out = s.az("alpha", &repo, &["hook", "session-start"]);
     assert_ok(&out);
     assert!(
-        stdout(&out).contains("the ./a3t link failed"),
+        stdout(&out).contains("the ./.ag link failed"),
         "{}",
         stdout(&out)
     );
@@ -656,11 +683,7 @@ fn hooks_install_keeps_the_file_mode_and_follows_no_planted_link() {
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep\n");
     let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
-    assert!(
-        std::fs::read_to_string(&file)
-            .unwrap()
-            .contains("a3t-guard")
-    );
+    assert!(std::fs::read_to_string(&file).unwrap().contains("ag-guard"));
 }
 
 fn tool_input(cwd: &Path, tool: &str, input: &str) -> String {
@@ -749,7 +772,7 @@ fn guard_follows_a_link_to_a_key() {
         "alpha",
         &repo,
         &["guard"],
-        &tool_input(&repo, "Bash", "{\"command\":\"cat az.toml\"}"),
+        &tool_input(&repo, "Bash", "{\"command\":\"cat ag.toml\"}"),
     );
     assert_eq!(plain.status.code(), Some(0));
 }
@@ -802,8 +825,9 @@ fn hooks_install_replaces_an_entry_of_an_older_shape() {
     );
     assert_ok(&s.az("alpha", &repo, &["hooks", "install", "claude"]));
     let once = std::fs::read_to_string(&file).unwrap();
-    assert_eq!(once.matches("# a3t-guard").count(), 1, "{once}");
-    assert!(once.contains("\"ag guard # a3t-guard\""), "{once}");
+    assert_eq!(once.matches("-guard\"").count(), 1, "{once}");
+    assert!(once.contains("\"ag guard # ag-guard\""), "{once}");
+    assert!(!once.contains("a3t-guard"), "{once}");
     assert!(!once.contains("az guard"), "{once}");
     assert!(!once.contains("99"), "{once}");
     assert!(once.contains("\"other\""), "{once}");
@@ -834,12 +858,12 @@ fn a_marker_in_another_place_is_not_an_installed_guard() {
     let after = std::fs::read_to_string(&grok).unwrap();
     assert!(after.starts_with(other), "{after}");
     assert!(
-        after.contains("command = \"ag guard # a3t-guard\""),
+        after.contains("command = \"ag guard # ag-guard\""),
         "{after}"
     );
     let after = std::fs::read_to_string(&claude).unwrap();
     assert!(after.contains("echo '# a3t-guard' >> log"), "{after}");
-    assert!(after.contains("\"ag guard # a3t-guard\""), "{after}");
+    assert!(after.contains("\"ag guard # ag-guard\""), "{after}");
     let doctor = stdout(&s.az("alpha", &repo, &["doctor"]));
     assert!(
         doctor.contains("claude hooks: session-start, stop, guard"),

@@ -26,20 +26,20 @@ fn init_creates_project_folders_and_an_ignored_link_and_is_idempotent() {
     for _ in 0..2 {
         assert_ok(&s.az("east", &repo, &["init"]));
     }
-    let project = s.a3t_home("east").join("projects/demo");
+    let project = s.cache_home("east").join("projects/demo");
     for folder in ["docs", "sheets", "pages", "skills", "memory"] {
         assert!(project.join(folder).is_dir(), "{folder} missing");
     }
-    assert_eq!(std::fs::read_link(repo.join("a3t")).unwrap(), project);
+    assert_eq!(std::fs::read_link(repo.join(".ag")).unwrap(), project);
     let status = git_env(&s.root, &repo, &["status", "--porcelain"]);
     assert!(
-        !status.contains("a3t"),
+        !status.contains(".ag"),
         "the link shows in git status: {status}"
     );
     let doctor = stdout(&s.az("east", &repo, &["doctor"]));
     assert!(
         doctor.contains(&format!(
-            "project demo: ./a3t links to {}",
+            "project demo: ./.ag links to {}",
             project.display()
         )),
         "{doctor}"
@@ -56,7 +56,7 @@ fn init_starts_the_project_skill_list_links_its_skills_and_says_how_to_write_the
         );
     });
     let repo = s.repo("work", "[project]\nname = \"demo\"\n");
-    let project = s.a3t_home("east").join("projects/demo");
+    let project = s.cache_home("east").join("projects/demo");
     let out = s.az("east", &repo, &["init"]);
     assert_ok(&out);
     let said = String::from_utf8_lossy(&out.stdout).to_string();
@@ -92,7 +92,7 @@ fn init_with_no_server_says_how_to_set_one() {
             && said.contains("ag server init"),
         "{said}"
     );
-    assert!(std::fs::symlink_metadata(repo.join("a3t")).is_err());
+    assert!(std::fs::symlink_metadata(repo.join(".ag")).is_err());
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn ag_setup_and_ag_sync_are_gone_and_say_what_to_run() {
         );
         assert!(stdout(&out).is_empty(), "{args:?}");
     }
-    assert!(!s.a3t_home("east").join("config.toml").exists());
+    assert!(!s.cache_home("east").join("config.toml").exists());
     let help = stdout(&s.az("east", &s.root, &["--help"]));
     for gone in ["setup ", "sync "] {
         assert!(!help.contains(gone), "a gone command is listed: {help}");
@@ -169,29 +169,29 @@ fn a_shared_command_with_no_server_says_where_its_data_lives() {
 }
 
 #[test]
-fn a_relative_a3t_home_still_gives_a_working_link() {
+fn a_relative_cache_home_still_gives_a_working_link() {
     let s = Sandbox::new();
     let _server = serve(&s);
     let repo = s.repo("work", "[project]\nname = \"demo\"\n");
     let sub = repo.join("src");
     std::fs::create_dir_all(&sub).unwrap();
-    let relative = "../../home/a3t-east";
+    let relative = "../../home/store-east";
     let out = s
         .command(env!("CARGO_BIN_EXE_ag"), "east", &sub, &["init"])
-        .env("A3T_HOME", relative)
+        .env("AG_HOME", relative)
         .output()
         .unwrap();
     assert_ok(&out);
-    let target = std::fs::read_link(repo.join("a3t")).unwrap();
+    let target = std::fs::read_link(repo.join(".ag")).unwrap();
     assert!(target.is_absolute(), "{}", target.display());
-    assert!(repo.join("a3t/docs").is_dir());
+    assert!(repo.join(".ag/docs").is_dir());
 }
 
 #[test]
 fn init_refuses_a_symlinked_projects_folder() {
     let s = Sandbox::new();
     let _server = serve(&s);
-    let home = s.a3t_home("east");
+    let home = s.cache_home("east");
     let outside = s.root.join("outside");
     std::fs::create_dir_all(&outside).unwrap();
     let _ = std::fs::remove_dir_all(home.join("projects"));
@@ -209,12 +209,12 @@ fn a_link_in_a_subfolder_project_stays_out_of_git_status() {
     let _server = serve(&s);
     let repo = s.repo("mono", "[project]\nname = \"root\"\n");
     let sub = repo.join("tools");
-    write(&sub.join("az.toml"), "[project]\nname = \"tools\"\n");
-    s.git(&repo, &["add", "tools/az.toml"]);
+    write(&sub.join("ag.toml"), "[project]\nname = \"tools\"\n");
+    s.git(&repo, &["add", "tools/ag.toml"]);
     s.git(&repo, &["commit", "--quiet", "-m", "tools"]);
     assert_ok(&s.az("east", &sub, &["init"]));
     let status = s.git(&repo, &["status", "--porcelain"]);
-    assert!(!status.contains("a3t"), "{status}");
+    assert!(!status.contains(".ag"), "{status}");
 }
 
 #[test]
@@ -223,12 +223,12 @@ fn a_link_under_a_folder_with_glob_characters_stays_out_of_git_status() {
     let _server = serve(&s);
     let repo = s.repo("web", "[project]\nname = \"web\"\n");
     let sub = repo.join("routes/[id]");
-    write(&sub.join("az.toml"), "[project]\nname = \"route\"\n");
+    write(&sub.join("ag.toml"), "[project]\nname = \"route\"\n");
     s.git(&repo, &["add", "routes"]);
     s.git(&repo, &["commit", "--quiet", "-m", "route"]);
     assert_ok(&s.az("east", &sub, &["init"]));
     let status = s.git(&repo, &["status", "--porcelain"]);
-    assert!(!status.contains("a3t"), "{status}");
+    assert!(!status.contains(".ag"), "{status}");
 }
 
 #[test]
@@ -239,7 +239,7 @@ fn a_project_name_the_server_cannot_serve_is_refused_at_init() {
     let out = s.az("east", &wide, &["init"]);
     assert!(!out.status.success());
     assert!(stderr(&out).contains("letters, digits"), "{}", stderr(&out));
-    assert!(!s.a3t_home("east").join("projects/Field Notes").exists());
+    assert!(!s.cache_home("east").join("projects/Field Notes").exists());
     let plain = s.repo("plain", "[project]\nname = \"my-app_2.0\"\n");
     assert_ok(&s.az("east", &plain, &["init"]));
 }
@@ -253,7 +253,7 @@ fn a_new_worktree_of_a_project_links_the_cache() {
     s.connect(&_server, "alpha");
     s.cache("alpha");
     let repo = s.repo("proj", "[project]\nname = \"proj\"\nstore = \"a3t\"\n");
-    s.git(&repo, &["add", "az.toml"]);
+    s.git(&repo, &["add", "ag.toml"]);
     s.git(&repo, &["commit", "--quiet", "-m", "project"]);
     let place = s.root.join("trees");
     let out = s
@@ -263,15 +263,15 @@ fn a_new_worktree_of_a_project_links_the_cache() {
             &repo,
             &["wt", "add", "topic", "--format", "json"],
         )
-        .env("A3T_WT_PATH", format!("{}/{{name}}", place.display()))
+        .env("AG_WT_PATH", format!("{}/{{name}}", place.display()))
         .output()
         .unwrap();
     assert_ok(&out);
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(value["data"]["linked"][0], "./a3t", "{value}");
+    assert_eq!(value["data"]["linked"][0], "./.ag", "{value}");
     assert_eq!(value["data"]["warnings"], serde_json::json!([]), "{value}");
-    let link = std::fs::read_link(place.join("topic/a3t")).unwrap();
-    assert_eq!(link, s.a3t_home("alpha").join("projects/proj"));
+    let link = std::fs::read_link(place.join("topic/.ag")).unwrap();
+    assert_eq!(link, s.cache_home("alpha").join("projects/proj"));
 }
 
 // Docs on the server, which its index holds from its start.
@@ -312,7 +312,7 @@ fn search_finds_a_word_in_a_projects_doc_and_a_user_doc() {
     assert!(search("giraffe").contains("p/beta"));
     let odd = s.az("east", &s.root, &["search", "zebra\" OR (NEAR*"]);
     assert_ok(&odd);
-    assert!(!s.a3t_home("east").join("index.sqlite").exists());
+    assert!(!s.cache_home("east").join("index.sqlite").exists());
 }
 
 #[test]
@@ -531,14 +531,14 @@ fn the_a3t_name_runs_the_same_binary() {
 }
 
 #[test]
-fn init_without_az_toml_names_the_missing_file() {
+fn init_without_ag_toml_names_the_missing_file() {
     let s = Sandbox::new();
     s.cache("east");
     let empty = s.root.join("empty");
     std::fs::create_dir_all(&empty).unwrap();
     let out = s.az("east", &empty, &["init"]);
     assert!(!out.status.success());
-    assert!(stderr(&out).contains("az.toml"));
+    assert!(stderr(&out).contains("ag.toml"));
 }
 
 #[test]
@@ -558,7 +558,7 @@ fn a_project_name_that_leaves_the_projects_folder_is_refused() {
             stderr(&out)
         );
     }
-    assert!(!s.a3t_home("east").join("escape").exists());
+    assert!(!s.cache_home("east").join("escape").exists());
     assert!(!s.root.join("home/escape").exists());
 }
 

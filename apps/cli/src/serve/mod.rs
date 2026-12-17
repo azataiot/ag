@@ -345,7 +345,7 @@ impl App {
     // repeated page loads skip `git log`.
     fn commit_times(&self, unread: &mut Vec<String>) -> Arc<HashMap<String, i64>> {
         let history_error = |e: ag_core::Error, unread: &mut Vec<String>| {
-            eprintln!("a3t: cannot read the store history: {e}");
+            eprintln!("ag: cannot read the store history: {e}");
             unread.push(
                 "the change times, since git could not read the store history (the server log has the error), so the order may be wrong"
                     .to_string(),

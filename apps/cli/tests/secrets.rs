@@ -318,7 +318,7 @@ fn a_recovery_key_that_cannot_be_stored_registers_nothing() {
             &east,
             &["key", "recovery"],
         );
-        cmd.env("A3T_RECOVERY_FILE", file);
+        cmd.env("AG_RECOVERY_FILE", file);
         cmd.output().unwrap()
     };
 
@@ -353,8 +353,8 @@ fn key_init_on_a_machine_with_no_store_registers_it_and_its_secrets_run() {
         "{said}"
     );
     assert!(!said.contains("trust"), "{said}");
-    assert!(!s.a3t_home("east").join("vault").exists());
-    assert!(!s.a3t_home("east").join(".git").exists());
+    assert!(!s.cache_home("east").join("vault").exists());
+    assert!(!s.cache_home("east").join(".git").exists());
 
     let east = s.repo("app-east", "[project]\nname = \"app\"\n");
     let set = s.az_input("east", &east, &["secrets", "set", "API_KEY"], SECRET);
@@ -652,7 +652,7 @@ fn environments_fall_through_to_base_and_listed_globals_only() {
     let server = s.app_server();
     let east = s.machine(&server, "east");
     std::fs::write(
-        east.join("az.toml"),
+        east.join("ag.toml"),
         "[project]\nname = \"app\"\n\n[secrets]\nglobal = [\"SHARED_TOKEN\"]\n",
     )
     .unwrap();
@@ -857,7 +857,7 @@ fn keep_existing_lets_a_name_the_caller_set_win_over_every_layer() {
     let server = s.app_server();
     let east = s.machine(&server, "east");
     std::fs::write(
-        east.join("az.toml"),
+        east.join("ag.toml"),
         "[project]\nname = \"app\"\n\n[secrets]\nglobal = [\"ALPHA_SHARED\"]\n",
     )
     .unwrap();
@@ -1325,7 +1325,7 @@ fn doctor_finishes_when_the_keychain_never_answers() {
     assert!(made.success());
 
     let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "east", &east, &["doctor"]);
-    cmd.env("A3T_KEYCHAIN_WAIT_MS", "300")
+    cmd.env("AG_KEYCHAIN_WAIT_MS", "300")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().unwrap();
@@ -1427,7 +1427,7 @@ fn an_unreadable_keychain_falls_back_to_a_key_file_that_is_still_there() {
 
 // The project of `s.machine`, with its project file under the current name.
 fn ag_project(repo: &Path, toml: &str) {
-    let _ = std::fs::remove_file(repo.join("az.toml"));
+    let _ = std::fs::remove_file(repo.join("ag.toml"));
     std::fs::write(repo.join("ag.toml"), toml).unwrap();
 }
 
@@ -1482,7 +1482,7 @@ fn without_a_keychain_the_machine_key_stays_a_file() {
     let bin = env!("CARGO_BIN_EXE_ag");
     let no_keychain = |args: &[&str]| {
         let mut cmd = s.command(bin, "east", &s.root, args);
-        cmd.env_remove("A3T_IDENTITY_KEYCHAIN_FILE");
+        cmd.env_remove("AG_IDENTITY_KEYCHAIN_FILE");
         cmd.output().unwrap()
     };
 
@@ -1679,12 +1679,12 @@ fn migrate_moves_the_list_to_the_server_and_keeps_the_rest_of_the_file() {
 }
 
 #[test]
-fn migrate_renames_a_former_project_file_and_then_moves_its_list() {
+fn migrate_moves_the_list_out_of_the_project_file() {
     let s = Sandbox::new();
     let server = s.app_server();
     let east = s.machine(&server, "east");
     std::fs::write(
-        east.join("az.toml"),
+        east.join("ag.toml"),
         "[project]\nname = \"app\"\n\n[secrets]\nglobal = [\"SHARED_TOKEN\"]\n",
     )
     .unwrap();
@@ -1695,7 +1695,6 @@ fn migrate_renames_a_former_project_file_and_then_moves_its_list() {
         "shared",
     ));
     assert_ok(&s.az("east", &east, &["migrate", "--yes"]));
-    assert!(!east.join("az.toml").exists());
     assert_eq!(
         std::fs::read_to_string(east.join("ag.toml")).unwrap(),
         "[project]\nname = \"app\"\n"

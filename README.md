@@ -4,7 +4,7 @@
 
 ag is a command line tool. Its command is `ag`. It keeps agent data on an ag server that you run, outside your projects, and every machine reads and writes it there.
 
-ag was named a3t, with the command `az`, before the rename. `az` and the project file `az.toml` still work, and `ag migrate` moves a setup to the new names: see [Move from az to ag](docs/install.md#move-from-az-to-ag).
+ag was named a3t, with the command `az`, before the rename. `az`, the `A3T_*` variables, the cache `~/.a3t` and the repo link `./a3t` still work for one release, and `ag migrate` moves a setup to the new names. ag no longer reads `az.toml`: rename it to `ag.toml`. See [Move from az to ag](docs/install.md#move-from-az-to-ag).
 
 ## Beta status
 
@@ -40,8 +40,8 @@ Install `ag` (see [Install](docs/install.md)). Run a server, or point this machi
 ag remote set https://ag.example --machine laptop
 ag remote login          # paste your token
 cd ~/code/myapp
-printf '[project]\nname = "myapp"\nstore = "a3t"\n' > ag.toml
-ag init                  # link ./a3t to this project's cache folder, and its rules and skills
+printf '[project]\nname = "myapp"\nstore = "ag"\n' > ag.toml
+ag init                  # link ./.ag to this project's cache folder, and its rules and skills
 ag hooks install --all   # Claude Code and Codex sessions now link by themselves
 ```
 
@@ -59,7 +59,7 @@ ag gives you these things:
 - **Memory that more than one agent can read**: the notes of Claude, Codex and Grok go to the server as markdown. `ag memory read` prints a note of one agent for another.
 - **One set of rules and skills**: write `AGENTS.md` and each skill one time. ag links them to the place where each agent reads them, for Claude, Codex, Antigravity and Grok.
 - **Secrets that agents use but do not see**: `ag secrets run -- <command>` passes secrets to a command. `ag` itself never prints a value, and a guard hook refuses a tool call that names a key file.
-- **Clean project repos**: the data is behind the `./a3t` link, and git ignores the link. Your project history holds no agent docs, memory or rules.
+- **Clean project repos**: the data is behind the `./.ag` link, and git ignores the link. Your project history holds no agent docs, memory or rules.
 - **Large data by pointer**: a dataset stays on a Xet hub. The server keeps one small pointer with the pinned revision.
 - **Worktrees for parallel agents**: `ag wt add` gives each agent its own checkout on a new branch, with the files that `.worktreeinclude` lists, such as `.env`, copied in and the cache linked. `ag wt cd` and `ag wt list` find them again, and `ag wt slim` frees the space their build folders take once you keep them.
 - **One server for everyone**: `ag server` holds the docs, comments, reviews and memory in one place. Machines use it with `ag remote`, agents through its API or MCP, and each write records who made it, such as "claude, started by Ana, on dev". Agent sessions report where they work, tasks pass between agents and people with `ag tasks`, runners start agents in worktrees on each machine with `ag run`, a board in the web view shows who works on what, and agents ask people for a yes before risky steps, merges and production secrets. New and still changing: see [The ag server](docs/server.md).
@@ -68,10 +68,10 @@ ag gives you these things:
 ```mermaid
 flowchart LR
   subgraph A["Machine A"]
-    RA["repo/a3t link"] --> CA["Cache ~/.a3t"]
+    RA["repo/.ag link"] --> CA["Cache ~/.ag/store"]
   end
   subgraph B["Machine B"]
-    RB["repo/a3t link"] --> CB["Cache ~/.a3t"]
+    RB["repo/.ag link"] --> CB["Cache ~/.ag/store"]
   end
   S[("ag server")]
   CA <-->|"ag, hooks"| S
@@ -81,8 +81,8 @@ flowchart LR
 Three terms are used in this file:
 
 - **Server**: `ag server`, which holds the docs, sheets, pages, memory, skills, rules and the encrypted vault in one data folder, with a git history of every write.
-- **Cache**: `~/.a3t` on each machine, a copy of what the server sent, read when it cannot be reached.
-- **Project**: one folder on the server, `projects/<name>`. A repo names its project in `ag.toml`, and `ag init` links its cache folder into the repo as `./a3t`.
+- **Cache**: `~/.ag/store` on each machine, a copy of what the server sent, read when it cannot be reached.
+- **Project**: one folder on the server, `projects/<name>`. A repo names its project in `ag.toml`, and `ag init` links its cache folder into the repo as `./.ag`.
 
 This repository holds only the code. Your data stays on the server that you run.
 ## Documentation

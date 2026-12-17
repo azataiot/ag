@@ -1,7 +1,10 @@
 use super::GUARD_COMMAND;
 use serde_json::{Map, Value, json};
 
-const KEY: &str = "a3t-guard";
+const KEY: &str = "ag-guard";
+// The name an older ag kept its hook set under. It goes when the set is
+// written under the current name, so the guard never runs twice.
+const LEGACY_KEY: &str = "a3t-guard";
 
 // agy keeps each hook set under its own top-level name.
 pub fn updated(text: &str) -> Result<String, String> {
@@ -19,9 +22,10 @@ pub fn updated(text: &str) -> Result<String, String> {
     let object = root
         .as_object_mut()
         .ok_or("the top-level JSON value is not an object")?;
-    if object.get(KEY) == Some(&wanted) {
+    if object.get(KEY) == Some(&wanted) && !object.contains_key(LEGACY_KEY) {
         return Ok(text.to_string());
     }
+    object.remove(LEGACY_KEY);
     object.insert(KEY.into(), wanted);
     let mut out = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
     out.push('\n');

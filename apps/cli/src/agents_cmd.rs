@@ -53,7 +53,7 @@ pub enum RulesAction {
 
 #[derive(Subcommand)]
 pub enum HooksAction {
-    /// Add the a3t entries for one agent: claude, codex, agy, grok or pi
+    /// Add the ag entries for one agent: claude, codex, agy, grok or pi
     Install {
         agent: Option<String>,
         /// Every agent
@@ -223,7 +223,7 @@ pub fn run_hook(event: &HookEvent) -> Outcome {
     let here = std::env::current_dir()
         .map(|start| hook::session_folder(&input, start))
         .unwrap_or_default();
-    // The a3t home is this machine's cache, where the ./a3t link points and
+    // This machine's cache, where the ./.ag link points and
     // the agents' memory is kept.
     let home = Home::locate();
     let mut lines = Vec::new();

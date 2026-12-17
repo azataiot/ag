@@ -51,7 +51,7 @@ fn init_links_the_worktree_include_file_and_a_second_init_changes_nothing() {
     );
     assert_eq!(target(&repo), Some(source.clone()));
     assert_eq!(std::fs::read_to_string(repo.join(LINK)).unwrap(), ".env\n");
-    assert_eq!(s.git(&repo, &["status", "--porcelain"]), "?? az.toml");
+    assert_eq!(s.git(&repo, &["status", "--porcelain"]), "?? ag.toml");
     let exclude = std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
 
     let again = s.az("alpha", &repo, &["init"]);
@@ -62,7 +62,7 @@ fn init_links_the_worktree_include_file_and_a_second_init_changes_nothing() {
         std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap(),
         exclude
     );
-    assert_eq!(s.git(&repo, &["status", "--porcelain"]), "?? az.toml");
+    assert_eq!(s.git(&repo, &["status", "--porcelain"]), "?? ag.toml");
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn session_start_links_the_worktree_include_file() {
     assert_ok(&out);
     assert!(!stdout(&out).contains("failed"), "{}", stdout(&out));
     assert_eq!(target(&repo), Some(mirrored(&s, "myapp")));
-    assert_eq!(s.git(&repo, &["status", "--porcelain"]), "?? az.toml");
+    assert_eq!(s.git(&repo, &["status", "--porcelain"]), "?? ag.toml");
 
     let again = s.az("alpha", &repo, &["hook", "session-start"]);
     assert_ok(&again);

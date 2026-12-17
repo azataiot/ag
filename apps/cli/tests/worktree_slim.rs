@@ -46,9 +46,9 @@ impl Fixture {
             .env("PATH", std::env::var("PATH").unwrap())
             .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", self.home.join("xdg"))
-            .env("A3T_CONFIG_DIR", self.home.join("config"))
-            .env("A3T_HOME", self.home.join("a3t"))
-            .env("A3T_WT_PATH", "~/wt/{repo}/{name}");
+            .env("AG_CONFIG_DIR", self.home.join("config"))
+            .env("AG_HOME", self.home.join("a3t"))
+            .env("AG_WT_PATH", "~/wt/{repo}/{name}");
         command.output().unwrap()
     }
 

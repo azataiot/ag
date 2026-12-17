@@ -21,7 +21,7 @@ fn doctor_names_each_root_link_that_points_outside_the_repo_and_the_cache() {
     link(std::path::Path::new("../elsewhere/alpha"), "relative");
     link(std::path::Path::new("sub"), "inner");
     link(
-        &s.a3t_home("east").join("projects/alpha/docs"),
+        &s.cache_home("east").join("projects/alpha/docs"),
         "cached-docs",
     );
     std::os::unix::fs::symlink(&elsewhere, repo.join("sub/deep")).unwrap();

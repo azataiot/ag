@@ -19,7 +19,7 @@ A pattern is a regular expression on the folder name and the branch. It ignores 
 
 `add` and `cp` copy the files that `.worktreeinclude` lists from the main checkout into the new worktree, such as `.env`. `--include FILE` names another file, and `--include ""` copies nothing. If a copy fails, the worktree and its new branch are removed again.
 
-In a project with an `ag.toml` (or `az.toml`), `add` and `cp` also link the new worktree, as `ag init` does: `./a3t` to the project's cache folder, and `AGENTS.md` and `.worktreeinclude` when the ag server has them. A machine without a server gets no links. A link that fails is a warning, and the worktree stays.
+In a project with an `ag.toml`, `add` and `cp` also link the new worktree, as `ag init` does: `./.ag` to the project's cache folder, and `AGENTS.md` and `.worktreeinclude` when the ag server has them. A machine without a server gets no links. A link that fails is a warning, and the worktree stays.
 
 ## Free disk space with `slim`
 
@@ -38,7 +38,7 @@ What slim never touches:
 - a folder that git does not ignore, so tracked files and untracked work stay
 - the main checkout and the worktree you are in
 - a locked worktree, and one you pinned with `ag wt pin`
-- a folder that holds a file the include file copies in, such as `.env`, and the `./a3t` link
+- a folder that holds a file the include file copies in, such as `.env`, and the `./.ag` link
 - anything behind a link: a linked folder is skipped, never followed
 
 `--older-than 7d` with `--all` or `--all-repos` skips worktrees where git saw work more recently: a commit, a checkout, a staged change or a status that refreshed the index. Edits that git has not seen yet do not count, so pin a worktree you are editing.
@@ -77,7 +77,7 @@ Each layer overrides the one before it:
 4. the `[w3]` table of the project file, w3's former place
 5. the `[git.worktree]` table of the project file
 6. the `W3_*` environment variables, w3's former names
-7. the `A3T_WT_*` environment variables
+7. the `AG_WT_*` environment variables (or the former `A3T_WT_*`, for one more release)
 8. the flags
 
 In `ag.toml`, `[git.worktree]` sets where new worktrees go and where new branches start:
@@ -132,16 +132,16 @@ exclude = []
 
 | Variable | Effect |
 |---|---|
-| `A3T_WT_FORMAT` | `table`, `plain` or `json` for every command |
-| `A3T_WT_HEAD_LENGTH` | SHA characters in table and plain output |
-| `A3T_WT_COLUMNS` | columns for table and plain output, comma-separated |
-| `A3T_WT_FIELDS` | fields for JSON output, comma-separated |
-| `A3T_WT_PATH` | where new worktrees go |
-| `A3T_WT_INCLUDE` | the include file; empty copies nothing |
-| `A3T_WT_BASE` | where new branches start |
+| `AG_WT_FORMAT` | `table`, `plain` or `json` for every command |
+| `AG_WT_HEAD_LENGTH` | SHA characters in table and plain output |
+| `AG_WT_COLUMNS` | columns for table and plain output, comma-separated |
+| `AG_WT_FIELDS` | fields for JSON output, comma-separated |
+| `AG_WT_PATH` | where new worktrees go |
+| `AG_WT_INCLUDE` | the include file; empty copies nothing |
+| `AG_WT_BASE` | where new branches start |
 
 The w3 names, `W3_FORMAT`, `W3_HEAD_LENGTH`, `W3_COLUMNS`, `W3_FIELDS`, `W3_WORKTREE_PATH`, `W3_WORKTREE_INCLUDE` and `W3_ADD_BASE`, still work below these.
 
 ## Move from w3
 
-Replace `w3` with `ag wt` in scripts, and `eval "$(w3 init zsh)"` with `eval "$(ag shell zsh --w3)"` in your rc file. w3's settings files, its `[w3]` table and its variables keep working, so you can move them to `[wt]`, `[git.worktree]` and `A3T_WT_*` when it suits you. Then uninstall w3.
+Replace `w3` with `ag wt` in scripts, and `eval "$(w3 init zsh)"` with `eval "$(ag shell zsh --w3)"` in your rc file. w3's settings files, its `[w3]` table and its variables keep working, so you can move them to `[wt]`, `[git.worktree]` and `AG_WT_*` when it suits you. Then uninstall w3.

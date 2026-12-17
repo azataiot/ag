@@ -4,14 +4,14 @@ use std::path::{Path, PathBuf};
 // A hook never fails a session: each problem becomes one line for the agent
 // to pass on, and the session goes on. The server is the source of truth:
 // the rules and skill links come from its copy, which `server_links` links,
-// and this only makes the ./a3t link to this machine's cache.
+// and this only makes the ./.ag link to this machine's cache.
 pub fn session_start(home: &Home, cwd: &Path, file_pane_hint: bool) -> Vec<String> {
     let (project, mut lines) = owned(cwd);
     let Some(project) = project else {
         return lines;
     };
     if let Err(e) = init::init(home, &project) {
-        lines.push(format!("a3t: the ./a3t link failed: {e}"));
+        lines.push(format!("ag: the ./.ag link failed: {e}"));
     }
     if file_pane_hint {
         lines.push(file_pane_line(home));
@@ -70,7 +70,7 @@ pub fn server_links(remote: &crate::remote::Remote, cwd: &Path) -> Vec<String> {
 
 // On a machine that uses an ag server, the agents' memory goes through the
 // server at the start of a session: what changed here is written back and
-// what other machines wrote is fetched into the cache. The ./a3t link is
+// what other machines wrote is fetched into the cache. The ./.ag link is
 // made first, by session_start_with.
 pub fn server_memory_start(home: &Home, remote: &crate::remote::Remote, cwd: &Path) -> Vec<String> {
     // A project that cannot be read was already named by session_start.
@@ -99,18 +99,18 @@ pub fn session_folder(input: &[u8], start: PathBuf) -> PathBuf {
         .unwrap_or(start)
 }
 
-// The project of a repo that a3t owns. Any other repo, and a folder outside
+// The project of a repo that ag owns. Any other repo, and a folder outside
 // any project, give nothing and no line.
 fn owned(cwd: &Path) -> (Option<Project>, Vec<String>) {
     let project = match Project::find_optional(cwd) {
         Ok(Some(project)) => project,
         Ok(None) => return (None, Vec::new()),
-        Err(e) => return (None, vec![format!("a3t: {e}")]),
+        Err(e) => return (None, vec![format!("ag: {e}")]),
     };
     match project.store() {
-        Ok(Store::A3t) => (Some(project), Vec::new()),
+        Ok(Store::Ag) => (Some(project), Vec::new()),
         Ok(Store::Other(_)) => (None, Vec::new()),
-        Err(e) => (None, vec![format!("a3t: {e}")]),
+        Err(e) => (None, vec![format!("ag: {e}")]),
     }
 }
 
@@ -119,7 +119,7 @@ fn owned(cwd: &Path) -> (Option<Project>, Vec<String>) {
 fn file_pane_line(home: &Home) -> String {
     let store = home.projects();
     format!(
-        "ag: ./a3t links into {store}, outside this repo. In the Claude desktop app the File Pane cannot open files behind that link until that folder is granted. The tool mcp__ccd_directory__request_directory exists only in the desktop app. If it exists and {store} is not yet an additional working directory, call it once with path {store} before other work. It shows one approval dialog.",
+        "ag: ./.ag links into {store}, outside this repo. In the Claude desktop app the File Pane cannot open files behind that link until that folder is granted. The tool mcp__ccd_directory__request_directory exists only in the desktop app. If it exists and {store} is not yet an additional working directory, call it once with path {store} before other work. It shows one approval dialog.",
         store = store.display()
     )
 }

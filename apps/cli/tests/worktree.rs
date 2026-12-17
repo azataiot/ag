@@ -50,8 +50,8 @@ impl Fixture {
         std::fs::write(dir.join("config.toml"), text).unwrap();
     }
 
-    fn write_az_toml(&self, text: &str) {
-        std::fs::write(self.repo.join("az.toml"), text).unwrap();
+    fn write_ag_toml(&self, text: &str) {
+        std::fs::write(self.repo.join("ag.toml"), text).unwrap();
     }
 
     fn run(&self, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
@@ -86,8 +86,8 @@ impl Fixture {
             .env("PATH", std::env::var("PATH").unwrap())
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", home.join("xdg"))
-            .env("A3T_CONFIG_DIR", home.join("config"))
-            .env("A3T_HOME", home.join("a3t"));
+            .env("AG_CONFIG_DIR", home.join("config"))
+            .env("AG_HOME", home.join("a3t"));
         for (name, value) in env {
             command.env(name, value);
         }
@@ -205,7 +205,7 @@ fn the_user_file_sets_the_head_length() {
 #[test]
 fn the_repo_az_toml_narrows_the_plain_columns() {
     let fx = Fixture::new();
-    fx.write_az_toml("[project]\nname = \"x\"\n\n[w3.plain]\ncolumns = [\"path\"]\n");
+    fx.write_ag_toml("[project]\nname = \"x\"\n\n[w3.plain]\ncolumns = [\"path\"]\n");
     let stdout = fx.stdout(&fx.repo, &["list"], &[]);
     for line in stdout.lines() {
         assert!(!line.contains('\t'), "{line}");
@@ -217,7 +217,7 @@ fn the_repo_az_toml_narrows_the_plain_columns() {
 fn the_environment_wins_over_both_files() {
     let fx = Fixture::new();
     fx.write_user_config("[format]\npipe = \"plain\"\n");
-    fx.write_az_toml("[w3.format]\npipe = \"plain\"\n");
+    fx.write_ag_toml("[w3.format]\npipe = \"plain\"\n");
     let stdout = fx.stdout(&fx.repo, &["list"], &[("W3_FORMAT", "json")]);
     let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert!(value["data"]["worktrees"].is_array(), "{stdout}");
@@ -878,7 +878,7 @@ fn a_bare_main_checkout_is_refused() {
 fn the_environment_beats_az_toml_and_the_flag_beats_both() {
     let fx = Fixture::new();
     let home = fx.home();
-    fx.write_az_toml(&format!(
+    fx.write_ag_toml(&format!(
         "[w3.worktree]\npath = \"{}/from-file/{{name}}\"\n",
         home.display()
     ));
@@ -903,7 +903,7 @@ fn the_worktree_table_sets_the_path_for_cp_too() {
     let fx = Fixture::new();
     let home = fx.home();
     std::fs::write(
-        fx.feature.join("az.toml"),
+        fx.feature.join("ag.toml"),
         format!(
             "[w3.worktree]\npath = \"{}/from-file/{{name}}\"\ninclude = \"\"\n",
             home.display()
@@ -920,11 +920,11 @@ fn the_worktree_table_sets_the_path_for_cp_too() {
 #[test]
 fn a_path_under_the_add_table_is_rejected_naming_the_file() {
     let fx = Fixture::new();
-    fx.write_az_toml("[w3.add]\npath = \"/tmp/{name}\"\n");
+    fx.write_ag_toml("[w3.add]\npath = \"/tmp/{name}\"\n");
     let output = fx.run(&fx.repo, &["add", "wt"], &[]);
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("az.toml"), "{stderr}");
+    assert!(stderr.contains("ag.toml"), "{stderr}");
     assert!(stderr.contains("path"), "{stderr}");
     assert!(!fx.home().join(".worktrees").exists());
 }
@@ -1535,7 +1535,7 @@ fn git_worktree_in_ag_toml_sets_the_path_and_the_base() {
 fn ag_toml_wins_over_the_legacy_w3_table_and_az_toml() {
     let fx = Fixture::new();
     let home = fx.home();
-    fx.write_az_toml(&format!(
+    fx.write_ag_toml(&format!(
         "[project]\nname = \"repo\"\n\n[git.worktree]\npath = \"{}/from-az/{{name}}\"\n",
         home.display()
     ));
@@ -1582,7 +1582,7 @@ fn the_ag_names_win_over_the_w3_names() {
     let stdout = fx.stdout(
         &fx.repo,
         &["add", "topic"],
-        &[("W3_WORKTREE_PATH", &legacy), ("A3T_WT_PATH", &current)],
+        &[("W3_WORKTREE_PATH", &legacy), ("AG_WT_PATH", &current)],
     );
     assert_eq!(
         stdout.trim_end(),
@@ -1591,7 +1591,7 @@ fn the_ag_names_win_over_the_w3_names() {
     let stdout = fx.stdout(
         &fx.repo,
         &["list"],
-        &[("W3_FORMAT", "plain"), ("A3T_WT_FORMAT", "json")],
+        &[("W3_FORMAT", "plain"), ("AG_WT_FORMAT", "json")],
     );
     assert!(stdout.starts_with("{\"schema_version\":1"), "{stdout}");
 }
@@ -1639,7 +1639,7 @@ fn the_former_name_runs_the_same_commands() {
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap())
         .env("HOME", fx.home())
-        .env("A3T_CONFIG_DIR", fx.home().join("config"))
+        .env("AG_CONFIG_DIR", fx.home().join("config"))
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -1657,8 +1657,8 @@ fn the_former_name_runs_the_same_commands() {
 #[test]
 fn a_worktree_with_no_store_gets_no_links_and_no_warning() {
     let fx = Fixture::new();
-    fx.write_az_toml("[project]\nname = \"repo\"\n");
-    git(&fx.repo, &["add", "az.toml"]);
+    fx.write_ag_toml("[project]\nname = \"repo\"\n");
+    git(&fx.repo, &["add", "ag.toml"]);
     git(&fx.repo, &["commit", "-q", "-m", "project"]);
     let output = fx.run(&fx.repo, &["add", "topic", "--format", "json"], &[]);
     assert!(output.status.success(), "{output:?}");

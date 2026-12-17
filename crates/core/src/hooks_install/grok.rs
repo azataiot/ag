@@ -1,4 +1,4 @@
-use super::{GUARD_COMMAND, GUARD_MARKER};
+use super::{GUARD_COMMAND, GUARD_MARKER, LEGACY_GUARD_MARKER};
 
 const HANDLER_TABLE: &str = "[[hooks.PreToolUse.hooks]]";
 
@@ -22,10 +22,8 @@ pub fn updated(text: &str) -> Result<String, String> {
             // another table is the user's line.
             let own = table == HANDLER_TABLE
                 && trimmed.strip_prefix("command = ").is_some_and(|value| {
-                    value
-                        .trim_end_matches(['"', '\''])
-                        .trim_end()
-                        .ends_with(GUARD_MARKER)
+                    let value = value.trim_end_matches(['"', '\'']).trim_end();
+                    value.ends_with(GUARD_MARKER) || value.ends_with(LEGACY_GUARD_MARKER)
                 });
             if own {
                 found = true;

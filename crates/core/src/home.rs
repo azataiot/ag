@@ -51,6 +51,32 @@ pub const STORE_IGNORES: [&str; 17] = [
     "/projects/*/local/",
 ];
 
+/// The variable that names this machine's cache in place of ~/.ag/store.
+pub const HOME_ENV: &str = "AG_HOME";
+/// The cache's place in the home folder.
+pub const FOLDER: &str = ".ag/store";
+/// Its former place, which still works for one release.
+pub const LEGACY_FOLDER: &str = ".a3t";
+
+/// Where the cache is when AG_HOME is unset, and whether that is the former
+/// place: `~/.a3t` counts only while `~/.ag/store` does not exist.
+pub fn default_root(user_home: &std::path::Path) -> (PathBuf, bool) {
+    let new = user_home.join(FOLDER);
+    let old = user_home.join(LEGACY_FOLDER);
+    if std::fs::symlink_metadata(&new).is_err() && std::fs::symlink_metadata(&old).is_ok() {
+        (old, true)
+    } else {
+        (new, false)
+    }
+}
+
+fn former_place_note(old: &std::path::Path) -> String {
+    format!(
+        "ag: this machine's cache is still at {}, its former place: run `ag migrate --yes` to move it to ~/{FOLDER}",
+        old.display()
+    )
+}
+
 #[derive(Debug, Clone)]
 pub struct Home {
     pub root: PathBuf,
@@ -192,12 +218,19 @@ impl Home {
         Ok(lists)
     }
 
+    // This machine's cache: AG_HOME, else ~/.ag/store. For one release a
+    // machine that still has its cache at the former place, ~/.a3t, and none
+    // at the new one keeps using it, and hears once that `ag migrate` moves
+    // it.
     pub fn locate() -> Result<Home> {
-        let raw = match std::env::var_os("A3T_HOME") {
+        let raw = match crate::env::var_os(HOME_ENV) {
             Some(dir) => PathBuf::from(dir),
             None => {
-                let home = std::env::var_os("HOME").ok_or_else(|| Error::new("HOME is not set"))?;
-                PathBuf::from(home).join(".a3t")
+                let (root, former) = default_root(&user_home()?);
+                if former {
+                    crate::env::note_once(LEGACY_FOLDER, &former_place_note(&root));
+                }
+                root
             }
         };
         Ok(Home {
@@ -295,19 +328,6 @@ fn config_dir(var: &str, user_home: &std::path::Path, default: &str) -> PathBuf 
     }
 }
 
-pub fn machine_name() -> String {
-    if let Ok(name) = std::env::var("A3T_MACHINE") {
-        return name;
-    }
-    std::process::Command::new("hostname")
-        .arg("-s")
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_lowercase())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,6 +369,17 @@ mod tests {
             root: std::env::temp_dir().join(format!("ag-home-{}", unique_tag())),
         };
         assert!(none.all_allowed_globals().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_former_cache_counts_only_while_the_new_one_is_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path();
+        assert_eq!(default_root(user), (user.join(FOLDER), false));
+        std::fs::create_dir_all(user.join(LEGACY_FOLDER)).unwrap();
+        assert_eq!(default_root(user), (user.join(LEGACY_FOLDER), true));
+        std::fs::create_dir_all(user.join(FOLDER)).unwrap();
+        assert_eq!(default_root(user), (user.join(FOLDER), false));
     }
 
     #[test]

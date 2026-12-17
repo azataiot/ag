@@ -106,7 +106,7 @@ enum Command {
         )]
         project: Option<String>,
     },
-    /// Link this repo to its project folder as ./a3t
+    /// Link this repo to its project folder as ./.ag
     Init,
     /// Git worktrees: list, add, copy, enter and remove them
     #[command(visible_alias = "wt")]
@@ -168,7 +168,7 @@ enum Command {
         )]
         gh: bool,
     },
-    /// Move this project and this machine from the former names to ag
+    /// Move this repo and this machine from the former names to ag: ~/.a3t to ~/.ag/store, ./a3t to ./.ag
     Migrate {
         #[arg(long, help = "Make the changes; without it, only print them")]
         yes: bool,
@@ -177,13 +177,8 @@ enum Command {
             help = "Move this machine's secrets to the ag server and register it as a device"
         )]
         vault: bool,
-        #[arg(
-            long,
-            help = "Copy az.toml to ag.toml and keep az.toml, instead of renaming it"
-        )]
-        keep: bool,
     },
-    /// Agent hook: refuse a tool call that names an a3t key or a decrypted secret
+    /// Agent hook: refuse a tool call that names an ag key or a decrypted secret
     Guard,
     /// Agent hooks: link a project from the ag server as a session starts
     Hook {
@@ -380,15 +375,6 @@ fn notices(name: &str, command: &Command) {
     if name == update::LEGACY_NAME {
         eprintln!("{}", migrate::command_notice(name));
     }
-    let project = std::env::current_dir()
-        .ok()
-        .and_then(|cwd| Project::find_optional(&cwd).ok().flatten());
-    if let Some(note) = project
-        .as_ref()
-        .and_then(|p| migrate::config_notice(p, name))
-    {
-        eprintln!("{note}");
-    }
 }
 
 // `ag serve` served a store's web view; the web view is now the ag
@@ -403,6 +389,10 @@ const SYNC_GONE: &str = "`ag sync` is gone: an ag server holds the docs, sheets,
 
 fn main() -> ExitCode {
     let name = invoked_name();
+    // A shell's completion request prints only the completions.
+    if std::env::var_os("COMPLETE").is_some_and(|v| !v.is_empty()) {
+        ag_core::env::quiet();
+    }
     // `COMPLETE=<shell> ag` prints the completion that `ag shell` loads,
     // and answers the shell's completion requests.
     CompleteEnv::with_factory(move || Cli::command().name(name).bin_name(name)).complete();
@@ -417,6 +407,11 @@ fn main() -> ExitCode {
         Err(e) => e.exit(),
     };
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    // An agent reads all that a hook prints, so a note on a former name
+    // never reaches it.
+    if matches!(cli.command, Command::Guard | Command::Hook { .. }) {
+        ag_core::env::quiet();
+    }
     notices(name, &cli.command);
     match cli.command {
         Command::Worktree(worktree_args) => return worktree::run(worktree_args, &args),
@@ -664,12 +659,12 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
     if let Command::Hook { event } = &cli.command {
         return Ok(agents_cmd::run_hook(event));
     }
-    if let Command::Migrate { yes, keep, vault } = cli.command {
+    if let Command::Migrate { yes, vault } = cli.command {
         if vault {
             let home = ag_core::Home::locate()?;
             return Ok(vault_cmd::migrate(&home, yes)?.into());
         }
-        return migrate_cmd(yes, keep);
+        return migrate_cmd(yes);
     }
     if let Command::Update { tag, check, gh } = &cli.command {
         return Ok(update::update(tag.as_deref(), *check, *gh)?.into());
@@ -742,7 +737,7 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         Ok(lines) => return Ok(lines.into()),
         Err(cli) => cli,
     };
-    // The a3t home is this machine's cache of the server's data.
+    // This machine's cache of the server's data: ~/.ag/store, or AG_HOME.
     let home = Home::locate()?;
     let lines = match cli.command {
         Command::Init => {
@@ -823,16 +818,19 @@ fn shell_cmd(name: &str, shell: shell::Shell, w3: bool) -> ExitCode {
     }
 }
 
-fn migrate_cmd(yes: bool, keep: bool) -> ag_core::Result<Outcome> {
+fn migrate_cmd(yes: bool) -> ag_core::Result<Outcome> {
     let cwd = std::env::current_dir()?;
     let exe = invoked_path();
     // A list of global secrets in the project file moves to the person's
     // own lists on the ag server.
     let server = ag_core::remote::Remote::configured().ok().flatten();
-    let plan = migrate::plan(&cwd, exe.as_deref(), keep, server.is_some())?;
+    let machine = migrate::Machine::locate()?;
+    let plan = migrate::plan(&cwd, exe.as_deref(), &machine, server.is_some())?;
     let mut lines = Vec::new();
     if plan.steps.is_empty() {
-        lines.push("nothing to move: this project and this command already use ag".to_string());
+        lines.push(
+            "nothing to move: this machine, this repo and this command already use ag".to_string(),
+        );
     } else if yes {
         lines.extend(
             migrate::apply(

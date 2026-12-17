@@ -44,8 +44,8 @@ pub enum DocsAction {
         user: bool,
         #[arg(long)]
         project: Option<String>,
-        /// The docs of this machine's old stores (`~/.a3t`, the store behind
-        /// `./a3t`), read-only and apart from the server's
+        /// The docs of this machine's old stores (`~/.ag/store` or `~/.a3t`, the store behind
+        /// `./.ag` or `./a3t`), read-only and apart from the server's
         #[arg(long)]
         legacy: bool,
     },
@@ -284,7 +284,7 @@ pub(crate) fn legacy(cwd: &Path, action: &DocsAction) -> Result<Option<Vec<Strin
     let stores = legacy::on_this_machine(cwd)?;
     if stores.is_empty() {
         return Err(ag_core::Error::not_found(
-            "this machine has no old store: neither ~/.a3t nor a store behind ./a3t",
+            "this machine has no old store: neither ~/.ag/store, ~/.a3t nor a store behind ./.ag or ./a3t",
         ));
     }
     if let Some(name) = doc {

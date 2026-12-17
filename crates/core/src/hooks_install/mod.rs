@@ -6,8 +6,11 @@ pub mod mail;
 use crate::{Error, Result};
 use std::path::{Path, PathBuf};
 
-pub const GUARD_COMMAND: &str = "ag guard # a3t-guard";
-pub const GUARD_MARKER: &str = "# a3t-guard";
+pub const GUARD_COMMAND: &str = "ag guard # ag-guard";
+pub const GUARD_MARKER: &str = "# ag-guard";
+// The marker an older ag wrote. An entry that ends with it is ag's too, so
+// an install replaces it in place of adding a second guard.
+pub const LEGACY_GUARD_MARKER: &str = "# a3t-guard";
 /// pi's guard is an extension that ag writes whole.
 pub const PI_GUARD_FILE: &str = "extensions/ag-guard.ts";
 pub const PI_GUARD: &str = include_str!("pi_guard.ts");
@@ -469,7 +472,7 @@ mod tests {
     use super::{Agent, Edits};
 
     // The hooks that an install from before the rename wrote, which call
-    // `az`. The marker at each line's end is the same.
+    // `az` and end with the former markers.
     const OLD_CLAUDE: &str = r#"{"hooks":{
         "SessionStart":[{"hooks":[{"type":"command","command":"az hook session-start --file-pane-hint 2>&1 || true # a3t-hook-start","timeout":30}]}],
         "Stop":[{"hooks":[{"type":"command","command":"az hook stop >/dev/null 2>&1 || true # a3t-hook-stop"}]}],
@@ -478,7 +481,7 @@ mod tests {
 
     #[test]
     fn an_install_replaces_the_az_hooks_with_ag_hooks() {
-        // The old lines are found as a3t's, but not as installed.
+        // The old lines are found as ag's, but not as installed.
         assert_eq!(super::events::places(OLD_CLAUDE, true).len(), 3);
         assert!(super::events::installed(OLD_CLAUDE, true).is_empty());
 
@@ -486,7 +489,8 @@ mod tests {
         assert!(!new.contains("\"az "), "{new}");
         assert_eq!(new.matches("ag hook session-start").count(), 1, "{new}");
         assert_eq!(new.matches("ag hook stop").count(), 1, "{new}");
-        assert_eq!(new.matches("\"ag guard # a3t-guard\"").count(), 1, "{new}");
+        assert_eq!(new.matches("\"ag guard # ag-guard\"").count(), 1, "{new}");
+        assert!(!new.contains("a3t-"), "{new}");
         assert_eq!(
             super::events::installed(&new, true),
             ["session-start", "stop", "guard"]
@@ -495,12 +499,19 @@ mod tests {
 
         let grok = "[[hooks.PreToolUse]]\n  [[hooks.PreToolUse.hooks]]\n  type = \"command\"\n  command = \"az guard # a3t-guard\"\n  timeout = 10\n";
         let new = Agent::Grok.updated(grok).unwrap();
-        assert_eq!(new, grok.replace("az guard", "ag guard"));
+        assert_eq!(
+            new,
+            grok.replace("az guard # a3t-guard", "ag guard # ag-guard")
+        );
+        assert_eq!(Agent::Grok.updated(&new).unwrap(), new);
 
         let agy = r#"{"a3t-guard":{"PreToolUse":[{"matcher":"run_command|read_file|write_file|edit_file","hooks":[{"type":"command","command":"az guard # a3t-guard","timeout":10}]}]}}"#;
         let new = Agent::Agy.updated(agy).unwrap();
-        assert!(new.contains("\"ag guard # a3t-guard\""), "{new}");
+        assert!(new.contains("\"ag guard # ag-guard\""), "{new}");
+        assert!(new.contains("\"ag-guard\""), "{new}");
+        assert!(!new.contains("a3t-guard"), "{new}");
         assert!(!new.contains("az guard"), "{new}");
+        assert_eq!(Agent::Agy.updated(&new).unwrap(), new);
     }
 
     #[test]

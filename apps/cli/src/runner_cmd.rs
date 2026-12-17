@@ -30,8 +30,9 @@ const TASK_ENV: &str = "AG_TASK";
 const BROWSER_ENV: &str = "AG_BROWSER_ENDPOINT";
 // The agent variables of the shell that started the runner, which the
 // harness must not take for its own.
-const AGENT_VARS: [&str; 6] = [
-    "A3T_AGENT",
+const AGENT_VARS: [&str; 7] = [
+    ag_core::agent::OVERRIDE,
+    ag_core::agent::LEGACY_OVERRIDE,
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDECODE",
     "CODEX_THREAD_ID",

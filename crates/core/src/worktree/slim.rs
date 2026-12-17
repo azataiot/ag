@@ -57,6 +57,7 @@ pub fn candidates(worktree: &Path, rules: &Rules) -> Result<Vec<Entry>, Error> {
         if !rules.dirs.iter().any(|pattern| matches(&path, pattern))
             || rules.exclude.iter().any(|pattern| matches(&path, pattern))
             || path == Path::new(crate::init::LINK_NAME)
+            || path == Path::new(crate::init::LEGACY_LINK_NAME)
             || rules
                 .keep
                 .iter()

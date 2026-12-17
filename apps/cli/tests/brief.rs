@@ -24,7 +24,7 @@ fn set_up(s: &Sandbox) -> TestServer {
     server
 }
 
-// A folder with no az.toml in it or above it.
+// A folder with no ag.toml in it or above it.
 fn elsewhere(s: &Sandbox) -> PathBuf {
     let dir = s.root.join("elsewhere");
     std::fs::create_dir_all(&dir).unwrap();
@@ -121,7 +121,7 @@ fn plan_in_review(s: &Sandbox) -> TestServer {
 // A checkout of myapp on main with one commit and two new files.
 fn checkout(s: &Sandbox, name: &str) -> PathBuf {
     let repo = s.repo(name, "[project]\nname = \"myapp\"\n");
-    s.git(&repo, &["add", "az.toml"]);
+    s.git(&repo, &["add", "ag.toml"]);
     s.git(&repo, &["commit", "--quiet", "-m", "start"]);
     write(&repo.join("a.txt"), "a\n");
     write(&repo.join("b.txt"), "b\n");
@@ -469,7 +469,7 @@ fn a_hand_off_with_a_project_flag_names_the_checkout_only_from_that_project() {
         );
     }
     let other = s.repo("other-repo", "[project]\nname = \"other\"\n");
-    s.git(&other, &["add", "az.toml"]);
+    s.git(&other, &["add", "ag.toml"]);
     s.git(&other, &["commit", "--quiet", "-m", "start"]);
     let mine = checkout(&s, "work");
     for (doc, cwd) in [

@@ -108,7 +108,7 @@ fn allow_lists_live_on_the_server_for_each_machine_of_a_person() {
         "{again}"
     );
     // The store's own list no longer counts on this machine.
-    let settings = s.a3t_home("dev").join("user/settings.toml");
+    let settings = s.cache_home("dev").join("user/settings.toml");
     std::fs::write(&settings, "[secrets.allow]\napp = [\"OTHER_TOKEN\"]\n").unwrap();
     assert_eq!(seen(&s, "dev", &dev, "GH_TOKEN"), GH);
     assert_eq!(seen(&s, "dev", &dev, "OTHER_TOKEN"), "");
@@ -395,7 +395,7 @@ fn an_admin_sets_the_hub_on_the_server_and_every_machine_uses_it() {
         &repo,
         &["data", "push", "lines", folder.to_str().unwrap()],
     );
-    push.env("A3T_HF_COMMAND", &stub);
+    push.env("AG_HF_COMMAND", &stub);
     let pushed = push.output().unwrap();
     assert_ok(&pushed);
     let log = std::fs::read_to_string(s.root.join("hf.log")).unwrap();

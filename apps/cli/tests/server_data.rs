@@ -31,9 +31,9 @@ fn setup(sb: &Sandbox) -> (TestServer, PathBuf) {
 // The store of dev is never made: everything went to the server.
 fn no_store(sb: &Sandbox) {
     assert!(
-        !sb.a3t_home("dev").exists(),
+        !sb.cache_home("dev").exists(),
         "the store of dev was made: {}",
-        sb.a3t_home("dev").display()
+        sb.cache_home("dev").display()
     );
 }
 
@@ -211,7 +211,7 @@ fn dataset_pointers_live_on_the_server_and_the_hub_work_stays_here() {
     let data = |args: &[&str]| {
         let full = [&["data"], args].concat();
         let mut cmd = sb.command(env!("CARGO_BIN_EXE_ag"), "dev", &repo, &full);
-        cmd.env("A3T_HF_COMMAND", &stub);
+        cmd.env("AG_HF_COMMAND", &stub);
         cmd.output().unwrap()
     };
 

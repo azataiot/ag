@@ -7,7 +7,7 @@
 ```toml
 [project]
 name = "myapp"        # the project on the ag server: letters, digits, '.', '_' and '-'
-store = "a3t"         # the session hooks work only with this value
+store = "ag"          # the session hooks work only with this value (or the former "a3t")
 
 [secrets]
 approve = ["production"]      # envs whose secrets an agent uses only with its person's yes
@@ -23,7 +23,7 @@ test = "just test"
 lint = "just lint"
 ```
 
-`ag` finds `ag.toml` in the current folder or in a parent folder. A folder with no `ag.toml` is read from `az.toml`, the former name of the file; `ag migrate` renames it. ag reads the `[workflow]` table and prints one value with `ag config get <key>`. Skills and scripts use these values. ag itself does not act on them.
+`ag` finds `ag.toml` in the current folder or in a parent folder. ag no longer reads `az.toml`, the former name of the file: a folder that has one and no `ag.toml` gives an error that says to rename it. ag reads the `[workflow]` table and prints one value with `ag config get <key>`. Skills and scripts use these values. ag itself does not act on them.
 
 | Key | Default |
 |---|---|
@@ -35,7 +35,7 @@ lint = "just lint"
 | `test`, `lint`, `check` | empty |
 | `excalidraw` | the project name |
 
-Run `ag config check` to validate the nearest project file offline. Use `ag config check --file PATH` to check a specific file. Export the schema with `ag config schema`. [Configuration format](specs/az-toml/README.md)
+Run `ag config check` to validate the nearest project file offline. Use `ag config check --file PATH` to check a specific file. Export the schema with `ag config schema`. [Configuration format](specs/ag-toml/README.md)
 
 ### Worktrees
 
@@ -61,21 +61,20 @@ With no base, a new branch starts at the current checkout’s `HEAD`. `[git.work
 
 | Variable | Effect |
 |---|---|
-| `A3T_HOME` | the folder of this machine's cache, in place of `~/.a3t` |
-| `A3T_CONFIG_DIR` | the folder of the keys and of your settings, in place of `~/.config/a3t`. On macOS each folder has its own key in the keychain |
-| `A3T_MACHINE` | this machine's name, in place of the short host name |
-| `A3T_AGENT` | the agent name on replies and hand-off records |
-| `A3T_WT_*` | the settings of `ag worktree`: see [Worktrees](worktree.md#settings) |
-| `A3T_RELEASE_REPO` | the `owner/name` repository for `ag update` (build time in release builds, also run time in debug builds) |
-| `A3T_RELEASE_API` | the release API for `ag update`, in place of `https://api.github.com` (debug builds only, for tests) |
+| `AG_HOME` | the folder of this machine's cache, in place of `~/.ag/store` |
+| `AG_CONFIG_DIR` | the folder of the keys and of your settings, in place of `~/.config/a3t`. On macOS each folder has its own key in the keychain |
+| `AG_AGENT` | the agent name on replies and hand-off records |
+| `AG_WT_*` | the settings of `ag worktree`: see [Worktrees](worktree.md#settings) |
+| `AG_RELEASE_REPO` | the `owner/name` repository for `ag update` (build time in release builds, also run time in debug builds) |
+| `AG_RELEASE_API` | the release API for `ag update`, in place of `https://api.github.com` (debug builds only, for tests) |
 
 ## Where things live
 
 | What | Where | Why there |
 |---|---|---|
 | The `ag` binary | `~/.local/bin/ag`, with the link `~/.local/bin/az` (and `~/.local/bin/a3t` after `just install`) | on your `PATH`, so the hooks find `az` |
-| Docs, sheets, pages, memory, skills, rules | on the ag server, with a cache in `~/.a3t` and `~/.ag/mirror` on each machine | one copy for all repos and all machines |
-| Files for one machine only | `./a3t/local` in each repo, never synced. A lost disk loses them | scratch data stays out of git and off the other machines |
+| Docs, sheets, pages, memory, skills, rules | on the ag server, with a cache in `~/.ag/store` and `~/.ag/mirror` on each machine | one copy for all repos and all machines |
+| Files for one machine only | `./.ag/local` in each repo, never synced. A lost disk loses them | scratch data stays out of git and off the other machines |
 | Secrets | the vault on the ag server, encrypted for each trusted device | the server holds no key, so it cannot read a secret value |
 | This machine’s key | the login keychain on macOS, `~/.config/a3t/identity` on Linux | it never enters a repository |
 | This machine’s signing key | `~/.config/a3t/signing` | git and `ssh-keygen` read it from a file |

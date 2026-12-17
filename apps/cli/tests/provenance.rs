@@ -8,7 +8,7 @@ const COMMENT_ID: &str = "c-20261204T090000000-a";
 
 // A machine's cache, which the pages of `page_of` serve.
 fn cached_docs(s: &Sandbox, machine: &str) -> PathBuf {
-    s.a3t_home(machine).join("projects/myapp/docs")
+    s.cache_home(machine).join("projects/myapp/docs")
 }
 
 // myapp's docs in the server's data folder.
@@ -103,8 +103,8 @@ fn doctor_names_the_agent_variable_and_never_its_value() {
         !nested.contains("thread-0a1b2c3d") && !nested.contains("session-9f8e7d6c"),
         "{nested}"
     );
-    let bad = doctor(&[("A3T_AGENT", "Not One Word")]);
-    assert!(bad.contains("agent: A3T_AGENT is not one word"), "{bad}");
+    let bad = doctor(&[("AG_AGENT", "Not One Word")]);
+    assert!(bad.contains("agent: AG_AGENT is not one word"), "{bad}");
     assert!(!bad.contains("Not One Word"), "{bad}");
     let none = doctor(&[]);
     assert!(
@@ -170,7 +170,7 @@ fn a3t_agent_overrides_every_detected_agent_and_names_no_session() {
         &s,
         &repo,
         &[
-            ("A3T_AGENT", "mybot"),
+            ("AG_AGENT", "mybot"),
             ("CODEX_THREAD_ID", "thread-1"),
             ("GROK_SESSION_ID", "grok-1"),
             ("ANTIGRAVITY_CONVERSATION_ID", "agy-1"),
@@ -268,10 +268,10 @@ const CLAUDE: [(&str, &str); 2] = [("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID
 // in review that the server already holds.
 fn repo_in_review(s: &Sandbox, dir: &Path) -> (TestServer, PathBuf) {
     let server = plan_server(s, false);
-    write(&dir.join("az.toml"), "[project]\nname = \"myapp\"\n");
+    write(&dir.join("ag.toml"), "[project]\nname = \"myapp\"\n");
     s.git(dir, &["init", "--quiet"]);
     assert_ok(&s.az("alpha", dir, &["init"]));
-    s.git(dir, &["add", "az.toml"]);
+    s.git(dir, &["add", "ag.toml"]);
     s.git(dir, &["commit", "--quiet", "-m", "start"]);
     s.git(dir, &["checkout", "--quiet", "-b", "feature-x"]);
     (server, dir.to_path_buf())
@@ -326,7 +326,7 @@ fn review_records_branch_commit_and_uncommitted_count() {
     let s = Sandbox::new();
     let (server, repo) = repo_in_review(&s, &s.root.join("work"));
     write(
-        &repo.join("az.toml"),
+        &repo.join("ag.toml"),
         "[project]\nname = \"myapp\"\n# edit\n",
     );
     write(&repo.join("a.txt"), "a\n");
@@ -588,7 +588,7 @@ fn the_path_row_names_the_doc_file_in_the_store() {
         &docs.join("spec/index.md"),
         "---\ntitle: spec\n---\n\nA spec.\n",
     );
-    let store = s.a3t_home("alpha");
+    let store = s.cache_home("alpha");
     write(
         &store.join("user/docs/handoff/index.md"),
         "---\ntitle: handoff\n---\n\nx\n",
@@ -600,13 +600,16 @@ fn the_path_row_names_the_doc_file_in_the_store() {
     for (page, path) in [
         (
             "/p/myapp/docs/plan",
-            "~/.a3t/projects/myapp/docs/plan/index.md",
+            "~/.ag/mirror/docs/projects/myapp/docs/plan/index.md",
         ),
         (
             "/p/myapp/docs/spec",
-            "~/.a3t/projects/myapp/docs/spec/index.md",
+            "~/.ag/mirror/docs/projects/myapp/docs/spec/index.md",
         ),
-        ("/u/docs/handoff", "~/.a3t/user/docs/handoff/index.md"),
+        (
+            "/u/docs/handoff",
+            "~/.ag/mirror/docs/user/docs/handoff/index.md",
+        ),
     ] {
         let html = page_of(&s, "alpha", page);
         let element = details(&html);
@@ -917,7 +920,7 @@ fn the_uncommitted_count_holds_when_git_hides_untracked_files() {
     let (server, repo) = repo_in_review(&s, &s.root.join("work"));
     s.git(&repo, &["config", "status.showUntrackedFiles", "no"]);
     write(
-        &repo.join("az.toml"),
+        &repo.join("ag.toml"),
         "[project]\nname = \"myapp\"\n# edit\n",
     );
     write(&repo.join("notes/a.txt"), "a\n");
@@ -983,11 +986,11 @@ fn one_worktree_with_two_projects_writes_a_record_for_each() {
     s.cache("alpha");
     let repo = s.root.join("work");
     write(
-        &repo.join("apps/one/az.toml"),
+        &repo.join("apps/one/ag.toml"),
         "[project]\nname = \"myapp\"\n",
     );
     write(
-        &repo.join("apps/two/az.toml"),
+        &repo.join("apps/two/ag.toml"),
         "[project]\nname = \"otherapp\"\n",
     );
     s.git(&repo, &["init", "--quiet"]);

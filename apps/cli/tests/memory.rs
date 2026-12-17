@@ -57,7 +57,7 @@ fn claude_memory_from_two_checkouts_shares_one_store_folder() {
     let two = myapp(&s, "alpha", "work.wt");
     assert_ok(&s.az("alpha", &one, &["memory", "link", "claude"]));
     assert_ok(&s.az("alpha", &two, &["memory", "link", "claude"]));
-    let target = s.a3t_home("alpha").join("projects/myapp/memory/claude");
+    let target = s.cache_home("alpha").join("projects/myapp/memory/claude");
     let link_one = agent_home(&s).join(format!(".claude/projects/{}/memory", slug(&one)));
     let link_two = agent_home(&s).join(format!(".claude/projects/{}/memory", slug(&two)));
     assert!(slug(&two).contains("-work-wt"), "{}", slug(&two));
@@ -91,7 +91,7 @@ fn adoption_copies_every_file_keeps_a_backup_and_stops_on_a_clash() {
     write(&grok.join("global/memory_state.sqlite"), "db");
     write(&grok.join("global/memory_state.sqlite-wal"), "wal");
     assert_ok(&s.az("alpha", &repo, &["memory", "link", "grok"]));
-    let target = s.a3t_home("alpha").join("memory/grok/alpha");
+    let target = s.cache_home("alpha").join("memory/grok/alpha");
     assert_eq!(std::fs::read_link(&grok).unwrap(), target);
     assert_eq!(
         files(&target),
@@ -132,7 +132,7 @@ fn adoption_copies_every_file_keeps_a_backup_and_stops_on_a_clash() {
     let claude = agent_home(&s).join(format!(".claude/projects/{}/memory", slug(&repo)));
     write(&claude.join("note.md"), "local\n");
     write(
-        &s.a3t_home("alpha")
+        &s.cache_home("alpha")
             .join("projects/myapp/memory/claude/note.md"),
         "stored\n",
     );
@@ -170,7 +170,7 @@ fn a_folder_linked_elsewhere_is_left_alone_unless_adopted() {
         &repo,
         &["memory", "link", "claude", "--adopt-link"],
     ));
-    let target = s.a3t_home("alpha").join("projects/myapp/memory/claude");
+    let target = s.cache_home("alpha").join("projects/myapp/memory/claude");
     assert_eq!(std::fs::read_link(&link).unwrap(), target);
     assert_eq!(
         std::fs::read_to_string(target.join("old.md")).unwrap(),
@@ -227,7 +227,7 @@ fn skills_link_adds_ignored_links_and_removes_only_its_own() {
     git_env(
         &s.root,
         &repo,
-        &["add", ".claude/skills/own-skill/SKILL.md", "az.toml"],
+        &["add", ".claude/skills/own-skill/SKILL.md", "ag.toml"],
     );
     git_env(&s.root, &repo, &["commit", "-qm", "base"]);
     assert_ok(&s.az("alpha", &repo, &["skills", "link"]));
@@ -342,7 +342,7 @@ fn review_round_one_holes_are_closed() {
     let s = Sandbox::new();
     let _server = serve(&s);
     let repo = myapp(&s, "alpha", "work");
-    let home = s.a3t_home("alpha");
+    let home = s.cache_home("alpha");
 
     let grok = agent_home(&s).join(".grok/memory-v2");
     write(&grok.join("global/MEMORY.md"), "# notes\n");
@@ -411,7 +411,7 @@ fn adopt_link_reads_a_relative_link_from_its_own_folder() {
         &repo,
         &["memory", "link", "claude", "--adopt-link"],
     ));
-    let target = s.a3t_home("alpha").join("projects/myapp/memory/claude");
+    let target = s.cache_home("alpha").join("projects/myapp/memory/claude");
     assert_eq!(
         std::fs::read_to_string(target.join("kept.md")).unwrap(),
         "kept\n"
@@ -443,7 +443,7 @@ fn skills_link_stays_inside_the_checkout_and_respects_real_folders() {
 
     let top = s.repo("mono", "[project]\nname = \"other\"\n");
     let nested = top.join("apps/web");
-    write(&nested.join("az.toml"), "[project]\nname = \"myapp\"\n");
+    write(&nested.join("ag.toml"), "[project]\nname = \"myapp\"\n");
     assert_ok(&s.az("alpha", &nested, &["skills", "link"]));
     let status = git_env(
         &s.root,

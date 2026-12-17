@@ -24,7 +24,7 @@ ag reads the Git settings. `ag worktree add` reads `git.worktree.base` to choose
 
 **Implementation status.** The current CLI reads `git.worktree.path`, `git.worktree.base` and `[git.worktree.slim]` for `ag worktree`, and still reads the other Git preferences from `[workflow]`.
 Its checker accepts unrecognized keys inside `[git]`, so a successful check does not establish support for the rest of `[git]`.
-For the current CLI, see the [configuration guide](../../configuration.md) and [bundled schema](az.schema.json).
+For the current CLI, see the [configuration guide](../../configuration.md) and [bundled schema](ag.schema.json).
 
 ## Reading the contract
 
@@ -139,4 +139,4 @@ With `"origin/main"`, it uses the local remote-tracking ref. Fetch explicitly wh
 | CLI-05 | If TOML syntax is invalid, then `ag config check` SHALL identify the source location. | Put an illegal token on line 3. Expect the diagnostic to identify line 3. |
 | CLI-06 | If a field fails schema validation, then `ag config check` SHALL identify the field and the failed type or constraint. | Set `git.base_branch` to an integer. Expect the field path and the required string type. |
 | CLI-07 | When reporting an input error, `ag config check` SHALL omit source excerpts and input values except the unsupported version number. | Place a unique marker in a malformed value. The marker appears in neither output stream. VER-03 still reports version 99. |
-| CLI-08 | When invoked from any directory, `ag config schema` SHALL write the bundled schema to standard output. | Run outside a checkout. Compare stdout byte for byte with the schema bundled in that release. The current CLI bundles [az.schema.json](az.schema.json). |
+| CLI-08 | When invoked from any directory, `ag config schema` SHALL write the bundled schema to standard output. | Run outside a checkout. Compare stdout byte for byte with the schema bundled in that release. The current CLI bundles [ag.schema.json](ag.schema.json). |
