@@ -293,7 +293,10 @@ async fn send(
     Json(input): Json<NewMessage>,
 ) -> Response {
     let actor = actor!(write viewer, headers);
+    let home = app.home.clone();
+    let mut input = input;
     write(app, actor, StatusCode::CREATED, move |db, by| {
+        input.notes = super::notes::copies(&home, by, &input.body)?;
         db.send_mail(by, &project, &input)
     })
     .await
@@ -390,8 +393,10 @@ async fn on_message(
             .await
         }
         "reply" => {
+            let home = app.home.clone();
             write(app, actor, StatusCode::CREATED, move |db, by| {
-                db.reply_mail(by, &project, id, &input.body, &input.to)
+                let notes = super::notes::copies(&home, by, &input.body)?;
+                db.reply_mail_with(by, &project, id, &input.body, &input.to, notes)
             })
             .await
         }

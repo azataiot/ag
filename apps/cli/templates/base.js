@@ -766,6 +766,113 @@
   newNote();
   window.addEventListener("hashchange", newNote);
 
+  // A textarea marked data-note-suggest offers your notes after a typed
+  // "[[": the names that start so, then titles that hold the words. Arrow
+  // keys move, Enter or Tab picks, Escape closes.
+  var noteList = null, noteFor = null, noteAt = -1, noteStart = -1, noteAsk = null, noteTimer = 0;
+  function noteClose() {
+    if (noteList) noteList.remove();
+    if (noteFor) {
+      noteFor.removeAttribute("aria-activedescendant");
+      noteFor.setAttribute("aria-expanded", "false");
+    }
+    noteList = null; noteAt = -1; noteStart = -1;
+    if (noteAsk) noteAsk.abort();
+    noteAsk = null;
+  }
+  function noteTyped(area) {
+    var before = area.value.slice(0, area.selectionStart);
+    var m = /\[\[([\p{Ll}\p{Lo}\p{Nd}-]{0,60})$/u.exec(before);
+    return m ? { start: before.length - m[1].length, text: m[1] } : null;
+  }
+  function noteMark(i) {
+    if (!noteList) return;
+    var items = noteList.children;
+    if (!items.length) return;
+    noteAt = (i + items.length) % items.length;
+    for (var k = 0; k < items.length; k++) items[k].setAttribute("aria-selected", k === noteAt ? "true" : "false");
+    noteFor.setAttribute("aria-activedescendant", items[noteAt].id);
+  }
+  function notePick(i) {
+    var item = noteList && noteList.children[i];
+    if (!item) return;
+    var area = noteFor, name = item.getAttribute("data-name");
+    var end = area.selectionStart, value = area.value;
+    var after = value.slice(end).replace(/^[\p{Ll}\p{Lo}\p{Nd}-]*(\]\])?/u, "");
+    var head = value.slice(0, noteStart) + name + "]]";
+    area.value = head + after;
+    area.setSelectionRange(head.length, head.length);
+    noteClose();
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+    area.focus();
+  }
+  function noteShow(area, notes) {
+    noteClose();
+    if (!notes.length) return;
+    noteFor = area;
+    noteList = document.createElement("ul");
+    noteList.className = "note-suggest";
+    noteList.id = (area.id || "ag_area") + "-notes";
+    noteList.setAttribute("role", "listbox");
+    noteList.setAttribute("aria-label", "Your notes");
+    notes.forEach(function (n, i) {
+      var li = document.createElement("li");
+      li.id = noteList.id + "-" + i;
+      li.setAttribute("role", "option");
+      li.setAttribute("data-name", n.name);
+      var code = document.createElement("code");
+      code.textContent = "[[" + n.name + "]]";
+      li.appendChild(code);
+      if (n.title) {
+        var t = document.createElement("span");
+        t.textContent = n.title;
+        t.dir = "auto";
+        li.appendChild(t);
+      }
+      li.addEventListener("mousedown", function (e) { e.preventDefault(); notePick(i); });
+      noteList.appendChild(li);
+    });
+    area.insertAdjacentElement("afterend", noteList);
+    area.setAttribute("aria-controls", noteList.id);
+    area.setAttribute("aria-expanded", "true");
+    noteMark(0);
+  }
+  document.addEventListener("input", function (e) {
+    var area = e.target;
+    if (!area.matches || !area.matches("textarea[data-note-suggest]")) return;
+    var typed = noteTyped(area);
+    clearTimeout(noteTimer);
+    if (!typed) { if (noteFor === area) noteClose(); return; }
+    noteStart = typed.start;
+    noteTimer = setTimeout(function () {
+      if (noteAsk) noteAsk.abort();
+      var ask = noteAsk = new AbortController();
+      fetch("/suggest/notes?q=" + encodeURIComponent(typed.text), { signal: ask.signal, credentials: "same-origin" })
+        .then(function (r) { return r.ok ? r.json() : { notes: [] }; })
+        .then(function (body) {
+          if (ask !== noteAsk) return;
+          noteAsk = null;
+          var still = noteTyped(area);
+          if (!still || still.start !== typed.start) return;
+          noteShow(area, body.notes || []);
+          noteStart = typed.start;
+        })
+        .catch(function () {});
+    }, 120);
+  });
+  document.addEventListener("keydown", function (e) {
+    if (!noteList || e.target !== noteFor) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); noteMark(noteAt + 1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); noteMark(noteAt - 1); }
+    else if ((e.key === "Enter" && !e.metaKey && !e.ctrlKey) || e.key === "Tab") {
+      if (noteAt < 0) return;
+      e.preventDefault(); e.stopImmediatePropagation(); notePick(noteAt);
+    } else if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); noteClose(); }
+  }, true);
+  document.addEventListener("focusout", function (e) {
+    if (noteFor && e.target === noteFor) noteClose();
+  });
+
   var btn = document.getElementById("a3t_agent-prompt"), tpl = document.getElementById("a3t_agent-prompt-text");
   var dlg = document.getElementById("a3t_agent-prompt-dlg"), area = document.getElementById("a3t_agent-prompt-area");
   if (!btn || !tpl) return;

@@ -45,7 +45,7 @@ Review PR 71 for correctness ...
 
 Every message has a number, such as `#412`, shown in the web inbox, in `ag mail inbox` and in the envelope's `id`. Numbers count up across the whole server, so one number names one message in every project, the inbox of every project included, and a number is never given out again, even after a room is deleted. Write the number to name a mail to a person or an agent: "I answered #412", "see #398". Commands and MCP tools take it as `412` or `#412`; in a shell, quote the `#` form (`ag mail read '#412'`), since the shell reads an unquoted `#` as the start of a comment.
 
-`from_kind` says whether a person or an agent wrote it, and the server sets it from the token, never from the text. A message from another agent is a peer's request. Only a person's own message carries that person's authority, and `--cite` copies one into the envelope, so a worker can check what a lead quotes. Mail never grants permission: risky steps still go through [approvals](approvals.md).
+`from_kind` says whether a person or an agent wrote it, and the server sets it from the token, never from the text. A message from another agent is a peer's request. Only a person's own message carries that person's authority, and `--cite` copies one into the envelope, so a worker can check what a lead quotes. A person's message that references one of their [notes](notes.md#in-mail) as `[[name]]` carries a frozen copy of it as `<ag-note>` in the same way; an agent's message never does. Mail never grants permission: risky steps still go through [approvals](approvals.md).
 
 | Command | What it does |
 |---|---|
@@ -205,7 +205,7 @@ command = ["rex", "send", "--submit", "-b", "{block}", "{prompt}"]
 - **Order:** latest activity first (the default, with what waits on you on top), mail number newest or oldest first, unread first, room or sender.
 - **Grouping:** by project or by room. Each group folds, shows how many conversations and how many unread it holds, and stays folded on that browser.
 
-The page's address carries every choice, so a filtered view can be bookmarked. The order and the grouping you pick last are also how Mail opens next on that browser, unless the address says otherwise. **Clear filters** drops the project, room and tag. Keys: `G M` opens mail, `R` replies to the selected message, `E` archives the room you are in, and `⌘Enter` sends. Agent tokens cannot open the mail pages.
+The page's address carries every choice, so a filtered view can be bookmarked. The order and the grouping you pick last are also how Mail opens next on that browser, unless the address says otherwise. **Clear filters** drops the project, room and tag. Keys: `G M` opens mail, `R` replies to the selected message, `E` archives the room you are in, and `⌘Enter` sends. Typing `[[` while you write suggests your notes, and a note copied into a message shows as a chip that opens the copy. Agent tokens cannot open the mail pages.
 
 ## Notifications
 

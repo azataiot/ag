@@ -6,6 +6,7 @@ use super::{
     ChannelKind, Envelope, GENERAL, InboxItem, MAX_BODY, MailFilter, Message, MessageKind,
     NewMessage, Receipt, Room, RoomState, check_mail_tag, check_text,
 };
+use crate::notes::refs::NoteCopy;
 use crate::server::Actor;
 use crate::server::db::{Db, Level, TaskState, now, sql};
 use crate::{Error, Result};
@@ -337,6 +338,29 @@ impl Db {
             ],
         )
         .map_err(sql)?;
+        // Only a person's own message carries copies of their notes.
+        if by.agent.is_none() {
+            for (position, note) in new.notes.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO message_notes (message_id, position, name, referenced,
+                     revision, owner, title, source, source_author, body)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![
+                        id,
+                        position as i64,
+                        note.name,
+                        note.referenced,
+                        note.revision,
+                        note.owner,
+                        note.title,
+                        note.source,
+                        note.source_author,
+                        note.text
+                    ],
+                )
+                .map_err(sql)?;
+            }
+        }
         let direct = channel.kind == ChannelKind::Direct;
         let listening: Vec<String> = {
             let mut stmt = tx
@@ -507,12 +531,49 @@ impl Db {
             }
         }
         let receipts = self.receipts(message.id)?;
+        let notes = self.message_notes(message.id)?;
         Ok(Envelope {
             addressed: addressed.unwrap_or(false),
             message,
             cited,
+            notes,
             receipts,
         })
+    }
+
+    // The copies of its sender's notes that a message the actor can read
+    // carries, in the order the message references them.
+    pub fn mail_notes(&self, by: &Actor, project: &str, id: i64) -> Result<Vec<NoteCopy>> {
+        crate::docs::check_part(project)?;
+        self.check_access(by, project, Level::Read)?;
+        let me = self.mail_self(by, project)?;
+        self.visible_message(by, project, id, &me)?;
+        self.message_notes(id)
+    }
+
+    fn message_notes(&self, message: i64) -> Result<Vec<NoteCopy>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT name, referenced, revision, owner, title, source, source_author, body
+                 FROM message_notes WHERE message_id = ?1 ORDER BY position",
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([message], |row| {
+                Ok(NoteCopy {
+                    name: row.get(0)?,
+                    referenced: row.get(1)?,
+                    revision: row.get(2)?,
+                    owner: row.get(3)?,
+                    title: row.get(4)?,
+                    source: row.get(5)?,
+                    source_author: row.get(6)?,
+                    text: row.get(7)?,
+                })
+            })
+            .map_err(sql)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(sql)
     }
 
     pub fn receipts(&self, message: i64) -> Result<Vec<Receipt>> {
@@ -762,6 +823,20 @@ impl Db {
         body: &str,
         to: &[String],
     ) -> Result<Message> {
+        self.reply_mail_with(by, project, id, body, to, Vec::new())
+    }
+
+    // Answers a message in its thread, with copies of the person's notes
+    // the reply references.
+    pub fn reply_mail_with(
+        &self,
+        by: &Actor,
+        project: &str,
+        id: i64,
+        body: &str,
+        to: &[String],
+        notes: Vec<NoteCopy>,
+    ) -> Result<Message> {
         let me = self.mail_self(by, project)?;
         let (parent, _, _) = self.visible_message(by, project, id, &me)?;
         // Without names, a reply goes back to whoever wrote, unless that
@@ -778,6 +853,7 @@ impl Db {
                 to,
                 body: body.to_string(),
                 reply_to: Some(id),
+                notes,
                 ..NewMessage::default()
             },
         )
