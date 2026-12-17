@@ -142,7 +142,7 @@ async fn list(State(app): Shared, viewer: Viewer, Query(query): Query<ListQuery>
 }
 
 // A search's words apart from its `#tag` words, which filter by tag.
-fn search_words(q: &str) -> (String, Vec<String>) {
+pub(in crate::serve) fn search_words(q: &str) -> (String, Vec<String>) {
     let mut words = Vec::new();
     let mut tags = Vec::new();
     for word in q.split_whitespace() {
@@ -156,7 +156,7 @@ fn search_words(q: &str) -> (String, Vec<String>) {
 
 // Each tag as the tag it means, so `#MacOS` and an alias of #macos both
 // find the notes tagged #macos.
-fn tags_meant(app: &App, names: &[String]) -> ag_core::Result<Vec<String>> {
+pub(in crate::serve) fn tags_meant(app: &App, names: &[String]) -> ag_core::Result<Vec<String>> {
     let mut tags: Vec<String> = Vec::new();
     for name in names {
         let tag = ag_core::tags::normalize(name)?;
@@ -169,7 +169,7 @@ fn tags_meant(app: &App, names: &[String]) -> ag_core::Result<Vec<String>> {
 }
 
 // The `?tag=` filter of a list, as the tag it means.
-fn tag_filter(app: &App, tag: Option<&str>) -> ag_core::Result<Vec<String>> {
+pub(in crate::serve) fn tag_filter(app: &App, tag: Option<&str>) -> ag_core::Result<Vec<String>> {
     match tag.map(str::trim).filter(|t| !t.is_empty()) {
         Some(tag) => tags_meant(app, &[tag.to_string()]),
         None => Ok(Vec::new()),

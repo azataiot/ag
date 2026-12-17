@@ -153,6 +153,28 @@ fn list(value: &str) -> Vec<String> {
     items
 }
 
+/// Frontmatter that holds a note's fields, or nothing when every field is
+/// empty. A value keeps to one line, as frontmatter reads it.
+pub fn frontmatter_of(meta: &Meta) -> String {
+    let mut lines = Vec::new();
+    let mut field = |key: &str, value: &str| {
+        let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !value.is_empty() {
+            lines.push(format!("{key}: {value}"));
+        }
+    };
+    field("title", &meta.title);
+    field("source", &meta.source);
+    field("source_author", &meta.source_author);
+    field("tags", &meta.tags.join(", "));
+    field("projects", &meta.projects.join(", "));
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!("---\n{}\n---\n", lines.join("\n"))
+    }
+}
+
 /// Checks a note's whole text before it is written: its size, its
 /// frontmatter, and that it holds nothing shaped like a credential.
 pub fn check_text(text: &str) -> Result<Meta> {

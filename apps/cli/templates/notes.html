@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block main_class %} class="console notes-page"{% endblock %}
+{% block content %}
+<div class="head">
+<h1>Notes</h1>
+<p class="sub">Text you keep and reuse, such as a good prompt or a passage from a book. Only you read your notes. Type <code>[[name]]</code> in a prompt or a message, and ag puts the note's text in beside it.</p>
+</div>
+
+<details class="note-new" id="new"{% if draft.error.is_some() %} open{% endif %}>
+<summary>New note</summary>
+<form class="compose" method="post" action="/notes">
+{%- if let Some(why) = draft.error %}
+<p class="sign-in-error" role="alert">{{ why }}</p>
+{%- endif %}
+<div class="field"><label for="ag_note-name">Name</label>
+<input id="ag_note-name" name="name" value="{{ draft.name }}" required maxlength="60" autocomplete="off" spellcheck="false" dir="auto" placeholder="review-prompt">
+<p class="hint">Lowercase letters, digits and hyphens. You reference the note by this name, as [[review-prompt]].</p></div>
+<div class="field"><label for="ag_note-title">Title</label>
+<input id="ag_note-title" name="title" value="{{ draft.title }}" maxlength="200" autocomplete="off" dir="auto"></div>
+<div class="field"><label for="ag_note-source">Source</label>
+<input id="ag_note-source" name="source" value="{{ draft.source }}" maxlength="500" autocomplete="off" dir="auto" placeholder="A link, or a book and page"></div>
+<div class="field"><label for="ag_note-tags">Tags</label>
+<input id="ag_note-tags" name="tags" value="{{ draft.tags }}" maxlength="300" autocomplete="off" spellcheck="false" placeholder="prompts, review"></div>
+<div class="field"><label for="ag_note-text">Text</label>
+<textarea id="ag_note-text" name="text" dir="auto" rows="10" spellcheck="true">{{ draft.text }}</textarea></div>
+<div class="actions"><button type="submit">Save note</button></div>
+</form>
+</details>
+
+<form class="find-field" action="/notes" role="search">
+<input type="search" name="q" dir="auto" value="{{ q }}" placeholder="Search your notes, or #tag" aria-label="Search your notes" autocomplete="off">
+{%- if let Some(t) = tag %}<input type="hidden" name="tag" value="{{ t }}">{% endif %}
+</form>
+{%- if !tags.is_empty() %}
+<nav class="chips filter-chips" aria-label="Tag">
+{%- for t in tags %}
+<a class="chip{% if t.on %} on{% endif %}" href="{{ t.href }}"{% if t.on %} aria-current="page"{% endif %}>#{{ t.name }} <span class="count">{{ t.count }}</span></a>
+{%- endfor %}
+</nav>
+{%- endif %}
+
+<section aria-labelledby="h-notes">
+<div class="sec"><h2 id="h-notes">{% if !q.is_empty() %}Found{% else if let Some(t) = tag %}Tagged #{{ t }}{% else %}Your notes{% endif %}</h2>{% if !rows.is_empty() %}<span class="count">{{ rows.len() }}</span>{% endif %}</div>
+{% if rows.is_empty() %}
+{% if total == 0 %}
+<p class="calm">No notes yet. Write one above, or in a terminal with <code>ag note add &lt;name&gt;</code>.</p>
+{% else if !q.is_empty() %}
+<p class="calm">No note holds all of that. <a href="/notes">See all your notes</a>.</p>
+{% else %}
+<p class="calm">No note has that tag. <a href="/notes">See all your notes</a>.</p>
+{% endif %}
+{% else %}
+<ul class="list">
+{%- for n in rows %}
+<li><div class="row" data-ui-key="note" data-ui-item="{{ n.name }}">
+<span class="row-main">
+<a class="row-title" dir="auto" href="{{ n.href }}">{% if n.title.is_empty() %}{{ n.name }}{% else %}{{ n.title }}{% endif %}</a>
+<span class="row-meta"><code>[[{{ n.name }}]]</code>{% if !n.source.is_empty() %}<span class="dot-sep" dir="auto">{{ n.source }}{% if !n.source_author.is_empty() %}, {{ n.source_author }}{% endif %}</span>{% endif %}{% for t in n.tags %}<a class="tag-chip{% if t.pending %} pending{% endif %}" href="/notes?tag={{ t.name }}"{% if !t.description.is_empty() %} title="{{ t.description }}"{% endif %}>#{{ t.name }}</a>{% endfor %}<span class="dot-sep" title="{{ n.when.full }}">{{ n.when.short }}</span></span>
+{%- if !n.snippet.is_empty() %}
+<span class="snippet" dir="auto">{{ n.snippet }}</span>
+{%- endif %}
+</span>
+</div></li>
+{%- endfor %}
+</ul>
+{% endif %}
+</section>
+{% endblock %}

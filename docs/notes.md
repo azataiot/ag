@@ -44,6 +44,10 @@ A note you reference becomes readable for the rest of that agent session: `ag no
 
 This boundary keeps an agent from wandering through your notes, not from someone determined: an agent that runs commands on your machine could call `ag note expand` itself with a name it guessed, and your token is on that machine anyway. Keep what no agent should read out of notes on a machine where agents run.
 
+## On the web
+
+The web console's **Notes** page (`/notes`) lists, searches, adds and edits your notes, and a note's page has Copy, Copy reference, its history with Restore, and the changes agents proposed to it. The command palette's **New note** opens the add form, and its **Notes** chip searches your notes; the palette's All search, like `ag search` and the MCP search, leaves notes out. See [the web console](web-view.md).
+
 ## Proposed changes
 
 An agent never writes your notes. When you ask it to improve a note it read, it calls `propose_note_revision` with the whole new text, the revision it read and one line on why; when you ask it to save something as a note, it calls `propose_note` with a name and the text. The proposal is a `note` question in the [approvals](approvals.md) queue of the project the agent works in, and only you see it: nobody else who reads that project, an admin included, sees its name, reason or text.

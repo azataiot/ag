@@ -292,6 +292,8 @@ struct Results {
     mail: Vec<Found>,
     tasks: Vec<Found>,
     skills: Vec<Found>,
+    // The signed-in person's own notes, found only under the Notes chip.
+    notes: Vec<Found>,
 }
 
 // A tag the palette offers while a `#name` is typed, with how many docs
@@ -380,6 +382,8 @@ enum Want {
     Mail,
     Tasks,
     Skills,
+    // A person's own notes: never part of All, which is shared search.
+    Notes,
 }
 
 impl Want {
@@ -390,6 +394,7 @@ impl Want {
             "mail" => Want::Mail,
             "tasks" => Want::Tasks,
             "skills" => Want::Skills,
+            "notes" => Want::Notes,
             _ => return None,
         })
     }
@@ -398,7 +403,7 @@ impl Want {
     fn limit(self, group: Want) -> usize {
         if self == group {
             SEARCH_LIMIT
-        } else if self == Want::All {
+        } else if self == Want::All && group != Want::Notes {
             if group == Want::Docs {
                 DOCS_BESIDE
             } else {
@@ -653,6 +658,48 @@ fn skills(app: &App, viewer: &Viewer, text: &str, limit: usize) -> ag_core::Resu
     Ok(out)
 }
 
+// The person's own notes that hold every word of the search and carry its
+// `#tags`. An agent's token finds none: its person's notes reach it only
+// by a reference.
+fn notes_found(app: &App, viewer: &Viewer, text: &str) -> ag_core::Result<Vec<Found>> {
+    let Some(by) = viewer.0.as_ref().filter(|a| a.agent.is_none()) else {
+        return Ok(Vec::new());
+    };
+    let (words, tags) = super::api::notes::search_words(text);
+    let tags = super::api::notes::tags_meant(app, &tags)?;
+    if words.trim().is_empty() && tags.is_empty() {
+        return Ok(Vec::new());
+    }
+    let marked = words_of(&words);
+    let hits = ag_core::notes::index::search(&app.home, by.person_id, &words, &tags, SEARCH_LIMIT)?;
+    Ok(hits
+        .into_iter()
+        .map(|h| {
+            let meta = &h.row.meta;
+            let place = if meta.source.is_empty() {
+                format!("[[{}]]", h.row.name)
+            } else {
+                format!("[[{}]] · {}", h.row.name, meta.source)
+            };
+            Found {
+                url: super::notes_page::note_href(&h.row.name),
+                title: if meta.title.is_empty() {
+                    h.row.name.clone()
+                } else {
+                    meta.title.clone()
+                },
+                place,
+                kind: "note".to_string(),
+                kind_letter: "N".to_string(),
+                kind_class: "k5",
+                status: String::new(),
+                tags: meta.tags.clone(),
+                snippet: snippet(&h.snippet, &marked),
+            }
+        })
+        .collect())
+}
+
 // Everything a palette search finds, off the async workers since the
 // index and the server's database are SQLite.
 async fn results(
@@ -666,6 +713,12 @@ async fn results(
     let text = text.trim().to_string();
     tokio::task::spawn_blocking(move || {
         let mut out = Results::default();
+        if want == Want::Notes {
+            if !legacy_only {
+                out.notes = notes_found(&app, &viewer, &text)?;
+            }
+            return Ok(out);
+        }
         // A `#name` typed last offers the tags that start so. Until it is a
         // whole tag it filters nothing, so the rest of the search still shows.
         let mut text = text;
@@ -717,7 +770,7 @@ pub(super) async fn search_results(
     let legacy_only = query.within == "legacy";
     let Some(want) = Want::parse(&query.kind) else {
         let message = format!(
-            "{:?} is not a kind to search: use all, docs, mail, tasks or skills",
+            "{:?} is not a kind to search: use all, docs, mail, tasks, skills or notes",
             query.kind
         );
         return (StatusCode::BAD_REQUEST, message).into_response();

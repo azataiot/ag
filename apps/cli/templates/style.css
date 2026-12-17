@@ -2176,6 +2176,13 @@ button.danger:disabled { opacity: 0.45; cursor: not-allowed; }
 .memory-edit { margin: 0 0 28px; }
 .memory-edit > summary { cursor: pointer; width: max-content; font-weight: 600; color: var(--accent-ink); }
 .memory-edit .compose textarea { min-height: 320px; font: 13.5px/1.55 var(--mono); }
+.note-new { margin: 0 0 20px; }
+.note-new > summary { cursor: pointer; width: max-content; font-weight: 600; color: var(--accent-ink); }
+.note-new .compose { margin-top: 10px; }
+.note-new .compose textarea { min-height: 180px; font: 13.5px/1.55 var(--mono); }
+.note-tags { margin: 6px 0 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.note-copy { margin-top: 10px; display: flex; gap: 8px; }
+.note-proposals { margin: 0 0 16px; }
 .row-meta-inline { font-size: 13px; font-weight: 400; color: var(--muted); }
 
 .mail-doc-ask {

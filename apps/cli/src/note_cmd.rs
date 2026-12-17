@@ -333,21 +333,7 @@ fn list(remote: &Remote, tag: Option<&str>) -> Result<Vec<String>> {
 
 // Frontmatter for the flags of `ag note add`, or none when none was given.
 fn frontmatter(meta: &ag_core::notes::Meta) -> String {
-    let mut lines = Vec::new();
-    let mut field = |key: &str, value: &str| {
-        if !value.is_empty() {
-            lines.push(format!("{key}: {value}"));
-        }
-    };
-    field("title", &meta.title);
-    field("source", &meta.source);
-    field("source_author", &meta.source_author);
-    field("tags", &meta.tags.join(", "));
-    if lines.is_empty() {
-        String::new()
-    } else {
-        format!("---\n{}\n---\n", lines.join("\n"))
-    }
+    ag_core::notes::frontmatter_of(meta)
 }
 
 fn has_frontmatter(text: &str) -> bool {
