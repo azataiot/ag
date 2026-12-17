@@ -206,7 +206,16 @@ pub fn run(cwd: &Path, action: ApprovalsAction) -> Result<Vec<String>> {
         }
         ApprovalsAction::Show { id, project } => {
             let project = project_of(&remote, id, project)?;
-            shown(&remote.approval(&project, id, 0)?)
+            let approval = remote.approval(&project, id, 0)?;
+            let mut lines = shown(&approval);
+            if approval.kind == ApprovalKind::Note {
+                // The proposed text, as a word diff against the note now.
+                if let Ok(view) = remote.note_proposal_of(id) {
+                    lines.push(String::new());
+                    lines.extend(crate::note_cmd::proposal_lines(&view));
+                }
+            }
+            lines
         }
         ApprovalsAction::Wait {
             id,

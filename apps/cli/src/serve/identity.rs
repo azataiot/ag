@@ -88,16 +88,23 @@ impl ServerMode {
     }
 
     // Records a write: one commit of the history, and a line of the log.
-    pub(super) fn wrote(&self, actor: &Actor, action: &str, target: &str) {
+    // The commit's author is usually the actor in the log, and can be
+    // another, such as an agent's proposal that the actor accepted.
+    pub(super) fn wrote_by(
+        &self,
+        actor: &Actor,
+        author: &history::Author,
+        action: &str,
+        target: &str,
+    ) {
         let subject = format!("{action} {target}");
-        let commit =
-            match history::commit(self.server.root(), &history::Author::Actor(actor), &subject) {
-                Ok(id) => id,
-                Err(e) => {
-                    eprintln!("ag: cannot record {subject} in the history: {e}");
-                    None
-                }
-            };
+        let commit = match history::commit(self.server.root(), author, &subject) {
+            Ok(id) => id,
+            Err(e) => {
+                eprintln!("ag: cannot record {subject} in the history: {e}");
+                None
+            }
+        };
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = db.record(actor, action, target, commit.as_deref()) {
             eprintln!("ag: cannot log {subject}: {e}");

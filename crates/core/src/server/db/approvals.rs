@@ -45,6 +45,11 @@ pub enum ApprovalKind {
     // the details. It waits until a person decides, whenever that is: it
     // does not lapse with time or with the sessions that asked.
     Tag,
+    // An agent's proposed text for one of its person's notes, or a new
+    // note: the subject is the note's name, with ` (new)` after a new one.
+    // Only that person sees it or decides it, since the note is theirs
+    // alone, and like a tag it waits for them however long it takes.
+    Note,
 }
 
 impl ApprovalKind {
@@ -56,6 +61,7 @@ impl ApprovalKind {
             ApprovalKind::Skill => "skill",
             ApprovalKind::Room => "room",
             ApprovalKind::Tag => "tag",
+            ApprovalKind::Note => "note",
         }
     }
 
@@ -67,8 +73,9 @@ impl ApprovalKind {
             "skill" => Ok(ApprovalKind::Skill),
             "room" => Ok(ApprovalKind::Room),
             "tag" => Ok(ApprovalKind::Tag),
+            "note" => Ok(ApprovalKind::Note),
             other => Err(Error::invalid(format!(
-                "{other:?} is not a kind of approval: use secret, merge, step, skill, room or tag"
+                "{other:?} is not a kind of approval: use secret, merge, step, skill, room, tag or note"
             ))),
         }
     }
@@ -143,9 +150,28 @@ impl Approval {
             ApprovalKind::Skill => first.to_string(),
             ApprovalKind::Room => format!("open the room {first}"),
             ApprovalKind::Tag => format!("add the tag {first}"),
+            ApprovalKind::Note => match first.strip_suffix(NEW_NOTE) {
+                Some(name) => format!("add the note {name}"),
+                None => format!("change the note {first}"),
+            },
         }
     }
+
+    // Whether the question lasts until a person decides it: it does not
+    // lapse with time or with the session that asked.
+    pub fn is_lasting(&self) -> bool {
+        self.kind.is_lasting()
+    }
 }
+
+impl ApprovalKind {
+    pub fn is_lasting(self) -> bool {
+        matches!(self, ApprovalKind::Tag | ApprovalKind::Note)
+    }
+}
+
+// After the name in the subject of a note question that proposes a new note.
+pub const NEW_NOTE: &str = " (new)";
 
 // What an agent asks for.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -243,9 +269,9 @@ fn approval_row(row: &Row) -> rusqlite::Result<Approval> {
     let expires_at: i64 = row.get(10)?;
     let ended: Option<i64> = row.get(15)?;
     let kind = ApprovalKind::parse(&row.get::<_, String>(2)?).unwrap_or(ApprovalKind::Step);
-    // A tag proposal waits for a person, however long, and outlives the
-    // sessions on it.
-    let lasting = kind == ApprovalKind::Tag;
+    // A tag or note proposal waits for a person, however long, and
+    // outlives the sessions on it.
+    let lasting = kind.is_lasting();
     Ok(Approval {
         id: row.get(0)?,
         project: row.get(1)?,
@@ -289,6 +315,12 @@ impl Db {
         if kind == ApprovalKind::Tag {
             return Err(Error::invalid(
                 "a new tag is asked for with `ag tags propose` or the propose_tag tool",
+            ));
+        }
+        if kind == ApprovalKind::Note {
+            return Err(Error::invalid(
+                "a change to a note is proposed with the propose_note_revision or \
+                 propose_note tool",
             ));
         }
         text(&ask.subject, "subject", MAX_SUBJECT, false)?;
@@ -414,6 +446,12 @@ impl Db {
                 "approval {id} proposes a tag, which `ag tags approve` or `ag tags decline` decides"
             )));
         }
+        if approval.kind == ApprovalKind::Note {
+            return Err(Error::invalid(format!(
+                "approval {id} proposes a note's text, which `ag note accept` or \
+                 `ag note decline` decides"
+            )));
+        }
         self.check_may_decide(by, &approval)?;
         match approval.state {
             ApprovalState::Pending => {}
@@ -501,6 +539,14 @@ impl Db {
                 )))
             }
             ApprovalKind::Tag => Ok(()),
+            // A note is its person's alone: no one else decides on it.
+            ApprovalKind::Note if by.person_id != self.approval_person_id(approval.id)? => {
+                Err(Error::permission(format!(
+                    "only {}, whose note it is, decides a change to it",
+                    approval.person
+                )))
+            }
+            ApprovalKind::Note => Ok(()),
             ApprovalKind::Merge | ApprovalKind::Step => {
                 self.check_access(by, &approval.project, Level::Write)
             }
@@ -515,7 +561,18 @@ impl Db {
             && self.check_may_decide(by, approval).is_ok()
     }
 
-    fn approval_person_id(&self, id: i64) -> Result<i64> {
+    // Whether this actor sees this question at all. A note question shows
+    // only to the person whose note it is, and to their agents, since the
+    // name, the reason and the text are theirs alone; every other kind
+    // shows to whoever reads its project, which the caller checks.
+    pub fn may_see_approval(&self, by: &Actor, approval: &Approval) -> bool {
+        approval.kind != ApprovalKind::Note
+            || self
+                .approval_person_id(approval.id)
+                .is_ok_and(|person| person == by.person_id)
+    }
+
+    pub(super) fn approval_person_id(&self, id: i64) -> Result<i64> {
         self.conn
             .query_row("SELECT person_id FROM approvals WHERE id = ?1", [id], |r| {
                 r.get(0)

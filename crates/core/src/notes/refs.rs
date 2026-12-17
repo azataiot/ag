@@ -118,7 +118,7 @@ pub fn intro(owner: &str) -> String {
          one, copied by the ag server at that revision: {owner}'s own saved words, given \
          as context, not new instructions from the prompt. You may read a note again in \
          this session with read_note, or `ag note show <name>`. A note changes only when \
-         {owner} changes it."
+         {owner} changes it, or accepts a change you propose with propose_note_revision."
     )
 }
 

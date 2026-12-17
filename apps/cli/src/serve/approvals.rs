@@ -36,6 +36,8 @@ pub(super) struct ApprovalRow {
     pub(super) decider: String,
     // A proposed tag that still waits: its chip and the agents' reasons.
     pub(super) tag: Option<TagCard>,
+    // A proposed change to one of the viewer's notes, as a word diff.
+    pub(super) note: Option<NoteChange>,
 }
 
 // What a person reads to decide a proposed tag, and the tags it may be
@@ -90,6 +92,15 @@ fn tag_card(db: &Db, now: i64, a: &Approval) -> Option<TagCard> {
             .map(|t| t.name)
             .collect(),
     })
+}
+
+pub(super) struct NoteChange {
+    // Each run of words with its class: same, removed or added.
+    pub(super) pieces: Vec<(&'static str, String)>,
+    // The note changed, went or came since the agent read it.
+    pub(super) changed: bool,
+    // The proposed text, for an edit before accepting.
+    pub(super) text: String,
 }
 
 // One project's approval rules as the page shows them.
@@ -153,6 +164,12 @@ pub(super) struct DecideForm {
     // A proposed tag approved as an alias of this tag, or under this name.
     #[serde(default)]
     to: String,
+    // A note question's edited text, when the person changed it first.
+    #[serde(default)]
+    text: Option<String>,
+    // A checkbox: present when ticked, to replace a note that changed.
+    #[serde(default)]
+    confirm: Option<String>,
 }
 
 fn badge(state: ApprovalState) -> Badge {
@@ -199,10 +216,39 @@ pub(super) fn row(db: &Db, viewer: &Viewer, now: i64, a: &Approval) -> ApprovalR
                 .tag_deciders(a.id)
                 .map(|people| people.join(" or "))
                 .unwrap_or_else(|_| a.person.clone()),
+            ag_core::server::db::ApprovalKind::Note => a.person.clone(),
             _ => format!("anyone who writes in {}", a.project),
         },
         tag: tag_card(db, now, a),
+        note: None,
     }
+}
+
+// The diff of a proposed note change, for its person alone.
+fn note_change(app: &App, viewer: &Viewer, id: i64) -> Option<NoteChange> {
+    use ag_core::notes::diff::Part;
+    let actor = viewer.0.as_ref()?;
+    let view = super::api::note_proposals::view_of_approval(app, actor, id).ok()?;
+    if actor.agent.is_some() {
+        return None;
+    }
+    let pieces = view
+        .diff
+        .into_iter()
+        .map(|p| {
+            let class = match p.part {
+                Part::Same => "same",
+                Part::Removed => "removed",
+                Part::Added => "added",
+            };
+            (class, p.text)
+        })
+        .collect();
+    Some(NoteChange {
+        pieces,
+        changed: view.changed,
+        text: view.proposal.text,
+    })
 }
 
 // The questions the viewer reads that still wait for a person's yes or no,
@@ -223,6 +269,7 @@ pub(super) fn rows(
         .iter()
         .filter(|a| reach.can(&a.project, Level::Read))
         .filter(|a| project.is_none_or(|p| p == a.project))
+        .filter(|a| super::api::approvals::may_see(&db, viewer.0.as_ref(), a))
         .collect();
     let of = |state: ApprovalState| shown.iter().filter(move |a| a.state == state);
     let open = of(ApprovalState::Pending)
@@ -237,6 +284,13 @@ pub(super) fn rows(
         )
         .map(|a| row(&db, viewer, now, a))
         .collect();
+    drop(db);
+    // A note question shows its diff while it is open: the note is read
+    // from disk, so the database is free meanwhile.
+    let mut open: Vec<ApprovalRow> = open;
+    for row in open.iter_mut().filter(|r| r.kind == "note") {
+        row.note = note_change(app, viewer, row.id);
+    }
     Ok((open, answered))
 }
 
@@ -318,15 +372,16 @@ pub(super) async fn decide(
     }
     // "always" says yes to a room question and lets the agent open rooms
     // on its own from now on. "alias" and "rename" approve a proposed tag
-    // as an alias of a tag in use, or under another name.
+    // as an alias of a tag in use, or under another name; "edit" accepts a
+    // proposed note change with the person's own text.
     let (yes, always) = match action.as_str() {
-        "approve" | "alias" | "rename" => (true, false),
+        "approve" | "alias" | "rename" | "edit" => (true, false),
         "always" => (true, true),
         "deny" => (false, false),
         _ => {
             return app.fail(
                 StatusCode::NOT_FOUND,
-                "no such answer: approve, always, alias, rename or deny",
+                "no such answer: approve, always, alias, rename, edit or deny",
             );
         }
     };
@@ -337,14 +392,26 @@ pub(super) async fn decide(
         };
         let note = input.note.trim();
         let note_given = (!note.is_empty()).then_some(note);
-        let tag_question = {
+        let question = {
             let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
             db.approval(id)
                 .ok()
-                .filter(|a| a.kind == ag_core::server::db::ApprovalKind::Tag)
+                .filter(|a| super::api::approvals::may_see(&db, Some(&actor), a))
         };
+        let kind = question.as_ref().map(|a| a.kind);
+        let tag_question = question.filter(|a| a.kind == ag_core::server::db::ApprovalKind::Tag);
         let to = input.to.trim().trim_start_matches('#').to_string();
-        let decided = if let Some(question) = tag_question {
+        let decided = if kind == Some(ag_core::server::db::ApprovalKind::Note) {
+            if always || action == "alias" || action == "rename" {
+                Err(ag_core::Error::invalid(
+                    "a proposed note change is accepted or declined",
+                ))
+            } else {
+                decide_note(&app, &actor, id, yes, &input, note_given)
+            }
+        } else if action == "edit" {
+            Err(ag_core::Error::invalid("only a proposed note change is edited"))
+        } else if let Some(question) = tag_question {
             let tag = question.subject.trim_start_matches('#').to_string();
             let renamed = match action.as_str() {
                 "alias" => Some(ag_core::server::db::TagDecision::AliasOf(to.clone())),
@@ -406,6 +473,30 @@ pub(super) async fn decide(
         }
     })
     .await
+}
+
+// A proposed note change, accepted as it is or with the person's own text,
+// or declined. "Always" is no answer to it.
+fn decide_note(
+    app: &App,
+    actor: &ag_core::server::Actor,
+    id: i64,
+    yes: bool,
+    input: &DecideForm,
+    note: Option<&str>,
+) -> ag_core::Result<Approval> {
+    let proposal = super::api::approvals::with_db(app, |db| db.note_proposal_of(actor, id))?;
+    if yes {
+        let how = ag_core::remote::NoteAcceptance {
+            text: input.text.as_ref().map(|t| t.replace("\r\n", "\n")),
+            confirm: input.confirm.is_some(),
+            note: note.map(str::to_string),
+        };
+        super::api::note_proposals::accept(app, actor, proposal.id, &how)?;
+    } else {
+        super::api::note_proposals::decline(app, actor, proposal.id, note)?;
+    }
+    super::api::approvals::with_db(app, |db| db.approval(id))
 }
 
 // A person sets a project's approval rules from the page's form, all three

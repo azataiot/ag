@@ -12,6 +12,7 @@ mod feedback;
 mod hub_settings;
 mod mail;
 mod note_grants;
+mod note_proposals;
 mod notify;
 mod place;
 mod runs;
@@ -26,7 +27,7 @@ pub use allowed_globals::{AllowChange, AllowList};
 pub use approval_rules::ProjectRules;
 pub use approvals::{
     APPROVED_TTL, Approval, ApprovalFilter, ApprovalKind, ApprovalState, DEFAULT_ASK_TTL,
-    MAX_ASK_TTL, NewApproval,
+    MAX_ASK_TTL, NEW_NOTE, NewApproval,
 };
 pub use devices::{Device, DeviceKind, DeviceSignature, NewDevice, RECOVERY, Recipients};
 pub use feedback::{
@@ -44,6 +45,7 @@ pub use mail::{
     parse_entry_number as parse_log_entry_number, parse_number as parse_mail_number,
     question_state, reading_order as log_reading_order,
 };
+pub use note_proposals::{NoteProposal, NoteProposalState};
 pub use notify::{MailNotify, Notice, NoticeCursor, Notices, NotifyChange, NotifyPrefs};
 pub use place::Place;
 pub use runs::{
@@ -67,7 +69,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 19;
+const VERSION: i64 = 20;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -694,8 +696,32 @@ CREATE TABLE note_grants (
 CREATE INDEX note_grants_person ON note_grants(person_id, name);
 ";
 
+// Version 20: an agent's proposed text for one of its person's notes, or a
+// new note, which waits as a `note` approval until the person accepts or
+// declines it. `base` is the revision the agent read, none for a new note;
+// `revision` is the one the server wrote when the person accepted it.
+const NOTE_PROPOSALS: &str = "
+CREATE TABLE note_proposals (
+    id INTEGER PRIMARY KEY,
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    name TEXT NOT NULL,
+    base TEXT,
+    text TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    approval_id INTEGER NOT NULL REFERENCES approvals(id),
+    state TEXT NOT NULL CHECK (state IN ('pending', 'accepted', 'declined')),
+    created_at INTEGER NOT NULL,
+    decided_at INTEGER,
+    edited INTEGER NOT NULL DEFAULT 0,
+    revision TEXT
+);
+CREATE INDEX note_proposals_person ON note_proposals(person_id, state);
+CREATE UNIQUE INDEX note_proposals_approval ON note_proposals(approval_id);
+";
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 19] = [
+const STEPS: [&str; 20] = [
     SCHEMA,
     ACCESS,
     PLACE,
@@ -715,6 +741,7 @@ const STEPS: [&str; 19] = [
     ROOM_LOG,
     TAGS,
     NOTE_GRANTS,
+    NOTE_PROPOSALS,
 ];
 
 pub struct Db {

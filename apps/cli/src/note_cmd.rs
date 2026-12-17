@@ -59,6 +59,31 @@ pub enum NoteAction {
         #[arg(long)]
         at: String,
     },
+    /// The changes agents proposed to your notes, the open ones unless --all
+    Proposals {
+        #[arg(long)]
+        all: bool,
+    },
+    /// One proposed change: its reason and a word diff against the note now
+    Proposal { id: i64 },
+    /// Accept a proposed change, as it is or after changing it in your editor
+    Accept {
+        id: i64,
+        /// Change the proposed text in your editor first
+        #[arg(long)]
+        edit: bool,
+        /// Replace the note even though it changed since the agent read it
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Decline a proposed change; the note stays as it is
+    Decline {
+        id: i64,
+        #[arg(long)]
+        note: Option<String>,
+    },
     /// Print a text with each [[name]] of your notes followed by the note's
     /// text, from a file or stdin, for a tool that ag does not reach
     Expand { file: Option<PathBuf> },
@@ -151,6 +176,61 @@ pub fn run(remote: &Remote, action: Option<NoteAction>) -> Result<Vec<String>> {
                 })
                 .collect())
         }
+        NoteAction::Proposals { all } => {
+            let found = remote.note_proposals(all)?;
+            if found.is_empty() {
+                return Ok(vec![if all {
+                    "no proposed changes to your notes".to_string()
+                } else {
+                    "no open proposals: an agent proposes with propose_note_revision".to_string()
+                }]);
+            }
+            Ok(found.iter().map(proposal_line).collect())
+        }
+        NoteAction::Proposal { id } => Ok(proposal_lines(&remote.note_proposal(id)?)),
+        NoteAction::Accept {
+            id,
+            edit,
+            yes,
+            note,
+        } => {
+            let text = if edit {
+                let view = remote.note_proposal(id)?;
+                Some(in_editor(&view.proposal.name, &view.proposal.text)?)
+            } else {
+                None
+            };
+            let accepted = remote.accept_note_proposal(
+                id,
+                &ag_core::remote::NoteAcceptance {
+                    text,
+                    confirm: yes,
+                    note,
+                },
+            )?;
+            Ok(vec![format!(
+                "accepted {}{}: wrote {}{}",
+                accepted.id,
+                if accepted.edited {
+                    " with your changes"
+                } else {
+                    ""
+                },
+                accepted.name,
+                accepted
+                    .revision
+                    .as_deref()
+                    .map(|r| format!(" {}", short(r)))
+                    .unwrap_or_default()
+            )])
+        }
+        NoteAction::Decline { id, note } => {
+            let declined = remote.decline_note_proposal(id, note.as_deref())?;
+            Ok(vec![format!(
+                "declined {}: {} stays as it is",
+                declined.id, declined.name
+            )])
+        }
         NoteAction::Rename { from, to } => {
             let renamed = remote.rename_note(&from, &to)?;
             Ok(vec![format!(
@@ -178,6 +258,52 @@ pub fn run(remote: &Remote, action: Option<NoteAction>) -> Result<Vec<String>> {
 
 fn short(id: &str) -> &str {
     id.get(..10).unwrap_or(id)
+}
+
+fn proposal_line(p: &ag_core::server::db::NoteProposal) -> String {
+    format!(
+        "{}  {}{}  {}  {}: {}",
+        p.id,
+        p.name,
+        if p.new { " (new)" } else { "" },
+        p.state.as_str(),
+        p.proposed_by,
+        p.reason
+    )
+}
+
+// A proposal with its word diff: [-taken out-] and {+put in+}.
+pub(crate) fn proposal_lines(view: &ag_core::remote::NoteProposalView) -> Vec<String> {
+    let p = &view.proposal;
+    let mut lines = vec![
+        proposal_line(p),
+        format!("approval {} in {}", p.approval, p.project),
+    ];
+    if view.changed {
+        lines.push(match (&p.base, &view.current) {
+            (Some(_), Some(_)) => {
+                "the note changed since the agent read it: `--yes` replaces it".to_string()
+            }
+            (Some(_), None) => "the note is gone now: `--yes` writes it again".to_string(),
+            _ => "a note by that name is there now: `--yes` replaces it".to_string(),
+        });
+    }
+    if !view.diff.is_empty() {
+        lines.push(String::new());
+        lines.extend(
+            ag_core::notes::diff::plain(&view.diff)
+                .lines()
+                .map(str::to_string),
+        );
+    }
+    if p.state == ag_core::server::db::NoteProposalState::Pending {
+        lines.push(String::new());
+        lines.push(format!(
+            "`ag note accept {}` writes it (`--edit` to change it first); `ag note decline {}` leaves the note",
+            p.id, p.id
+        ));
+    }
+    lines
 }
 
 fn row_line(row: &ag_core::notes::index::Row) -> String {

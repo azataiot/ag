@@ -288,12 +288,29 @@ impl App {
             eprintln!("ag: a write without a viewer was not recorded");
             return;
         };
+        self.wrote_by(
+            actor,
+            &ag_core::server::history::Author::Actor(actor),
+            action,
+            path,
+        );
+    }
+
+    // Records a write whose history names another author than the actor,
+    // such as an agent's proposal that the actor accepted.
+    fn wrote_by(
+        &self,
+        actor: &ag_core::server::actor::Actor,
+        author: &ag_core::server::history::Author,
+        action: &str,
+        path: &std::path::Path,
+    ) {
         let target = path
             .strip_prefix(&self.home.root)
             .unwrap_or(path)
             .display()
             .to_string();
-        self.server.wrote(actor, action, &target);
+        self.server.wrote_by(actor, author, action, &target);
         if let Err(e) = ag_core::search::index_written(&self.home, path) {
             eprintln!("ag: cannot index {target}: {e}");
         }
