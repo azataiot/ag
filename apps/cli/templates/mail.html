@@ -122,6 +122,19 @@
 {%- for d in m.docs %}
 <p class="mail-doc-ask{% if d.open > 0 && !m.closed %} open{% endif %}">{% if d.open == 0 %}You answered the {% if d.asked == 1 %}question{% else %}{{ d.asked }} questions{% endif %} in{% else if d.open == d.asked %}{% if d.open == 1 %}1 question waits{% else %}{{ d.open }} questions wait{% endif %} on you in{% else %}{{ d.open }} of {{ d.asked }} questions wait on you in{% endif %} <a href="{{ d.href }}" dir="auto">{{ d.title }}</a>.</p>
 {%- endfor %}
+{%- if !m.notes.is_empty() %}
+<div class="mail-notes" aria-label="Notes in this message">
+{%- for n in m.notes %}
+<details class="mail-note">
+<summary class="chip" dir="auto"><code>{{ n.reference }}</code>{% if !n.title.is_empty() %} {{ n.title }}{% endif %}</summary>
+<div class="mail-note-body">
+<p class="mail-muted">{{ n.owner }}'s note, copied when this was sent (version {{ n.revision }}){% if let Some(h) = n.source_href %}. Source: <a href="{{ h }}" rel="noopener noreferrer" target="_blank" dir="auto">{{ n.source }}</a>{% else if !n.source.is_empty() %}. Source: <span dir="auto">{{ n.source }}</span>{% endif %}</p>
+<div class="prose mail-prose" dir="auto">{{ n.html|safe }}</div>
+</div>
+</details>
+{%- endfor %}
+</div>
+{%- endif %}
 {%- for q in m.quoted %}
 <blockquote class="mail-quoted" data-cited="{{ q.id }}">
 <p class="mail-quoted-head">{% if q.forwarded %}Forwarded{% else %}Quoted{% endif %} #{{ q.id }} from <strong dir="auto">{{ q.author }}</strong> <span class="mail-muted">{{ q.room }} {{ q.label }}</span> <time class="mail-muted" title="{{ q.when.full }}">{{ q.when.short }}</time></p>
@@ -154,7 +167,7 @@
 <form method="post" action="/p/{{ r.project }}/mail/{{ r.reply_to }}/reply" class="compose mail-form mail-reply-box" id="ag_reply" data-reply-base="/p/{{ r.project }}/mail/">{% call keep() %}{% endcall %}
 <p class="mail-reply-to">Reply to <strong data-reply-name dir="auto">{{ r.reply_author }}</strong> <span class="mail-muted" data-reply-id>#{{ r.reply_to }}</span></p>
 <label class="sr-only" for="ag_reply-text">Reply</label>
-<textarea id="ag_reply-text" name="body" rows="4" maxlength="20000" required placeholder="Write a reply in Markdown. Name others with @, then ⌘ Enter"></textarea>
+<textarea id="ag_reply-text" data-note-suggest aria-autocomplete="list" name="body" rows="4" maxlength="20000" required placeholder="Write a reply in Markdown. Name others with @, then ⌘ Enter"></textarea>
 <div class="card-actions"><input name="to" maxlength="400" autocomplete="off" placeholder="To (optional): @codex Ana" aria-label="To"><button type="submit">Send reply</button></div>
 </form>
 {%- else if r.closed %}
@@ -272,7 +285,7 @@
 </div>
 {%- endif %}
 <label class="sr-only" for="ag_compose">Message</label>
-<textarea id="ag_compose" name="body" rows="8" maxlength="20000" required placeholder="Write to the room in Markdown. In a channel, the agents you name with @ act on it; the rest read it as context."></textarea>
+<textarea id="ag_compose" data-note-suggest aria-autocomplete="list" name="body" rows="8" maxlength="20000" required placeholder="Write to the room in Markdown. In a channel, the agents you name with @ act on it; the rest read it as context."></textarea>
 <div class="card-actions"><label class="check"><input type="checkbox" name="task" value="1"> Hand the one agent named a task</label><span class="hint">⌘ Enter sends</span><button type="submit">Send</button></div>
 </form>
 </dialog>
@@ -288,7 +301,7 @@
 <label>To <input name="to" maxlength="400" autocomplete="off" placeholder="@codex @qa"></label>
 </div>
 <label class="sr-only" for="ag_forward-note">Note</label>
-<textarea id="ag_forward-note" name="body" rows="4" maxlength="20000" placeholder="A note above it (optional), in Markdown"></textarea>
+<textarea id="ag_forward-note" data-note-suggest aria-autocomplete="list" name="body" rows="4" maxlength="20000" placeholder="A note above it (optional), in Markdown"></textarea>
 <div class="card-actions"><span class="hint">⌘ Enter sends</span><button type="submit">Forward</button></div>
 </form>
 </dialog>

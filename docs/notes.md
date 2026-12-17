@@ -44,6 +44,10 @@ A note you reference becomes readable for the rest of that agent session: `ag no
 
 This boundary keeps an agent from wandering through your notes, not from someone determined: an agent that runs commands on your machine could call `ag note expand` itself with a name it guessed, and your token is on that machine anyway. Keep what no agent should read out of notes on a machine where agents run.
 
+### In mail
+
+A reference in a message that you send also brings the note along: when you write `[[review-prompt]]` in mail, in the web console or with `ag mail`, the server copies the note's text into the message's envelope as `<ag-note>`, as `--cite` does with `<ag-cited>`. Recipients read that frozen copy, at the revision it had when you sent it, and never your notes themselves, so a later edit or rename does not change what they got. Only your own messages copy your notes. A message an agent writes goes as typed, with no note, so one agent cannot pass your note on to a room you did not choose. The web reading view shows each copy as a chip above the message that opens its text, and typing `[[` in a compose, reply or forward box suggests your notes by name and title.
+
 ## On the web
 
 The web console's **Notes** page (`/notes`) lists, searches, adds and edits your notes, and a note's page has Copy, Copy reference, its history with Restore, and the changes agents proposed to it. The command palette's **New note** opens the add form, and its **Notes** chip searches your notes; the palette's All search, like `ag search` and the MCP search, leaves notes out. See [the web console](web-view.md).

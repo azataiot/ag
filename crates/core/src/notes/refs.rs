@@ -9,6 +9,7 @@
 use super::{Note, is_name, read};
 use crate::docs::body;
 use crate::{ErrorKind, Home, Result};
+use serde::{Deserialize, Serialize};
 
 /// The most notes one text pulls in; the rest stay as typed.
 pub const MAX_REFERENCES: usize = 20;
@@ -78,37 +79,88 @@ fn body_text(text: &str) -> String {
     text.replace("</ag-", "&lt;/ag-").replace("<ag-", "&lt;ag-")
 }
 
+/// A note as it was when a text referenced it: what an agent's prompt
+/// gets, and what a person's message keeps, so its readers get that copy
+/// and never the note itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteCopy {
+    pub name: String,
+    /// The name the text used, when it was an alias of the note.
+    pub referenced: String,
+    pub revision: String,
+    /// The person whose note it is, as the server names them.
+    pub owner: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_author: String,
+    /// The note's body, without its frontmatter.
+    pub text: String,
+}
+
+impl NoteCopy {
+    pub fn of(note: &Note, owner: &str, referenced: &str) -> Self {
+        NoteCopy {
+            name: note.name.clone(),
+            referenced: referenced.to_string(),
+            revision: note.revision.clone(),
+            owner: owner.to_string(),
+            title: note.meta.title.clone(),
+            source: note.meta.source.clone(),
+            source_author: note.meta.source_author.clone(),
+            text: body(&note.text).to_string(),
+        }
+    }
+
+    /// The copy in its envelope, as an agent or a mail recipient reads it.
+    /// The title, source and its author are attributes.
+    pub fn envelope(&self) -> String {
+        let mut out = format!(
+            "<ag-note name=\"{}\" revision=\"{}\" owner=\"{}\"",
+            attr(&self.name),
+            attr(&self.revision),
+            attr(&self.owner)
+        );
+        if self.referenced != self.name {
+            out.push_str(&format!(" referenced_as=\"{}\"", attr(&self.referenced)));
+        }
+        for (key, value) in [
+            ("title", &self.title),
+            ("source", &self.source),
+            ("source_author", &self.source_author),
+        ] {
+            if !value.is_empty() {
+                out.push_str(&format!(" {key}=\"{}\"", attr(value)));
+            }
+        }
+        out.push_str(">\n");
+        let text = body_text(&self.text);
+        out.push_str(&text);
+        if !text.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str("</ag-note>");
+        out
+    }
+}
+
+/// The copies of the notes of `owner` that a text references, as `find`
+/// finds them. `name` is how the server names the owner.
+pub fn copies(home: &Home, owner: i64, name: &str, text: &str) -> Result<Vec<NoteCopy>> {
+    Ok(find(home, owner, text)?
+        .iter()
+        .map(|f| NoteCopy::of(&f.note, name, &f.referenced))
+        .collect())
+}
+
 /// A note in its envelope, as an agent or a mail recipient reads it. The
 /// body goes in without its frontmatter; the title, source and its author
 /// are attributes. `referenced` is the name the text used, when it was an
 /// alias of the note.
 pub fn envelope(note: &Note, owner: &str, referenced: &str) -> String {
-    let mut out = format!(
-        "<ag-note name=\"{}\" revision=\"{}\" owner=\"{}\"",
-        attr(&note.name),
-        attr(&note.revision),
-        attr(owner)
-    );
-    if referenced != note.name {
-        out.push_str(&format!(" referenced_as=\"{}\"", attr(referenced)));
-    }
-    for (key, value) in [
-        ("title", &note.meta.title),
-        ("source", &note.meta.source),
-        ("source_author", &note.meta.source_author),
-    ] {
-        if !value.is_empty() {
-            out.push_str(&format!(" {key}=\"{}\"", attr(value)));
-        }
-    }
-    out.push_str(">\n");
-    let text = body_text(body(&note.text));
-    out.push_str(&text);
-    if !text.ends_with('\n') {
-        out.push('\n');
-    }
-    out.push_str("</ag-note>");
-    out
+    NoteCopy::of(note, owner, referenced).envelope()
 }
 
 /// The words that come before the envelopes an agent gets.

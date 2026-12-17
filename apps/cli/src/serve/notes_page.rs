@@ -61,7 +61,7 @@ fn status_of(e: &ag_core::Error) -> StatusCode {
 }
 
 // A source as a link when it is a web address, else as text.
-fn source_href(source: &str) -> Option<String> {
+pub(super) fn source_href(source: &str) -> Option<String> {
     let url = url::Url::parse(source.trim()).ok()?;
     matches!(url.scheme(), "http" | "https").then(|| url.to_string())
 }
@@ -590,6 +590,56 @@ pub(super) async fn save(
                 render_note(&app, &actor, &name, None, Some((status, why, text)))
             }
         }
+    })
+    .await
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct SuggestQuery {
+    #[serde(default)]
+    q: String,
+}
+
+#[derive(serde::Serialize)]
+struct Suggested {
+    name: String,
+    title: String,
+}
+
+const SUGGESTED: usize = 8;
+
+// The notes whose name starts with what follows a typed `[[`, for a
+// textarea that offers them: names first, then titles that hold the
+// words, the last changed first. A person's own notes only.
+pub(super) async fn suggest(
+    State(app): Shared,
+    viewer: Viewer,
+    Query(q): Query<SuggestQuery>,
+) -> Response {
+    let actor = match person(&app, &viewer) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        let rows = match index::list(&app.home, actor.person_id, &[]) {
+            Ok(rows) => rows,
+            Err(e) => return app.fail_error(&e),
+        };
+        let typed = q.q.trim().to_lowercase();
+        let mut found: Vec<Suggested> = Vec::new();
+        let by_name = rows.iter().filter(|r| r.name.starts_with(&typed));
+        let by_title = rows.iter().filter(|r| {
+            !typed.is_empty()
+                && !r.name.starts_with(&typed)
+                && r.meta.title.to_lowercase().contains(&typed)
+        });
+        for row in by_name.chain(by_title).take(SUGGESTED) {
+            found.push(Suggested {
+                name: row.name.clone(),
+                title: row.meta.title.clone(),
+            });
+        }
+        axum::Json(serde_json::json!({ "notes": found })).into_response()
     })
     .await
 }

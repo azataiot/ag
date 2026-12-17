@@ -600,3 +600,17 @@ pub(in crate::serve) fn expansion(
             .collect(),
     })
 }
+
+/// Copies of the notes a person's text references, for a message or a
+/// comment they send: readers get the copy, never the notes. An agent's
+/// text references none, so one agent cannot pass a note on.
+pub(in crate::serve) fn copies(
+    home: &ag_core::Home,
+    by: &Actor,
+    text: &str,
+) -> ag_core::Result<Vec<refs::NoteCopy>> {
+    if by.agent.is_some() || !text.contains("[[") {
+        return Ok(Vec::new());
+    }
+    refs::copies(home, by.person_id, &by.person, text)
+}

@@ -25,6 +25,7 @@ mod rooms;
 mod wake;
 
 use super::{Db, sql};
+use crate::notes::refs::NoteCopy;
 use crate::server::Actor;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -415,6 +416,11 @@ pub struct NewMessage {
     // message without access to the thread it sits in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forward: Option<i64>,
+    // The sender's notes the body references, copied by the server for a
+    // person's message; never taken from a request, and an agent's message
+    // keeps none.
+    #[serde(skip)]
+    pub notes: Vec<NoteCopy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -479,6 +485,10 @@ pub struct Envelope {
     pub addressed: bool,
     #[serde(default)]
     pub cited: Vec<Message>,
+    // The sender's notes the message referenced, as they were when it was
+    // sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<NoteCopy>,
     #[serde(default)]
     pub receipts: Vec<Receipt>,
 }
@@ -527,6 +537,10 @@ impl Envelope {
             out.push('\n');
         }
         out.push_str("</ag-mail>\n");
+        for note in &self.notes {
+            out.push_str(&note.envelope());
+            out.push('\n');
+        }
         for cited in &self.cited {
             out.push_str(&format!(
                 "<ag-cited id=\"{}\" from=\"{}\" from_kind=\"{}\" at=\"{}\">\n{}",

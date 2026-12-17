@@ -2074,6 +2074,18 @@ h2.mail-subject { margin: 4px 0 0; font: 650 21px/1.3 var(--sans); max-width: no
 }
 .mail-quoted { margin: 12px 0; padding: 8px 12px; border: 1px solid var(--line); border-left: 3px solid var(--muted); border-radius: 8px; }
 .mail-quoted-head { margin: 0 0 6px; font-size: 0.9em; }
+.note-suggest { margin: 4px 0 0; padding: 4px; list-style: none; max-height: 240px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow, 0 4px 16px rgba(0,0,0,.12)); }
+.note-suggest li { display: flex; gap: 8px; align-items: baseline; padding: 6px 8px; border-radius: 6px; cursor: pointer; min-width: 0; }
+.note-suggest li span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-suggest li[aria-selected="true"] { background: var(--accent-soft); }
+.mail-notes { margin: 12px 0; }
+.mail-note + .mail-note { margin-top: 6px; }
+.mail-note > summary { display: inline-flex; list-style: none; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.mail-note > summary::-webkit-details-marker { display: none; }
+.mail-note[open] > summary { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
+.mail-note-body { margin-top: 6px; padding: 8px 12px; border: 1px solid var(--line); border-left: 3px solid var(--accent, var(--muted)); border-radius: 8px; }
+.mail-note-body > p { margin: 0 0 6px; font-size: 0.9em; }
+.mail-note-body .mail-prose > :last-child { margin-bottom: 0; }
 .mail-quoted .mail-prose > :last-child { margin-bottom: 0; }
 .mail-dlg { width: min(640px, calc(100vw - 24px)); }
 .mail-dlg .mail-form { margin-top: 0; }

@@ -923,3 +923,189 @@ fn the_notes_pages_list_show_add_and_edit_notes() {
     let (_, searched) = page_as(&server, &bea, "/search/results?q=closely&kind=notes");
     assert!(!searched.contains("pr-review"), "{searched}");
 }
+
+#[test]
+fn a_persons_message_carries_a_copy_of_the_notes_it_references() {
+    let sb = Sandbox::new();
+    let server = sb.app_server();
+    sb.connect(&server, "dev");
+    let ana = server.token.clone();
+    let (status, _) = api(
+        &server,
+        &ana,
+        "PUT",
+        "/u/notes/review-prompt",
+        Some(serde_json::json!({
+            "text": "---\ntitle: Review prompt\nsource: https://x.com/someone/status/1\n---\nReview this diff closely.\n",
+            "base": "new"
+        })),
+    );
+    assert_eq!(status, 201);
+    let (_, started) = api(
+        &server,
+        &ana,
+        "POST",
+        "/sessions",
+        Some(serde_json::json!({"agent": "codex", "machine": "dev"})),
+    );
+    let codex = started["token"].as_str().unwrap().to_string();
+    assert_eq!(
+        api(
+            &server,
+            &codex,
+            "PUT",
+            "/p/app/agents/codex",
+            Some(serde_json::json!({}))
+        )
+        .0,
+        200
+    );
+    let (status, room) = api(
+        &server,
+        &ana,
+        "POST",
+        "/p/app/rooms",
+        Some(serde_json::json!({"name": "fix", "purpose": "Fix login", "members": ["@codex"]})),
+    );
+    assert_eq!(status, 201, "{room}");
+
+    // Ana's message keeps the reference as typed and carries the note's text.
+    let (status, sent) = api(
+        &server,
+        &ana,
+        "POST",
+        "/p/app/mail",
+        Some(
+            serde_json::json!({"to": ["@codex"], "body": "Use [[review-prompt]] on the login fix."}),
+        ),
+    );
+    assert_eq!(status, 201, "{sent}");
+    let id = sent["id"].as_i64().unwrap();
+    assert_eq!(sent["body"], "Use [[review-prompt]] on the login fix.");
+    // Changing the note later does not change what the message carries.
+    let (status, _) = api(
+        &server,
+        &ana,
+        "PUT",
+        "/u/notes/review-prompt",
+        Some(
+            serde_json::json!({"text": "---\ntitle: Review prompt\n---\nChanged after sending.\n"}),
+        ),
+    );
+    assert_eq!(status, 200);
+    let (status, opened) = api(
+        &server,
+        &codex,
+        "POST",
+        &format!("/p/app/mail/{id}/read"),
+        Some(serde_json::json!({})),
+    );
+    assert_eq!(status, 200, "{opened}");
+    let text = opened["text"].as_str().unwrap();
+    assert!(text.contains("<ag-note name=\"review-prompt\""), "{text}");
+    assert!(text.contains("title=\"Review prompt\""), "{text}");
+    assert!(text.contains("Review this diff closely."), "{text}");
+    assert!(!text.contains("Changed after sending"), "{text}");
+    assert!(!text.contains("---"), "frontmatter stays out: {text}");
+    assert_eq!(opened["notes"][0]["name"], "review-prompt");
+
+    // An agent's message with a reference goes as typed, with no note.
+    let (status, from_agent) = api(
+        &server,
+        &codex,
+        "POST",
+        "/p/app/mail",
+        Some(serde_json::json!({"to": ["Ana"], "body": "Did you mean [[review-prompt]]?"})),
+    );
+    assert_eq!(status, 201, "{from_agent}");
+    let agent_id = from_agent["id"].as_i64().unwrap();
+    let (_, read) = api(
+        &server,
+        &ana,
+        "POST",
+        &format!("/p/app/mail/{agent_id}/read"),
+        Some(serde_json::json!({})),
+    );
+    assert!(
+        !read["text"].as_str().unwrap().contains("<ag-note"),
+        "{read}"
+    );
+    assert!(read.get("notes").is_none(), "{read}");
+
+    // A reply carries the note as it is now.
+    let (status, reply) = api(
+        &server,
+        &ana,
+        "POST",
+        &format!("/p/app/mail/{agent_id}/reply"),
+        Some(serde_json::json!({"body": "Yes, [[review-prompt]]."})),
+    );
+    assert_eq!(status, 201, "{reply}");
+    let reply_id = reply["id"].as_i64().unwrap();
+    let (_, read) = api(
+        &server,
+        &codex,
+        "POST",
+        &format!("/p/app/mail/{reply_id}/read"),
+        Some(serde_json::json!({})),
+    );
+    assert!(
+        read["text"]
+            .as_str()
+            .unwrap()
+            .contains("Changed after sending"),
+        "{read}"
+    );
+
+    // The reading view shows the copy as a chip that opens its text.
+    let (status, page) = server.get(&format!("/p/app/mail?m={id}"));
+    assert_eq!(status, 200);
+    assert!(page.contains(r#"class="mail-note""#), "{page}");
+    assert!(
+        page.contains("<code>[[review-prompt]]</code> Review prompt"),
+        "{page}"
+    );
+    assert!(page.contains("Review this diff closely."), "{page}");
+
+    // Writing in the browser copies the note too.
+    assert_eq!(
+        server.post(
+            "/p/app/mail",
+            &[
+                ("room", "fix"),
+                ("to", "@codex"),
+                ("body", "Again: [[review-prompt]]")
+            ]
+        ),
+        303
+    );
+    let (_, inbox) = api(&server, &codex, "GET", "/p/app/mail?unread=true", None);
+    let newest = inbox.as_array().unwrap().last().unwrap()["message"]["id"]
+        .as_i64()
+        .unwrap();
+    let (_, read) = api(
+        &server,
+        &codex,
+        "POST",
+        &format!("/p/app/mail/{newest}/read"),
+        Some(serde_json::json!({})),
+    );
+    assert!(
+        read["text"]
+            .as_str()
+            .unwrap()
+            .contains("<ag-note name=\"review-prompt\""),
+        "{read}"
+    );
+
+    // Typing [[ in a compose box offers the person's own notes.
+    let (status, offered) = server.get("/suggest/notes?q=rev");
+    assert_eq!(status, 200);
+    assert!(offered.contains(r#""name":"review-prompt""#), "{offered}");
+    let (_, by_title) = server.get("/suggest/notes?q=prompt");
+    assert!(by_title.contains("review-prompt"), "{by_title}");
+    let bea = person(&sb, &server, "bea");
+    let (_, theirs) = page_as(&server, &bea, "/suggest/notes?q=rev");
+    assert!(!theirs.contains("review-prompt"), "{theirs}");
+    assert_eq!(page_as(&server, &codex, "/suggest/notes?q=rev").0, 403);
+}

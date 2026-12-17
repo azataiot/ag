@@ -69,7 +69,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 20;
+const VERSION: i64 = 21;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -720,8 +720,27 @@ CREATE INDEX note_proposals_person ON note_proposals(person_id, state);
 CREATE UNIQUE INDEX note_proposals_approval ON note_proposals(approval_id);
 ";
 
+// Version 21: the notes a person's message referenced as [[name]], copied
+// when it was sent, so its readers get that copy at that revision and never
+// the person's notes. An agent's message keeps none.
+const MESSAGE_NOTES: &str = "
+CREATE TABLE message_notes (
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    referenced TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    title TEXT NOT NULL,
+    source TEXT NOT NULL,
+    source_author TEXT NOT NULL,
+    body TEXT NOT NULL,
+    PRIMARY KEY (message_id, position)
+);
+";
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 20] = [
+const STEPS: [&str; 21] = [
     SCHEMA,
     ACCESS,
     PLACE,
@@ -742,6 +761,7 @@ const STEPS: [&str; 20] = [
     TAGS,
     NOTE_GRANTS,
     NOTE_PROPOSALS,
+    MESSAGE_NOTES,
 ];
 
 pub struct Db {

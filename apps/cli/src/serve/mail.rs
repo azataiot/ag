@@ -9,6 +9,7 @@ mod doc_asks;
 pub(super) mod log;
 mod threads;
 
+use super::api::notes as notes_api;
 use super::{App, Shared, Viewer, blocking, home_crumb, project_crumb, render, same_origin};
 use crate::view::{self, Ago, Badge, Crumb, Layout};
 use ag_core::ErrorKind;
@@ -89,6 +90,8 @@ pub(super) struct MessageRow {
     auto_read: bool,
     // The messages it quotes or forwards, copied for its readers.
     quoted: Vec<Quoted>,
+    // The sender's notes it referenced, as copied when it was sent.
+    notes: Vec<NoteShown>,
     // It asks the viewer questions they may answer here.
     asks: bool,
     // How many questions it asks the viewer, in any room.
@@ -130,6 +133,18 @@ pub(super) struct Quoted {
     room: String,
     label: String,
     when: Ago,
+    html: String,
+}
+
+// A note a message referenced, as its sender's copy: a chip that opens the
+// text it had when the message was sent.
+pub(super) struct NoteShown {
+    reference: String,
+    title: String,
+    owner: String,
+    revision: String,
+    source: String,
+    source_href: Option<String>,
     html: String,
 }
 
@@ -650,6 +665,7 @@ fn message_row(
         tone: tone(&m.author),
         auto_read: false,
         quoted: Vec::new(),
+        notes: Vec::new(),
         asks: false,
         questions: if to_me { m.questions } else { 0 },
         answered: mine.is_some_and(|r| r.answered_at.is_some()),
@@ -1132,6 +1148,7 @@ fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) 
                     .unwrap_or_default();
                 for m in reading.messages.iter_mut().filter(|m| m.open) {
                     m.quoted = quoted(&db, &by, &project, now, m)?;
+                    m.notes = noted(&db, &by, &project, m)?;
                 }
                 (Some(reading), None)
             }
@@ -1420,6 +1437,23 @@ fn quoted(
         .collect())
 }
 
+// The copies of the sender's notes one message carries.
+fn noted(db: &Db, by: &Actor, project: &str, m: &MessageRow) -> ag_core::Result<Vec<NoteShown>> {
+    Ok(db
+        .mail_notes(by, project, m.id)?
+        .into_iter()
+        .map(|n| NoteShown {
+            html: docs::render_mail(&n.text, &format!("m{}n{}", m.id, n.name)),
+            reference: format!("[[{}]]", n.referenced),
+            source_href: super::notes_page::source_href(&n.source),
+            title: n.title,
+            owner: n.owner,
+            revision: n.revision.chars().take(7).collect(),
+            source: n.source,
+        })
+        .collect())
+}
+
 // A project's own view, with nothing picked.
 fn in_project(project: &str) -> View {
     View {
@@ -1668,6 +1702,7 @@ pub(super) async fn send(
                     to: names(&form.to),
                     body: form.body.trim_end().to_string(),
                     task: form.task.is_some(),
+                    notes: notes_api::copies(&app.home, by, &form.body)?,
                     ..NewMessage::default()
                 },
             )?;
@@ -1703,6 +1738,7 @@ pub(super) async fn send_any(
                     to: names(&form.to),
                     body: form.body.trim_end().to_string(),
                     task: form.task.is_some(),
+                    notes: notes_api::copies(&app.home, by, &form.body)?,
                     ..NewMessage::default()
                 },
             )?;
@@ -1756,8 +1792,15 @@ pub(super) async fn on_message(
         let shown = back(&form, &project);
         match action.as_str() {
             "reply" => write(&app, &viewer, shown, |db, by| {
-                let sent =
-                    db.reply_mail(by, &project, id, form.body.trim_end(), &names(&form.to))?;
+                let notes = notes_api::copies(&app.home, by, &form.body)?;
+                let sent = db.reply_mail_with(
+                    by,
+                    &project,
+                    id,
+                    form.body.trim_end(),
+                    &names(&form.to),
+                    notes,
+                )?;
                 Ok(Some(format!("m{}", sent.id)))
             }),
             "read" => write(&app, &viewer, shown, |db, by| {
@@ -1775,6 +1818,7 @@ pub(super) async fn on_message(
                         to: names(&form.to),
                         body: form.body.trim_end().to_string(),
                         forward: Some(id),
+                        notes: notes_api::copies(&app.home, by, &form.body)?,
                         ..NewMessage::default()
                     },
                 )?;
