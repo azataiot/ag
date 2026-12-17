@@ -1,5 +1,6 @@
-// The vault on the ag server: `ag secrets` once `ag migrate --vault` moved
-// this machine's secrets there, `ag devices`, and the move itself.
+// The vault on the ag server: `ag secrets`, `ag key`, `ag devices`, and
+// `ag migrate --vault`, which moves the secrets of an old store's git vault
+// there. Secrets live on the server only.
 
 use crate::secrets_cmd::{self, Outcome, SecretsAction};
 use ag_core::remote::Remote;
@@ -27,17 +28,18 @@ pub enum DevicesAction {
     },
     /// Stop sealing secrets to one of your devices. Rotate afterwards
     Revoke { id: i64 },
-    /// Register this vault's recovery key as a device of yours
+    /// Register the recovery key that `ag key recovery` stored, or an old
+    /// store's, as a device of yours
     Recovery,
 }
 
+// Secrets and machine keys need an ag server, and every command that
+// needs one says the same thing when there is none.
 fn remote() -> Result<Remote> {
-    Remote::configured()?.ok_or_else(|| {
-        Error::new("the vault is on the ag server, and no server is set: run `ag remote set <url>`")
-    })
+    crate::remote_cmd::require("secrets and machine keys live")
 }
 
-pub fn devices(home: &Home, action: Option<DevicesAction>) -> Result<Outcome> {
+pub fn devices(action: Option<DevicesAction>) -> Result<Outcome> {
     let remote = remote()?;
     let vault = Vault::open(&remote)?;
     Ok(match action.unwrap_or(DevicesAction::List) {
@@ -77,22 +79,107 @@ pub fn devices(home: &Home, action: Option<DevicesAction>) -> Result<Outcome> {
             ]
             .into()
         }
-        DevicesAction::Recovery => {
-            let path = home.vault().join("recipients").join(keys::RECOVERY_TAG);
-            let text = std::fs::read_to_string(&path).map_err(|_| {
-                Error::new("this vault has no recovery key: run `ag key recovery` first")
-            })?;
-            let device = vault.register_recovery(&text)?;
-            vec![
-                format!(
-                    "the recovery key is device {} of {}",
-                    device.id, device.person
-                ),
-                "run `ag secrets rotate` so every secret also opens with it".to_string(),
-            ]
-            .into()
-        }
+        DevicesAction::Recovery => register_recovery(&vault, &stored_recovery()?)?.into(),
     })
+}
+
+// The public half of the recovery key this machine stored, or else of the
+// one in an old store's git vault, which `ag migrate --vault` registers too.
+fn stored_recovery() -> Result<String> {
+    if let Some(public) = keys::recovery_public()? {
+        return Ok(public);
+    }
+    let old = Home::locate()?
+        .vault()
+        .join("recipients")
+        .join(keys::RECOVERY_TAG);
+    std::fs::read_to_string(old)
+        .map_err(|_| Error::new("there is no recovery key: run `ag key recovery` first"))
+}
+
+fn register_recovery(vault: &Vault, public: &str) -> Result<Vec<String>> {
+    let device = vault.register_recovery(public)?;
+    Ok(vec![
+        format!(
+            "the recovery key is device {} of {}",
+            device.id, device.person
+        ),
+        "run `ag secrets rotate` so every secret also opens with it".to_string(),
+    ])
+}
+
+// `ag key init`: this machine's key and signing key, made here if they are
+// missing, and this machine registered as a device of its person on the
+// server. A device that the person's other devices do not trust yet reads
+// nothing until one of them vouches for it and rotates, so it says how.
+pub fn key_init() -> Result<Vec<String>> {
+    let remote = remote()?;
+    let mut lines = keys::init(&remote.machine)?;
+    let vault = Vault::open(&remote)?;
+    let mine = vault.register()?;
+    let print = device::fingerprint(&mine.signer)?;
+    lines.push(format!(
+        "this machine is device {} ({}) on {}, fingerprint {print}",
+        mine.id,
+        mine.label(),
+        remote.url
+    ));
+    let trust = vault.trust()?;
+    let others: Vec<_> = trust
+        .devices
+        .iter()
+        .filter(|d| {
+            d.person == vault.me
+                && d.kind == DeviceKind::Device
+                && d.revoked_at.is_none()
+                && d.id != mine.id
+        })
+        .collect();
+    if others.is_empty() {
+        return Ok(lines);
+    }
+    let vouched = trust
+        .devices
+        .iter()
+        .any(|d| d.id == mine.id && !d.vouched.is_empty());
+    if !vouched {
+        lines.push(format!(
+            "your other devices do not trust this machine yet: on one of them run `ag devices trust {} --fingerprint {print}`, then `ag secrets rotate`",
+            mine.id
+        ));
+    }
+    let untrusted: Vec<String> = others
+        .iter()
+        .filter(|d| !trust.live.contains(&d.id))
+        .map(|d| format!("{} (device {})", d.label(), d.id))
+        .collect();
+    if !untrusted.is_empty() {
+        lines.push(format!(
+            "this machine does not trust {} yet: check each with `ag devices`, then run `ag devices trust <id> --fingerprint <fingerprint>` here",
+            untrusted.join(", ")
+        ));
+    }
+    Ok(lines)
+}
+
+// `ag key recovery`: a new offline recovery key, stored in the keychain and
+// registered on the server. An existing key is never replaced.
+pub fn recovery(create: bool) -> Result<Vec<String>> {
+    let remote = remote()?;
+    let vault = Vault::open(&remote)?;
+    if !create {
+        return register_recovery(&vault, &stored_recovery()?);
+    }
+    let mut lines = keys::recovery()?;
+    let public = keys::recovery_public()?
+        .ok_or_else(|| Error::new("the recovery key was stored, but cannot be read back"))?;
+    let registered = register_recovery(&vault, &public).map_err(|e| {
+        Error::new(format!(
+            "the recovery key is stored, but was not registered on the ag server: {e}. Run `ag devices recovery`"
+        ))
+    })?;
+    lines.extend(registered);
+    Ok(lines)
 }
 
 fn list_devices(vault: &Vault) -> Result<Vec<String>> {
@@ -129,7 +216,7 @@ fn list_devices(vault: &Vault) -> Result<Vec<String>> {
         ));
     }
     if lines.is_empty() {
-        lines.push("no devices yet: run `ag migrate --vault` on each machine".to_string());
+        lines.push("no devices yet: run `ag key init` on each machine".to_string());
     }
     Ok(lines)
 }
@@ -154,7 +241,7 @@ fn read_payload(name: &str, file: Option<&Path>) -> Result<Payload> {
 }
 
 // `ag secrets` against the server.
-pub fn secrets(home: &Home, cwd: &Path, action: SecretsAction) -> Result<Outcome> {
+pub fn secrets(cwd: &Path, action: SecretsAction) -> Result<Outcome> {
     let remote = remote()?;
     Ok(match action {
         SecretsAction::Set {
@@ -186,7 +273,7 @@ pub fn secrets(home: &Home, cwd: &Path, action: SecretsAction) -> Result<Outcome
         SecretsAction::List { pattern } => {
             let project = Project::find(cwd).ok();
             let allowed = match &project {
-                Some(p) => secrets_cmd::globals(home, p)?,
+                Some(p) => secrets_cmd::globals(p)?,
                 None => Vec::new(),
             };
             let name = project.map(|p| p.name);
@@ -219,7 +306,6 @@ pub fn secrets(home: &Home, cwd: &Path, action: SecretsAction) -> Result<Outcome
             vec![secrets_cmd::allow_line(
                 list.changed,
                 &format!("{} may use {name}", project.name),
-                secrets_cmd::List::Server,
             )]
             .into()
         }
@@ -228,7 +314,7 @@ pub fn secrets(home: &Home, cwd: &Path, action: SecretsAction) -> Result<Outcome
             store::check_name(&name)?;
             let list =
                 remote.change_allowed_globals(&project.name, &[], std::slice::from_ref(&name))?;
-            secrets_cmd::disallowed(&project, &name, list.changed, secrets_cmd::List::Server)
+            secrets_cmd::disallowed(&project, &name, list.changed)
         }
         SecretsAction::Run {
             env,
@@ -237,7 +323,7 @@ pub fn secrets(home: &Home, cwd: &Path, action: SecretsAction) -> Result<Outcome
             command,
         } => {
             let project = Project::find(cwd)?;
-            let globals = secrets_cmd::globals(home, &project)?;
+            let globals = secrets_cmd::globals(&project)?;
             if let Some(notice) = project.allow_list_notice() {
                 eprintln!("note: {notice}");
             }
@@ -434,7 +520,6 @@ pub fn migrate(home: &Home, yes: bool) -> Result<Vec<String>> {
             Ok(_) => {}
             Err(e) => lines.push(format!("  not copy the store's allow lists: {e}")),
         }
-        lines.push("  then every `ag secrets` command on this machine uses the server".to_string());
         lines
             .push("nothing changed yet: run it again with --yes to make these changes".to_string());
         return Ok(lines);
@@ -530,14 +615,13 @@ pub fn migrate(home: &Home, yes: bool) -> Result<Vec<String>> {
     lines.extend(copy_allow_lists(home, &remote));
     if !failed.is_empty() {
         lines.push(
-            "this machine still uses the git vault: fix the above and run `ag migrate --vault --yes` again"
+            "not every secret was copied: fix the above and run `ag migrate --vault --yes` again"
                 .to_string(),
         );
         return Ok(lines);
     }
-    cache::set_on_server()?;
     lines.push(
-        "every `ag secrets` command on this machine now uses the ag server. The git vault stays as it was, as a backup"
+        "the secrets are on the ag server now. The git vault stays as it was, as a backup"
             .to_string(),
     );
     Ok(lines)
@@ -577,21 +661,14 @@ fn copy_allow_lists(home: &Home, remote: &Remote) -> Vec<String> {
     lines
 }
 
-// Whether `ag secrets` on this machine goes to the server.
-pub fn on_server() -> bool {
-    cache::on_server()
-}
-
 // The global secrets that this person lets a project use, from the server,
 // or from this machine's copy of the last answer when it cannot be reached.
 pub fn allowed_globals(project: &str) -> Result<Vec<String>> {
     Ok(remote()?.allowed_globals(project)?.names)
 }
 
-pub fn value(home: &Home, project: &Project, name: &str) -> Result<Option<String>> {
-    let globals = secrets_cmd::globals(home, project)?;
-    if !on_server() {
-        return run::value(home, &project.name, &globals, name);
-    }
+// One text secret of a project, for ag's own use, such as the hub token.
+pub fn value(project: &Project, name: &str) -> Result<Option<String>> {
+    let globals = secrets_cmd::globals(project)?;
     cache::value(&remote()?, &project.name, &globals, name)
 }

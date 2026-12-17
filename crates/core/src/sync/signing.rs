@@ -102,7 +102,7 @@ fn report_untrusted(untrusted: Option<Untrusted>, label: &str) -> Result<()> {
             &commit[..commit.len().min(10)]
         ))),
         Some(Untrusted { commit, .. }) => Err(Error::new(format!(
-            "{label}: commit {} on the remote has no trusted signature, so nothing was pulled. If a new machine joined, run `ag key approve <machine>` and sync again",
+            "{label}: commit {} on the remote has no trusted signature, so nothing was pulled. Secrets now live on the ag server: move them there with `ag migrate --vault`",
             &commit[..commit.len().min(10)]
         ))),
     }
@@ -173,8 +173,8 @@ fn first_untrusted(
 
 // From the first commit whose parent is under signing on, every commit to
 // push must pass the rule of verify_incoming. This machine's own signer
-// counts too: the other machines approve a new one by hand, and
-// `ag key approve` reads its signer from the remote. A commit that fails, as
+// counts too: the other machines approved a new one by hand, reading its
+// signer from the remote. A commit that fails, as
 // one made before this machine had a key, is signed again. With no key it
 // stays here and nothing is pushed.
 pub(super) fn sign_outgoing(

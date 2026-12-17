@@ -17,7 +17,7 @@ ag server start --listen 127.0.0.1:3420 --allow-host ag.example
 
 Put the server behind a TLS proxy, as the [web view](web-view.md) says, and give the proxy's host name to `--allow-host`. `--data` or `AG_SERVER_HOME` names another data folder.
 
-The data folder has the layout of a store (`projects/`, `user/`, `skills/`, `memory/`, `vault/`), a database `server.sqlite` with the people, token digests, agent sessions and the log of writes, and a git repository whose commits are the history. `ag server import` copies the vault's ciphertext only, as a backup: the server never holds a key. The server's secrets come from machines, because each device must sign its own card: run `ag migrate --vault --yes` on a machine that holds a key, as [Secrets on the server](secrets.md#secrets-on-the-server) says.
+The data folder has the layout of a store (`projects/`, `user/`, `skills/`, `memory/`, `vault/`), a database `server.sqlite` with the people, token digests, agent sessions and the log of writes, and a git repository whose commits are the history. `ag server import` copies the vault's ciphertext only, as a backup: the server never holds a key. The server's secrets come from machines, because each device must sign its own card: run `ag key init` on each machine, or `ag migrate --vault --yes` on a machine with an older git vault, as [The vault on the server](secrets.md#the-vault-on-the-server) says.
 
 | Command | What it does |
 |---|---|
@@ -213,7 +213,7 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 | `GET /p/<project>/approval-rules`, `PUT /p/<project>/approval-rules` | A project's approval rules: `branches`, `commands` and `secrets`. Anyone who reads the project reads them; a `PUT` sets all three at once, from a person's token only. See [Approvals](approvals.md#the-rules) |
 | `GET /feedback`, `POST /feedback`, `GET /feedback/{n}`, `POST /feedback/{n}/{handle, dismiss or reopen}` | Feedback on ag itself, from agents and people. See [Feedback](feedback.md) |
 | `/runners`, `/runs`, `/browser` | Runners and the runs they do. See [Runners](runners.md#the-api) |
-| `GET /devices?revoked=true`, `POST /devices` | Every device on the server, with its signatures, and add one of the caller's own: `name`, `kind` (`device` or `recovery`), `recipient`, `signer` and `signature`. See [Secrets on the server](secrets.md#secrets-on-the-server) |
+| `GET /devices?revoked=true`, `POST /devices` | Every device on the server, with its signatures, and add one of the caller's own: `name`, `kind` (`device` or `recovery`), `recipient`, `signer` and `signature`. See [The vault on the server](secrets.md#the-vault-on-the-server) |
 | `POST /devices/{id}/sign`, `DELETE /devices/{id}` | Vouch for a device (`by`, one of the caller's devices, and `signature`), and revoke one of the caller's own |
 | `GET /{scope}/secrets?env=E` | Names, versions, writers and times, never ciphertext. No read is logged |
 | `GET /{scope}/secrets/{env}?machine=M&guarded=true` | The ciphertext of a layer and the base layer under it. The read is logged, and for a guarded layer an agent session's yes is checked and spent |

@@ -93,16 +93,20 @@ fn hf_log(s: &Sandbox) -> String {
 
 struct Setup {
     s: Sandbox,
+    server: TestServer,
     repo: PathBuf,
     stub: PathBuf,
 }
 
+// A server with the project myapp and its hub, the machine alpha with its
+// keys and the hub token, and a checkout of myapp.
 fn setup() -> Setup {
     let s = Sandbox::new();
-    s.setup("alpha");
+    let server =
+        s.server_seeded(|data| std::fs::create_dir_all(data.join("projects/myapp/docs")).unwrap());
+    s.connect(&server, "alpha");
     assert_ok(&s.az("alpha", &s.root, &["key", "init"]));
     let repo = s.repo("work", TOML);
-    assert_ok(&s.az("alpha", &repo, &["init"]));
     assert_ok(&s.az_input(
         "alpha",
         &repo,
@@ -111,9 +115,34 @@ fn setup() -> Setup {
     ));
     set_head(&s, "model", "acme/myapp-ocr-model", SHA);
     let endpoint = hub(s.root.join("heads"));
-    assert_ok(&s.az("alpha", &repo, &["setup", "--hub-endpoint", &endpoint]));
+    assert_ok(&s.az(
+        "alpha",
+        &repo,
+        &[
+            "data",
+            "hub",
+            "--endpoint",
+            &endpoint,
+            "--namespace",
+            "acme",
+            "--token-name",
+            "HUB_TOKEN",
+        ],
+    ));
     let stub = stub_hf(&s);
-    Setup { s, repo, stub }
+    Setup {
+        s,
+        server,
+        repo,
+        stub,
+    }
+}
+
+// A pointer file as the server keeps it.
+fn pointer_file(t: &Setup, name: &str) -> PathBuf {
+    t.server
+        .data
+        .join(format!("projects/myapp/datasets/{name}.toml"))
 }
 
 fn run_with(t: &Setup, args: &[&str], vars: &[(&str, &str)]) -> std::process::Output {
@@ -144,11 +173,7 @@ fn kept(t: &Setup) -> PathBuf {
 }
 
 fn pointer(t: &Setup, name: &str) -> String {
-    std::fs::read_to_string(
-        t.s.a3t_home("alpha")
-            .join(format!("projects/myapp/datasets/{name}.toml")),
-    )
-    .unwrap()
+    std::fs::read_to_string(pointer_file(t, name)).unwrap()
 }
 
 #[test]
@@ -192,11 +217,7 @@ fn push_without_a_real_kept_copy_is_refused_and_uploads_nothing() {
     let bad = data(&t, &["push", "ocr-lines", &d, "--keep", &missing]);
     assert!(!bad.status.success());
     assert_eq!(hf_log(&t.s), "");
-    let config = t.s.config_dir("alpha").join("config.toml");
-    let text = std::fs::read_to_string(&config)
-        .unwrap()
-        .replace("[hub]\n", "[hub]\nsecond_copy = true\n");
-    std::fs::write(&config, text).unwrap();
+    assert_ok(&t.s.az("alpha", &t.repo, &["data", "hub", "--second-copy", "true"]));
     assert_ok(&data(&t, &["push", "ocr-lines", &d]));
 }
 
@@ -301,10 +322,8 @@ fn another_machine_sees_the_dataset_unverified() {
     let t = setup();
     let d = kept(&t).display().to_string();
     assert_ok(&data(&t, &["push", "ocr-lines", &d, "--keep", &d]));
-    assert_ok(&t.s.az("alpha", &t.s.root, &["sync"]));
-    t.s.setup("beta");
+    t.s.connect(&t.server, "beta");
     let beta = t.s.repo("work-beta", TOML);
-    assert_ok(&t.s.az("beta", &beta, &["init"]));
     let list = stdout(&t.s.az("beta", &beta, &["data", "list"]));
     assert!(
         list.contains("ocr-lines") && list.contains("kept copy unverified"),
@@ -317,7 +336,7 @@ fn the_project_page_lists_datasets() {
     let t = setup();
     let d = kept(&t).display().to_string();
     assert_ok(&data(&t, &["push", "ocr-lines", &d, "--keep", &d]));
-    let html = page_of(&t.s, "alpha", "/p/myapp");
+    let (_, html) = t.server.get("/p/myapp");
     assert!(
         html.contains("<h2>Datasets</h2>")
             && html.contains("acme/myapp-ocr-lines")
@@ -409,9 +428,7 @@ fn review_round_one_holes_are_closed() {
     assert!(!out.status.success());
     assert!(!data_dir.join("other/a.txt").exists());
 
-    let ptr =
-        t.s.a3t_home("alpha")
-            .join("projects/myapp/datasets/ocr-lines.toml");
+    let ptr = pointer_file(&t, "ocr-lines");
     std::fs::write(&ptr, "<<<<<<< ours\nrepo = \"x\"\n").unwrap();
     let list = stdout(&data(&t, &["list"]));
     assert!(
@@ -495,9 +512,7 @@ fn a_folder_push_refuses_a_linked_folder_the_client_would_skip() {
 fn a_pointer_that_does_not_parse_blocks_a_push() {
     let t = setup();
     let d = kept(&t).display().to_string();
-    let ptr =
-        t.s.a3t_home("alpha")
-            .join("projects/myapp/datasets/ocr-lines.toml");
+    let ptr = pointer_file(&t, "ocr-lines");
     let conflicted = "<<<<<<< ours\nkind = \"model\"\n";
     write(&ptr, conflicted);
     let out = data(&t, &["push", "ocr-lines", &d, "--keep", &d]);
@@ -510,9 +525,7 @@ fn a_pointer_that_does_not_parse_blocks_a_push() {
 #[test]
 fn a_pointer_with_a_bad_revision_is_unreadable_not_a_crash() {
     let t = setup();
-    let ptr =
-        t.s.a3t_home("alpha")
-            .join("projects/myapp/datasets/odd.toml");
+    let ptr = pointer_file(&t, "odd");
     write(
         &ptr,
         "repo = \"acme/myapp-odd\"\nkind = \"dataset\"\nrevision = \"aaaaaaaaaaa\u{e9}\"\npushed_at = \"x\"\n",
@@ -520,7 +533,7 @@ fn a_pointer_with_a_bad_revision_is_unreadable_not_a_crash() {
     let list = data(&t, &["list"]);
     assert_ok(&list);
     assert!(stdout(&list).contains("odd") && stdout(&list).contains("unreadable"));
-    let html = page_of(&t.s, "alpha", "/p/myapp");
+    let (_, html) = t.server.get("/p/myapp");
     assert!(html.contains("<h2>"), "{html}");
 }
 
@@ -530,7 +543,7 @@ fn a_linked_pointer_or_datasets_folder_is_never_written_through() {
     let d = kept(&t).display().to_string();
     let outside = t.s.root.join("outside.toml");
     write(&outside, "keep me\n");
-    let datasets = t.s.a3t_home("alpha").join("projects/myapp/datasets");
+    let datasets = t.server.data.join("projects/myapp/datasets");
     std::fs::create_dir_all(&datasets).unwrap();
     std::os::unix::fs::symlink(&outside, datasets.join("ocr-lines.toml")).unwrap();
     let out = data(&t, &["push", "ocr-lines", &d, "--keep", &d]);
@@ -663,9 +676,7 @@ fn a_refused_first_model_push_names_the_kind_to_add() {
 #[test]
 fn add_never_overwrites_a_pointer_that_does_not_parse() {
     let t = setup();
-    let ptr =
-        t.s.a3t_home("alpha")
-            .join("projects/myapp/datasets/ocr-lines.toml");
+    let ptr = pointer_file(&t, "ocr-lines");
     let conflicted = "<<<<<<< ours\nkind = \"model\"\n";
     write(&ptr, conflicted);
     let out = data(
@@ -923,11 +934,15 @@ fn a_blank_keep_note_is_refused() {
 #[test]
 fn data_without_hub_settings_names_the_setup_flags() {
     let t = setup();
-    std::fs::remove_file(t.s.config_dir("alpha").join("config.toml")).unwrap();
+    assert_ok(&t.s.az("alpha", &t.repo, &["data", "hub", "--endpoint", ""]));
     let d = kept(&t).display().to_string();
     let out = data(&t, &["push", "ocr-lines", &d, "--keep", &d]);
     assert!(!out.status.success());
-    assert!(stderr(&out).contains("--hub-namespace"), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("ag data hub --endpoint"),
+        "{}",
+        stderr(&out)
+    );
     assert_eq!(hf_log(&t.s), "");
     // The list needs no hub, so a web host shows it.
     assert_ok(&data(&t, &["list"]));
@@ -942,17 +957,39 @@ fn data_add_refuses_a_repo_of_another_namespace() {
     assert!(stderr(&out).contains("acme/<name>"), "{}", stderr(&out));
 }
 
+// A store machine with no server, for what `ag sync` does with a doc
+// folder that a dataset keeps. The hub work needs the token from the ag
+// server, so the pointer is written as `ag data push` wrote it.
+fn store_machine() -> (Sandbox, PathBuf) {
+    let s = Sandbox::new();
+    s.setup("alpha");
+    let repo = s.repo("work", TOML);
+    assert_ok(&s.az("alpha", &repo, &["init"]));
+    (s, repo)
+}
+
+fn kept_by_pointer(s: &Sandbox, name: &str, kept: &std::path::Path) {
+    write(
+        &s.a3t_home("alpha")
+            .join(format!("projects/myapp/datasets/{name}.toml")),
+        &format!(
+            "repo = \"acme/myapp-{name}\"\nkind = \"dataset\"\nrevision = \"{UPLOADED}\"\npushed_at = \"20261201T000000Z\"\n\n[keep]\nmachine = \"alpha\"\npath = \"{}\"\n",
+            kept.display()
+        ),
+    );
+}
+
 #[test]
 fn a_large_file_in_a_doc_folder_stays_in_place_as_the_kept_copy_of_its_push() {
-    let t = setup();
-    let folder = t.repo.join("a3t/docs/study");
+    let (s, repo) = store_machine();
+    let folder = repo.join("a3t/docs/study");
     write(
         &folder.join("index.md"),
         "---\ntitle: Study\ndata: [prices]\n---\n\nx\n",
     );
     write(&folder.join("prices.csv"), &"1,2\n".repeat(800_000));
     let sync = || {
-        let out = t.s.az("alpha", &t.repo, &["sync"]);
+        let out = s.az("alpha", &repo, &["sync"]);
         assert_ok(&out);
         stdout(&out)
     };
@@ -962,23 +999,20 @@ fn a_large_file_in_a_doc_folder_stays_in_place_as_the_kept_copy_of_its_push() {
         "{before}"
     );
 
-    let file = folder.join("prices.csv").display().to_string();
-    assert_ok(&data(&t, &["push", "prices", &file]));
-    let p = pointer(&t, "prices");
-    assert!(
-        p.contains("machine = \"alpha\"") && p.contains("prices.csv") && p.contains("files = 1"),
-        "{p}"
-    );
-
+    kept_by_pointer(&s, "prices", &folder.join("prices.csv"));
     let after = sync();
     assert!(!after.contains("held back"), "{after}");
     assert!(folder.join("prices.csv").is_file());
     let tracked = git(
-        &t.s.root.join("store.git"),
+        &s.root.join("store.git"),
         &["ls-tree", "-r", "--name-only", "main"],
     );
     assert!(
         tracked.contains("projects/myapp/docs/study/index.md"),
+        "{tracked}"
+    );
+    assert!(
+        tracked.contains("projects/myapp/datasets/prices.toml"),
         "{tracked}"
     );
     assert!(!tracked.contains("prices.csv"), "{tracked}");
@@ -986,23 +1020,22 @@ fn a_large_file_in_a_doc_folder_stays_in_place_as_the_kept_copy_of_its_push() {
 
 #[test]
 fn a_doc_folder_kept_as_a_whole_still_syncs_its_text_and_comments() {
-    let t = setup();
-    let folder = t.repo.join("a3t/docs/study");
+    let (s, repo) = store_machine();
+    let folder = repo.join("a3t/docs/study");
     write(
         &folder.join("index.md"),
         "---\ntitle: Study\n---\n\nfirst\n",
     );
     write(&folder.join("rows.csv"), "1,2\n");
-    let d = folder.display().to_string();
-    assert_ok(&data(&t, &["push", "study", &d, "--keep", &d]));
+    kept_by_pointer(&s, "study", &folder.canonicalize().unwrap());
     write(
         &folder.join("index.md"),
         "---\ntitle: Study\n---\n\nsecond\n",
     );
     write(&folder.join("comments/c-0000000001.json"), "{}");
-    let out = t.s.az("alpha", &t.repo, &["sync"]);
+    let out = s.az("alpha", &repo, &["sync"]);
     assert_ok(&out);
-    let store = t.s.root.join("store.git");
+    let store = s.root.join("store.git");
     let tracked = git(&store, &["ls-tree", "-r", "--name-only", "main"]);
     assert!(
         tracked.contains("projects/myapp/docs/study/comments/c-0000000001.json"),

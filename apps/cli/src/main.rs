@@ -882,9 +882,9 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
             doctor::report(&home, &cwd, &mut |line| println!("{line}"));
             Vec::new()
         }
-        Command::Key { action } => return secrets_cmd::key(&home, action),
-        Command::Secrets { action } => return secrets_cmd::secrets(&home, &cwd, action),
-        Command::Devices { action } => return vault_cmd::devices(&home, action),
+        Command::Key { action } => return secrets_cmd::key(action),
+        Command::Secrets { action } => return secrets_cmd::secrets(&cwd, action),
+        Command::Devices { action } => return vault_cmd::devices(action),
         Command::Guard
         | Command::Hook { .. }
         | Command::Update { .. }
@@ -948,18 +948,21 @@ fn shell_cmd(name: &str, shell: shell::Shell, w3: bool) -> ExitCode {
 fn migrate_cmd(yes: bool, keep: bool) -> ag_core::Result<Outcome> {
     let cwd = std::env::current_dir()?;
     let exe = invoked_path();
-    let store = ag_core::Home::locate()
-        .ok()
-        .filter(|home| home.settings().is_ok());
-    let plan = migrate::plan(&cwd, exe.as_deref(), keep, store.as_ref())?;
+    // A list of global secrets in the project file moves to the person's
+    // own lists on the ag server.
+    let server = ag_core::remote::Remote::configured().ok().flatten();
+    let plan = migrate::plan(&cwd, exe.as_deref(), keep, server.is_some())?;
     let mut lines = Vec::new();
     if plan.steps.is_empty() {
         lines.push("nothing to move: this project and this command already use ag".to_string());
     } else if yes {
         lines.extend(
-            migrate::apply(&plan)?
-                .into_iter()
-                .map(|done| format!("done: {done}")),
+            migrate::apply(
+                &plan,
+                server.as_ref().map(|r| r as &dyn migrate::AllowLists),
+            )?
+            .into_iter()
+            .map(|done| format!("done: {done}")),
         );
     } else {
         lines.push("ag migrate would:".to_string());

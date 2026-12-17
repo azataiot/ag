@@ -254,16 +254,6 @@ impl Home {
         &self,
         change: impl FnOnce(&mut toml::Table) -> Result<bool>,
     ) -> Result<bool> {
-        self.update_store_settings_then(change, || Ok(()))
-    }
-
-    // As update_store_settings, and `after` runs still under the lock, once
-    // the store settings are written.
-    fn update_store_settings_then(
-        &self,
-        change: impl FnOnce(&mut toml::Table) -> Result<bool>,
-        after: impl FnOnce() -> Result<()>,
-    ) -> Result<bool> {
         let path = self.store_settings_file()?;
         let dir = path
             .parent()
@@ -277,7 +267,6 @@ impl Home {
             let text = toml::to_string(&table).map_err(|e| Error::new(e.to_string()))?;
             crate::docs::write_atomic(&path, &text)?;
         }
-        after()?;
         Ok(changed)
     }
 
@@ -312,19 +301,6 @@ impl Home {
         remove: &[String],
     ) -> Result<bool> {
         self.update_store_settings(|table| change_list(table, project, add, remove))
-    }
-
-    // Adds the names that `read` gives to the list of a project. `read` runs
-    // and `after` ends under the lock of the store settings, so a change of
-    // the list in the meantime is never undone.
-    pub fn add_allowed_globals_then(
-        &self,
-        project: &str,
-        read: impl FnOnce() -> Result<Vec<String>>,
-        after: impl FnOnce() -> Result<()>,
-    ) -> Result<()> {
-        self.update_store_settings_then(|table| change_list(table, project, &read()?, &[]), after)
-            .map(|_| ())
     }
 
     pub fn locate() -> Result<Home> {
