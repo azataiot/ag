@@ -15,6 +15,31 @@
 * A mail room's lead manages its crew's tasks for their whole life: it claims or takes over, releases, hands off and finishes them, with `ag tasks`, `ag mail done`, MCP and the API, even after the crew's sessions have stopped. A task is the crew's when it was handed out in a room the agent leads, or its holder sits in that room. A task a person claimed stays theirs. Each step records the lead and "as lead of <room>", and a refusal names who may act. MCP gains `reopen_task`.
 * Setting a doc's status to a state of its work, such as `implementing` from a project's own chain of states, is refused with the `work` value to set instead, from `ag docs status`, the `set_doc_status` tool and the API as well as from a write. The skill and the docs map a chain's states onto `status` and `work`: an approved doc being built stays `approved` with `work: in_progress`.
 
+## [0.21.0](https://github.com/azataiot/ag/compare/v0.20.0...v0.21.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* rename the a3t names to ag, with one release of fallback ([#172](https://github.com/azataiot/ag/issues/172))
+* remove ag sync, ag setup and the store mode ([#171](https://github.com/azataiot/ag/issues/171))
+* secrets and machine keys live on the ag server only ([#170](https://github.com/azataiot/ag/issues/170))
+* the web view is the ag server's only; remove store-mode ag serve ([#169](https://github.com/azataiot/ag/issues/169))
+
+### Features
+
+* ag init and the hooks without a store; agent memory through the server ([#167](https://github.com/azataiot/ag/issues/167)) ([d365209](https://github.com/azataiot/ag/commit/d365209e89d57828464977577cfbc6bc05ff86e7))
+* global-secret allow lists and hub settings on the ag server ([#166](https://github.com/azataiot/ag/issues/166)) ([121da32](https://github.com/azataiot/ag/commit/121da32dde8172ffba9531e5eab2383764653cf2))
+* remove ag sync, ag setup and the store mode ([#171](https://github.com/azataiot/ag/issues/171)) ([d2f6e8f](https://github.com/azataiot/ag/commit/d2f6e8f0f11fa4fa73c0daeb4d6cb4ab48d8dff6))
+* rename the a3t names to ag, with one release of fallback ([#172](https://github.com/azataiot/ag/issues/172)) ([87cfd10](https://github.com/azataiot/ag/commit/87cfd1055cde47150563798c7a48a89f3416e228))
+* secrets and machine keys live on the ag server only ([#170](https://github.com/azataiot/ag/issues/170)) ([95ea9dc](https://github.com/azataiot/ag/commit/95ea9dcfda83be26a40b2a9297a29021509eb8ef))
+* sheets, pages, dataset pointers and the brief on the ag server ([#165](https://github.com/azataiot/ag/issues/165)) ([554643f](https://github.com/azataiot/ag/commit/554643fc2ce27a6d3a970521ca737fdd9f3adef8))
+* the web view is the ag server's only; remove store-mode ag serve ([#169](https://github.com/azataiot/ag/issues/169)) ([bfbd753](https://github.com/azataiot/ag/commit/bfbd75376207193bad568ee8ae67538bebf47e15))
+
+
+### Bug Fixes
+
+* **mail:** keep an open mail's header and Close in sight ([#156](https://github.com/azataiot/ag/issues/156)) ([3b68ab3](https://github.com/azataiot/ag/commit/3b68ab39d74838b306af3d9fc0c9957ee82ed6d7))
+
 ## [0.20.0](https://github.com/azataiot/ag/compare/v0.19.0...v0.20.0) (2026-12-15)
 
 
