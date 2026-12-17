@@ -4,32 +4,29 @@
 
 | Command | What it does |
 |---|---|
-| `ag setup` | Clone the store and the vault, and write the settings of this machine |
-| `ag init` | Link this repo to its project folder as `./a3t`, start the project's `skills.toml` and link its skills. With an ag server it needs no store |
-| `ag sync` | Commit ag’s own changes, pull with rebase and push, for the store and the vault |
-| `ag sync --here` | The same, for the project of this folder only. The edits of other projects stay on this machine. When the remote changed one of those files too, the two edits are merged in the file, and a file left with conflict markers is held back until they are gone |
-| `ag sync --plan` | List the changed files of each project, and which project `--here` takes. Changes nothing |
-| `ag doctor` | Report the clones, their remotes, the links, the hooks and the detected agent |
+| `ag init` | Link this repo to its project folder as `./a3t`, start the project's `skills.toml` and link its skills and rules from the ag server |
+| `ag setup`, `ag sync` | Gone: shared data lives only on an ag server. They exit with status 2 and say what to run instead: `ag remote set <url>` or `ag server init`, and `ag server import` for an old store |
+| `ag doctor` | Report the ag server, this machine's key and device, the links, the hooks and the detected agent |
 | `ag path [--user]` | Print the folder of this project, or the folder for docs that span projects |
 | `ag worktree list`, `add`, `cp`, `cd`, `remove` | Git worktrees of this repo, also as `ag wt`. See [Worktrees](worktree.md) |
 | `ag worktree slim`, `pin`, `unpin`, `warm` | Free the space that kept worktrees hold in build and dependency folders, keep chosen ones out, and restore one later |
 | `ag shell zsh`, `bash`, `fish` | Print the shell code that makes `ag wt cd` change directory and completes every command |
 | `ag config get <key>` | Print a `[workflow]` value from `ag.toml`, with its default |
 | `ag config check [--file PATH]`, `ag config schema` | Validate project settings or print the bundled schema |
-| `ag url <doc>` | Print the web address of a doc: its page on the ag server when this machine uses one |
+| `ag url <doc>` | Print the web address of a doc: its page on the ag server |
 | `ag search <words>` | Search the docs of all projects and of the user scope |
-| `ag comments <doc>` | Read the comments on a doc, or answer one with `reply`. With an ag server, `add` adds one |
-| `ag docs list` | List a scope's docs. With a server, the server's, kept on this machine to read when it cannot be reached. `--legacy` lists the docs of this machine's old stores instead |
+| `ag comments <doc>` | Read the comments on a doc, add one with `add`, or answer one with `reply` |
+| `ag docs list` | List a scope's docs on the ag server, kept on this machine to read when it cannot be reached. `--legacy` lists the docs of this machine's old stores instead |
 | `ag docs get`, `ag docs put` | Print a doc's text, or write it whole. `--base` refuses a write over a newer edit. `ag docs get --legacy` reads an old store's copy |
 | `ag review <doc>` | Wait for the next round of comments, or answer the round with `--done` |
 | `ag brief <address>` | Print what an agent needs to join the work on a doc or a sheet |
-| `ag docs check`, `ag docs fold` | Check the typed questions and mermaid diagrams of a doc or of Markdown files (`--path`), or make flat docs into folders |
+| `ag docs check` | Check the typed questions and mermaid diagrams of a doc or of Markdown files (`--path`). `ag docs fold` points to `ag server fold` |
 | `ag sheets set`, `list`, `get` | Write, list and print tables with tabs |
 | `ag pages add`, `list` | Add and list HTML pages |
 | `ag data push`, `add`, `pull`, `list` | Datasets and models on a Xet hub |
 | `ag data hub` | Print the ag server's hub for datasets, or as an admin set it with `--endpoint`, `--namespace`, `--token-name` and `--second-copy true\|false`. See [Datasets](datasets.md#the-hub-on-an-ag-server) |
-| `ag memory link`, `list`, `show`, `read`, `restore` | Agent memory in the store, or memory notes on an ag server, which `ag memory link` keeps the agent's folder in |
-| `ag skills list`, `link`, `install` | Skills of the store and of this project |
+| `ag memory link`, `list`, `read`, `restore` | Memory notes on the ag server, which `ag memory link` keeps the agent's folder in. `restore` copies a machine's Codex notes back into an empty folder |
+| `ag skills list`, `link`, `install` | Skills of the ag server's hub and of this project |
 | `ag skills check [path]` | Check each skill's SKILL.md: its frontmatter, name and description. Fails on an error |
 | `ag skills new <name> -d <description>` | Write a new skill with its SKILL.md. `--global` for a hub skill, `--project` for another project |
 | `ag skills show`, `history <name>` | Print a skill, or one version of it with `--at <commit>`; list every version with who wrote it |
@@ -64,7 +61,7 @@ Each command prints its flags with `--help`.
 
 ## Agent hooks
 
-The agent hooks do the work at each session of Claude Code and Codex. You do not run `ag init` and `ag sync` by hand there:
+The agent hooks do the work at each session of Claude Code and Codex, on a machine that uses an [ag server](server.md). You do not run `ag init` by hand there:
 
 ```bash
 ag hooks install --all   # or one of: claude, codex, agy, grok, pi
@@ -72,19 +69,17 @@ ag hooks install --all   # or one of: claude, codex, agy, grok, pi
 
 The installer writes up to three hooks:
 
-- **Session start**: links the project, syncs, then links the rules, the worktree include file, the project skills and the hub skills.
-- **Stop**: syncs, at most one time in five minutes.
+- **Session start**: links the project to its cache folder as `./a3t`, then links the rules, the worktree include file, the project skills and the hub skills from the server.
+- **Stop**: writes linked agents' memory to the server.
 - **Guard**: refuses a tool call that names a key or a decrypted secret.
 
 Each hook calls `ag`, such as `ag hook stop`. An install replaces a hook from before the rename that calls `az`, and adds no second one.
 
-On a machine that uses an [ag server](server.md), session start and stop do not sync the store: the server holds the docs, rules and skills. Such a machine needs no store: session start makes the `./a3t` link to a cache folder, and both hooks write linked agents' memory to the server, as [Agent memory on a server machine](server.md#agent-memory-on-a-server-machine) says.
-
-The sync of a hook takes only the project of the session. The edits of other projects stay on this machine, so a half-written doc in one project never leaves with the work of another. A plain `ag sync` takes every project.
+The server holds the docs, rules and skills. Both hooks write linked agents' memory to the server, as [Agent memory on a server machine](server.md#agent-memory-on-a-server-machine) says. On a machine with no server, session start and stop do nothing.
 
 Session start and stop do nothing in a repo whose `ag.toml` lacks `store = "a3t"`. The guard works in every folder, because the keys open the secrets of every project. In a project with approval rules, on the ag server or in its `ag.toml`, the guard also holds an agent's push to a protected branch, `gh pr merge` and listed commands until a person says yes: see [Approvals](approvals.md). A hook never fails a session: each problem becomes one line for the agent.
 
-Antigravity, Grok and pi get only the guard. On a machine with only those agents, run `ag sync` and `ag skills install --all` by hand.
+Antigravity, Grok and pi get only the guard. On a machine with only those agents, run `ag init` and `ag skills install --all` by hand.
 
 pi has no hooks file, so its guard is an extension that ag writes whole, `~/.pi/agent/extensions/ag-guard.ts`. It hands each tool call to `ag guard` before it runs, and a call the guard refuses does not run. When `ag guard` cannot run, the call is refused too. pi loads the extension in a new session, or after `/reload`. A file of that name that ag did not write stays as it is.
 
@@ -106,7 +101,7 @@ Two flags add more to the same run:
 ag hooks install --all --permissions --rules
 ```
 
-- **`--permissions`**: lets Claude and Codex use the store and run `ag` with no prompt. `ag secrets set`, `delete`, `rotate`, `import` and `use` still prompt, and an edit in the vault is refused. Claude gets entries in `permissions` of `~/.claude/settings.json`. Codex gets the store folders `projects`, `user`, `skills` and `memory` in `writable_roots` of `~/.codex/config.toml`, never the vault, and its own rules file, `~/.codex/rules/a3t.rules`. Grok and agy get no permission rules yet.
+- **`--permissions`**: lets Claude and Codex use this machine's cache, `~/.a3t`, and run `ag` with no prompt. `ag secrets set`, `delete`, `rotate`, `import` and `use` still prompt, and an edit in the vault is refused. Claude gets entries in `permissions` of `~/.claude/settings.json`. Codex gets the cache folders `projects`, `user`, `skills` and `memory` in `writable_roots` of `~/.codex/config.toml`, never the vault, and its own rules file, `~/.codex/rules/a3t.rules`. Grok and agy get no permission rules yet.
 
   `ag secrets run` and `ag key` do not prompt. An agent with these rules can run any program with your secrets, and can register this machine's keys on the ag server.
 - **`--rules`**: links the global rules file, as `ag rules install` does.

@@ -10,8 +10,26 @@ fn user_home(s: &Sandbox) -> PathBuf {
     s.root.join("home")
 }
 
+// This machine's copy of the server's hub skills, which the links name.
 fn hub(s: &Sandbox) -> PathBuf {
-    s.a3t_home("east").join("skills")
+    s.root.join("home/ag-east/mirror/skills")
+}
+
+// The hub skills in the server's data folder.
+fn served(server: &TestServer) -> PathBuf {
+    server.data.join("skills")
+}
+
+// A server with the project myapp, and the machine east that uses it. Its
+// hub also holds the two skills built into ag, so a count of the hub's
+// skills is two more than a test wrote.
+fn serve(s: &Sandbox) -> TestServer {
+    let server = s.server_seeded(|data| {
+        std::fs::create_dir_all(data.join("projects/myapp")).unwrap();
+    });
+    s.connect(&server, "east");
+    s.cache("east");
+    server
 }
 
 fn agent_folders(s: &Sandbox, names: &[&str]) {
@@ -23,9 +41,9 @@ fn agent_folders(s: &Sandbox, names: &[&str]) {
 #[test]
 fn skills_install_links_each_hub_skill_into_each_agent_folder() {
     let s = Sandbox::new();
-    s.cache("east");
+    let server = serve(&s);
     let home = user_home(&s);
-    write(&hub(&s).join("alpha/SKILL.md"), SKILL);
+    write(&served(&server).join("alpha/SKILL.md"), SKILL);
     agent_folders(&s, &[".claude", ".codex", ".gemini", ".grok"]);
 
     let out = s.az("east", &s.root, &["skills", "install", "--all"]);
@@ -48,7 +66,7 @@ fn skills_install_links_each_hub_skill_into_each_agent_folder() {
     let doctor = stdout(&s.az("east", &s.root, &["doctor"]));
     for agent in ["claude", "codex", "agy", "grok"] {
         assert!(
-            doctor.contains(&format!("{agent} skills: 1 linked")),
+            doctor.contains(&format!("{agent} skills: 3 linked")),
             "{doctor}"
         );
     }
@@ -57,10 +75,13 @@ fn skills_install_links_each_hub_skill_into_each_agent_folder() {
 #[test]
 fn skills_install_reports_a_name_conflict_and_leaves_it_alone() {
     let s = Sandbox::new();
-    s.cache("east");
+    let server = serve(&s);
     let home = user_home(&s);
-    write(&hub(&s).join("alpha/SKILL.md"), SKILL);
-    write(&hub(&s).join("beta/SKILL.md"), "---\nname: beta\n---\n");
+    write(&served(&server).join("alpha/SKILL.md"), SKILL);
+    write(
+        &served(&server).join("beta/SKILL.md"),
+        "---\nname: beta\n---\n",
+    );
     agent_folders(&s, &[".claude", ".codex"]);
     write(&home.join(".agents/skills/alpha/SKILL.md"), "old alpha\n");
     let elsewhere = s.root.join("elsewhere");
@@ -98,11 +119,11 @@ fn skills_install_reports_a_name_conflict_and_leaves_it_alone() {
 
     let doctor = stdout(&s.az("east", &s.root, &["doctor"]));
     assert!(
-        doctor.contains("codex skills: 1 linked, alpha not linked (a real folder)"),
+        doctor.contains("codex skills: 3 linked, alpha not linked (a real folder)"),
         "{doctor}"
     );
     assert!(
-        doctor.contains("claude skills: 1 linked, beta not linked (a link to elsewhere)"),
+        doctor.contains("claude skills: 3 linked, beta not linked (a link to elsewhere)"),
         "{doctor}"
     );
 }
@@ -110,16 +131,16 @@ fn skills_install_reports_a_name_conflict_and_leaves_it_alone() {
 #[test]
 fn skills_install_removes_the_link_of_a_skill_that_left_the_hub() {
     let s = Sandbox::new();
-    s.cache("east");
+    let server = serve(&s);
     let home = user_home(&s);
-    write(&hub(&s).join("alpha/SKILL.md"), SKILL);
+    write(&served(&server).join("alpha/SKILL.md"), SKILL);
     agent_folders(&s, &[".claude", ".codex"]);
     write(&home.join(".agents/skills/own/SKILL.md"), "mine\n");
     let elsewhere = s.root.join("gone-elsewhere");
     std::os::unix::fs::symlink(&elsewhere, home.join(".agents/skills/foreign")).unwrap();
     assert_ok(&s.az("east", &s.root, &["skills", "install", "--all"]));
 
-    std::fs::remove_dir_all(hub(&s).join("alpha")).unwrap();
+    std::fs::remove_dir_all(served(&server).join("alpha")).unwrap();
     let out = s.az("east", &s.root, &["skills", "install", "--all"]);
     assert_ok(&out);
     assert!(
@@ -140,9 +161,9 @@ fn skills_install_removes_the_link_of_a_skill_that_left_the_hub() {
 #[test]
 fn skills_install_skips_an_agent_that_is_not_installed() {
     let s = Sandbox::new();
-    s.cache("east");
+    let server = serve(&s);
     let home = user_home(&s);
-    write(&hub(&s).join("alpha/SKILL.md"), SKILL);
+    write(&served(&server).join("alpha/SKILL.md"), SKILL);
     agent_folders(&s, &[".claude"]);
 
     let out = s.az("east", &s.root, &["skills", "install", "--all"]);
@@ -164,9 +185,9 @@ fn skills_install_skips_an_agent_that_is_not_installed() {
 #[test]
 fn session_start_links_the_hub_skills_for_each_agent() {
     let s = Sandbox::new();
-    s.setup("east");
+    let server = serve(&s);
     let home = user_home(&s);
-    write(&hub(&s).join("alpha/SKILL.md"), SKILL);
+    write(&served(&server).join("alpha/SKILL.md"), SKILL);
     agent_folders(&s, &[".claude", ".codex"]);
     let repo = s.repo("myapp", A3T);
 
@@ -184,9 +205,9 @@ fn session_start_links_the_hub_skills_for_each_agent() {
 #[test]
 fn a_folder_that_fails_is_named_and_the_other_folder_is_still_linked() {
     let s = Sandbox::new();
-    s.cache("east");
+    let server = serve(&s);
     let home = user_home(&s);
-    write(&hub(&s).join("alpha/SKILL.md"), SKILL);
+    write(&served(&server).join("alpha/SKILL.md"), SKILL);
     agent_folders(&s, &[".claude", ".codex"]);
     write(&home.join(".claude/skills"), "not a folder\n");
 
@@ -202,9 +223,9 @@ fn a_folder_that_fails_is_named_and_the_other_folder_is_still_linked() {
 #[test]
 fn doctor_names_a_global_skills_folder_that_is_a_symlink() {
     let s = Sandbox::new();
-    s.cache("east");
+    let server = serve(&s);
     let home = user_home(&s);
-    write(&hub(&s).join("alpha/SKILL.md"), SKILL);
+    write(&served(&server).join("alpha/SKILL.md"), SKILL);
     agent_folders(&s, &[".claude"]);
     let elsewhere = s.root.join("dotfiles-skills");
     std::fs::create_dir_all(&elsewhere).unwrap();
@@ -226,21 +247,21 @@ fn doctor_names_a_global_skills_folder_that_is_a_symlink() {
 #[test]
 fn skills_check_names_each_problem_and_fails_on_an_error() {
     let s = Sandbox::new();
-    s.cache("east");
+    let server = serve(&s);
     write(
-        &hub(&s).join("review/SKILL.md"),
+        &served(&server).join("review/SKILL.md"),
         "---\nname: review\ndescription: Reviews a diff for bugs when the user asks.\n---\nRead the diff.\n",
     );
     let good = s.az("east", &s.root, &["skills", "check"]);
     assert_ok(&good);
     assert!(
-        stdout(&good).contains("skills: 1 checked, no problem"),
+        stdout(&good).contains("skills: 3 checked, no problem"),
         "{}",
         stdout(&good)
     );
 
     // The fixture skill above has no description.
-    write(&hub(&s).join("alpha/SKILL.md"), SKILL);
+    write(&served(&server).join("alpha/SKILL.md"), SKILL);
     let bad = s.az("east", &s.root, &["skills", "check"]);
     assert!(!bad.status.success());
     let shown = String::from_utf8_lossy(&bad.stderr);
@@ -255,47 +276,4 @@ fn skills_check_names_each_problem_and_fails_on_an_error() {
         &["skills", "check", hub(&s).join("review").to_str().unwrap()],
     );
     assert_ok(&one);
-}
-
-#[test]
-fn with_no_server_the_skill_commands_write_the_store() {
-    let s = Sandbox::new();
-    s.setup("east");
-    write(
-        &hub(&s).join("alpha/SKILL.md"),
-        "---\nname: alpha\ndescription: A.\n---\n",
-    );
-    agent_folders(&s, &[".claude"]);
-    let repo = s.repo("app", A3T);
-    assert_ok(&s.az("east", &repo, &["init"]));
-
-    let made = s.az(
-        "east",
-        &repo,
-        &["skills", "new", "deploy", "-d", "Deploy the app."],
-    );
-    assert_ok(&made);
-    assert!(stdout(&made).contains("wrote the skill deploy of myapp"));
-    let own = s
-        .a3t_home("east")
-        .join("projects/myapp/skills/deploy/SKILL.md");
-    assert!(
-        std::fs::read_to_string(own)
-            .unwrap()
-            .contains("description: Deploy the app.")
-    );
-
-    // Only the hub skills the list names go to every agent.
-    assert_ok(&s.az("east", &repo, &["skills", "disable", "alpha", "--global"]));
-    assert_ok(&s.az("east", &repo, &["skills", "install", "claude"]));
-    assert!(!user_home(&s).join(".claude/skills/alpha").exists());
-    assert_ok(&s.az("east", &repo, &["skills", "enable", "alpha"]));
-    assert_ok(&s.az("east", &repo, &["skills", "link"]));
-    assert!(repo.join(".claude/skills/alpha/SKILL.md").exists());
-    assert!(repo.join(".claude/skills/deploy/SKILL.md").exists());
-
-    let gone = s.az("east", &repo, &["skills", "rm", "deploy"]);
-    assert_ok(&gone);
-    assert_ok(&s.az("east", &repo, &["skills", "link"]));
-    assert!(!repo.join(".claude/skills/deploy").exists());
 }

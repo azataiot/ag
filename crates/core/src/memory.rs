@@ -1,5 +1,5 @@
 use crate::docs::check_part;
-use crate::{Error, Home, Result, git};
+use crate::{Error, Home, Result};
 use std::path::{Path, PathBuf};
 
 pub mod served;
@@ -179,7 +179,8 @@ fn refuse_hits(hits: Vec<String>) -> Result<()> {
     )))
 }
 
-// A nested .gitignore would override the store's markdown-only rule.
+// A nested .gitignore or .gitattributes is no note, and would change how
+// a clone of the cache treats the notes.
 fn refuse_git_rules(files: &[PathBuf]) -> Result<()> {
     let rules: Vec<String> = files
         .iter()
@@ -193,40 +194,8 @@ fn refuse_git_rules(files: &[PathBuf]) -> Result<()> {
         return Ok(());
     }
     Err(Error::new(format!(
-        "{} would change what the store's git tracks. Remove them first",
+        "{} are no notes, and would change what git tracks. Remove them first",
         rules.join(", ")
-    )))
-}
-
-// Linked memory is written by the agent at any time, so every sync screens it
-// again before the store is committed.
-pub fn screen_linked(home: &Home) -> Result<()> {
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(home.root.join("memory/grok"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .collect();
-    for project in crate::docs::projects(home)? {
-        dirs.push(home.project(&project).join("memory/claude"));
-    }
-    let mut hits = Vec::new();
-    for dir in dirs.iter().filter(|d| d.is_dir() && !is_link(d)) {
-        let files = walk(dir, &[])?;
-        refuse_git_rules(&files)?;
-        let rel = dir.strip_prefix(&home.root).unwrap_or(dir);
-        hits.extend(
-            screen(dir, &files)?
-                .into_iter()
-                .map(|h| format!("{}/{h}", rel.display())),
-        );
-    }
-    if hits.is_empty() {
-        return Ok(());
-    }
-    Err(Error::new(format!(
-        "credential-shaped text in agent memory, so nothing was synced. Remove it, then sync again: {}",
-        hits.join(", ")
     )))
 }
 
@@ -323,63 +292,13 @@ fn copy_into(source: &Path, files: &[PathBuf], target: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn ensure_ignores(home: &Home) -> Result<()> {
-    crate::ignore::ensure_lines(
-        &home.root.join(".gitignore"),
-        &crate::home::STORE_IGNORES,
-        true,
-    )?;
-    Ok(())
-}
-
-// Every path git would add under `dir` must be markdown.
-fn check_only_markdown(home: &Home, dir: &Path) -> Result<()> {
-    let rel = dir.strip_prefix(&home.root).unwrap_or(dir);
-    let rel = rel.display().to_string();
-    let listed = git::run(&home.root, &["add", "--dry-run", "--", &rel])?;
-    let bad: Vec<&str> = listed
-        .lines()
-        .filter_map(|l| l.strip_prefix("add '").and_then(|l| l.strip_suffix('\'')))
-        .filter(|p| !p.ends_with(".md"))
-        .collect();
-    if !bad.is_empty() {
-        return Err(Error::new(format!(
-            "these files would enter git, and only markdown may: {}",
-            bad.join(", ")
-        )));
-    }
-    Ok(())
-}
-
-pub fn link(
-    home: &Home,
-    agent: Agent,
-    checkout: Option<&Path>,
-    project: Option<&str>,
-    adopt_link: bool,
-) -> Result<String> {
-    if agent == Agent::Codex {
-        return link_copy(home, agent);
-    }
-    let machine = home.settings()?.machine;
-    let native = native(agent, checkout)?;
-    let target = store_dir(home, agent, project, &machine)?;
-    ensure_ignores(home)?;
-    link_folder(agent, &native, &target, adopt_link, &|target| {
-        check_only_markdown(home, target)
-    })
-}
-
-// Moves the agent's folder into `target` and links it back. `check` looks
-// at the filled target before the agent's folder is moved: a store checks
-// that git would take only markdown from it, and a machine that keeps its
-// memory on an ag server checks nothing more.
+// Moves the agent's folder into `target`, this machine's cache of the
+// server's notes, and links it back.
 pub(crate) fn link_folder(
     agent: Agent,
     native: &Path,
     target: &Path,
     adopt_link: bool,
-    check: &dyn Fn(&Path) -> Result<()>,
 ) -> Result<String> {
     let native = native.to_path_buf();
     let target = target.to_path_buf();
@@ -414,7 +333,6 @@ pub(crate) fn link_folder(
         copy_into(source, &files, &target)?;
     }
     std::fs::create_dir_all(&target)?;
-    check(&target)?;
     if source.is_some() {
         let backup = native.with_file_name(format!(
             "{}.a3t-backup-{}",
@@ -437,101 +355,13 @@ pub(crate) fn link_folder(
     ))
 }
 
-pub struct Folder {
-    pub label: String,
-    pub path: PathBuf,
-    pub markdown: usize,
-}
-
-pub fn folders(home: &Home) -> Result<Vec<Folder>> {
-    let mut out = Vec::new();
-    let user = home.root.join("memory");
-    for agent in ["codex", "grok"] {
-        let dir = user.join(agent);
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() && !is_link(&path) {
-                let machine = entry.file_name().to_string_lossy().to_string();
-                out.push(folder(format!("{agent}/{machine}"), path)?);
-            }
-        }
-    }
-    for project in crate::docs::projects(home)? {
-        let path = home.project(&project).join("memory/claude");
-        if path.is_dir() && !is_link(&path) {
-            out.push(folder(format!("claude in {project}"), path)?);
-        }
-    }
-    out.sort_by(|a, b| a.label.cmp(&b.label));
-    Ok(out)
-}
-
-fn folder(label: String, path: PathBuf) -> Result<Folder> {
-    let markdown = walk(&path, &[])?.iter().filter(|f| is_markdown(f)).count();
-    Ok(Folder {
-        label,
-        path,
-        markdown,
-    })
-}
-
-// The markdown an agent wrote, for another agent to read. For Grok,
-// `project` keeps only the workspaces named after it.
-pub fn show(
-    home: &Home,
-    agent: Agent,
-    project: Option<&str>,
-    machine: Option<&str>,
-) -> Result<String> {
-    let this = home.settings()?.machine;
-    let dir = store_dir(home, agent, project, machine.unwrap_or(&this))?;
-    if !dir.is_dir() || is_link(&dir) {
-        return Err(Error::new(format!(
-            "no {} memory at {}",
-            agent.name(),
-            dir.display()
-        )));
-    }
-    let files = walk(&dir, &[])?;
-    let prefix = match (agent, project) {
-        (Agent::Grok, Some(p)) => {
-            check_part(p)?;
-            Some(format!("workspaces/{p}-"))
-        }
-        _ => None,
-    };
-    let mut out = String::new();
-    for rel in files.iter().filter(|f| is_markdown(f)) {
-        let shown = rel.display().to_string();
-        if prefix
-            .as_ref()
-            .is_some_and(|p| !shown.starts_with(p.as_str()))
-        {
-            continue;
-        }
-        out.push_str(&format!("== {shown} ==\n"));
-        out.push_str(&std::fs::read_to_string(dir.join(rel)).unwrap_or_default());
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
-    }
-    Ok(out)
-}
-
-// Codex keeps its memory folder as its own git repository, which the store
-// would record as a submodule. So a3t copies its markdown one way instead of
-// linking the folder. These folders are never copied.
+// Codex keeps its memory folder as its own git repository, so a3t copies
+// its markdown one way instead of linking the folder. These folders are
+// never copied.
 const COPY_SKIP: [&str; 4] = [".git", ".codex-baseline", "skills", "extensions"];
 
 fn copy_key() -> &'static str {
     "memory_copy"
-}
-
-fn copy_source_key() -> &'static str {
-    "memory_copy_source"
 }
 
 fn config_table(home: &Home) -> Result<toml::Table> {
@@ -540,252 +370,12 @@ fn config_table(home: &Home) -> Result<toml::Table> {
         .map_err(|e| Error::new(format!("{}: {e}", home.config_file().display())))
 }
 
+// An old store's config.toml that registered the agent's copy: such an
+// agent takes part on the server too.
 pub fn copy_registered(home: &Home, agent: Agent) -> bool {
     config_table(home).ok().is_some_and(|t| {
         t.get(copy_key())
             .and_then(|v| v.as_array())
             .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(agent.name())))
     })
-}
-
-fn registered_copy_source(home: &Home, agent: Agent) -> Option<PathBuf> {
-    config_table(home)
-        .ok()?
-        .get(copy_source_key())?
-        .as_table()?
-        .get(agent.name())?
-        .as_str()
-        .map(PathBuf::from)
-}
-
-fn register_copy(home: &Home, agent: Agent, source: &Path) -> Result<()> {
-    let mut table = config_table(home)?;
-    let list = table
-        .entry(copy_key())
-        .or_insert_with(|| toml::Value::Array(Vec::new()))
-        .as_array_mut()
-        .ok_or_else(|| Error::new(format!("{} must be a list", copy_key())))?;
-    if !list.iter().any(|v| v.as_str() == Some(agent.name())) {
-        list.push(toml::Value::String(agent.name().to_string()));
-    }
-    let sources = table
-        .entry(copy_source_key())
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
-        .as_table_mut()
-        .ok_or_else(|| Error::new(format!("{} must be a table", copy_source_key())))?;
-    sources.insert(
-        agent.name().to_string(),
-        toml::Value::String(source.display().to_string()),
-    );
-    let text = toml::to_string(&table).map_err(|e| Error::new(e.to_string()))?;
-    crate::fs_util::write_atomic(&home.config_file(), text.as_bytes(), None, true)?;
-    Ok(())
-}
-
-pub enum Copy {
-    Done(String),
-    Skipped(String),
-}
-
-fn stats(dir: &Path, files: &[PathBuf]) -> Vec<Option<(u64, std::time::SystemTime)>> {
-    files
-        .iter()
-        .map(|f| {
-            std::fs::metadata(dir.join(f))
-                .ok()
-                .and_then(|m| Some((m.len(), m.modified().ok()?)))
-        })
-        .collect()
-}
-
-// Stages the agent's markdown outside the store, checks it, then makes the
-// store copy equal to it, deletions included. This machine is the only writer
-// of its own copy. A round that looks wrong is skipped and the copy is kept.
-pub fn copy_one(home: &Home, agent: Agent) -> Result<Copy> {
-    copy_one_inner(home, agent, false)
-}
-
-fn copy_one_inner(home: &Home, agent: Agent, allow_source_switch: bool) -> Result<Copy> {
-    let machine = home.settings()?.machine;
-    let source = native(agent, None)?;
-    let target = store_dir(home, agent, None, &machine)?;
-    let leftover = std::fs::read_dir(&home.root)?
-        .flatten()
-        .any(|e| e.file_name().to_string_lossy().starts_with(".a3t-old-"));
-    if leftover {
-        return Ok(Copy::Skipped(format!(
-            "an earlier copy stopped halfway and left a .a3t-old-* folder in {}. Put it back as the store copy or remove it, then sync",
-            home.root.display()
-        )));
-    }
-    if !allow_source_switch {
-        if let Some(recorded) = registered_copy_source(home, agent) {
-            if recorded != source {
-                return Ok(Copy::Skipped(format!(
-                    "{} differs from the registered source {}. Run `ag memory link {}` to switch sources. The store copy is kept",
-                    source.display(),
-                    recorded.display(),
-                    agent.name()
-                )));
-            }
-        } else if agent == Agent::Codex {
-            let default_source = user_home()?.join(".codex/memories");
-            if source != default_source && target.exists() {
-                return Ok(Copy::Skipped(format!(
-                    "{} differs from the earlier default source {}. Run `ag memory link codex` to switch sources. The store copy is kept",
-                    source.display(),
-                    default_source.display()
-                )));
-            }
-        }
-    }
-    if is_link(&source) || !source.join("MEMORY.md").is_file() {
-        return Ok(Copy::Skipped(format!(
-            "{} has no MEMORY.md, so the folder may have moved or been emptied. The store copy is kept",
-            source.display()
-        )));
-    }
-    let files: Vec<PathBuf> = walk(&source, &COPY_SKIP)?
-        .into_iter()
-        .filter(|f| is_markdown(f))
-        .collect();
-    let held: Vec<PathBuf> = walk(&target, &[])?
-        .into_iter()
-        .filter(|f| is_markdown(f))
-        .collect();
-    if held.len() >= 2 && files.len() * 2 < held.len() {
-        return Ok(Copy::Skipped(format!(
-            "{} holds {} notes and the store copy {}. Check the folder: to accept the loss, move the store copy away, then sync",
-            source.display(),
-            files.len(),
-            held.len()
-        )));
-    }
-    let tag = crate::fs_util::unique_tag();
-    let staging = home.root.join(format!(".a3t-staging-{tag}"));
-    let old = home.root.join(format!(".a3t-old-{tag}"));
-    let result = stage_and_swap(&source, &files, &staging, &target, &old);
-    let _ = std::fs::remove_dir_all(&staging);
-    result
-}
-
-// The staged copy replaces the store copy in one rename, so a failed round
-// leaves the old copy whole. Staging sits at the store root, which sync never
-// commits.
-fn stage_and_swap(
-    source: &Path,
-    files: &[PathBuf],
-    staging: &Path,
-    target: &Path,
-    old: &Path,
-) -> Result<Copy> {
-    let before = stats(source, files);
-    std::fs::create_dir_all(staging)?;
-    for rel in files {
-        let dest = staging.join(rel);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::copy(source.join(rel), dest)?;
-    }
-    let after: Vec<PathBuf> = walk(source, &COPY_SKIP)?
-        .into_iter()
-        .filter(|f| is_markdown(f))
-        .collect();
-    if stats(source, files) != before || after != files {
-        return Ok(Copy::Skipped(
-            "the agent was writing during the copy. The next sync tries again".to_string(),
-        ));
-    }
-    let hits = screen(staging, files)?;
-    if !hits.is_empty() {
-        return Ok(Copy::Skipped(format!(
-            "credential-shaped text at {}. Remove it, the next sync copies again",
-            hits.join(", ")
-        )));
-    }
-    let held: Vec<PathBuf> = walk(target, &[])?;
-    let changed = files
-        .iter()
-        .filter(|rel| std::fs::read(staging.join(rel)).ok() != std::fs::read(target.join(rel)).ok())
-        .count()
-        + held.iter().filter(|rel| !files.contains(rel)).count();
-    if changed == 0 {
-        return Ok(Copy::Done("0 file(s) copied into the store".to_string()));
-    }
-    crate::fs_util::replace_dir_atomic(staging, target, old)?;
-    Ok(Copy::Done(format!(
-        "{changed} file(s) copied into the store"
-    )))
-}
-
-pub fn copy_all(home: &Home) -> Result<Vec<String>> {
-    let mut out = Vec::new();
-    if copy_registered(home, Agent::Codex) {
-        out.push(match copy_one(home, Agent::Codex) {
-            Ok(Copy::Done(line)) => format!("codex memory: {line}"),
-            Ok(Copy::Skipped(why)) => format!("codex memory: skipped, {why}"),
-            Err(e) => format!("codex memory: skipped, {e}"),
-        });
-    }
-    Ok(out)
-}
-
-pub fn link_copy(home: &Home, agent: Agent) -> Result<String> {
-    ensure_ignores(home)?;
-    let source = native(agent, None)?;
-    match copy_one_inner(home, agent, true)? {
-        Copy::Done(line) => {
-            register_copy(home, agent, &source)?;
-            Ok(format!(
-                "{} memory: {line}. Every `ag sync` copies it again",
-                agent.name()
-            ))
-        }
-        Copy::Skipped(why) => Err(Error::new(format!("{} memory: {why}", agent.name()))),
-    }
-}
-
-// Copies a machine's notes from the store into an empty agent folder, for a
-// new Mac. The agent's own state, such as Codex's git baseline, is left to
-// the agent, which builds it again.
-pub fn restore(home: &Home, agent: Agent, machine: &str) -> Result<String> {
-    if agent != Agent::Codex {
-        return Err(Error::new(format!(
-            "{} memory is a link into the store, so it needs no restore",
-            agent.name()
-        )));
-    }
-    let source = store_dir(home, agent, None, machine)?;
-    let target = native(agent, None)?;
-    if is_link(&target) {
-        return Err(Error::new(format!(
-            "{} is a symlink: restore writes only into a real folder",
-            target.display()
-        )));
-    }
-    let present: Vec<PathBuf> = walk(&target, &COPY_SKIP)?
-        .into_iter()
-        .filter(|f| is_markdown(f))
-        .collect();
-    if !present.is_empty() {
-        return Err(Error::new(format!(
-            "{} already holds {} note(s), so restore would mix two memories. Move them away first",
-            target.display(),
-            present.len()
-        )));
-    }
-    if target.is_dir() {
-        refuse_open_files(&target)?;
-    }
-    let files: Vec<PathBuf> = walk(&source, &[])?
-        .into_iter()
-        .filter(|f| is_markdown(f))
-        .collect();
-    copy_into(&source, &files, &target)?;
-    Ok(format!(
-        "{} memory: {} file(s) restored from {machine}",
-        agent.name(),
-        files.len()
-    ))
 }

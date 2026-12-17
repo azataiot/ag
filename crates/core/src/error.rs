@@ -13,8 +13,6 @@ pub enum ErrorKind {
 pub struct Error {
     kind: ErrorKind,
     message: String,
-    // The files a sync stopped on, when it stopped on a conflict.
-    paths: Vec<String>,
     // The server could not be reached at all, so a copy on this machine
     // may stand in for its answer.
     unreachable: bool,
@@ -27,7 +25,6 @@ impl Error {
         Error {
             kind: ErrorKind::Other,
             message: message.into(),
-            paths: Vec::new(),
             unreachable: false,
         }
     }
@@ -36,7 +33,6 @@ impl Error {
         Error {
             kind: ErrorKind::NotFound,
             message: message.into(),
-            paths: Vec::new(),
             unreachable: false,
         }
     }
@@ -45,7 +41,6 @@ impl Error {
         Error {
             kind: ErrorKind::Invalid,
             message: message.into(),
-            paths: Vec::new(),
             unreachable: false,
         }
     }
@@ -54,7 +49,6 @@ impl Error {
         Error {
             kind: ErrorKind::Conflict,
             message: message.into(),
-            paths: Vec::new(),
             unreachable: false,
         }
     }
@@ -63,21 +57,8 @@ impl Error {
         Error {
             kind: ErrorKind::Permission,
             message: message.into(),
-            paths: Vec::new(),
             unreachable: false,
         }
-    }
-
-    // Adds a sentence about what else happened in the same run. The kind
-    // stays, so a caller that branches on it still sees the first failure.
-    pub(crate) fn with_note(mut self, note: impl AsRef<str>) -> Self {
-        self.message.push_str(note.as_ref());
-        self
-    }
-
-    pub(crate) fn with_paths(mut self, paths: Vec<String>) -> Self {
-        self.paths = paths;
-        self
     }
 
     // A failure to reach a server: the kind stays Other, so a caller that
@@ -93,10 +74,6 @@ impl Error {
         self.unreachable
     }
 
-    pub fn paths(&self) -> &[String] {
-        &self.paths
-    }
-
     pub fn kind(&self) -> ErrorKind {
         self.kind
     }
@@ -110,7 +87,6 @@ impl Error {
         Error {
             kind,
             message: format!("{}: {e}", path.display()),
-            paths: Vec::new(),
             unreachable: false,
         }
     }
@@ -134,7 +110,6 @@ impl From<std::io::Error> for Error {
         Error {
             kind,
             message: e.to_string(),
-            paths: Vec::new(),
             unreachable: false,
         }
     }

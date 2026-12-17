@@ -1,15 +1,14 @@
-// Writing skills in the hub: a store, or the ag server when one is set up.
+// Writing skills in the hub on the ag server.
 // The server is the one place a skill is written; each machine keeps a
 // read-only copy. To change a skill, edit it here, or pull an editable copy
 // into a folder and push it back. Each write names the version it was based
 // on, so two people cannot silently overwrite each other.
 
 use crate::agents_cmd::SkillsAction;
-use ag_core::docs::{Base, Scope};
 use ag_core::kit::{self, Skill, SkillFile};
 use ag_core::remote::{Remote, SkillAnswer};
 use ag_core::server::db::ApprovalState;
-use ag_core::{Error, Home, Project, Result, hub};
+use ag_core::{Error, Project, Result, hub};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -50,46 +49,20 @@ impl Where {
     }
 }
 
-pub enum Hub<'a> {
-    Store(&'a Home),
-    Server(&'a Remote),
-}
-
-fn scope(project: Option<&str>) -> Scope<'_> {
-    match project {
-        Some(name) => Scope::Project(name),
-        None => Scope::User,
-    }
-}
-
-fn base(text: &str) -> Base<'_> {
-    if text == "new" {
-        Base::New
-    } else {
-        Base::Revision(text)
-    }
-}
+// The ag server's hub, the one place a skill is written.
+pub struct Hub<'a>(pub &'a Remote);
 
 impl Hub<'_> {
     fn read(&self, project: Option<&str>, name: &str) -> Result<Skill> {
-        match self {
-            Hub::Store(home) => hub::read_skill(home, scope(project), name),
-            Hub::Server(remote) => remote.skill(project, name),
-        }
+        self.0.skill(project, name)
     }
 
     fn read_at(&self, project: Option<&str>, name: &str, commit: &str) -> Result<Skill> {
-        match self {
-            Hub::Store(home) => hub::skill_at(home, scope(project), name, commit),
-            Hub::Server(remote) => remote.skill_at(project, name, commit),
-        }
+        self.0.skill_at(project, name, commit)
     }
 
     fn history(&self, project: Option<&str>, name: &str) -> Result<Vec<hub::Change>> {
-        match self {
-            Hub::Store(home) => hub::history(home, scope(project), name, 200),
-            Hub::Server(remote) => remote.skill_history(project, name),
-        }
+        self.0.skill_history(project, name)
     }
 
     // `based_on` is the revision the writer read, or "new".
@@ -100,49 +73,19 @@ impl Hub<'_> {
         files: &[SkillFile],
         based_on: &str,
     ) -> Result<SkillAnswer> {
-        let answer = match self {
-            Hub::Store(home) => {
-                let written = hub::write_skill(home, scope(project), name, files, base(based_on))?;
-                SkillAnswer {
-                    revision: Some(written.revision),
-                    created: written.created,
-                    changed: written.changed,
-                    warnings: written.warnings,
-                    ..SkillAnswer::default()
-                }
-            }
-            Hub::Server(remote) => remote.put_skill(project, name, files, Some(based_on))?,
-        };
+        let answer = self.0.put_skill(project, name, files, Some(based_on))?;
         self.refreshed(project, &answer);
         Ok(answer)
     }
 
     fn delete(&self, project: Option<&str>, name: &str, based_on: &str) -> Result<SkillAnswer> {
-        let answer = match self {
-            Hub::Store(home) => {
-                hub::delete_skill(home, scope(project), name, base(based_on))?;
-                SkillAnswer {
-                    changed: true,
-                    ..SkillAnswer::default()
-                }
-            }
-            Hub::Server(remote) => remote.delete_skill(project, name, based_on)?,
-        };
+        let answer = self.0.delete_skill(project, name, based_on)?;
         self.refreshed(project, &answer);
         Ok(answer)
     }
 
     fn install(&self, project: Option<&str>, name: &str, yes: bool) -> Result<SkillAnswer> {
-        let answer = match self {
-            Hub::Store(home) => {
-                let installed = hub::install(home, scope(project), name, yes)?;
-                SkillAnswer {
-                    changed: installed.changed,
-                    ..SkillAnswer::default()
-                }
-            }
-            Hub::Server(remote) => remote.install_skill(project, name, yes)?,
-        };
+        let answer = self.0.install_skill(project, name, yes)?;
         self.refreshed(project, &answer);
         Ok(answer)
     }
@@ -151,11 +94,8 @@ impl Hub<'_> {
     // agents here see the change at once. It is only a convenience: the
     // next session start fetches it anyway.
     fn refreshed(&self, project: Option<&str>, answer: &SkillAnswer) {
-        if let Hub::Server(remote) = self
-            && answer.approval.is_none()
-            && answer.changed
-        {
-            let _ = remote.fetch_kit(project);
+        if answer.approval.is_none() && answer.changed {
+            let _ = self.0.fetch_kit(project);
         }
     }
 }

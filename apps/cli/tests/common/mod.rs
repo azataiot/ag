@@ -23,6 +23,8 @@ impl Sandbox {
             ),
         )
         .unwrap();
+        // The remotes that an old store and its vault name, as `ag setup`
+        // left them, for `ag server import` and the legacy reader.
         for remote in ["store.git", "vault.git"] {
             git(
                 &root,
@@ -86,27 +88,6 @@ impl Sandbox {
 
     pub fn git(&self, dir: &Path, args: &[&str]) -> String {
         git_env(&self.root, dir, args)
-    }
-
-    pub fn setup(&self, machine: &str) {
-        let out = self.az(
-            machine,
-            &self.root,
-            &[
-                "setup",
-                "--store-remote",
-                &self.remote("store.git"),
-                "--vault-remote",
-                &self.remote("vault.git"),
-                "--owner",
-                "sam",
-                "--hub-namespace",
-                "acme",
-                "--hub-token",
-                "HUB_TOKEN",
-            ],
-        );
-        assert_ok(&out);
     }
 
     pub fn repo(&self, name: &str, toml: &str) -> PathBuf {
@@ -925,7 +906,7 @@ impl OldStore {
     // Commits all as a sync of this machine did.
     pub fn commit(&self) -> &Self {
         self.git(&["add", "-A"]);
-        let subject = format!("{}{}", ag_core::sync::COMMIT_PREFIX, self.machine);
+        let subject = format!("{}{}", ag_core::docs::COMMIT_PREFIX, self.machine);
         self.git(&["commit", "--quiet", "--allow-empty", "-m", &subject]);
         self
     }

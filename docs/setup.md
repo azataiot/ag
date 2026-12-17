@@ -2,38 +2,20 @@
 
 ## Set up a machine
 
-Create two empty private git repositories, one for the store and one for the vault. Then run:
+ag keeps shared data on an [ag server](server.md): the docs, sheets, pages, memory, skills, rules and secrets. Point each machine at one:
 
 ```bash
-ag setup --store-remote <store-url> --vault-remote <vault-url>
+ag remote set https://ag.example --machine laptop
+ag remote login          # paste your token
 ```
 
-`setup` does these steps:
+Or run the server on this machine: `ag server init`, then `ag server start`, as [Set up a server](server.md#set-up-a-server) says.
 
-- It clones the store into `~/.a3t` and the vault into `~/.a3t/vault`.
-- It writes `~/.a3t/config.toml` with the machine name and the two remotes.
-- It adds `/a3t` to your global gitignore, so no repo tracks its `./a3t` link.
+With no server set, the commands for shared data stop and say so: `<what> live(s) on an ag server: set one with ag remote set <url>, or run ag server init on this machine`. A few commands read only local files and work without one: `ag docs check --path`, `ag docs list --legacy`, `ag docs get --legacy` and `ag skills check <path>`.
 
-Run it one time per machine. On a web host, `--no-vault` in place of the vault remote leaves the secrets out. A later run keeps the value of each flag that you do not give.
+`ag setup` and `ag sync`, which cloned and synced a git store, are gone. They exit with status 2 and say what to run instead. A machine with a store from an earlier release copies it to the server with `ag server import`, and its old docs stay readable with `--legacy`.
 
-Your own settings are per machine. `setup` writes them to `~/.config/a3t/config.toml`:
-
-```bash
-ag setup --owner sam                 # your name on the comments you write in the web view
-ag setup --hub-endpoint https://xet.example --hub-namespace acme --hub-token HUB_TOKEN
-```
-
-The hub flags are needed only for `ag data`. The hub endpoint must use `https://`, or `http://` on a loopback address.
-
-### Global gitignore
-
-Your global ignore file for git can live in the store too, as `~/.a3t/user/gitignore`. One edit then reaches every machine with the next `ag sync`.
-
-```bash
-ag setup --global-gitignore
-```
-
-This sets `core.excludesFile` of git to the store file. The first machine gives its own file to the store. A later machine stops when it holds a rule that the store file lacks: add the rule to the store file, or pass `--drop`.
+The hub for `ag data` is the server's: see [The hub on an ag server](datasets.md#the-hub-on-an-ag-server).
 
 ## Use it in a repo
 
@@ -48,14 +30,9 @@ store = "a3t"
 Then, in the repo:
 
 ```bash
-ag init                  # link ./a3t to ~/.a3t/projects/myapp
+ag init                  # link ./a3t to ~/.a3t/projects/myapp, and the rules and skills from the server
 ag config get branch     # read [workflow] settings, with defaults
-ag sync                  # commit ag's own changes, pull with rebase, push
-ag doctor                # show the clones, the links and the agent hooks
+ag doctor                # show the server, this machine's key, the links and the agent hooks
 ```
 
-`ag init` makes the folders `docs`, `sheets`, `pages`, `skills`, `memory` and `local` in the project folder. Each checkout and each git worktree of the repo that you link gets the same folder, so they all share one set of docs.
-
-`ag sync` commits only the paths that ag owns. On a conflict it stops, names the files and overwrites nothing. It also stops when it finds a change that someone made by hand outside those paths.
-
-Over SSH, the git commands of a sync share one connection, and OpenSSH keeps it for ten minutes. ag leaves the connection alone when you chose your own SSH command: `GIT_SSH_COMMAND` or `GIT_SSH` in the environment, or `core.sshCommand` in the git config.
+`ag init` makes the folders `docs`, `sheets`, `pages`, `skills`, `memory` and `local` in the project folder, which is this machine's cache of the server's project. Each checkout and each git worktree of the repo that you link gets the same folder. It also keeps `./a3t` out of git, in the repo's `.git/info/exclude`, unless an ignore file covers it already.

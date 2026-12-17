@@ -1,5 +1,37 @@
 use super::Doc;
 use crate::{Error, Home, Result};
+use std::path::{Path, PathBuf};
+
+// The subject that a store's sync gave its commits, with the machine's name
+// after it. Old stores still hold such commits, and a doc's history names
+// the machine that first wrote it from them.
+pub const COMMIT_PREFIX: &str = "az: sync from ";
+
+// A fold, `ag server fold` or a server write, takes turns on one clone,
+// since two runs at once race on the index.
+const LOCK_FILE: &str = "a3t-sync.lock";
+
+// The lock goes when the file closes, also when the run fails or is killed.
+// A folder that is no git clone needs no turn.
+pub(crate) fn take_turn(root: &Path) -> Result<Option<std::fs::File>> {
+    if !root.join(".git").exists() {
+        return Ok(None);
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(git_dir(root)?.join(LOCK_FILE))?;
+    file.lock()?;
+    Ok(Some(file))
+}
+
+// .git is a folder in a plain clone and a file in a linked worktree or a
+// clone with a separate git folder, so git names the real folder.
+fn git_dir(repo: &Path) -> Result<PathBuf> {
+    let dir = crate::git::run_offline(repo, &["rev-parse", "--absolute-git-dir"])?;
+    Ok(PathBuf::from(dir.trim_end_matches('\n')))
+}
 
 pub fn read_blob(home: &Home, blob: &str) -> Result<String> {
     let ok = (blob.len() == 40 || blob.len() == 64) && blob.bytes().all(|b| b.is_ascii_hexdigit());
@@ -153,7 +185,7 @@ pub fn history(home: &Home, doc: &Doc) -> Result<History> {
         revisions: lines.len(),
         first_at: first.and_then(|(t, _)| t.parse().ok()),
         first_machine: first
-            .and_then(|(_, subject)| subject.strip_prefix(crate::sync::COMMIT_PREFIX))
+            .and_then(|(_, subject)| subject.strip_prefix(COMMIT_PREFIX))
             .map(str::to_string),
     })
 }

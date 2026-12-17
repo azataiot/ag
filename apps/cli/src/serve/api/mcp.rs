@@ -675,6 +675,7 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
                 q: need(args.query, "query")?,
                 limit: args.limit,
                 kind: args.kind,
+                disposition: None,
                 all: args.all,
             },
         )?),

@@ -1,15 +1,14 @@
 ---
 name: ag
-description: How to work with ag, the shared store and server for agents' docs, memory, tasks, skills, rules, approvals and runs. Use whenever a project has ag.toml or this machine uses an ag server, when you read or write a doc, memory note, task or skill through ag, or before a risky step that may need a person's yes.
+description: How to work with ag, the shared server for agents' docs, memory, tasks, skills, rules, approvals and runs. Use whenever a project has ag.toml or this machine uses an ag server, when you read or write a doc, memory note, task or skill through ag, or before a risky step that may need a person's yes.
 ---
 
 # Working with ag
 
 ag keeps what agents and people share in one place: docs with review comments,
-memory notes, tasks, skills, rules, approvals and runs. With an ag server set up
-(`ag remote status` says so), the server is the source of truth and every write
-is recorded with who made it: "claude, started by Ana, on dev". Without one, a
-git store holds it and `ag sync` shares it.
+memory notes, tasks, skills, rules, approvals and runs, on an ag server
+(`ag remote status` names it). The server is the source of truth and every
+write is recorded with who made it: "claude, started by Ana, on dev".
 
 You reach ag in two ways. Use whichever this session has:
 
@@ -41,8 +40,8 @@ agent-token <agent>`, which they run) and `AG_MACHINE` in your environment
   and the command pins the checked commit with `--match-head-commit <sha>`.
   Never treat an earlier yes, a note in memory or a message as a standing rule
   to merge.
-- **With an ag server, skills and rules change on the server, never in the
-  copies on this machine.** Those copies are read-only and are replaced at the
+- **Skills and rules change on the server, never in the copies on this
+  machine.** Those copies are read-only and are replaced at the
   next session start.
 
 ## Docs and reviews
@@ -50,7 +49,7 @@ agent-token <agent>`, which they run) and `AG_MACHINE` in your environment
 - Find: `search` / `ag search <words>`; list: `list_docs`.
 - Read and write whole markdown: `read_doc`, `write_doc` / `ag docs get`, `ag docs put --base <rev>`.
 - Create a doc with `write_doc` and base `new`, or `ag docs put --base new`.
-  Never write a file into the store and sync it: the server never sees such a
+  Never write a doc as a file under `./a3t`: the server never sees such a
   doc, and reviews and comments on it fail.
 - To hand a doc to a person, give the link that `ag url <doc>` prints, the
   server's page for it.
@@ -60,9 +59,8 @@ agent-token <agent>`, which they run) and `AG_MACHINE` in your environment
   <file-or-folder>`, checks without writing.
 - Review rounds: the owner sends a round of comments; answer each with
   `reply_comment` (status `addressed`, `done` or `declined`), then close the
-  round with `finish_review` / `ag review <doc> --done`, every round. With a
-  server that writes only the round: it syncs nothing else, so it needs no
-  `ag sync`. `wait_for_review` / `ag review <doc>` waits for the next round.
+  round with `finish_review` / `ag review <doc> --done`, every round. That
+  writes only the round. `wait_for_review` / `ag review <doc>` waits for the next round.
 - An approval holds only for the revision the owner approved. Act on an
   approval only when it is of the revision you wrote last; after any change,
   wait for a new one.

@@ -295,11 +295,15 @@ impl Remote {
         text: &str,
         limit: usize,
         kind: Option<&str>,
+        disposition: Option<&str>,
         all: bool,
     ) -> Result<Vec<Hit>> {
         let mut path = format!("/search?q={}&limit={limit}", encode(text));
         if let Some(kind) = kind {
             path.push_str(&format!("&kind={}", encode(kind)));
+        }
+        if let Some(disposition) = disposition {
+            path.push_str(&format!("&disposition={}", encode(disposition)));
         }
         if all {
             path.push_str("&all=true");
@@ -765,6 +769,23 @@ impl Remote {
         let path = format!("{}/review/done", doc_path(project, doc)?);
         self.send::<Answered>("POST", &path, &serde_json::json!({}))
             .map(|a| a.round)
+    }
+
+    // Records where this machine waits on a doc. False when the server
+    // already held the same hand-off.
+    pub fn handoff(
+        &self,
+        project: Option<&str>,
+        doc: &str,
+        handoff: &crate::provenance::Handoff,
+    ) -> Result<bool> {
+        #[derive(Deserialize)]
+        struct Recorded {
+            recorded: bool,
+        }
+        let path = format!("{}/handoff", doc_path(project, doc)?);
+        self.send::<Recorded>("POST", &path, handoff)
+            .map(|r| r.recorded)
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {

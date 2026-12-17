@@ -9,8 +9,8 @@ const HEAD: &str = "# ag hooks install --permissions writes this file. ag replac
 const LEGACY_HEAD: &str =
     "# az hooks install --permissions writes this file. az replaces any change.";
 
-// `allow` runs the command outside the sandbox, so `ag sync` can write the
-// store's `.git` and reach its remote. Codex reads every `.rules` file in the
+// `allow` runs the command outside the sandbox, so `ag` can reach the ag
+// server and write this machine's cache. Codex reads every `.rules` file in the
 // folder, and the most restrictive match wins, so the secret changes still
 // prompt and a rule of the owner that forbids more still holds.
 fn rules() -> String {

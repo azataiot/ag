@@ -19,7 +19,7 @@ A pattern is a regular expression on the folder name and the branch. It ignores 
 
 `add` and `cp` copy the files that `.worktreeinclude` lists from the main checkout into the new worktree, such as `.env`. `--include FILE` names another file, and `--include ""` copies nothing. If a copy fails, the worktree and its new branch are removed again.
 
-In a project with an `ag.toml` (or `az.toml`), `add` and `cp` also link the new worktree to the store, as `ag init` does: `./a3t`, and `AGENTS.md` and `.worktreeinclude` when the store has them. A machine without a store gets no links. A link that fails is a warning, and the worktree stays.
+In a project with an `ag.toml` (or `az.toml`), `add` and `cp` also link the new worktree, as `ag init` does: `./a3t` to the project's cache folder, and `AGENTS.md` and `.worktreeinclude` when the ag server has them. A machine without a server gets no links. A link that fails is a warning, and the worktree stays.
 
 ## Free disk space with `slim`
 

@@ -18,7 +18,7 @@ The vault has these limits:
 - On macOS the key of a machine is in the login keychain, and macOS asks before another program reads it. On Linux it is a file in `~/.config/a3t`, and a person or a program with your user account can read it.
 - The signing key of a machine is a file in `~/.config/a3t` on every system, because git and `ssh-keygen` read it from a file. A program with your user account can read it and sign versions as this machine, but it cannot open a secret with it.
 - The guard hook is a filter on agent tool calls, not a sandbox.
-- The store is not encrypted. The store also holds the names of the secrets of each project, never a value. Keep the store remote private.
+- The ag server's data folder is not encrypted, except the vault. It also holds the names of the secrets of each project, never a value. Keep the server private, behind TLS.
 
 ## What the web view protects
 

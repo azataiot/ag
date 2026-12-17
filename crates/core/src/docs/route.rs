@@ -1,5 +1,5 @@
-use super::{Scope, check_part, find};
-use crate::{Error, Home, Result};
+use super::check_part;
+use crate::{Error, Result};
 
 // One page of the web view, from its path or from a full address that a
 // user pasted. Each name must be a plain path part, so a route never
@@ -91,15 +91,4 @@ impl Route {
             Route::Sheet { project, name } => format!("/p/{project}/sheets/{name}"),
         }
     }
-}
-
-pub fn url(home: &Home, scope: Scope, name: &str) -> Result<String> {
-    let base = home.web_url()?.ok_or_else(|| {
-        Error::new(format!(
-            "{} has no web_url: run `ag setup --web-url <address>`",
-            home.config_file().display()
-        ))
-    })?;
-    let doc = find(home, scope, name)?;
-    Ok(format!("{base}{}/{}", scope.web_path(), doc.name))
 }

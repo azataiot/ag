@@ -21,12 +21,25 @@ pub const MAX_KIT: u64 = 8 * 1024 * 1024;
 // A rules file holds at most this much.
 pub const MAX_RULES: u64 = 256 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Rules {
     pub text: Option<String>,
     // The revision of the text, to pass as `base` when writing it. None
     // when there is no rules file yet.
     pub revision: Option<String>,
+    // A project's worktree include file, which `ag worktree add` reads as
+    // the repo's `.worktreeinclude`. Older servers send none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_include: Option<String>,
+}
+
+// The name of a project's worktree include file in its folder, and of the
+// link to it at the root of the repo.
+pub const WORKTREE_INCLUDE: &str = "worktreeinclude";
+pub const WORKTREE_INCLUDE_LINK: &str = ".worktreeinclude";
+
+pub fn worktree_include_file(home: &Home, project: &str) -> PathBuf {
+    home.project(project).join(WORKTREE_INCLUDE)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -75,17 +88,32 @@ pub fn read_rules(home: &Home, scope: Scope) -> Result<Rules> {
         crate::docs::check_part(p)?;
     }
     let file = rules_file(home, scope);
-    match std::fs::read_to_string(&file) {
-        Ok(text) => Ok(Rules {
+    let mut rules = match std::fs::read_to_string(&file) {
+        Ok(text) => Rules {
             revision: Some(revision(&text)),
             text: Some(text),
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Rules {
-            text: None,
-            revision: None,
-        }),
-        Err(e) => Err(Error::io(&file, e)),
+            worktree_include: None,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Rules::default(),
+        Err(e) => return Err(Error::io(&file, e)),
+    };
+    if let Scope::Project(p) = scope {
+        let file = worktree_include_file(home, p);
+        // Only a plain file counts: a link could name a file outside the
+        // folder.
+        if std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+            let text = std::fs::read_to_string(&file).map_err(|e| Error::io(&file, e))?;
+            if text.len() as u64 > MAX_RULES {
+                return Err(Error::invalid(format!(
+                    "{} holds more than {} KiB",
+                    file.display(),
+                    MAX_RULES / 1024
+                )));
+            }
+            rules.worktree_include = Some(text);
+        }
     }
+    Ok(rules)
 }
 
 pub struct Written {
@@ -296,18 +324,22 @@ pub fn mirror_rules(mirror: &Home, scope: Scope, text: Option<&str>) -> Result<(
     if let Scope::Project(p) = scope {
         crate::docs::check_part(p)?;
     }
-    let rules_at = rules_file(mirror, scope);
+    mirror_file(&rules_file(mirror, scope), text)
+}
+
+// Writes a file of the mirror, or removes it when the server has none.
+fn mirror_file(at: &Path, text: Option<&str>) -> Result<()> {
     match text {
         Some(text) => {
-            if let Some(parent) = rules_at.parent() {
+            if let Some(parent) = at.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
             }
-            crate::fs_util::write_atomic(&rules_at, text.as_bytes(), None, true)?;
+            crate::fs_util::write_atomic(at, text.as_bytes(), None, true)?;
         }
-        None => match std::fs::remove_file(&rules_at) {
+        None => match std::fs::remove_file(at) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(Error::io(&rules_at, e)),
+            Err(e) => return Err(Error::io(at, e)),
         },
     }
     Ok(())
@@ -319,6 +351,12 @@ pub fn mirror_rules(mirror: &Home, scope: Scope, text: Option<&str>) -> Result<(
 // links to it with it.
 pub fn mirror(mirror: &Home, scope: Scope, found_rules: &Rules, found: &Skills) -> Result<()> {
     mirror_rules(mirror, scope, found_rules.text.as_deref())?;
+    if let Scope::Project(p) = scope {
+        mirror_file(
+            &worktree_include_file(mirror, p),
+            found_rules.worktree_include.as_deref(),
+        )?;
+    }
     let dir = skills_dir(mirror, scope);
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
     // What the mirror holds now, to leave a skill alone that has not changed.
@@ -370,49 +408,73 @@ fn remove_dir(path: &Path) -> Result<()> {
     }
 }
 
-// Links a project's rules and skills from the mirror into its repo, as a
-// store's session hook does. The lines say what changed for the rules.
+// Links a project's rules, worktree include file and skills from the mirror
+// into its repo. The lines say what changed for the rules and the include
+// file.
 pub fn link_project(mirror: &Home, project: &Project) -> Result<Vec<String>> {
-    let lines = link_project_rules(mirror, project)?;
-    // As in a store's session, the skill links report nothing unless they
-    // fail.
+    let mut lines = link_project_rules(mirror, project)?;
+    lines.extend(link_project_include(mirror, project)?);
+    // The skill links report nothing unless they fail.
     skills::link(mirror, &project.name, &project.root)?;
     Ok(lines)
 }
 
-// Links a project's rules from the mirror into its repo. The link names the
-// mirror file itself, since a machine with no store has no ./a3t link. A
-// link that a store made gives way; a repo with its own AGENTS.md keeps it.
-// The lines say what changed.
+// Links a project's rules from the mirror into its repo.
 pub fn link_project_rules(mirror: &Home, project: &Project) -> Result<Vec<String>> {
+    link_mirror_file(
+        mirror,
+        project,
+        &rules_file(mirror, Scope::Project(&project.name)),
+        rules::FILE,
+        &rules::target(),
+    )
+}
+
+// Links a project's `.worktreeinclude` from the mirror into its repo, for
+// `ag worktree add` to read.
+pub fn link_project_include(mirror: &Home, project: &Project) -> Result<Vec<String>> {
+    link_mirror_file(
+        mirror,
+        project,
+        &worktree_include_file(mirror, &project.name),
+        WORKTREE_INCLUDE_LINK,
+        &crate::init::stored_link(WORKTREE_INCLUDE),
+    )
+}
+
+// Links one file of a project from the mirror into the root of its repo as
+// `name`. The link names the mirror file itself. A link that an old store
+// made (`old`, through ./a3t) or an older copy gives way; a repo with its own
+// file keeps it. The lines say what changed.
+fn link_mirror_file(
+    mirror: &Home,
+    project: &Project,
+    source: &Path,
+    name: &str,
+    old: &Path,
+) -> Result<Vec<String>> {
     let mut lines = Vec::new();
-    let source = rules_file(mirror, Scope::Project(&project.name));
-    let link = project.root.join(rules::FILE);
-    let tracked = crate::git::succeeds(
-        &project.root,
-        &["ls-files", "--error-unmatch", "--", rules::FILE],
-    );
+    let link = project.root.join(name);
+    let tracked = crate::git::succeeds(&project.root, &["ls-files", "--error-unmatch", "--", name]);
     if source.is_file() && !tracked {
         match std::fs::read_link(&link) {
             Ok(existing) if existing == source => {
-                crate::init::ignore_link(&project.root, rules::FILE)?;
+                crate::init::ignore_link(&project.root, name)?;
             }
-            // A link this machine's store made, or an older copy, gives way
-            // to the server's rules.
-            Ok(existing) if existing.starts_with(&mirror.root) || existing == rules::target() => {
+            Ok(existing) if existing.starts_with(&mirror.root) || existing == old => {
                 std::fs::remove_file(&link).map_err(|e| Error::io(&link, e))?;
-                std::os::unix::fs::symlink(&source, &link).map_err(|e| Error::io(&link, e))?;
-                crate::init::ignore_link(&project.root, rules::FILE)?;
+                std::os::unix::fs::symlink(source, &link).map_err(|e| Error::io(&link, e))?;
+                crate::init::ignore_link(&project.root, name)?;
             }
             Ok(_) => lines.push(format!(
-                "{} links elsewhere, so the server's rules are not linked",
+                "{} links elsewhere, so the server's {name} is not linked",
                 link.display()
             )),
             Err(_) if std::fs::symlink_metadata(&link).is_ok() => {}
             Err(_) => {
-                std::os::unix::fs::symlink(&source, &link).map_err(|e| Error::io(&link, e))?;
-                crate::init::ignore_link(&project.root, rules::FILE)?;
-                lines.push(format!("{}: linked from the server", rules::FILE));
+                std::os::unix::fs::symlink(source, &link).map_err(|e| Error::io(&link, e))?;
+                crate::init::ignore_link(&project.root, name)?;
+                lines.push(format!("{name}: linked from the server"));
             }
         }
     } else if !source.is_file()
@@ -487,16 +549,7 @@ mod tests {
         assert_eq!(std::fs::metadata(&copied).unwrap().ino(), meta.ino());
 
         // A skill the server dropped leaves the mirror.
-        mirror(
-            &copy,
-            scope,
-            &Rules {
-                text: None,
-                revision: None,
-            },
-            &Skills::default(),
-        )
-        .unwrap();
+        mirror(&copy, scope, &Rules::default(), &Skills::default()).unwrap();
         assert!(!skills_dir(&copy, scope).join("deploy").exists());
         assert!(!rules::store_file(&copy, "myapp").exists());
     }
@@ -518,10 +571,7 @@ mod tests {
                 }],
                 skipped: Vec::new(),
             };
-            let none = Rules {
-                text: None,
-                revision: None,
-            };
+            let none = Rules::default();
             assert!(mirror(&copy, Scope::User, &none, &bad).is_err(), "{path}");
         }
         let bad_name = Skills {
@@ -532,10 +582,7 @@ mod tests {
             }],
             skipped: Vec::new(),
         };
-        let none = Rules {
-            text: None,
-            revision: None,
-        };
+        let none = Rules::default();
         assert!(mirror(&copy, Scope::User, &none, &bad_name).is_err());
     }
 

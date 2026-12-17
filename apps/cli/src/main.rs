@@ -24,10 +24,7 @@ mod vault_cmd;
 mod view;
 mod worktree;
 
-use ag_core::{
-    Home, Project, config, doctor, init, migrate, rules, setup, sync, update, user_settings,
-    user_settings::UserSettings, worktree_include,
-};
+use ag_core::{Home, Project, config, doctor, init, migrate, rules, update};
 use agents_cmd::{HookEvent, HooksAction, MemoryAction, RulesAction, SkillsAction};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use clap_complete::CompleteEnv;
@@ -51,40 +48,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Clone the store and the vault into ~/.a3t on this machine
+    /// Gone: an ag server holds the shared data. It takes any arguments
+    /// and says what to run instead
+    #[command(hide = true)]
     Setup {
-        #[arg(long)]
-        store_remote: Option<String>,
-        #[arg(long)]
-        vault_remote: Option<String>,
-        #[arg(long, help = "Set up without the vault, for a web host")]
-        no_vault: bool,
-        #[arg(long, help = "The address of the web view, such as https://ag.example")]
-        web_url: Option<String>,
-        #[arg(
-            long,
-            help = "The address of the web view for this machine only, when it differs"
-        )]
-        web_url_here: Option<String>,
-        #[arg(long, help = "Your name on the comments you write in the web view")]
-        owner: Option<String>,
-        #[arg(long, help = "The address of your Xet hub, for `ag data`")]
-        hub_endpoint: Option<String>,
-        #[arg(long, help = "Your namespace on the hub")]
-        hub_namespace: Option<String>,
-        #[arg(long, help = "The name of the global secret that holds the hub token")]
-        hub_token: Option<String>,
-        #[arg(
-            long,
-            help = "Make git read your global ignore from user/gitignore in the store"
-        )]
-        global_gitignore: bool,
-        #[arg(
-            long,
-            requires = "global_gitignore",
-            help = "Lose the ignore rules of this machine that the store file lacks"
-        )]
-        drop: bool,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        _ignored: Vec<std::ffi::OsString>,
     },
     /// Wait for the owner's Send on a doc, or answer the round with --done
     Review {
@@ -97,10 +66,7 @@ enum Command {
             help = "The project of the doc, from any folder"
         )]
         project: Option<String>,
-        #[arg(
-            long,
-            help = "Mark the open round answered. With an ag server only the round is written; without one the store syncs"
-        )]
+        #[arg(long, help = "Mark the open round answered")]
         done: bool,
         #[arg(long, default_value_t = 30, help = "Seconds between pulls")]
         poll: u64,
@@ -128,7 +94,7 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
-    /// Print the web address of a doc: the server's page when this machine uses one
+    /// Print the web address of a doc: its page on the ag server
     Url {
         doc: String,
         #[arg(long)]
@@ -162,21 +128,14 @@ enum Command {
         #[arg(long)]
         user: bool,
     },
-    /// Commit ag's own changes, pull with rebase and push, for the store and the vault
+    /// Gone: an ag server holds the shared data. It takes any arguments
+    /// and says what to run instead
+    #[command(hide = true)]
     Sync {
-        #[arg(
-            long,
-            help = "Take only the project of this folder; the edits of other projects stay on this machine"
-        )]
-        here: bool,
-        #[arg(
-            long,
-            conflicts_with = "here",
-            help = "List the changed files of each project and change nothing"
-        )]
-        plan: bool,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        _ignored: Vec<std::ffi::OsString>,
     },
-    /// Report the clones, their remotes and this repo's link
+    /// Check this machine: its ag server, machine key, hooks and links
     Doctor,
     /// This machine's keys
     Key {
@@ -226,7 +185,7 @@ enum Command {
     },
     /// Agent hook: refuse a tool call that names an a3t key or a decrypted secret
     Guard,
-    /// Agent hooks for a repo whose ag.toml says store = "a3t"
+    /// Agent hooks: link a project from the ag server as a session starts
     Hook {
         #[command(subcommand)]
         event: HookEvent,
@@ -319,7 +278,7 @@ enum Command {
         #[command(subcommand)]
         action: SheetsAction,
     },
-    /// HTML pages, served by the web view with their assets
+    /// HTML pages on the ag server, served with their assets
     Pages {
         #[command(subcommand)]
         action: PagesAction,
@@ -329,7 +288,7 @@ enum Command {
         #[command(subcommand)]
         action: DataAction,
     },
-    /// Agent memory: link it into the store, list it, read it
+    /// Agent memory on the ag server: link it, list it, read it
     Memory {
         #[command(subcommand)]
         action: MemoryAction,
@@ -436,6 +395,12 @@ fn notices(name: &str, command: &Command) {
 // server's, so the command only says where to go.
 const SERVE_GONE: &str = "`ag serve` is gone: the web view is the ag server's. Run `ag server import <store>` and `ag server start` on the machine that serves, and `ag remote set <url>` then `ag remote login` on the others.";
 
+// `ag setup` and `ag sync` made and synced the store, a git repo of the
+// shared data; an ag server holds that data now. Both stay for one release
+// to say so.
+const SETUP_GONE: &str = "`ag setup` is gone: an ag server holds the docs, sheets, memory, skills and secrets. Run `ag remote set <url>` then `ag remote login` to use one, or `ag server init` to run one on this machine, and `ag server import <store>` there to move an old store.";
+const SYNC_GONE: &str = "`ag sync` is gone: an ag server holds the docs, sheets, memory, skills and secrets, and every change goes to it at once. Run `ag remote set <url>` then `ag remote login` to use one, or `ag server init` to run one on this machine, and `ag server import <store>` there to move an old store.";
+
 fn main() -> ExitCode {
     let name = invoked_name();
     // `COMPLETE=<shell> ag` prints the completion that `ag shell` loads,
@@ -460,6 +425,14 @@ fn main() -> ExitCode {
             eprintln!("{name}: {SERVE_GONE}");
             return ExitCode::from(2);
         }
+        Command::Setup { .. } => {
+            eprintln!("{name}: {SETUP_GONE}");
+            return ExitCode::from(2);
+        }
+        Command::Sync { .. } => {
+            eprintln!("{name}: {SYNC_GONE}");
+            return ExitCode::from(2);
+        }
         _ => {}
     }
     match run(cli) {
@@ -476,35 +449,24 @@ fn main() -> ExitCode {
     }
 }
 
-// Links the project's skills into the repo, from the server's copy when this
-// machine uses one, and says how to write them. With a server, the project's
-// rules come from its copy too, linked as the session-start hook links them,
+// Links the project's rules, its `.worktreeinclude` and its skills from
+// this machine's copy of the server's, as the session-start hook links them,
 // so that init and the hook agree. A failed fetch or link does not undo the
 // init: the session-start hook tries again.
-fn init_kit(
-    home: &Home,
-    project: &Project,
-    remote: ag_core::Result<Option<ag_core::remote::Remote>>,
-) -> Vec<String> {
+fn init_kit(project: &Project, remote: &ag_core::remote::Remote) -> Vec<String> {
     let mut lines = Vec::new();
-    let linked = match remote {
-        Ok(Some(remote)) => {
-            let mirror = remote.mirror();
-            match remote.fetch_kit(Some(&project.name)) {
-                Ok(_) => {
-                    lines.extend(init_server_rules(&mirror, project));
-                    ag_core::skills::link(&mirror, &project.name, &project.root)
-                }
-                Err(e) => {
-                    lines.push(format!(
-                        "rules: not linked yet ({e}); the session-start hook links them"
-                    ));
-                    Err(e)
-                }
-            }
+    let mirror = remote.mirror();
+    let linked = match remote.fetch_kit(Some(&project.name)) {
+        Ok(_) => {
+            lines.extend(init_server_links(&mirror, project));
+            ag_core::skills::link(&mirror, &project.name, &project.root)
         }
-        Ok(None) => ag_core::skills::link(home, &project.name, &project.root),
-        Err(e) => Err(e),
+        Err(e) => {
+            lines.push(format!(
+                "rules: not linked yet ({e}); the session-start hook links them"
+            ));
+            Err(e)
+        }
     };
     match linked {
         Ok(linked) => lines.extend(
@@ -523,10 +485,11 @@ fn init_kit(
     lines
 }
 
-// Links the project's rules from the server's copy, in place of a link that
-// the store made.
-fn init_server_rules(mirror: &Home, project: &Project) -> Vec<String> {
-    let said = match ag_core::kit::link_project_rules(mirror, project) {
+// Links the project's rules and its `.worktreeinclude` from the server's
+// copy, in place of a link that an old store made.
+fn init_server_links(mirror: &Home, project: &Project) -> Vec<String> {
+    use ag_core::kit;
+    let mut said = match kit::link_project_rules(mirror, project) {
         Ok(said) => said,
         Err(e) => {
             return vec![format!(
@@ -534,33 +497,72 @@ fn init_server_rules(mirror: &Home, project: &Project) -> Vec<String> {
             )];
         }
     };
-    let source = ag_core::kit::rules_file(mirror, ag_core::docs::Scope::Project(&project.name));
+    match kit::link_project_include(mirror, project) {
+        Ok(more) => said.extend(more),
+        Err(e) => said.push(format!(
+            "{}: not linked yet ({e}); the session-start hook links it",
+            kit::WORKTREE_INCLUDE_LINK
+        )),
+    }
     let mut lines: Vec<String> = said
         .into_iter()
         .filter(|l| !l.ends_with(": linked from the server"))
         .collect();
-    if std::fs::read_link(project.root.join(rules::FILE)).is_ok_and(|t| t == source) {
-        lines.insert(0, format!("./{} -> {}", rules::FILE, source.display()));
+    let sources = [
+        (
+            kit::WORKTREE_INCLUDE_LINK,
+            kit::worktree_include_file(mirror, &project.name),
+        ),
+        (
+            rules::FILE,
+            kit::rules_file(mirror, ag_core::docs::Scope::Project(&project.name)),
+        ),
+    ];
+    for (name, source) in sources {
+        if std::fs::read_link(project.root.join(name)).is_ok_and(|t| t == source) {
+            lines.insert(0, format!("./{name} -> {}", source.display()));
+        }
     }
     lines
 }
 
-// The commands that an ag server answers when this machine uses one. Any
-// other command, or a machine with no server, gets the Cli back.
+// What a shared command needs from the ag server, as the message of a
+// machine that uses none says it: "docs live on an ag server: …".
+fn lives(command: &Command) -> &'static str {
+    match command {
+        Command::Review { .. }
+        | Command::Comments { .. }
+        | Command::Search { .. }
+        | Command::Docs { .. }
+        | Command::Url { .. } => "docs live",
+        Command::Brief { .. } => "docs and sheets live",
+        Command::Memory { .. } => "agent memory lives",
+        Command::Skills { .. } => "skills live",
+        Command::Rules { .. } => "rules live",
+        Command::Sheets { .. } => "sheets live",
+        Command::Pages { .. } => "pages live",
+        Command::Data {
+            action: DataAction::Hub(_),
+        } => "the hub settings live",
+        Command::Data { .. } => "datasets live",
+        Command::Init => "a project's rules and skills live",
+        _ => "the shared data lives",
+    }
+}
+
+// The commands of the shared data, which the ag server answers. A few read
+// only files of this machine and need none: `docs check --path`, `docs list`
+// and `docs get` with `--legacy`, and `skills check <path>`. Any other
+// command gets the Cli back.
 fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>, Cli>> {
-    let serves = matches!(
+    let shared = matches!(
         &cli.command,
         Command::Review { .. }
             | Command::Comments { .. }
             | Command::Search { .. }
             | Command::Docs { .. }
             | Command::Url { .. }
-            | Command::Memory {
-                action: MemoryAction::List
-                    | MemoryAction::Read { .. }
-                    | MemoryAction::Show { .. }
-                    | MemoryAction::Link { .. }
-            }
+            | Command::Memory { .. }
             | Command::Skills { .. }
             | Command::Rules { .. }
             | Command::Brief { .. }
@@ -568,12 +570,26 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
             | Command::Pages { .. }
             | Command::Data { .. }
     );
-    if !serves {
+    if !shared {
         return Ok(Err(cli));
     }
-    let Some(remote) = ag_core::remote::Remote::configured()? else {
-        return Ok(Err(cli));
-    };
+    match &cli.command {
+        Command::Docs {
+            action: DocsAction::Check {
+                path: Some(path), ..
+            },
+        } => return Ok(Ok(docs_cmd::check_path(cwd, path)?)),
+        Command::Docs { action } => {
+            if let Some(lines) = docs_cmd::legacy(cwd, action)? {
+                return Ok(Ok(lines));
+            }
+        }
+        Command::Skills {
+            action: SkillsAction::Check { path: Some(path) },
+        } => return Ok(Ok(agents_cmd::check_skill_path(cwd, path)?)),
+        _ => {}
+    }
+    let remote = remote_cmd::require(lives(&cli.command))?;
     let lines = match cli.command {
         Command::Review {
             doc,
@@ -613,7 +629,7 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
         // Rules and skills come from the server's copy on this machine,
         // fetched fresh first.
         Command::Skills { action } if action.is_hub() => {
-            hub_cmd::run(&hub_cmd::Hub::Server(&remote), cwd, action)?
+            hub_cmd::run(&hub_cmd::Hub(&remote), cwd, action)?
         }
         Command::Skills { action } => {
             let here = ag_core::Project::find_optional(cwd)?;
@@ -622,10 +638,10 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
             lines
         }
         Command::Rules {
-            action: action @ RulesAction::Install { .. },
+            action: RulesAction::Install { agent, all },
         } => {
             let mut lines = remote.fetch_kit(None)?;
-            lines.extend(agents_cmd::rules(&remote.mirror(), cwd, action)?);
+            lines.extend(agents_cmd::install_rules(&remote.mirror(), agent, all)?);
             lines
         }
         Command::Rules { action } => rules_cmd::remote(&remote, cwd, action)?,
@@ -636,7 +652,7 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
             action: DataAction::Hub(args),
         } => data_hub::run(args)?,
         Command::Data { action } => data_cmd::data_served(&remote, cwd, action)?,
-        _ => unreachable!("only the served commands reach here"),
+        _ => unreachable!("only the shared commands reach here"),
     };
     Ok(Ok(lines))
 }
@@ -721,160 +737,26 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         return Ok(runner_cmd::runner(&std::env::current_dir()?, action)?.into());
     }
     let cwd = std::env::current_dir()?;
-    // With an ag server, the doc commands go to it, and need no store.
+    // The shared data is the ag server's: those commands go to it.
     let cli = match served(cli, &cwd)? {
         Ok(lines) => return Ok(lines.into()),
         Err(cli) => cli,
     };
+    // The a3t home is this machine's cache of the server's data.
     let home = Home::locate()?;
     let lines = match cli.command {
-        Command::Setup {
-            store_remote,
-            vault_remote,
-            no_vault,
-            web_url,
-            web_url_here,
-            owner,
-            hub_endpoint,
-            hub_namespace,
-            hub_token,
-            global_gitignore,
-            drop,
-        } => {
-            let remotes = setup::remotes(&home, store_remote, vault_remote, no_vault)?;
-            let global_ignore = if global_gitignore {
-                setup::GlobalIgnore::FromStore { drop }
-            } else {
-                setup::GlobalIgnore::Keep
-            };
-            let mut lines = setup::setup(
-                &home,
-                &remotes,
-                setup::WebUrl {
-                    shared: web_url.as_deref(),
-                    here: web_url_here.as_deref(),
-                },
-                global_ignore,
-            )?;
-            let written = UserSettings::update(user_settings::Update {
-                owner,
-                hub_endpoint,
-                hub_namespace,
-                hub_token,
-            })?;
-            if let Some(path) = written {
-                lines.push(format!("{} written", path.display()));
-            }
-            lines
-        }
         Command::Init => {
             let project = Project::find(&cwd)?;
-            // A machine that uses an ag server needs no store: the project's
-            // folder is then only this machine's cache.
-            let remote = ag_core::remote::Remote::configured();
-            let server = !matches!(remote, Ok(None));
-            let dir = init::init(&home, &project, server)?;
+            let remote = remote_cmd::require(lives(&Command::Init))?;
+            let dir = init::init(&home, &project)?;
             let mut lines = vec![format!("./{} -> {}", init::LINK_NAME, dir.display())];
-            // A refused rules link does not hold back the other link. With
-            // a server, the rules come from its copy, linked below.
-            let rules_linked = match &remote {
-                Ok(Some(_)) => Ok(false),
-                _ => rules::link(&home, &project),
-            };
-            let include_linked = worktree_include::link(&home, &project);
-            if rules_linked? {
-                lines.push(format!(
-                    "./{} -> {}",
-                    rules::FILE,
-                    rules::target().display()
-                ));
-            }
-            if include_linked? {
-                lines.push(format!(
-                    "./{} -> {}",
-                    worktree_include::LINK.link_name,
-                    worktree_include::LINK.target().display()
-                ));
-            }
-            lines.extend(init_kit(&home, &project, remote));
+            lines.extend(init_kit(&project, &remote));
             lines
         }
         Command::Path { user: true } => vec![home.user().display().to_string()],
         Command::Path { user: false } => {
             let project = Project::find(&cwd)?;
             vec![home.project(&project.name).display().to_string()]
-        }
-        Command::Review {
-            doc,
-            user,
-            project,
-            done,
-            poll,
-            timeout,
-        } => docs_cmd::review(
-            &home,
-            &cwd,
-            ReviewRequest {
-                doc,
-                user,
-                project,
-                done,
-                poll,
-                timeout,
-            },
-        )?,
-        Command::Brief { address } => docs_cmd::brief(&home, &address)?,
-        Command::Docs { action } => docs_cmd::docs(&home, &cwd, action)?,
-        Command::Search {
-            words,
-            limit,
-            kind,
-            disposition,
-            all,
-        } => docs_cmd::search(&home, words, limit, kind, disposition, all)?,
-        Command::Url { doc, user, project } => docs_cmd::url(&home, &cwd, &doc, user, project)?,
-        Command::Sync { here, plan } => {
-            // Only these two read the folder's project: a plain sync works
-            // from any folder, also one with a broken az.toml.
-            let current = || Project::find_optional(&cwd).map(|p| p.map(|p| p.name));
-            // With a server, the sync keeps doc edits on this machine and
-            // says so; the docs it would have pushed are still checked.
-            let remote = if plan {
-                None
-            } else {
-                ag_core::remote::Remote::configured().ok().flatten()
-            };
-            let pushed = remote
-                .as_ref()
-                .map(|_| docs_cmd::outgoing_docs(&home))
-                .unwrap_or_default();
-            let mut lines = if plan {
-                sync::plan(&home, current()?.as_deref())?
-            } else if here {
-                let Some(project) = current()? else {
-                    return Err(ag_core::Error::new(format!(
-                        "--here needs a folder with an ag.toml, and {} has none",
-                        cwd.display()
-                    )));
-                };
-                sync::sync_project(&home, &project)?
-            } else {
-                sync::sync(&home)?
-            };
-            // The docs the sync pushed are checked too, diagrams and all,
-            // from the files the sync listed, so no git command is added.
-            if !plan {
-                let mut checked = pushed.clone();
-                checked.extend(docs_cmd::docs_of(&ag_core::screen::take_listed()));
-                if here {
-                    let project = current()?;
-                    checked.retain(|(p, _)| p == &project);
-                }
-                checked.sort();
-                checked.dedup();
-                lines.extend(docs_cmd::outgoing_problems(&home, &checked));
-            }
-            lines
         }
         // Each line prints as soon as it is known, so a slow check never
         // leaves the screen empty.
@@ -885,6 +767,7 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         Command::Key { action } => return secrets_cmd::key(action),
         Command::Secrets { action } => return secrets_cmd::secrets(&cwd, action),
         Command::Devices { action } => return vault_cmd::devices(action),
+        Command::Hooks { action } => agents_cmd::hooks(&home, action)?,
         Command::Guard
         | Command::Hook { .. }
         | Command::Update { .. }
@@ -902,28 +785,23 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         | Command::Run { .. }
         | Command::Runs { .. }
         | Command::Runner { .. }
-        | Command::Serve { .. } => {
+        | Command::Serve { .. }
+        | Command::Setup { .. }
+        | Command::Sync { .. }
+        | Command::Review { .. }
+        | Command::Comments { .. }
+        | Command::Search { .. }
+        | Command::Docs { .. }
+        | Command::Url { .. }
+        | Command::Memory { .. }
+        | Command::Skills { .. }
+        | Command::Rules { .. }
+        | Command::Brief { .. }
+        | Command::Sheets { .. }
+        | Command::Pages { .. }
+        | Command::Data { .. } => {
             unreachable!("handled above")
         }
-        Command::Hooks { action } => agents_cmd::hooks(&home, action)?,
-        Command::Rules { action } => agents_cmd::rules(&home, &cwd, action)?,
-        Command::Sheets { action } => data_cmd::sheets(&home, &cwd, action)?,
-        Command::Pages { action } => data_cmd::pages(&home, &cwd, action)?,
-        Command::Data {
-            action: DataAction::Hub(args),
-        } => data_hub::run(args)?,
-        Command::Data { action } => data_cmd::data(&home, &cwd, action)?,
-        Command::Memory { action } => agents_cmd::memory(&home, &cwd, action)?,
-        Command::Skills { action } if action.is_hub() => {
-            hub_cmd::run(&hub_cmd::Hub::Store(&home), &cwd, action)?
-        }
-        Command::Skills { action } => agents_cmd::skills(&home, &cwd, action)?,
-        Command::Comments {
-            doc,
-            user,
-            project,
-            action,
-        } => docs_cmd::comments(&home, &cwd, &doc, user, project, action)?,
     };
     Ok(lines.into())
 }

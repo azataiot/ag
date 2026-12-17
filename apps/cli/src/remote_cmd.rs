@@ -29,7 +29,7 @@ pub enum RemoteAction {
     Status,
     /// Forget this machine's tokens for the server
     Logout,
-    /// Stop using the server: the doc commands use the store again
+    /// Stop using the server: the commands for shared data then say how to set one
     Unset,
     /// Print a token for an agent that cannot read ~/.ag, such as one in a
     /// sandbox: it goes in the agent's AG_TOKEN and acts as that agent alone
@@ -251,14 +251,20 @@ pub fn review(remote: &Remote, cwd: &Path, req: ReviewRequest) -> Result<Vec<Str
             .map_err(missing)?;
         return Ok(vec![format!("answered round {round}")]);
     }
+    record_handoff(
+        remote,
+        cwd,
+        project.as_deref(),
+        &doc,
+        req.project.as_deref(),
+    );
     let start = Instant::now();
     let timeout = Duration::from_secs(req.timeout);
     let poll = Duration::from_secs(req.poll.max(1));
+    // The first look comes before the timeout is read, so a wait of 0 still
+    // says whether the doc is there and what state it is in.
     loop {
         let left = timeout.saturating_sub(start.elapsed());
-        if left.is_zero() {
-            return Ok(timed_out_lines(&doc));
-        }
         // The server holds each look open for up to a minute, so a wait
         // costs one request a minute rather than one a poll.
         match remote.review(project.as_deref(), &doc, left.min(Duration::from_secs(60))) {
@@ -283,6 +289,39 @@ pub fn review(remote: &Remote, cwd: &Path, req: ReviewRequest) -> Result<Vec<Str
             }
             Err(e) => return Err(missing(e)),
         }
+        if timeout.saturating_sub(start.elapsed()).is_zero() {
+            return Ok(timed_out_lines(&doc));
+        }
+    }
+}
+
+// A hand-off with no record is a state the web view shows, so a failed
+// write never stops the wait, and a doc that is not there yet is left to the
+// wait, which says so. With --project the record names that project, and
+// the checkout only when the current folder belongs to it.
+fn record_handoff(
+    remote: &Remote,
+    cwd: &Path,
+    doc_project: Option<&str>,
+    doc: &str,
+    named: Option<&str>,
+) {
+    let here = ag_core::Project::find_optional(cwd).ok().flatten();
+    let here_name = here.as_ref().map(|p| p.name.as_str());
+    let (project, checkout) = match named {
+        None => (here_name, true),
+        Some(named) => (Some(named), here_name == Some(named)),
+    };
+    let handoff = ag_core::provenance::handoff(
+        &remote.machine,
+        checkout.then_some(cwd),
+        project,
+        here.as_ref().map(|p| p.root.as_path()),
+    );
+    match remote.handoff(doc_project, doc, &handoff) {
+        Ok(_) => {}
+        Err(e) if e.kind() == ag_core::ErrorKind::NotFound => {}
+        Err(e) => eprintln!("ag: cannot record the hand-off of {doc}: {e}"),
     }
 }
 
@@ -328,12 +367,13 @@ pub fn search(
     disposition: Option<String>,
     all: bool,
 ) -> Result<Vec<String>> {
-    if disposition.is_some() {
-        return Err(Error::invalid(
-            "--disposition is not available with an ag server yet",
-        ));
-    }
-    let hits = remote.search(&words.join(" "), limit, kind.as_deref(), all)?;
+    let hits = remote.search(
+        &words.join(" "),
+        limit,
+        kind.as_deref(),
+        disposition.as_deref(),
+        all,
+    )?;
     if hits.is_empty() {
         return Ok(vec!["No matches".to_string()]);
     }
@@ -525,7 +565,12 @@ pub fn brief(remote: &Remote, address: &str) -> Result<Vec<String>> {
         .iter()
         .map(|l| ag_core::brief::plain(l))
         .collect();
-    let at = ag_core::brief::line("address", format!("{}{}", remote.url, route.path()));
+    // The stored path, so a doc asked for in another case is named as kept.
+    let path = match &answer.path {
+        Some(p) if p.starts_with('/') && !p.chars().any(char::is_control) => p.clone(),
+        _ => route.path(),
+    };
+    let at = ag_core::brief::line("address", format!("{}{path}", remote.url));
     lines.insert(lines.len().min(1), at);
     Ok(lines)
 }
@@ -548,9 +593,6 @@ fn offline_note(at: Option<u64>) -> String {
     }
 }
 
-// A doc the server does not have may be one written as a file and pushed
-// with `ag sync`, which never reaches the server. The error says how to
-// create it there.
 // A doc the server lacks. When an old store of this machine has one of that
 // name, the message says so and how to read or copy it: the old copy never
 // stands in for the server's.
@@ -586,7 +628,7 @@ fn not_on_server(
         ));
     }
     Error::not_found(format!(
-        "{e} on the ag server at {}. A doc written as a file and pushed with `ag sync` is not on the server: create it with `ag docs put{flag} {doc} <file> --base new`, or the write_doc tool",
+        "{e} on the ag server at {}. A doc written as a file under ./a3t is not on the server: create it with `ag docs put{flag} {doc} <file> --base new`, or the write_doc tool",
         remote.url
     ))
 }
@@ -620,8 +662,13 @@ pub fn memory(remote: &Remote, cwd: &Path, action: MemoryAction) -> Result<Vec<S
             Ok(Vec::new())
         }
         MemoryAction::Show { .. } => Err(Error::invalid(
-            "this machine uses an ag server, which keeps memory as notes, not per agent folder: list them with `ag memory list` and print one with `ag memory read <path>`",
+            "the ag server keeps memory as notes, not per agent folder: list them with `ag memory list` and print one with `ag memory read <path>`",
         )),
+        MemoryAction::Restore { agent, machine } => Ok(vec![ag_core::memory::served::restore(
+            remote,
+            ag_core::memory::Agent::parse(&agent)?,
+            &machine,
+        )?]),
         // The agent's folder links to this machine's cache of the server's
         // notes, and needs no store.
         MemoryAction::Link { agent, adopt_link } => {
@@ -630,6 +677,5 @@ pub fn memory(remote: &Remote, cwd: &Path, action: MemoryAction) -> Result<Vec<S
             let project = ag_core::Project::find_optional(cwd)?;
             ag_core::memory::served::link(&home, remote, agent, project.as_ref(), adopt_link)
         }
-        _ => unreachable!("only the served memory actions reach here"),
     }
 }

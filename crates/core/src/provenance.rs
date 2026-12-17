@@ -173,23 +173,38 @@ fn login() -> Option<String> {
         .filter(|name| !name.is_empty())
 }
 
-// None when the latest record shows the same state.
-pub fn record(
-    home: &Home,
-    doc: &Doc,
+// What a client knows of a hand-off: where it happened. The server that
+// keeps the record adds the time, the agent and the doc's content.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Handoff {
+    pub machine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    #[serde(default)]
+    pub linked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncommitted: Option<usize>,
+}
+
+// The hand-off of this machine, from the checkout at `cwd` when there is one.
+pub fn handoff(
+    machine: &str,
     cwd: Option<&Path>,
     project: Option<&str>,
     project_root: Option<&Path>,
-    by: Option<&Detected>,
-) -> Result<Option<PathBuf>> {
-    let machine = home.settings()?.machine;
+) -> Handoff {
     let user_home = crate::home::user_home().ok().filter(|h| h.is_dir());
     let checkout = cwd.and_then(|cwd| checkout(cwd, user_home.as_deref(), project_root));
-    let record = Record {
-        at: stamp::now(),
-        agent: by.map(|d| d.name.clone()),
-        session: by.and_then(|d| d.session.clone()),
-        machine: machine.clone(),
+    Handoff {
+        machine: machine.to_string(),
         user: login(),
         project: project.map(str::to_string),
         worktree: checkout.as_ref().map(|c| c.worktree.clone()),
@@ -197,6 +212,33 @@ pub fn record(
         branch: checkout.as_ref().and_then(|c| c.branch.clone()),
         commit: checkout.as_ref().and_then(|c| c.commit.clone()),
         uncommitted: checkout.as_ref().map(|c| c.uncommitted),
+    }
+}
+
+// Keeps the record of a hand-off beside the doc. None when the latest
+// record shows the same state.
+pub fn record(
+    home: &Home,
+    doc: &Doc,
+    handoff: Handoff,
+    by: Option<&Detected>,
+) -> Result<Option<PathBuf>> {
+    let machine = handoff.machine;
+    if machine.trim().is_empty() {
+        return Err(crate::Error::invalid("a hand-off needs the machine's name"));
+    }
+    let record = Record {
+        at: stamp::now(),
+        agent: by.map(|d| d.name.clone()),
+        session: by.and_then(|d| d.session.clone()),
+        machine: machine.clone(),
+        user: handoff.user,
+        project: handoff.project,
+        worktree: handoff.worktree,
+        linked: handoff.linked,
+        branch: handoff.branch,
+        commit: handoff.commit,
+        uncommitted: handoff.uncommitted,
         blob: docs::content_id(home, doc)?,
     };
     let dir = doc.provenance_dir();

@@ -4685,31 +4685,6 @@ fn a_doc_that_is_only_a_file_fails_loudly_and_its_url_is_the_servers() {
 }
 
 #[test]
-fn a_sync_keeps_a_doc_written_in_the_store_on_this_machine() {
-    let sb = Sandbox::new();
-    sb.setup("dev");
-    let server = sb.server();
-    sb.connect(&server, "dev");
-    let repo = sb.repo("app", "[project]\nname = \"demo\"\nstore = \"a3t\"\n");
-    std::fs::create_dir_all(sb.root.join("server-data/projects/demo/docs")).unwrap();
-
-    // A chain doc written as a file in the store: the sync keeps it on this
-    // machine, since docs live on the server.
-    let store = sb.a3t_home("dev");
-    let file = store.join("projects/demo/docs/chain/index.md");
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, "# Chain\n").unwrap();
-    let synced = text(&sb.az("dev", &repo, &["sync"]));
-    assert!(
-        synced.contains("kept the edit to projects/demo/docs/chain on this machine")
-            && synced.contains("ag docs put --project demo chain <file>"),
-        "{synced}"
-    );
-    let shared = sb.git(&store, &["ls-files", "projects/demo/docs/chain"]);
-    assert!(shared.trim().is_empty(), "the doc was committed: {shared}");
-}
-
-#[test]
 fn green_merges_let_an_agent_merge_a_checked_and_reviewed_pull_request() {
     use std::os::unix::fs::PermissionsExt;
     let sb = Sandbox::new();

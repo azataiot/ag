@@ -1,27 +1,17 @@
 use crate::docs::{self, Route, Scope};
 use crate::{Error, Home, Result, comments, provenance, sheets};
-use std::path::Path;
 
-// What a new agent needs to join the work on a doc or a sheet: the file, the
-// state of the review and the commands to go on. It reads the local store
-// and writes nothing.
+// What a new agent needs to join the work on a doc or a sheet: the state of
+// the review and the commands to go on. The ag server reads its own folder
+// for it, writes nothing, and answers a machine that has none of the files,
+// so the brief names the ag commands that fetch them in place of paths, and
+// leaves the address to the machine, which knows the server's.
 pub struct Brief {
     pub lines: Vec<String>,
     pub warnings: Vec<String>,
-}
-
-pub fn brief(home: &Home, address: &str) -> Result<Brief> {
-    of_route(home, &doc_or_sheet(address)?, Seen::Store)
-}
-
-// Who reads the brief: a machine with its own store, or an ag server that
-// answers a machine that has none. The server's files are not on that
-// machine, so its brief names the ag commands that fetch them in place of
-// paths, and leaves the address to the machine, which knows the server's.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Seen {
-    Store,
-    Server,
+    // The web path of the doc or sheet as stored, which can differ in case
+    // from the one asked for on a case-insensitive disk.
+    pub path: String,
 }
 
 // The route of an address that names a doc or a sheet.
@@ -35,10 +25,10 @@ pub fn doc_or_sheet(address: &str) -> Result<Route> {
     }
 }
 
-pub fn of_route(home: &Home, route: &Route, seen: Seen) -> Result<Brief> {
+pub fn of_route(home: &Home, route: &Route) -> Result<Brief> {
     match route {
-        Route::Doc { project, name } => doc(home, project.as_deref(), name, seen),
-        Route::Sheet { project, name } => sheet(home, project, name, seen),
+        Route::Doc { project, name } => doc(home, project.as_deref(), name),
+        Route::Sheet { project, name } => sheet(home, project, name),
         other => Err(Error::invalid(format!(
             "{} is not the address of a doc or a sheet",
             other.path()
@@ -62,46 +52,18 @@ fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
-fn shown(path: &Path) -> String {
-    match crate::home::user_home().ok().filter(|h| h.is_dir()) {
-        Some(home) => provenance::tilde(path, Some(&home)),
-        None => path.display().to_string(),
-    }
-}
-
-fn in_repo(home: &Home, project: &str, path: &Path, folder: bool) -> Option<String> {
-    let rel = path.strip_prefix(home.project(project)).ok()?;
-    let parts: Vec<String> = rel
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    let slash = if folder { "/" } else { "" };
-    Some(line(
-        "in repo",
-        format!(
-            "./a3t/{}{slash} in a checkout of {project}, after `ag init`",
-            parts.join("/")
-        ),
-    ))
-}
-
-fn address(home: &Home, route: &Route, brief: &mut Brief) {
-    match home.web_url() {
-        Ok(Some(base)) => brief
-            .lines
-            .push(line("address", format!("{base}{}", route.path()))),
-        Ok(None) => {}
-        Err(e) => brief.warnings.push(plain(&e.to_string())),
-    }
-}
-
-fn doc(home: &Home, project: Option<&str>, name: &str, seen: Seen) -> Result<Brief> {
+fn doc(home: &Home, project: Option<&str>, name: &str) -> Result<Brief> {
     let scope = project.map_or(Scope::User, Scope::Project);
     let found = docs::find(home, scope, name)?;
     let (project, name) = docs::stored_names(home, &found);
     let mut brief = Brief {
         lines: Vec::new(),
         warnings: Vec::new(),
+        path: Route::Doc {
+            project: project.clone(),
+            name: name.clone(),
+        }
+        .path(),
     };
     let facts: Vec<String> = ["type", "status"]
         .into_iter()
@@ -119,25 +81,13 @@ fn doc(home: &Home, project: Option<&str>, name: &str, seen: Seen) -> Result<Bri
             format!("{title} ({})", facts.join(", "))
         },
     ));
-    let route = Route::Doc {
-        project: project.clone(),
-        name: name.clone(),
-    };
     let flag = match &project {
         Some(p) => format!("--project {p}"),
         None => "--user".to_string(),
     };
-    if seen == Seen::Store {
-        address(home, &route, &mut brief);
-        brief.lines.push(line("file", shown(&found.path)));
-        if let Some(p) = &project {
-            brief.lines.extend(in_repo(home, p, &found.path, false));
-        }
-    } else {
-        brief
-            .lines
-            .push(line("fetch", format!("ag docs get {name} {flag}")));
-    }
+    brief
+        .lines
+        .push(line("fetch", format!("ag docs get {name} {flag}")));
 
     let loaded = comments::load(&found.comments_dir())?;
     brief.warnings.extend(
@@ -230,27 +180,22 @@ fn doc(home: &Home, project: Option<&str>, name: &str, seen: Seen) -> Result<Bri
     Ok(brief)
 }
 
-fn sheet(home: &Home, project: &str, name: &str, seen: Seen) -> Result<Brief> {
+fn sheet(home: &Home, project: &str, name: &str) -> Result<Brief> {
     let found = sheets::find(home, project, name)?;
     let (project, name) = sheets::stored_names(home, project, name);
-    let dir = home.project(&project).join("sheets").join(&name);
     let mut brief = Brief {
         lines: vec![line("sheet", plain(&found.title))],
         warnings: Vec::new(),
+        path: Route::Sheet {
+            project: project.clone(),
+            name: name.clone(),
+        }
+        .path(),
     };
-    let route = Route::Sheet {
-        project: project.clone(),
-        name: name.clone(),
-    };
-    if seen == Seen::Store {
-        address(home, &route, &mut brief);
-        brief.lines.extend(in_repo(home, &project, &dir, true));
-    } else {
-        brief.lines.push(line(
-            "fetch",
-            format!("ag sheets get {name} --tab <tab>, in a checkout of {project}"),
-        ));
-    }
+    brief.lines.push(line(
+        "fetch",
+        format!("ag sheets get {name} --tab <tab>, in a checkout of {project}"),
+    ));
     let width = found.tabs.iter().map(String::len).max().unwrap_or(0);
     if found.tabs.is_empty() {
         brief.lines.push(line("tabs", "none"));
@@ -261,8 +206,6 @@ fn sheet(home: &Home, project: &str, name: &str, seen: Seen) -> Result<Brief> {
                 let stored = docs::stored_path(home, &path);
                 if !std::fs::symlink_metadata(&stored).is_ok_and(|m| m.is_file()) {
                     "refused: no regular file for this tab".to_string()
-                } else if seen == Seen::Store {
-                    shown(&stored)
                 } else {
                     // The server's path means nothing on the reader's
                     // machine: the fetch line says how to read the tab.

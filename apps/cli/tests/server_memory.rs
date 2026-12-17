@@ -1,5 +1,5 @@
 // Agent memory on machines that use an ag server and have no store: `ag
-// init` and the session hooks work without `ag setup`, the agent's folder
+// init` and the session hooks need no store, the agent's folder
 // links to a cache of the server's notes, and the hooks write the notes
 // back and fetch what other machines wrote.
 

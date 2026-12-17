@@ -5,6 +5,7 @@ use super::{blocking, failed, reader, writer};
 use crate::serve::{App, Shared, Viewer};
 use ag_core::comments::{self, QuestionAnswer, Round, Thread};
 use ag_core::docs::{self, Scope};
+use ag_core::provenance;
 use ag_core::review::{self, Outcome};
 use ag_core::server::Actor;
 use axum::Json;
@@ -29,6 +30,7 @@ pub(super) fn mount(router: Router<Arc<App>>, doc: &str) -> Router<Arc<App>> {
         .route(&format!("{doc}/comments/{{id}}/replies"), post(reply))
         .route(&format!("{doc}/review"), get(wait))
         .route(&format!("{doc}/review/done"), post(done))
+        .route(&format!("{doc}/handoff"), post(handoff))
 }
 
 // The parts of a doc route: `project`, unless the doc is the user's, and
@@ -258,7 +260,7 @@ pub(super) async fn wait_for(
                 warnings,
             },
             Some(Outcome::Ended(status)) => Review::Ended { status },
-            Some(Outcome::TimedOut) | None => Review::Waiting,
+            None => Review::Waiting,
         };
         let now = Instant::now();
         if !matches!(review, Review::Waiting) || now >= until {
@@ -298,4 +300,52 @@ pub(super) fn answer(app: &App, actor: Actor, target: &Target) -> ag_core::Resul
     let doc = docs::find(&app.home, target.scope(), &target.doc)?;
     app.wrote(&Viewer(Some(actor)), "review.done", &doc.comments_dir());
     Ok(Answered { round })
+}
+
+#[derive(Serialize)]
+pub(super) struct Recorded {
+    // False when the latest record already showed the same state.
+    recorded: bool,
+}
+
+// An agent that waits on a doc says where it works: its machine, checkout
+// and branch. The doc's page shows the latest hand-off.
+async fn handoff(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(parts): Parts,
+    Json(input): Json<provenance::Handoff>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let target = Target::of(&parts);
+    blocking(move || match record_handoff(&app, actor, &target, input) {
+        Ok(recorded) => Json(recorded).into_response(),
+        Err(e) => failed(&app, &e),
+    })
+    .await
+}
+
+pub(super) fn record_handoff(
+    app: &App,
+    actor: Actor,
+    target: &Target,
+    input: provenance::Handoff,
+) -> ag_core::Result<Recorded> {
+    let by = actor.detected();
+    let doc = docs::find(&app.home, target.scope(), &target.doc)?;
+    let written = provenance::record(&app.home, &doc, input, by.as_ref())?;
+    if written.is_some() {
+        app.wrote(
+            &Viewer(Some(actor)),
+            "review.handoff",
+            &doc.provenance_dir(),
+        );
+    }
+    Ok(Recorded {
+        recorded: written.is_some(),
+    })
 }

@@ -2,15 +2,15 @@
 // rules every agent reads. With an ag server they are the server's, and
 // this machine's copy in the mirror is read-only: the AGENTS.md linked into
 // a checkout points there, so a change goes to the server and the mirror
-// takes it at once. Without a server they are the store's files.
+// takes it at once.
 
 use crate::agents_cmd::RulesAction;
 use crate::docs_cmd::{read_input, written_line};
-use ag_core::docs::{Base, Scope};
+use ag_core::docs::Scope;
 use ag_core::kit::{self, Rules};
 use ag_core::remote::{Remote, RulesAnswer};
 use ag_core::server::db::ApprovalState;
-use ag_core::{Error, Home, Project, Result, sync};
+use ag_core::{Error, Project, Result};
 use std::path::Path;
 
 // The project the rules belong to: none with --global, the named one with
@@ -52,14 +52,6 @@ pub(crate) fn label(project: Option<&str>) -> String {
     }
 }
 
-fn base(base: Option<&str>) -> Base<'_> {
-    match base {
-        None => Base::Any,
-        Some("new") => Base::New,
-        Some(revision) => Base::Revision(revision),
-    }
-}
-
 // Prints the text on stdout and its revision on stderr, as `ag docs get`
 // does, or says how to write rules that are not there yet.
 fn print(rules: Rules, project: Option<&str>, flag: &str) -> Result<Vec<String>> {
@@ -77,45 +69,7 @@ fn print(rules: Rules, project: Option<&str>, flag: &str) -> Result<Vec<String>>
     Ok(Vec::new())
 }
 
-// The rules of a machine with no server: the store's files.
-pub fn local(home: &Home, cwd: &Path, action: RulesAction) -> Result<Vec<String>> {
-    match action {
-        RulesAction::Install { .. } => unreachable!("ag rules install is handled apart"),
-        RulesAction::Get { global, project } => {
-            let flag = flag(global, project.as_deref());
-            let project = rules_project(cwd, global, project.as_deref())?;
-            let rules = kit::read_rules(home, scope(project.as_deref()))?;
-            print(rules, project.as_deref(), &flag)
-        }
-        RulesAction::Put {
-            file,
-            global,
-            project,
-            base: based_on,
-        } => {
-            let project = rules_project(cwd, global, project.as_deref())?;
-            let text = read_input(&file)?;
-            let written = kit::write_rules(
-                home,
-                scope(project.as_deref()),
-                &text,
-                base(based_on.as_deref()),
-            )?;
-            let mut lines = vec![written_line(
-                &label(project.as_deref()),
-                written.created,
-                written.changed,
-                &written.revision,
-            )];
-            if written.changed {
-                lines.extend(sync::sync(home)?);
-            }
-            Ok(lines)
-        }
-    }
-}
-
-// The rules of a machine that uses a server.
+// The rules on the ag server.
 pub fn remote(remote: &Remote, cwd: &Path, action: RulesAction) -> Result<Vec<String>> {
     match action {
         RulesAction::Install { .. } => unreachable!("ag rules install is handled apart"),

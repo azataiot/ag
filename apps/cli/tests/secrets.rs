@@ -1340,7 +1340,7 @@ fn doctor_finishes_when_the_keychain_never_answers() {
     let out = child.wait_with_output().unwrap();
     assert_ok(&out);
     let doctor = stdout(&out);
-    assert!(doctor.starts_with("home: "), "{doctor}");
+    assert!(doctor.starts_with("server: "), "{doctor}");
     assert!(
         doctor.contains("machine key: cannot read the keychain stand-in"),
         "{doctor}"
