@@ -75,6 +75,10 @@ From then on these commands go to the server instead of the store:
 | `ag docs check <doc>` | Check the doc's typed questions and mermaid diagrams. `ag docs put` and `write_doc` refuse a diagram that does not parse. `ag docs fold` points to `ag server fold`, which runs where the server does |
 | `ag rules get`, `ag rules put <file> --base <revision>` | A project's `AGENTS.md`, or the global rules with `--global`. A put refreshes this machine's copy, which the repo's `AGENTS.md` links to |
 | `ag memory list`, `ag memory read <path> [--user]` | The memory notes of the person and of this project, and one note's text. `ag memory show` reads agent folders in a store, so it points to these |
+| `ag sheets set`, `list`, `get` | Write one tab of a sheet from a CSV file, list the sheets, and print one tab |
+| `ag pages add <name> <file or folder>`, `ag pages list` | Send a page whole, an HTML file or a folder with `index.html`, up to 40 MiB, and list the pages. A page that holds a symlink is refused before anything is sent |
+| `ag data list`, `push`, `add`, `pull` | Dataset pointers live on the server; the upload and download to the hub still run on this machine, with its hub settings and the hub token from the vault |
+| `ag brief <address>` | The brief of a doc or a sheet, with the `ag` commands that fetch its files in place of the server's paths |
 
 Rules and skills come from the server too. The session-start hook fetches the global rules, the hub skills and the project's rules and skills into `~/.ag/mirror`, links the project's `AGENTS.md` and skills into the repo, and links the hub skills for each installed agent, as a store's hook does. `ag skills list`, `ag skills link`, `ag skills install` and `ag rules install` fetch first and then work from that copy. The linked `AGENTS.md` is read-only: `ag rules get` and `ag rules put` read and write the rules on the server, and a put updates this machine's copy at once. An agent's change to the global rules waits for its person's yes. A repo with its own `AGENTS.md` keeps it, and a link the store made gives way to the server's. When the server cannot be reached, the links stay as the last fetch left them.
 
@@ -174,6 +178,10 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 | `GET /{scope}/docs/{doc}/review?wait=N`, `POST …/review/done` | Wait up to a minute for a round, and answer it |
 | `GET /search?q=…` | Search, with matched words in `[` and `]` |
 | `GET /{scope}/memory`, `GET`, `PUT /{scope}/memory/{path}` | Agents' memory notes: markdown under the scope's `memory/` folder |
+| `GET /p/<project>/sheets`, `GET`, `PUT /p/<project>/sheets/{sheet}/tabs/{tab}` | The sheets with their tabs, and one tab's CSV as `text`, read or written whole. A new tab joins the sheet |
+| `GET /p/<project>/pages`, `PUT /p/<project>/pages/{page}` | The pages with their sizes, and a page replaced whole: `files`, each a `path` inside the page and its `content` in base64, one of them `index.html` |
+| `GET /p/<project>/datasets`, `GET`, `PUT /p/<project>/datasets/{name}` | The dataset pointers, and one pointer: a read answers `{"dataset": null}` when there is none. A write takes the pointer's fields and is checked as a read is |
+| `GET /{scope}/docs/{doc}/brief`, `GET /p/<project>/sheets/{sheet}/brief` | The brief of a doc or a sheet as `lines` and `warnings`, with no address and no server path |
 | `GET`, `PUT /{scope}/rules` | The rules: `u` is the global `AGENTS.md`, a project its own. Read gives `text` and `revision`; write takes `text` and `base` |
 | `GET /tasks?state=S`, `GET /p/<project>/tasks?state=S` | The tasks of every project the caller reads, or of one. `state` is `active` (the default), `open`, `claimed`, `done` or `all` |
 | `POST /p/<project>/tasks`, `GET /p/<project>/tasks/{n}` | Add a task (`title`, `body`), and read one with its `steps` |

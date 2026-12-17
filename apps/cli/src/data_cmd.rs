@@ -1,5 +1,6 @@
 use crate::secrets_cmd;
 use ag_core::docs::Listed;
+use ag_core::remote::Remote;
 use ag_core::user_settings::UserSettings;
 use ag_core::{Home, Project, Result, datasets, pages, sheets};
 use clap::{Args, Subcommand};
@@ -113,45 +114,154 @@ pub fn pages(home: &Home, cwd: &Path, action: PagesAction) -> Result<Vec<String>
     }
 }
 
+// `ag sheets` on a machine with an ag server: the sheets are the server's.
+pub fn sheets_served(remote: &Remote, cwd: &Path, action: SheetsAction) -> Result<Vec<String>> {
+    let project = Project::find(cwd)?;
+    match action {
+        SheetsAction::Set { name, tab, file } => {
+            let csv = std::fs::read_to_string(&file)
+                .map_err(|e| ag_core::Error::new(format!("{}: {e}", file.display())))?;
+            remote.put_sheet_tab(&project.name, &name, &tab, &csv)?;
+            Ok(vec![format!("{name}: tab {tab} written")])
+        }
+        SheetsAction::List => {
+            let listed = remote.sheets(&project.name)?;
+            warn_server(&listed.unreadable);
+            Ok(listed
+                .sheets
+                .into_iter()
+                .map(|s| format!("{}: {}", s.name, s.tabs.join(", ")))
+                .collect())
+        }
+        SheetsAction::Get { name, tab } => {
+            let csv = remote.sheet_tab(&project.name, &name, &tab)?;
+            std::io::Write::write_all(&mut std::io::stdout(), csv.as_bytes())?;
+            Ok(vec![])
+        }
+    }
+}
+
+// `ag pages` on a machine with an ag server: the page's files are read here
+// and sent whole, and the server replaces the page with them.
+pub fn pages_served(remote: &Remote, cwd: &Path, action: PagesAction) -> Result<Vec<String>> {
+    let project = Project::find(cwd)?;
+    match action {
+        PagesAction::Add { name, path } => {
+            ag_core::docs::check_part(&name)?;
+            let files = pages::read_source(&path)?;
+            remote.put_page(&project.name, &name, &files)?;
+            Ok(vec![format!("{name}: added")])
+        }
+        PagesAction::List => {
+            let listed = remote.pages(&project.name)?;
+            warn_server(&listed.unreadable);
+            Ok(listed
+                .pages
+                .into_iter()
+                .map(|p| format!("{} {} bytes", p.name, p.bytes))
+                .collect())
+        }
+    }
+}
+
+fn warn_server(unreadable: &[String]) {
+    for bad in unreadable {
+        eprintln!("ag: the server cannot read {bad}");
+    }
+}
+
 pub fn data(home: &Home, cwd: &Path, action: DataAction) -> Result<Vec<String>> {
     let project = Project::find(cwd)?;
     if let DataAction::List = action {
         let machine = home.settings()?.machine;
         let listing = datasets::list(home, &project.name)?;
-        let unreadable = listing
-            .unreadable
-            .into_iter()
-            .map(|n| format!("{n}  unreadable: fix or remove its file in the store"));
-        return Ok(listing
+        return Ok(dataset_lines(
+            listing.datasets,
+            listing.unreadable,
+            &machine,
+            "fix or remove its file in the store",
+        ));
+    }
+    hub_work(home, home, &project, action)
+}
+
+// `ag data` on a machine with an ag server: the pointers are the server's,
+// and the hub work runs here, on the machine's own files.
+pub fn data_served(remote: &Remote, cwd: &Path, action: DataAction) -> Result<Vec<String>> {
+    let project = Project::find(cwd)?;
+    if let DataAction::List = action {
+        let listing = remote.datasets(&project.name)?;
+        let found = listing
             .datasets
             .into_iter()
-            .map(|d| {
-                format!(
-                    "{}  {}  {}  {}  {}",
-                    d.name,
-                    d.repo,
-                    &d.revision[..d.revision.len().min(12)],
-                    d.pushed_at,
-                    datasets::keep_state(&d, &machine).label()
-                )
+            .map(|e| datasets::Dataset {
+                name: e.name,
+                ..e.dataset
             })
-            .chain(unreadable)
-            .collect());
+            .collect();
+        return Ok(dataset_lines(
+            found,
+            listing.unreadable,
+            &remote.machine,
+            "fix or remove its file on the ag server",
+        ));
     }
+    // Only the hub token is read through the vault, which the machine keeps
+    // on the server; no store is made or read for it.
+    hub_work(&Home::locate()?, remote, &project, action)
+}
+
+fn dataset_lines(
+    found: Vec<datasets::Dataset>,
+    unreadable: Vec<String>,
+    machine: &str,
+    fix: &str,
+) -> Vec<String> {
+    let unreadable = unreadable
+        .into_iter()
+        .map(|n| format!("{n}  unreadable: {fix}"));
+    found
+        .into_iter()
+        .map(|d| {
+            format!(
+                "{}  {}  {}  {}  {}",
+                d.name,
+                d.repo,
+                &d.revision[..d.revision.len().min(12)],
+                d.pushed_at,
+                datasets::keep_state(&d, machine).label()
+            )
+        })
+        .chain(unreadable)
+        .collect()
+}
+
+// The hub and its token. The settings and the token stay on this machine
+// for now; this is the one place that reads them, so they can move.
+fn hub(home: &Home, project: &Project) -> Result<datasets::Hub> {
     let access = UserSettings::load()?.hub()?;
     let token_name = access.token_name.clone();
-    let globals = secrets_cmd::globals(home, &project)?;
+    let globals = secrets_cmd::globals(home, project)?;
     if !globals.contains(&token_name) {
         return Err(ag_core::Error::new(format!(
             "this project does not use the hub token: run `ag secrets allow {token_name}` in it"
         )));
     }
-    let token = crate::vault_cmd::value(home, &project, &token_name)?.ok_or_else(|| {
+    let token = crate::vault_cmd::value(home, project, &token_name)?.ok_or_else(|| {
         ag_core::Error::new(format!(
             "no {token_name} in the vault: set it with `ag secrets set --global {token_name}`"
         ))
     })?;
-    let hub = datasets::hub(access, token);
+    Ok(datasets::hub(access, token))
+}
+
+fn hub_work(
+    home: &Home,
+    store: &dyn datasets::Pointers,
+    project: &Project,
+    action: DataAction,
+) -> Result<Vec<String>> {
+    let hub = hub(home, project)?;
     let keep_arg = |k: KeepArgs| datasets::KeepArg {
         path: k.keep,
         note: k.keep_note,
@@ -164,7 +274,7 @@ pub fn data(home: &Home, cwd: &Path, action: DataAction) -> Result<Vec<String>> 
             kind,
             keep,
         } => Ok(vec![datasets::push(
-            home,
+            store,
             &hub,
             &project.name,
             &name,
@@ -179,7 +289,7 @@ pub fn data(home: &Home, cwd: &Path, action: DataAction) -> Result<Vec<String>> 
             revision,
             keep,
         } => Ok(vec![datasets::add(
-            home,
+            store,
             &hub,
             &project.name,
             &name,
@@ -191,14 +301,14 @@ pub fn data(home: &Home, cwd: &Path, action: DataAction) -> Result<Vec<String>> 
             &keep_arg(keep),
         )?]),
         DataAction::Pull { name, to } => Ok(vec![datasets::pull(
-            home,
+            store,
             &hub,
             &project.name,
             &project.root,
             &name,
             to.as_deref(),
         )?]),
-        DataAction::List => unreachable!("handled above"),
+        DataAction::List => unreachable!("listed by the caller"),
     }
 }
 

@@ -146,6 +146,85 @@ pub fn load(home: &Home, project: &str, name: &str) -> Result<Dataset> {
         .ok_or_else(|| Error::new(format!("{project} has no dataset {name:?}")))
 }
 
+// Where the pointers of a project are kept: the store on this machine, or
+// an ag server. The hub work of a push, an add or a pull runs on this
+// machine either way, since it needs the local files; only the pointer is
+// read and written through this.
+pub trait Pointers {
+    // None only when no pointer exists, as `find` answers.
+    fn pointer(&self, project: &str, name: &str) -> Result<Option<Dataset>>;
+    fn save_pointer(&self, project: &str, d: &Dataset) -> Result<()>;
+    // The name a kept copy records as the machine that holds it.
+    fn machine(&self) -> Result<String>;
+    // The source itself, when it is a file in a doc folder of the store,
+    // which stays in place and so is the kept copy of its push.
+    fn kept_in_place(&self, _source: &Path) -> Option<PathBuf> {
+        None
+    }
+}
+
+impl Pointers for Home {
+    fn pointer(&self, project: &str, name: &str) -> Result<Option<Dataset>> {
+        find(self, project, name)
+    }
+
+    fn save_pointer(&self, project: &str, d: &Dataset) -> Result<()> {
+        save(self, project, d)
+    }
+
+    fn machine(&self) -> Result<String> {
+        Ok(self.settings()?.machine)
+    }
+
+    fn kept_in_place(&self, source: &Path) -> Option<PathBuf> {
+        doc_file(self, source)
+    }
+}
+
+fn load_from(store: &dyn Pointers, project: &str, name: &str) -> Result<Dataset> {
+    store
+        .pointer(project, name)?
+        .ok_or_else(|| Error::new(format!("{project} has no dataset {name:?}")))
+}
+
+// A pointer and its name together, as the ag server lists and reads them:
+// the name is the file's, so the pointer file itself does not hold it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Entry {
+    pub name: String,
+    #[serde(flatten)]
+    pub dataset: Dataset,
+}
+
+// The same checks as a read, so the ag server records only a pointer that
+// every later read takes.
+fn check_pointer(d: &Dataset) -> Result<()> {
+    check_repo(&d.repo, None)?;
+    check_kind(&d.kind)?;
+    if !is_commit(&d.revision) {
+        return Err(Error::invalid(format!(
+            "{:?} is not a full commit id",
+            d.revision
+        )));
+    }
+    Ok(())
+}
+
+// Writes a pointer that a machine sent, as the ag server does for `ag data
+// push` and `ag data add`. The file it replaces must itself read, so a
+// pointer left broken by hand is never written over unseen.
+pub fn put(home: &Home, project: &str, name: &str, d: &Dataset) -> Result<PathBuf> {
+    check_part(name)?;
+    check_pointer(d).map_err(|e| Error::invalid(e.to_string()))?;
+    find(home, project, name)?;
+    let d = Dataset {
+        name: name.to_string(),
+        ..d.clone()
+    };
+    save(home, project, &d)?;
+    file(home, project, name)
+}
+
 fn replace_file(path: &Path, bytes: &[u8]) -> Result<()> {
     crate::fs_util::write_atomic(path, bytes, None, true)
 }
@@ -499,7 +578,7 @@ fn doc_file(home: &Home, source: &Path) -> Option<PathBuf> {
 }
 
 pub fn push(
-    home: &Home,
+    store: &dyn Pointers,
     hub: &Hub,
     project: &str,
     name: &str,
@@ -508,7 +587,7 @@ pub fn push(
     keep: &KeepArg,
 ) -> Result<String> {
     check_part(name)?;
-    let existing = find(home, project, name)?;
+    let existing = store.pointer(project, name)?;
     let kind = match (&existing, kind) {
         (Some(d), Some(k)) if d.kind != k => {
             return Err(Error::new(format!(
@@ -520,7 +599,7 @@ pub fn push(
         (None, k) => k.unwrap_or("dataset").to_string(),
     };
     check_kind(&kind)?;
-    let machine = home.settings()?.machine;
+    let machine = store.machine()?;
     let source = std::path::absolute(source)?;
     if !source.exists() {
         return Err(Error::new(format!("{} does not exist", source.display())));
@@ -547,7 +626,7 @@ pub fn push(
         Some(file)
     };
     let in_doc = KeepArg {
-        path: doc_file(home, &source),
+        path: store.kept_in_place(&source),
         note: None,
         any: false,
     };
@@ -604,7 +683,7 @@ pub fn push(
         pushed_at: crate::secrets::stamp::now(),
         keep,
     };
-    save(home, project, &d)?;
+    store.save_pointer(project, &d)?;
     if revision == before {
         return Ok(format!(
             "{name}: nothing changed on {repo}, still at {}",
@@ -621,7 +700,7 @@ pub struct HubRepo<'a> {
 }
 
 pub fn add(
-    home: &Home,
+    store: &dyn Pointers,
     hub: &Hub,
     project: &str,
     name: &str,
@@ -636,8 +715,8 @@ pub fn add(
     check_kind(kind)?;
     check_part(name)?;
     check_repo(repo, Some(&hub.namespace))?;
-    find(home, project, name)?;
-    let machine = home.settings()?.machine;
+    store.pointer(project, name)?;
+    let machine = store.machine()?;
     let keep = keep_record(keep, &machine, hub, None)?;
     let revision = match revision {
         Some(r) if is_commit(r) => r.to_string(),
@@ -658,7 +737,7 @@ pub fn add(
         pushed_at: crate::secrets::stamp::now(),
         keep,
     };
-    save(home, project, &d)?;
+    store.save_pointer(project, &d)?;
     Ok(format!("{name}: {repo} pinned at {}", &revision[..12]))
 }
 
@@ -770,14 +849,14 @@ fn discard(staging: &Path, e: Error) -> Error {
 }
 
 pub fn pull(
-    home: &Home,
+    store: &dyn Pointers,
     hub: &Hub,
     project: &str,
     repo_root: &Path,
     name: &str,
     to: Option<&Path>,
 ) -> Result<String> {
-    let d = load(home, project, name)?;
+    let d = load_from(store, project, name)?;
     let target = match to {
         Some(dir)
             if dir

@@ -23,9 +23,14 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod data;
 mod mail;
 mod notify;
 mod vault;
+pub use data::{
+    BriefLines, DatasetFound, DatasetList, PageEntry, PageList, PageUpload, PageUploadFile,
+    SheetEntry, SheetList, TabText,
+};
 pub use mail::OpenedMail;
 pub use vault::{Rotated, Stale};
 
