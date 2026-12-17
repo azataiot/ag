@@ -1,7 +1,7 @@
 // ag mail over the API: two agents and a person in a room.
 mod common;
 
-use common::Sandbox;
+use common::{Sandbox, start};
 use serde_json::{Value, json};
 use std::io::BufRead;
 use std::time::{Duration, Instant};
@@ -13,45 +13,6 @@ fn text(out: &std::process::Output) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).to_string()
-}
-
-struct Running {
-    child: std::process::Child,
-    base: String,
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn start(sb: &Sandbox, data: &str) -> Running {
-    let mut child = sb
-        .command(
-            env!("CARGO_BIN_EXE_ag"),
-            "host",
-            &sb.root,
-            &["server", "--data", data, "start", "--listen", "127.0.0.1:0"],
-        )
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    std::io::BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let addr = line
-        .trim()
-        .strip_prefix("listening on ")
-        .unwrap()
-        .to_string();
-    Running {
-        child,
-        base: format!("http://{addr}"),
-    }
 }
 
 struct Api {

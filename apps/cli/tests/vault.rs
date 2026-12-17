@@ -10,46 +10,6 @@ use std::path::Path;
 const SECRET: &str = "s3cr3t-value-never-printed";
 const NEWER: &str = "n3wer-value-never-printed";
 
-struct Running {
-    child: std::process::Child,
-    base: String,
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn start(sb: &Sandbox, data: &str) -> Running {
-    use std::io::BufRead;
-    let mut child = sb
-        .command(
-            env!("CARGO_BIN_EXE_ag"),
-            "host",
-            &sb.root,
-            &["server", "--data", data, "start", "--listen", "127.0.0.1:0"],
-        )
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    std::io::BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let addr = line
-        .trim()
-        .strip_prefix("listening on ")
-        .unwrap()
-        .to_string();
-    Running {
-        child,
-        base: format!("http://{addr}"),
-    }
-}
-
 fn ok(out: &std::process::Output) -> String {
     assert_ok(out);
     stdout(out)
