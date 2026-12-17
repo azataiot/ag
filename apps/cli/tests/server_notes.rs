@@ -742,3 +742,184 @@ fn an_agent_proposes_and_its_person_accepts_or_declines() {
         "{all}"
     );
 }
+
+// A web page with another person's token: its status and its text.
+fn page_as(server: &TestServer, token: &str, path: &str) -> (u16, String) {
+    let request = ureq::http::Request::builder()
+        .method("GET")
+        .uri(format!("{}{path}", server.base))
+        .header("Authorization", format!("Bearer {token}"))
+        .body(String::new())
+        .unwrap();
+    let mut response = http().run(request).unwrap();
+    let status = response.status().as_u16();
+    (
+        status,
+        response.body_mut().read_to_string().unwrap_or_default(),
+    )
+}
+
+#[test]
+fn the_notes_pages_list_show_add_and_edit_notes() {
+    let sb = Sandbox::new();
+    let server = sb.app_server();
+    sb.connect(&server, "dev");
+    let cwd = sb.root.clone();
+    let ana = server.token.clone();
+
+    // An empty list says how to add one, and the sidebar links to it.
+    let (status, empty) = server.get("/notes");
+    assert_eq!(status, 200);
+    assert!(empty.contains("No notes yet"), "{empty}");
+    assert!(
+        empty.contains(r#"href="/notes" title="Notes (G N)""#),
+        "{empty}"
+    );
+
+    // Quick capture: the form's fields become the note's frontmatter.
+    assert_eq!(
+        server.post(
+            "/notes",
+            &[
+                ("name", "review-prompt"),
+                ("title", "Review prompt"),
+                ("source", "https://x.com/someone/status/1"),
+                ("tags", ""),
+                ("text", "Review this diff as a senior engineer would.\r\n"),
+            ]
+        ),
+        303
+    );
+    let shown = ok(&sb.az("dev", &cwd, &["note", "show", "review-prompt"]));
+    assert_eq!(
+        shown,
+        "---\ntitle: Review prompt\nsource: https://x.com/someone/status/1\n---\nReview this diff as a senior engineer would."
+    );
+    // The same name again is refused, and the form keeps what was sent.
+    let again = server.post(
+        "/notes",
+        &[("name", "review-prompt"), ("text", "Other words.\n")],
+    );
+    assert_eq!(again, 400);
+    // A form from another site writes nothing.
+    assert_eq!(
+        server.post_from(
+            "https://evil.example",
+            "/notes",
+            &[("name", "x"), ("text", "y")]
+        ),
+        403
+    );
+    // Times are to the second, so the second note comes a second later.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let (status, _) = api(
+        &server,
+        &ana,
+        "PUT",
+        "/u/notes/standup",
+        Some(
+            serde_json::json!({"text": "---\nsource: Team wiki\n---\nWhat moved, what is stuck.\n", "base": "new"}),
+        ),
+    );
+    assert_eq!(status, 201);
+
+    // The list, the last changed first, with titles, sources and the reference.
+    let list = server.get("/notes").1;
+    assert!(list.contains("Review prompt"), "{list}");
+    assert!(list.contains("[[review-prompt]]"), "{list}");
+    assert!(list.contains("Team wiki"), "{list}");
+    assert!(
+        list.find("<code>[[standup]]").unwrap() < list.find("<code>[[review-prompt]]").unwrap(),
+        "{list}"
+    );
+    // A search finds by the words of the text.
+    let found = server.get("/notes?q=senior").1;
+    assert!(found.contains("<code>[[review-prompt]]"), "{found}");
+    assert!(!found.contains("[[standup]]"), "{found}");
+
+    // The note's page: the text, the source as a link, Copy and the history.
+    let (status, page) = server.get("/notes/review-prompt");
+    assert_eq!(status, 200);
+    assert!(page.contains("senior engineer"), "{page}");
+    assert!(
+        page.contains(r#"href="https://x.com/someone/status/1""#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"data-copy-text="[[review-prompt]]""#),
+        "{page}"
+    );
+    assert!(page.contains("Copy reference"), "{page}");
+    assert!(page.contains("created by"), "{page}");
+    let base = page
+        .split(r#"name="base" value=""#)
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap()
+        .to_string();
+
+    // The edit form writes a new version against the one it opened with.
+    let edited = "---\ntitle: Review prompt\n---\nReview this diff closely.\n";
+    assert_eq!(
+        server.post(
+            "/notes/review-prompt",
+            &[("text", edited), ("base", base.as_str())]
+        ),
+        303
+    );
+    assert_eq!(
+        ok(&sb.az("dev", &cwd, &["note", "show", "review-prompt"])),
+        edited.trim_end()
+    );
+    // A form opened before that save is refused, and nothing is overwritten.
+    assert_eq!(
+        server.post(
+            "/notes/review-prompt",
+            &[("text", "Stale words.\n"), ("base", base.as_str())]
+        ),
+        409
+    );
+    // A past version opens from the history, ready to save again.
+    let history = ok(&sb.az("dev", &cwd, &["note", "history", "review-prompt"]));
+    let first = history
+        .lines()
+        .last()
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap();
+    let (status, old) = server.get(&format!("/notes/review-prompt?at={first}"));
+    assert_eq!(status, 200);
+    assert!(old.contains("senior engineer"), "{old}");
+    assert!(old.contains("Restore this version"), "{old}");
+
+    // A renamed note's old name leads to its page.
+    ok(&sb.az(
+        "dev",
+        &cwd,
+        &["note", "rename", "review-prompt", "pr-review"],
+    ));
+    let (status, headers, _) = server.fetch("/notes/review-prompt");
+    assert_eq!(status, 303, "{headers:?}");
+    assert!(
+        headers
+            .iter()
+            .any(|(k, v)| k == "location" && v == "/notes/pr-review"),
+        "{headers:?}"
+    );
+
+    // The palette's Notes chip searches the person's notes; All leaves them out.
+    let (_, chip) = server.get("/search/results?q=closely&kind=notes");
+    assert!(chip.contains("/notes/pr-review"), "{chip}");
+    let (_, all) = server.get("/search/results?q=closely");
+    assert!(!all.contains("/notes/pr-review"), "{all}");
+
+    // Another person sees none of Ana's notes, on any page.
+    let bea = person(&sb, &server, "bea");
+    let (status, theirs) = page_as(&server, &bea, "/notes");
+    assert_eq!(status, 200);
+    assert!(theirs.contains("No notes yet"), "{theirs}");
+    assert_eq!(page_as(&server, &bea, "/notes/pr-review").0, 404);
+    let (_, searched) = page_as(&server, &bea, "/search/results?q=closely&kind=notes");
+    assert!(!searched.contains("pr-review"), "{searched}");
+}

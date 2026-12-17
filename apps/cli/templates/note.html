@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block main_class %} class="console memory-file note-page"{% endblock %}
+{% block content %}
+<div class="head">
+<h1 dir="auto">{% if title.is_empty() %}{{ name }}{% else %}{{ title }}{% endif %}</h1>
+<p class="sub"><code>[[{{ name }}]]</code>{% if !source.is_empty() %} · From {% if let Some(link) = source_href %}<a href="{{ link }}" rel="noopener noreferrer" target="_blank" dir="auto">{{ source }}</a>{% else %}<span dir="auto">{{ source }}</span>{% endif %}{% if !source_author.is_empty() %}, <span dir="auto">{{ source_author }}</span>{% endif %}.{% endif %}{% if let Some(first) = history.first() %} Last {{ first.what }} by <b dir="auto">{{ first.author }}</b>, <span title="{{ first.when.full }}">{{ first.when.short }}</span>.{% endif %}</p>
+{%- if !tags.is_empty() %}
+<p class="note-tags">{% for t in tags %}<a class="tag-chip{% if t.pending %} pending{% endif %}" href="/notes?tag={{ t.name }}"{% if !t.description.is_empty() %} title="{{ t.description }}"{% endif %}>#{{ t.name }}</a>{% endfor %}</p>
+{%- endif %}
+<div class="actions note-copy">
+<template id="ag_note-body">{{ body }}</template>
+<button type="button" data-copy-from="ag_note-body" data-copied="Note copied" title="The note's text, for a mail or a tool ag does not reach">Copy</button>
+<button type="button" data-copy-text="{{ reference }}" data-copied="Reference copied" title="Paste it in a prompt or a message, and ag puts the note in">Copy reference</button>
+</div>
+</div>
+{%- if let Some(old) = at %}
+<p class="calm" role="status">This is the note as it was at <code>{{ old.short }}</code>{% if !old.author.is_empty() %}, {{ old.what }} by <b dir="auto">{{ old.author }}</b> <span title="{{ old.when.full }}">{{ old.when.short }}</span>{% endif %}. <a href="{{ href }}">Back to the current version</a>.</p>
+{%- endif %}
+
+{%- if !proposals.is_empty() %}
+<section aria-labelledby="h-proposals" class="note-proposals">
+<div class="sec"><h2 id="h-proposals">Changes proposed</h2><span class="count">{{ proposals.len() }}</span></div>
+<ul class="list">
+{%- for p in proposals %}
+<li><div class="row" data-ui-key="note-proposal">
+<span class="row-main">
+<a class="row-title" dir="auto" href="{{ p.href }}">{{ p.reason }}</a>
+<span class="row-meta"><span dir="auto">{{ p.by }}</span><span class="dot-sep" title="{{ p.when.full }}">{{ p.when.short }}</span><span class="dot-sep">waits on you on the approvals page</span></span>
+</span>
+</div></li>
+{%- endfor %}
+</ul>
+</section>
+{%- endif %}
+
+<article class="prose memory-text" dir="auto">{{ html|safe }}</article>
+
+<details class="memory-edit"{% if error.is_some() %} open{% endif %}>
+<summary>{% if at.is_some() %}Restore this version{% else %}Edit{% endif %}</summary>
+<form class="compose" method="post" action="{{ href }}">
+{%- if let Some(why) = error %}
+<p class="sign-in-error" role="alert">{{ why }}</p>
+{%- endif %}
+<input type="hidden" name="base" value="{{ base }}">
+<label for="ag_note-text">{{ name }}</label>
+<textarea id="ag_note-text" name="text" dir="auto" rows="18" spellcheck="true">{{ draft }}</textarea>
+<p class="hint">Saving makes a new version in the history. If the note changed since you opened it, nothing is overwritten: you are asked to look again.</p>
+<div class="actions"><button type="submit">{% if at.is_some() %}Save as the current version{% else %}Save{% endif %}</button></div>
+</form>
+</details>
+
+<section aria-labelledby="history">
+<div class="sec"><h2 id="history">History</h2>{% if !history.is_empty() %}<span class="count">{{ history.len() }}</span>{% endif %}</div>
+{% if history.is_empty() %}
+<p class="calm">No recorded versions yet.</p>
+{% else %}
+<ul class="list">
+{%- for c in history %}
+<li><div class="row" data-ui-key="note-version" data-ui-item="{{ c.short }}">
+<span class="row-main">
+<a class="row-title" href="{{ c.href }}"{% if let Some(old) = at %}{% if old.commit == c.commit %} aria-current="page"{% endif %}{% endif %}>{{ c.what }} by <span dir="auto">{{ c.author }}</span></a>
+<span class="row-meta">{% if loop.first %}<span class="badge ok">latest</span>{% endif %}<code>{{ c.short }}</code><span class="dot-sep" title="{{ c.when.full }}">{{ c.when.short }}</span></span>
+</span>
+</div></li>
+{%- endfor %}
+</ul>
+{% endif %}
+</section>
+{% endblock %}

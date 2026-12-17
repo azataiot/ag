@@ -354,7 +354,7 @@
   }
   function layerOpen() { return !!document.querySelector("dialog[open], [popover]:popover-open"); }
   var chord = 0, chordTimer = 0;
-  var go = { i: "/", b: "/board", t: "/tasks", r: "/runs", a: "/approvals", m: "/mail", f: "/feedback", k: "/skills", y: "/memory", s: "/search", l: "/legacy" };
+  var go = { i: "/", b: "/board", t: "/tasks", r: "/runs", a: "/approvals", m: "/mail", f: "/feedback", k: "/skills", n: "/notes", y: "/memory", s: "/search", l: "/legacy" };
   document.addEventListener("keydown", function (e) {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
     if (editable(e.target)) {
@@ -474,8 +474,8 @@
   var chips = dlg.querySelectorAll("[data-find-kind]");
   // The groups of an answer, in the order shown. Old stores stay apart
   // from the server's docs.
-  var GROUPS = [["hits", "Docs"], ["mail", "Mail"], ["tasks", "Tasks"], ["skills", "Skills"], ["legacy", "Old stores, read only"]];
-  var NAMES = { docs: "docs", mail: "mail", tasks: "tasks", skills: "skills" };
+  var GROUPS = [["hits", "Docs"], ["mail", "Mail"], ["tasks", "Tasks"], ["skills", "Skills"], ["notes", "Your notes"], ["legacy", "Old stores, read only"]];
+  var NAMES = { docs: "docs", mail: "mail", tasks: "tasks", skills: "skills", notes: "notes" };
   function letters(q) { return Array.from ? Array.from(q).length : q.length; }
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
   function show(q) {
@@ -496,6 +496,8 @@
       { label: "Mail", hint: "G M", icon: "→", href: "/mail", words: "mail rooms channels messages inbox agents" },
       { label: "Feedback", hint: "G F", icon: "→", href: "/feedback", words: "feedback reports bugs missing docs agents ag" },
       { label: "Skills", hint: "G K", icon: "→", href: "/skills", words: "skills hub global install edit" },
+      { label: "Notes", hint: "G N", icon: "→", href: "/notes", words: "notes snippets prompts quotes saved text" },
+      { label: "New note", sub: "Save a prompt or a passage", icon: "+", href: "/notes#new", words: "note add capture save snippet prompt quote" },
       { label: "Memory", hint: "G Y", icon: "→", href: "/memory", words: "memory files agents history edit" },
       { label: "Tags", icon: "→", href: "/tags", words: "tags labels hashtag proposals aliases" },
       { label: "Agents", icon: "→", href: "/agents", words: "agents sessions working machines harness" },
@@ -744,6 +746,25 @@
     }
   }
   window.a3t = { toast: toast, copyText: copyText };
+  // A button that copies a fixed text, or the text of a <template>.
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-copy-text], [data-copy-from]");
+    if (!b) return;
+    var from = b.getAttribute("data-copy-from");
+    var tpl = from ? document.getElementById(from) : null;
+    var text = tpl ? tpl.content.textContent : b.getAttribute("data-copy-text");
+    if (text != null) copyText(text, b.getAttribute("data-copied") || "Copied");
+  });
+  // "New note" from the palette lands on #new: open the form at its first field.
+  function newNote() {
+    var form = location.hash === "#new" && document.getElementById("new");
+    if (!form || form.tagName !== "DETAILS") return;
+    form.open = true;
+    var first = form.querySelector("input[name=name]");
+    if (first) first.focus();
+  }
+  newNote();
+  window.addEventListener("hashchange", newNote);
 
   var btn = document.getElementById("a3t_agent-prompt"), tpl = document.getElementById("a3t_agent-prompt-text");
   var dlg = document.getElementById("a3t_agent-prompt-dlg"), area = document.getElementById("a3t_agent-prompt-area");

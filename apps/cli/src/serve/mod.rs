@@ -11,6 +11,7 @@ mod legacy;
 mod mail;
 mod memory;
 mod nav;
+mod notes_page;
 mod notifications;
 mod notify;
 mod pages;
@@ -137,6 +138,8 @@ pub(crate) fn serve(
             .route("/memory", get(memory::index))
             .route("/u/memory/{*path}", get(memory::note).post(memory::save))
             .route("/p/{project}/memory/{*path}", get(memory::note).post(memory::save))
+            .route("/notes", get(notes_page::index).post(notes_page::create))
+            .route("/notes/{name}", get(notes_page::note).post(notes_page::save))
             .route("/agents", get(agents::page))
             .route("/secrets", get(vault_pages::secrets))
             .route("/admin", get(vault_pages::admin))
