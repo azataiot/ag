@@ -565,7 +565,12 @@ pub fn brief(remote: &Remote, address: &str) -> Result<Vec<String>> {
         .iter()
         .map(|l| ag_core::brief::plain(l))
         .collect();
-    let at = ag_core::brief::line("address", format!("{}{}", remote.url, route.path()));
+    // The stored path, so a doc asked for in another case is named as kept.
+    let path = match &answer.path {
+        Some(p) if p.starts_with('/') && !p.chars().any(char::is_control) => p.clone(),
+        _ => route.path(),
+    };
+    let at = ag_core::brief::line("address", format!("{}{path}", remote.url));
     lines.insert(lines.len().min(1), at);
     Ok(lines)
 }

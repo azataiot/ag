@@ -279,6 +279,7 @@ async fn answer_brief(app: Arc<App>, viewer: Viewer, route: Route) -> Response {
         Ok(found) => Json(BriefLines {
             lines: found.lines.iter().map(|l| shown(&app.home, l)).collect(),
             warnings: found.warnings.iter().map(|w| shown(&app.home, w)).collect(),
+            path: Some(found.path),
         })
         .into_response(),
         Err(e) => failed(&app, &e),

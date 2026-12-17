@@ -9,6 +9,9 @@ use crate::{Error, Home, Result, comments, provenance, sheets};
 pub struct Brief {
     pub lines: Vec<String>,
     pub warnings: Vec<String>,
+    // The web path of the doc or sheet as stored, which can differ in case
+    // from the one asked for on a case-insensitive disk.
+    pub path: String,
 }
 
 // The route of an address that names a doc or a sheet.
@@ -56,6 +59,11 @@ fn doc(home: &Home, project: Option<&str>, name: &str) -> Result<Brief> {
     let mut brief = Brief {
         lines: Vec::new(),
         warnings: Vec::new(),
+        path: Route::Doc {
+            project: project.clone(),
+            name: name.clone(),
+        }
+        .path(),
     };
     let facts: Vec<String> = ["type", "status"]
         .into_iter()
@@ -178,6 +186,11 @@ fn sheet(home: &Home, project: &str, name: &str) -> Result<Brief> {
     let mut brief = Brief {
         lines: vec![line("sheet", plain(&found.title))],
         warnings: Vec::new(),
+        path: Route::Sheet {
+            project: project.clone(),
+            name: name.clone(),
+        }
+        .path(),
     };
     brief.lines.push(line(
         "fetch",

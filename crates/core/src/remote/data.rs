@@ -110,6 +110,9 @@ pub struct BriefLines {
     pub lines: Vec<String>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    // The doc's or sheet's web path as stored; an older server sends none.
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 fn kind_path(project: &str, kind: &str, name: Option<&str>) -> Result<String> {
