@@ -4,13 +4,14 @@
 use super::{WRITE_TURN, base_of, blocking, failed, reader, scope_of, writer};
 use crate::serve::{App, Shared, Viewer};
 use ag_core::notes;
+use ag_core::remote::NoteWritten;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -58,13 +59,6 @@ pub(in crate::serve) struct NoteWrite {
     pub(in crate::serve) text: String,
     #[serde(default)]
     pub(in crate::serve) base: Option<String>,
-}
-
-#[derive(Serialize)]
-pub(in crate::serve) struct NoteWritten {
-    pub(in crate::serve) revision: String,
-    pub(in crate::serve) created: bool,
-    pub(in crate::serve) changed: bool,
 }
 
 // Writes a note and records it in the history, as the API, MCP and the

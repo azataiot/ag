@@ -525,15 +525,19 @@ fn cp(args: CpArgs, output: &mut Output) -> anyhow::Result<()> {
 
 // A new worktree of a project gets the links that `ag init` makes, so an
 // agent working there finds the project's docs and rules. It is best effort:
-// a machine with no store, or a worktree with no project file, gets none,
-// and a link that fails is a warning, never a failed add.
+// a machine with neither a store nor an ag server, or a worktree with no
+// project file, gets none, and a link that fails is a warning, never a
+// failed add.
 fn link_store(target: &Path, output: &mut Output) {
     output.data["linked"] = json!([]);
     output.data["warnings"] = json!([]);
     let Ok(home) = ag_core::Home::locate() else {
         return;
     };
-    if !home.root.join(".git").exists() {
+    // A machine that uses an ag server needs no store for the ./a3t link;
+    // its rules come from the server at the session start.
+    let server = !matches!(ag_core::remote::Remote::configured(), Ok(None));
+    if !server && !home.root.join(".git").exists() {
         return;
     }
     let project = match ag_core::Project::find_optional(target) {
@@ -542,11 +546,30 @@ fn link_store(target: &Path, output: &mut Output) {
         Err(error) => return warn(output, format!("not linked: {error}")),
     };
     let mut linked = Vec::new();
-    match ag_core::init::init(&home, &project) {
+    match ag_core::init::init(&home, &project, server) {
         Ok(_) => linked.push(format!("./{}", ag_core::init::LINK_NAME)),
         Err(error) => return warn(output, format!("not linked: {error}")),
     }
-    match ag_core::rules::link(&home, &project) {
+    if !server {
+        store_links(&home, &project, &mut linked, output);
+    }
+    if !output.json {
+        for link in &linked {
+            eprintln!("linked {link}");
+        }
+    }
+    output.data["linked"] = json!(linked);
+}
+
+// The links that come from a store: the project's rules and its worktree
+// include file.
+fn store_links(
+    home: &ag_core::Home,
+    project: &ag_core::Project,
+    linked: &mut Vec<String>,
+    output: &mut Output,
+) {
+    match ag_core::rules::link(home, project) {
         Ok(true) => linked.push(format!("./{}", ag_core::rules::FILE)),
         Ok(false) => {}
         Err(error) => warn(
@@ -555,17 +578,11 @@ fn link_store(target: &Path, output: &mut Output) {
         ),
     }
     let include = ag_core::worktree_include::LINK.link_name;
-    match ag_core::worktree_include::link(&home, &project) {
+    match ag_core::worktree_include::link(home, project) {
         Ok(true) => linked.push(format!("./{include}")),
         Ok(false) => {}
         Err(error) => warn(output, format!("{include} not linked: {error}")),
     }
-    if !output.json {
-        for link in &linked {
-            eprintln!("linked {link}");
-        }
-    }
-    output.data["linked"] = json!(linked);
 }
 
 fn warn(output: &mut Output, message: String) {

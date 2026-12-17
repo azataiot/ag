@@ -612,6 +612,14 @@ pub fn memory(remote: &Remote, cwd: &Path, action: MemoryAction) -> Result<Vec<S
         MemoryAction::Show { .. } => Err(Error::invalid(
             "this machine uses an ag server, which keeps memory as notes, not per agent folder: list them with `ag memory list` and print one with `ag memory read <path>`",
         )),
+        // The agent's folder links to this machine's cache of the server's
+        // notes, and needs no store.
+        MemoryAction::Link { agent, adopt_link } => {
+            let agent = ag_core::memory::Agent::parse(&agent)?;
+            let home = ag_core::Home::locate()?;
+            let project = ag_core::Project::find_optional(cwd)?;
+            ag_core::memory::served::link(&home, remote, agent, project.as_ref(), adopt_link)
+        }
         _ => unreachable!("only the served memory actions reach here"),
     }
 }

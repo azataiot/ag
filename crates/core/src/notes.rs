@@ -8,8 +8,8 @@ use crate::{Error, Home, Result};
 use std::path::{Path, PathBuf};
 
 // A note is read whole, so one large file cannot fill an answer.
-const MAX_NOTE: u64 = 256 * 1024;
-const MAX_NOTES: usize = 500;
+pub(crate) const MAX_NOTE: u64 = 256 * 1024;
+pub(crate) const MAX_NOTES: usize = 500;
 const MAX_DEPTH: usize = 6;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
