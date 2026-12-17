@@ -417,7 +417,7 @@ fn edit(hub: &Hub, project: Option<&str>, name: &str) -> Result<Vec<String>> {
     Ok(lines)
 }
 
-fn open_editor(file: &Path) -> Result<()> {
+pub(crate) fn open_editor(file: &Path) -> Result<()> {
     let editor = std::env::var("VISUAL")
         .ok()
         .filter(|v| !v.trim().is_empty())

@@ -97,6 +97,7 @@ This repository holds only the code. Your data stays on the server that you run.
 | [Worktrees](docs/worktree.md) | `ag worktree`: list, add, copy, enter and remove git worktrees, and `ag shell` |
 | [Rules and skills](docs/rules-and-skills.md) | Project and global rules, project and hub skills |
 | [Memory](docs/memory.md) | Agent memory on the ag server |
+| [Notes](docs/notes.md) | `ag note`: your own notes on the ag server |
 | [Datasets](docs/datasets.md) | Large data on a Xet hub |
 | [Secrets](docs/secrets.md) | The vault, layers, keys, and how to add a machine |
 | [Web view](docs/web-view.md) | The ag server's web pages, from `ag server start` |

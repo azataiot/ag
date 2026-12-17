@@ -28,6 +28,7 @@ mod kit;
 mod mail;
 mod mcp;
 pub(super) mod memory;
+pub(super) mod notes;
 mod notify;
 mod review;
 pub(super) mod runs;
@@ -65,6 +66,7 @@ pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
         )
         .route(&at("/search"), get(find));
     let router = memory::mount(router, &at);
+    let router = notes::mount(router, &at);
     let router = kit::mount(router, &at);
     let router = data::mount(router, &at);
     let router = hub::mount(router, &at);

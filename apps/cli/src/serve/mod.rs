@@ -229,6 +229,10 @@ fn index_at_start(home: &Home) -> ag_core::Result<()> {
         rebuilt.docs,
         started.elapsed().as_secs_f64()
     );
+    let notes = ag_core::notes::index::rebuild(home)?;
+    if notes > 0 {
+        eprintln!("ag: indexed {notes} notes");
+    }
     Ok(())
 }
 

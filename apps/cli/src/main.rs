@@ -12,6 +12,7 @@ mod mail_import;
 mod mail_log;
 mod mail_watch;
 mod mermaid;
+mod note_cmd;
 mod remote_cmd;
 mod rules_cmd;
 mod runner_cmd;
@@ -283,6 +284,11 @@ enum Command {
         #[command(subcommand)]
         action: DataAction,
     },
+    /// Your own notes on the ag server: add, show, edit, search
+    Note {
+        #[command(subcommand)]
+        action: Option<note_cmd::NoteAction>,
+    },
     /// Agent memory on the ag server: link it, list it, read it
     Memory {
         #[command(subcommand)]
@@ -532,6 +538,7 @@ fn lives(command: &Command) -> &'static str {
         | Command::Url { .. } => "docs live",
         Command::Brief { .. } => "docs and sheets live",
         Command::Memory { .. } => "agent memory lives",
+        Command::Note { .. } => "notes live",
         Command::Skills { .. } => "skills live",
         Command::Rules { .. } => "rules live",
         Command::Sheets { .. } => "sheets live",
@@ -558,6 +565,7 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
             | Command::Docs { .. }
             | Command::Url { .. }
             | Command::Memory { .. }
+            | Command::Note { .. }
             | Command::Skills { .. }
             | Command::Rules { .. }
             | Command::Brief { .. }
@@ -621,6 +629,7 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
         Command::Docs { action } => remote_cmd::docs(&remote, cwd, action)?,
         Command::Url { doc, user, project } => remote_cmd::url(&remote, cwd, &doc, user, project)?,
         Command::Memory { action } => remote_cmd::memory(&remote, cwd, action)?,
+        Command::Note { action } => note_cmd::run(&remote, action)?,
         // Rules and skills come from the server's copy on this machine,
         // fetched fresh first.
         Command::Skills { action } if action.is_hub() => {
@@ -789,6 +798,7 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         | Command::Docs { .. }
         | Command::Url { .. }
         | Command::Memory { .. }
+        | Command::Note { .. }
         | Command::Skills { .. }
         | Command::Rules { .. }
         | Command::Brief { .. }

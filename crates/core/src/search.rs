@@ -216,7 +216,7 @@ fn query(db: &Connection, text: &str, limit: usize, filter: &Filter) -> Result<V
 
 // Each word the user typed must appear, as a word or the start of one. Only
 // letters and digits reach FTS5, so no input can change the query's syntax.
-fn fts_query(text: &str) -> Option<String> {
+pub(crate) fn fts_query(text: &str) -> Option<String> {
     let words: Vec<String> = text
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -225,7 +225,7 @@ fn fts_query(text: &str) -> Option<String> {
     (!words.is_empty()).then(|| words.join(" "))
 }
 
-fn segments(snippet: &str) -> Vec<Segment> {
+pub(crate) fn segments(snippet: &str) -> Vec<Segment> {
     let mut out = Vec::new();
     let mut matched = false;
     let mut text = String::new();
@@ -248,7 +248,7 @@ fn segments(snippet: &str) -> Vec<Segment> {
     out
 }
 
-fn db_error(e: rusqlite::Error) -> Error {
+pub(crate) fn db_error(e: rusqlite::Error) -> Error {
     Error::new(format!("search index: {e}"))
 }
 
@@ -296,7 +296,7 @@ fn enable_wal(db: &Connection) -> Result<()> {
 // first: on macOS the temporary folders sit under the /var symlink. The
 // prefix indexes for one to three letters keep a short query typed into the
 // search box from walking every term in the index.
-fn open(home: &Home) -> Result<Connection> {
+pub(crate) fn open(home: &Home) -> Result<Connection> {
     open_file(&std::fs::canonicalize(&home.root)?.join(INDEX))
 }
 

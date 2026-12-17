@@ -1,0 +1,353 @@
+// `ag note`: a person's own notes on the ag server, kept apart from docs and
+// from agents' memory. Every command reads and writes the notes of the
+// person whose token this machine uses.
+
+use ag_core::remote::Remote;
+use ag_core::{Error, Result};
+use clap::Subcommand;
+use std::path::{Path, PathBuf};
+
+#[derive(Subcommand)]
+pub enum NoteAction {
+    /// Your notes, the last changed first
+    List {
+        /// Only the notes with this tag
+        #[arg(long)]
+        tag: Option<String>,
+    },
+    /// Write a new note, in your editor or from a file (`-` for stdin)
+    Add {
+        /// Its name: lowercase letters, digits and hyphens, such as standup-ideas
+        name: String,
+        file: Option<PathBuf>,
+        #[arg(long)]
+        title: Option<String>,
+        /// Where it came from, such as a web address
+        #[arg(long)]
+        source: Option<String>,
+        /// Who wrote what it came from
+        #[arg(long)]
+        author: Option<String>,
+        /// A tag; give it more than once for more tags
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+    },
+    /// Print a note, now or at a commit of its history
+    Show {
+        name: String,
+        #[arg(long)]
+        at: Option<String>,
+    },
+    /// Change a note in your editor
+    Edit { name: String },
+    /// Copy a note's text, without its frontmatter, to the clipboard
+    Cp { name: String },
+    /// Find your notes that hold every word
+    Search {
+        #[arg(required = true)]
+        words: Vec<String>,
+    },
+    /// Who changed a note and when, the newest first
+    History { name: String },
+    /// Give a note a new name; the old one keeps leading to it
+    Rename { from: String, to: String },
+    /// Remove a note; `ag note restore` brings it back
+    Rm { name: String },
+    /// Write a note's text from a commit of its history back
+    Restore {
+        name: String,
+        #[arg(long)]
+        at: String,
+    },
+}
+
+pub fn run(remote: &Remote, action: Option<NoteAction>) -> Result<Vec<String>> {
+    match action.unwrap_or(NoteAction::List { tag: None }) {
+        NoteAction::List { tag } => list(remote, tag.as_deref()),
+        NoteAction::Add {
+            name,
+            file,
+            title,
+            source,
+            author,
+            tags,
+        } => {
+            let meta = ag_core::notes::Meta {
+                title: title.unwrap_or_default(),
+                source: source.unwrap_or_default(),
+                source_author: author.unwrap_or_default(),
+                tags,
+                projects: Vec::new(),
+            };
+            add(remote, &name, file.as_deref(), &meta)
+        }
+        NoteAction::Show { name, at } => {
+            let note = remote.note(&name, at.as_deref())?;
+            eprintln!("{} {}", note.name, short(&note.revision));
+            Ok(vec![note.text.trim_end_matches('\n').to_string()])
+        }
+        NoteAction::Edit { name } => edit(remote, &name),
+        NoteAction::Cp { name } => {
+            let note = remote.note(&name, None)?;
+            let body = ag_core::docs::body(&note.text).trim();
+            copy(body)?;
+            Ok(vec![format!("copied {} to the clipboard", note.name)])
+        }
+        NoteAction::Search { words } => {
+            let hits = remote.search_notes(&words.join(" "))?;
+            if hits.is_empty() {
+                return Ok(vec!["no notes hold those words".to_string()]);
+            }
+            Ok(hits
+                .into_iter()
+                .map(|h| format!("{}\n  {}", row_line(&h.row), h.snippet.trim()))
+                .collect())
+        }
+        NoteAction::History { name } => {
+            let changes = remote.note_history(&name)?;
+            if changes.is_empty() {
+                return Ok(vec![format!("{name} has no history yet")]);
+            }
+            Ok(changes
+                .into_iter()
+                .map(|c| {
+                    let renamed = if c.name == name {
+                        String::new()
+                    } else {
+                        format!(" (as {})", c.name)
+                    };
+                    format!(
+                        "{} {} {}: {}{renamed}",
+                        short(&c.commit),
+                        crate::hub_cmd::utc(c.at),
+                        c.author,
+                        c.subject
+                    )
+                })
+                .collect())
+        }
+        NoteAction::Rename { from, to } => {
+            let renamed = remote.rename_note(&from, &to)?;
+            Ok(vec![format!(
+                "renamed {} to {}; {} still leads to it",
+                renamed.from, renamed.to, renamed.from
+            )])
+        }
+        NoteAction::Rm { name } => {
+            let removed = remote.remove_note(&name)?;
+            Ok(vec![format!(
+                "removed {}: `ag note history {}` lists its versions to restore",
+                removed.name, removed.name
+            )])
+        }
+        NoteAction::Restore { name, at } => {
+            let written = remote.restore_note(&name, &at)?;
+            Ok(vec![if written.changed {
+                format!("restored {} from {}", written.name, short(&at))
+            } else {
+                format!("{} already holds that text", written.name)
+            }])
+        }
+    }
+}
+
+fn short(id: &str) -> &str {
+    id.get(..10).unwrap_or(id)
+}
+
+fn row_line(row: &ag_core::notes::index::Row) -> String {
+    let mut line = row.name.clone();
+    if !row.meta.title.is_empty() {
+        line.push_str(&format!("  {}", row.meta.title));
+    }
+    if !row.meta.tags.is_empty() {
+        line.push_str(&format!("  #{}", row.meta.tags.join(" #")));
+    }
+    if !row.meta.source.is_empty() {
+        line.push_str(&format!("  ({})", row.meta.source));
+    }
+    line
+}
+
+fn list(remote: &Remote, tag: Option<&str>) -> Result<Vec<String>> {
+    let rows = remote.notes(tag)?;
+    if rows.is_empty() {
+        return Ok(vec![match tag {
+            Some(tag) => format!("no notes with the tag {tag}"),
+            None => "no notes yet: `ag note add <name>` writes one".to_string(),
+        }]);
+    }
+    Ok(rows.iter().map(row_line).collect())
+}
+
+// Frontmatter for the flags of `ag note add`, or none when none was given.
+fn frontmatter(meta: &ag_core::notes::Meta) -> String {
+    let mut lines = Vec::new();
+    let mut field = |key: &str, value: &str| {
+        if !value.is_empty() {
+            lines.push(format!("{key}: {value}"));
+        }
+    };
+    field("title", &meta.title);
+    field("source", &meta.source);
+    field("source_author", &meta.source_author);
+    field("tags", &meta.tags.join(", "));
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!("---\n{}\n---\n", lines.join("\n"))
+    }
+}
+
+fn has_frontmatter(text: &str) -> bool {
+    text.starts_with("---\n") || text.starts_with("---\r\n")
+}
+
+fn add(
+    remote: &Remote,
+    name: &str,
+    file: Option<&Path>,
+    meta: &ag_core::notes::Meta,
+) -> Result<Vec<String>> {
+    ag_core::notes::check_name(name)?;
+    let head = frontmatter(meta);
+    let text = match file {
+        Some(file) => {
+            let text = crate::docs_cmd::read_input(file)?;
+            if has_frontmatter(&text) && !head.is_empty() {
+                return Err(Error::invalid(
+                    "the text has frontmatter already: put the title, source, author and tags in it",
+                ));
+            }
+            format!("{head}{text}")
+        }
+        None => {
+            let start = if head.is_empty() {
+                "---\ntitle: \n---\n\n".to_string()
+            } else {
+                format!("{head}\n")
+            };
+            let edited = in_editor(name, &start)?;
+            if edited.trim() == start.trim() {
+                return Ok(vec![format!("{name} was left empty: nothing was written")]);
+            }
+            edited
+        }
+    };
+    let written = remote.put_note(name, &tidy(&text), Some("new"))?;
+    Ok(vec![format!(
+        "wrote {} {}",
+        written.name,
+        short(&written.revision)
+    )])
+}
+
+// An empty title the editor's template left is taken out again.
+fn tidy(text: &str) -> String {
+    let text = text.replacen("---\ntitle: \n---\n", "", 1);
+    let text = text.replacen("title: \n", "", 1);
+    let text = text.replacen("---\n---\n", "", 1);
+    let text = text.trim_start_matches('\n');
+    format!("{}\n", text.trim_end())
+}
+
+fn edit(remote: &Remote, name: &str) -> Result<Vec<String>> {
+    let note = remote.note(name, None)?;
+    let edited = in_editor(&note.name, &note.text)?;
+    if edited == note.text {
+        return Ok(vec![format!("{} is unchanged", note.name)]);
+    }
+    let written = remote.put_note(&note.name, &edited, Some(&note.revision))?;
+    Ok(vec![format!(
+        "wrote {} {}",
+        written.name,
+        short(&written.revision)
+    )])
+}
+
+// The text after the person edited it, in a file of its own that is
+// removed afterwards.
+fn in_editor(name: &str, start: &str) -> Result<String> {
+    let dir = std::env::temp_dir().join(format!(
+        "ag-note-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default()
+    ));
+    std::fs::create_dir(&dir).map_err(|e| Error::io(&dir, e))?;
+    let file = dir.join(format!("{name}.md"));
+    let result = std::fs::write(&file, start)
+        .map_err(|e| Error::io(&file, e))
+        .and_then(|()| crate::hub_cmd::open_editor(&file))
+        .and_then(|()| std::fs::read_to_string(&file).map_err(|e| Error::io(&file, e)));
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+// The first clipboard tool this machine has.
+fn copy(text: &str) -> Result<()> {
+    use std::io::Write;
+    let tools: [(&str, &[&str]); 5] = [
+        ("pbcopy", &[]),
+        ("wl-copy", &[]),
+        ("xclip", &["-selection", "clipboard"]),
+        ("xsel", &["--clipboard", "--input"]),
+        ("clip.exe", &[]),
+    ];
+    for (tool, args) in tools {
+        let Ok(mut child) = std::process::Command::new(tool)
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        else {
+            continue;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(text.as_bytes())?;
+        }
+        if child.wait()?.success() {
+            return Ok(());
+        }
+    }
+    Err(Error::not_found(
+        "no clipboard tool found (pbcopy, wl-copy, xclip, xsel or clip.exe): `ag note show` prints the note",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_turns_its_flags_into_frontmatter() {
+        let meta = ag_core::notes::Meta {
+            title: "Standup".into(),
+            source: "https://example.com".into(),
+            source_author: String::new(),
+            tags: vec!["work".into(), "ideas".into()],
+            projects: Vec::new(),
+        };
+        assert_eq!(
+            frontmatter(&meta),
+            "---\ntitle: Standup\nsource: https://example.com\ntags: work, ideas\n---\n"
+        );
+        assert_eq!(frontmatter(&ag_core::notes::Meta::default()), "");
+    }
+
+    #[test]
+    fn an_empty_title_from_the_editor_is_taken_out() {
+        assert_eq!(tidy("---\ntitle: \n---\n\nHello\n\n"), "Hello\n");
+        assert_eq!(
+            tidy("---\ntitle: \ntags: a\n---\nHi\n"),
+            "---\ntags: a\n---\nHi\n"
+        );
+        assert_eq!(
+            tidy("---\ntitle: Kept\n---\nHi"),
+            "---\ntitle: Kept\n---\nHi\n"
+        );
+    }
+}

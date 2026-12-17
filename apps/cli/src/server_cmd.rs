@@ -256,6 +256,8 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
                 rebuilt.docs,
                 started.elapsed().as_secs_f64()
             ));
+            let notes = ag_core::notes::index::rebuild(&server.home)?;
+            lines.push(format!("indexed {notes} notes"));
             lines
         }
         ServerAction::Browser { action } => {
