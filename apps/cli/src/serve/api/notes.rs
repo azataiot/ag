@@ -9,6 +9,7 @@
 
 use super::{WRITE_TURN, base_of, blocking, failed, problem, reader, writer};
 use crate::serve::{App, Shared, Viewer};
+use ag_core::docs::Base;
 use ag_core::notes::{self, index, refs};
 use ag_core::remote::{ExpandedNote, Expansion, NoteWritten};
 use ag_core::server::actor::Actor;
@@ -106,19 +107,33 @@ async fn list(State(app): Shared, viewer: Viewer, Query(query): Query<ListQuery>
                     "an agent session does not search its person's notes: it reads those referenced in its prompts",
                 );
             }
-            return match granted_rows(&app, &actor, query.tag.as_deref()) {
+            let tags = match tag_filter(&app, query.tag.as_deref()) {
+                Ok(tags) => tags,
+                Err(e) => return failed(&app, &e),
+            };
+            return match granted_rows(&app, &actor, &tags) {
                 Ok(notes) => Json(Listed { notes }).into_response(),
                 Err(e) => failed(&app, &e),
             };
         }
         if !q.is_empty() {
-            return match index::search(&app.home, owner, q, SEARCH_LIMIT) {
+            let (words, tags) = search_words(q);
+            let found = tag_filter(&app, query.tag.as_deref()).and_then(|mut wanted| {
+                for tag in tags_meant(&app, &tags)? {
+                    if !wanted.contains(&tag) {
+                        wanted.push(tag);
+                    }
+                }
+                index::search(&app.home, owner, &words, &wanted, SEARCH_LIMIT)
+            });
+            return match found {
                 Ok(hits) => Json(Found { hits }).into_response(),
                 Err(e) => failed(&app, &e),
             };
         }
-        let tag = query.tag.as_deref().filter(|t| !t.is_empty());
-        match index::list(&app.home, owner, tag) {
+        let listed = tag_filter(&app, query.tag.as_deref())
+            .and_then(|tags| index::list(&app.home, owner, &tags));
+        match listed {
             Ok(notes) => Json(Listed { notes }).into_response(),
             Err(e) => failed(&app, &e),
         }
@@ -126,15 +141,49 @@ async fn list(State(app): Shared, viewer: Viewer, Query(query): Query<ListQuery>
     .await
 }
 
+// A search's words apart from its `#tag` words, which filter by tag.
+fn search_words(q: &str) -> (String, Vec<String>) {
+    let mut words = Vec::new();
+    let mut tags = Vec::new();
+    for word in q.split_whitespace() {
+        match word.strip_prefix('#') {
+            Some(tag) if !tag.is_empty() => tags.push(tag.to_string()),
+            _ => words.push(word),
+        }
+    }
+    (words.join(" "), tags)
+}
+
+// Each tag as the tag it means, so `#MacOS` and an alias of #macos both
+// find the notes tagged #macos.
+fn tags_meant(app: &App, names: &[String]) -> ag_core::Result<Vec<String>> {
+    let mut tags: Vec<String> = Vec::new();
+    for name in names {
+        let tag = ag_core::tags::normalize(name)?;
+        let tag = with_db(app, |db| db.resolve_tag(&tag))?.unwrap_or(tag);
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    Ok(tags)
+}
+
+// The `?tag=` filter of a list, as the tag it means.
+fn tag_filter(app: &App, tag: Option<&str>) -> ag_core::Result<Vec<String>> {
+    match tag.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(tag) => tags_meant(app, &[tag.to_string()]),
+        None => Ok(Vec::new()),
+    }
+}
+
 // The index rows of the notes an agent session was granted.
 pub(in crate::serve) fn granted_rows(
     app: &App,
     actor: &Actor,
-    tag: Option<&str>,
+    tags: &[String],
 ) -> ag_core::Result<Vec<index::Row>> {
     let granted = with_db(app, |db| db.granted_notes(actor))?;
-    let tag = tag.filter(|t| !t.is_empty());
-    Ok(index::list(&app.home, actor.person_id, tag)?
+    Ok(index::list(&app.home, actor.person_id, tags)?
         .into_iter()
         .filter(|row| granted.contains(&row.name))
         .collect())
@@ -221,6 +270,26 @@ fn recorded(app: &App, actor: &Actor, action: &str, name: &str, path: &std::path
     }
 }
 
+// The text a note write saves: its `tags:` checked against the tag list,
+// as a doc's are, with every name as the tag it means. A tag the note had
+// already passes, so a note that keeps a retired tag can still be written.
+fn checked_text(app: &App, actor: &Actor, name: &str, text: &str) -> ag_core::Result<String> {
+    let wanted = ag_core::tags::doc_tags(text);
+    if wanted.is_empty() {
+        return Ok(text.to_string());
+    }
+    let before = match notes::read(&app.home, actor.person_id, name) {
+        Ok(note) => ag_core::tags::doc_tags(&note.text),
+        Err(_) => Vec::new(),
+    };
+    let tags = with_db(app, |db| db.check_tags(actor, &wanted, &before))
+        .map_err(|e| ag_core::Error::invalid(format!("{name}: {e}")))?;
+    if tags == wanted {
+        return Ok(text.to_string());
+    }
+    Ok(ag_core::tags::with_doc_tags(text, &tags))
+}
+
 // Writes a note and records it, as the API and the web view both do.
 pub(in crate::serve) fn put(
     app: &App,
@@ -233,11 +302,12 @@ pub(in crate::serve) fn put(
         return Err(ag_core::Error::invalid(refused));
     }
     let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let text = checked_text(app, actor, name, &input.text)?;
     let written = notes::put(
         &app.home,
         actor.person_id,
         name,
-        &input.text,
+        &text,
         base_of(input.base.as_deref()),
     )?;
     if written.changed {
@@ -249,6 +319,56 @@ pub(in crate::serve) fn put(
         recorded(app, actor, action, &written.name, &written.file);
     }
     Ok(written_of(written))
+}
+
+// Renames a tag in every person's notes, as a rename does in docs, so a
+// note keeps meaning the same tag. The caller holds the write turn. Gives
+// how many of the caller's own notes changed: a person counts only theirs.
+pub(in crate::serve) fn rename_tag(
+    app: &App,
+    viewer: &Viewer,
+    actor: &Actor,
+    from: &str,
+    to: &str,
+) -> usize {
+    let owners = match notes::owners(&app.home) {
+        Ok(owners) => owners,
+        Err(e) => {
+            eprintln!("ag: #{from} stays in notes for now: {e}");
+            return 0;
+        }
+    };
+    let mut mine = 0;
+    for owner in owners {
+        let Ok(names) = notes::names(&app.home, owner) else {
+            continue;
+        };
+        for name in names {
+            let Ok(note) = notes::read(&app.home, owner, &name) else {
+                continue;
+            };
+            let before = ag_core::tags::doc_tags(&note.text);
+            let Some(tags) = ag_core::tags::renamed(&before, from, Some(to)) else {
+                continue;
+            };
+            let text = ag_core::tags::with_doc_tags(&note.text, &tags);
+            let base = Base::Revision(&note.revision);
+            match notes::put(&app.home, owner, &note.name, &text, base) {
+                Ok(written) if written.changed => {
+                    app.wrote(viewer, "note.tag", &written.file);
+                    if let Err(e) = index::update(&app.home, owner, &written.name) {
+                        eprintln!("ag: cannot index the note {}: {e}", written.name);
+                    }
+                    if owner == actor.person_id {
+                        mine += 1;
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!("ag: #{from} stays on a note for now: {e}"),
+            }
+        }
+    }
+    mine
 }
 
 fn written_response(app: &App, written: ag_core::Result<NoteWritten>) -> Response {

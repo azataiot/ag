@@ -91,7 +91,7 @@ A tag name is lowercase letters of any script, digits and hyphens, 1 to 40 chara
 | `ag tags add <tag> <description>` | Add a tag. A person only: an agent uses the tags there are |
 | `ag tags describe <tag> <description>` | Change what a tag is for |
 | `ag tags alias <alias> <tag>`, `ag tags unalias <alias>` | Let another name stand for a tag, or stop it |
-| `ag tags rename <tag> <new>` | Rename a tag on every doc and task. The old name stays as an alias. A new name that is already a tag merges the two |
+| `ag tags rename <tag> <new>` | Rename a tag on every doc, task and note. The old name stays as an alias. A new name that is already a tag merges the two |
 | `ag tags retire <tag>` | Keep a tag on the items that have it but put it on no new one |
 | `ag tags propose <tag> <reason> [--project P]` | From an agent's session, propose a tag the list lacks, with one line on why |
 | `ag tags approve <tag> [--alias-of T \| --rename-to N] [--note N]` | Approve a proposed tag: as it is, as an alias of a tag in use (its items move there), or under another name |

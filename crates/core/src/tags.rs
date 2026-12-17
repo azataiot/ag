@@ -94,6 +94,30 @@ pub fn with_doc_tags(text: &str, tags: &[String]) -> String {
     crate::docs::set_field(text, "tags", value.as_deref())
 }
 
+/// The tags with `from` turned into `to`, or taken off when there is no
+/// `to`, in their order and each once; `None` when they don't carry `from`.
+/// A tag that is not a tag name stays as it is.
+pub fn renamed(tags: &[String], from: &str, to: Option<&str>) -> Option<Vec<String>> {
+    if !tags.iter().any(|t| normalize(t).is_ok_and(|t| t == from)) {
+        return None;
+    }
+    let mut out: Vec<String> = Vec::new();
+    for tag in tags {
+        let tag = match normalize(tag) {
+            Ok(t) if t == from => match to {
+                Some(to) => to.to_string(),
+                None => continue,
+            },
+            Ok(t) => t,
+            Err(_) => tag.clone(),
+        };
+        if !out.contains(&tag) {
+            out.push(tag);
+        }
+    }
+    Some(out)
+}
+
 /// A change to an item's tags, as `+macos -rust` reads on the command line.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Change {

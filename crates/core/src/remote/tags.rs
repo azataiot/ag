@@ -9,13 +9,16 @@ use crate::server::db::{Approval, Proposed, Tag, TagProposal, Tagged};
 use crate::tags::normalize;
 use serde::{Deserialize, Serialize};
 
-// What a rename did, and how many docs now carry the new name.
+// What a rename did, and how many docs and of the caller's own notes now
+// carry the new name.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TagRenamed {
     pub from: String,
     pub to: String,
     pub merged: bool,
     pub docs: usize,
+    #[serde(default)]
+    pub notes: usize,
 }
 
 // A doc's tags after a change, and its revision.

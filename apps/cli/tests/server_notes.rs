@@ -56,6 +56,7 @@ fn ag_note_writes_lists_searches_and_shows_your_notes() {
     sb.connect(&server, "dev");
     let cwd = sb.root.clone();
     assert!(ok(&sb.az("dev", &cwd, &["note"])).contains("no notes yet"));
+    ok(&sb.az("dev", &cwd, &["tags", "add", "work", "Work things"]));
 
     let wrote = ok(&sb.az_input(
         "dev",
@@ -245,6 +246,79 @@ fn a_persons_notes_are_theirs_alone() {
     let (_, admin) = server.get("/admin");
     assert!(admin.contains("notes/1/plan"), "Ana's own write is listed");
     assert!(!admin.contains("notes/2/"), "Bo's write is not");
+}
+
+#[test]
+fn a_notes_tags_follow_the_tag_list() {
+    let sb = Sandbox::new();
+    let server = sb.server();
+    sb.connect(&server, "dev");
+    let cwd = sb.root.clone();
+    ok(&sb.az(
+        "dev",
+        &cwd,
+        &["tags", "add", "#MacOS", "Apple's desktop system"],
+    ));
+
+    // A name that is not a tag is refused, with the closest one.
+    let refused = sb.az_input(
+        "dev",
+        &cwd,
+        &["note", "add", "setup", "-"],
+        "---\ntags: macoss\n---\nx\n",
+    );
+    assert!(
+        stderr(&refused).contains("#macos is the closest one"),
+        "{}",
+        stderr(&refused)
+    );
+
+    // An alias, or a tag written another way, is saved as the tag it means.
+    ok(&sb.az("dev", &cwd, &["tags", "alias", "osx", "macos"]));
+    ok(&sb.az_input(
+        "dev",
+        &cwd,
+        &["note", "add", "setup", "-"],
+        "---\ntags: [OSX]\n---\nInstall brew first.\n",
+    ));
+    ok(&sb.az_input("dev", &cwd, &["note", "add", "other", "-"], "Brew tea.\n"));
+    let shown = ok(&sb.az("dev", &cwd, &["note", "show", "setup"]));
+    assert!(shown.contains("tags: [macos]"), "{shown}");
+
+    // `#tag` in a search filters by the tag, and an alias finds it too.
+    let found = ok(&sb.az("dev", &cwd, &["note", "search", "#osx"]));
+    assert!(found.starts_with("setup"), "{found}");
+    assert!(!found.contains("other"), "{found}");
+    let found = ok(&sb.az("dev", &cwd, &["note", "search", "brew #MacOS"]));
+    assert!(
+        found.starts_with("setup") && !found.contains("other"),
+        "{found}"
+    );
+    let listed = ok(&sb.az("dev", &cwd, &["note", "list", "--tag", "osx"]));
+    assert!(
+        listed.contains("setup") && !listed.contains("other"),
+        "{listed}"
+    );
+
+    // A rename of the tag moves it in the note too, and counts only your own.
+    let token = person(&sb, &server, "bea");
+    let (status, _) = api(
+        &server,
+        &token,
+        "PUT",
+        "/u/notes/hers",
+        Some(serde_json::json!({ "text": "---\ntags: macos\n---\nHers.\n" })),
+    );
+    assert_eq!(status, 201);
+    let renamed = ok(&sb.az("dev", &cwd, &["tags", "rename", "macos", "mac"]));
+    assert!(renamed.contains("and 1 of your notes"), "{renamed}");
+    let shown = ok(&sb.az("dev", &cwd, &["note", "show", "setup"]));
+    assert!(shown.contains("tags: [mac]"), "{shown}");
+    let (_, hers) = api(&server, &token, "GET", "/u/notes/hers", None);
+    assert!(
+        hers["text"].as_str().unwrap().contains("tags: [mac]"),
+        "{hers}"
+    );
 }
 
 #[test]

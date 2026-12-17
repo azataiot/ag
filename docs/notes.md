@@ -51,10 +51,12 @@ The frontmatter is optional and takes these keys only:
 | `title` | A title to show in place of the name |
 | `source` | Where the note came from, such as a web address |
 | `source_author` | Who wrote what it came from |
-| `tags` | Tags, lowercase letters, digits and hyphens: `tags: work, ideas` |
+| `tags` | Tags from the server's tag list, as docs and tasks use: `tags: [work, ideas]` |
 | `projects` | Projects the note is about |
 
 `status` and `work` are for docs, and a note that has them is refused, as is any other key.
+
+Tags follow the same list as docs and tasks (see [documents](documents.md#tags)). A write saves an alias, or a tag written another way such as `#MacOS`, as the tag it means, and refuses a name that is not a tag with the closest one. A retired tag stays on a note that has it. `#macos` in `ag note search` filters by the tag, alone or with words, and `ag note list --tag` takes an alias too. `ag tags rename` renames the tag in every note that carries it, and counts only your own.
 
 ## What the server keeps
 

@@ -187,21 +187,41 @@ fn the_index_lists_and_searches_only_the_owners_notes() {
     put(&home, 1, "garden", "Plant tulips in autumn.\n", Base::New).unwrap();
     put(&home, 2, "theirs", "Fifteen minutes too.\n", Base::New).unwrap();
     assert_eq!(index::rebuild(&home).unwrap(), 3);
-    let mine = index::list(&home, 1, None).unwrap();
+    let mine = index::list(&home, 1, &[]).unwrap();
     assert_eq!(mine.len(), 2);
-    let tagged = index::list(&home, 1, Some("work")).unwrap();
+    let tagged = index::list(&home, 1, &["work".to_string()]).unwrap();
     assert_eq!(tagged.len(), 1);
     assert_eq!(tagged[0].meta.title, "Standup ideas");
-    assert!(index::list(&home, 1, Some("wor")).unwrap().is_empty());
-    let hits = index::search(&home, 1, "fifteen", 10).unwrap();
+    assert!(
+        index::list(&home, 1, &["wor".to_string()])
+            .unwrap()
+            .is_empty()
+    );
+    let hits = index::search(&home, 1, "fifteen", &[], 10).unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].row.name, "standup");
     assert!(hits[0].snippet.contains("fifteen"));
+    let work = ["work".to_string()];
+    assert_eq!(
+        index::search(&home, 1, "fifteen", &work, 10).unwrap().len(),
+        1
+    );
+    let garden = ["garden".to_string()];
+    assert!(
+        index::search(&home, 1, "fifteen", &garden, 10)
+            .unwrap()
+            .is_empty()
+    );
+    let tagged = index::search(&home, 1, "", &work, 10).unwrap();
+    assert_eq!(tagged.len(), 1);
+    assert_eq!(tagged[0].row.name, "standup");
+    assert!(tagged[0].snippet.is_empty());
+    assert_eq!(owners(&home).unwrap(), vec![1, 2]);
 
     rename(&home, 1, "garden", "tulips").unwrap();
     index::update(&home, 1, "garden").unwrap();
     index::update(&home, 1, "tulips").unwrap();
-    let names: Vec<String> = index::list(&home, 1, None)
+    let names: Vec<String> = index::list(&home, 1, &[])
         .unwrap()
         .into_iter()
         .map(|r| r.name)
@@ -210,7 +230,7 @@ fn the_index_lists_and_searches_only_the_owners_notes() {
     assert!(!names.contains(&"garden".to_string()));
     remove(&home, 1, "tulips", None).unwrap();
     index::update(&home, 1, "tulips").unwrap();
-    assert_eq!(index::list(&home, 1, None).unwrap().len(), 1);
+    assert_eq!(index::list(&home, 1, &[]).unwrap().len(), 1);
 }
 
 #[test]
