@@ -118,7 +118,8 @@ see the `crew-lead` skill. A refusal names who may act on a task.
 `ag tags` lists the tags; put them on with `ag docs tag <doc> +macos -rust`,
 `ag tasks tag <n> +macos`, or `tags: [macos]` in a doc's frontmatter. Use only
 tags the list has: a person adds them, and a write with any other name is
-refused with the closest one. An alias is saved as its tag.
+refused with the closest one. An alias is saved as its tag. Search by tag
+with `#name` in any search (`ag search "#macos"`, `search`), or `--tag`.
 
 When no tag fits, propose one with a one-line reason: `ag tags propose
 <name> "why" --project P` or `propose_tag`. If the answer names a close tag

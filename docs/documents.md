@@ -17,6 +17,8 @@ ag url plan                                   # the web address of docs/plan/ind
 ag search "rate limit"                        # every active doc, in all projects
 ag search "rate limit" --type plan --all      # plans, finished ones too
 ag search "rate limit" --disposition archive  # archived docs only
+ag search "rate limit" #billing               # only docs tagged #billing
+ag search --tag macos --tag rust              # docs with both tags
 ag comments plan                              # read the comments on the doc
 ag comments plan reply --status done <id> "fixed in step 2"
 ag review plan                                # wait for the owner's next round of comments
@@ -85,7 +87,7 @@ A tag name is lowercase letters of any script, digits and hyphens, 1 to 40 chara
 
 | Command | What it does |
 |---|---|
-| `ag tags` | Every tag, with its description and aliases, and the proposed tags that wait on a person. `ag tags show <tag>` prints one |
+| `ag tags` | Every tag, with its description, how many docs and tasks carry it, and its aliases, and the proposed tags that wait on a person. `ag tags show <tag>` prints one |
 | `ag tags add <tag> <description>` | Add a tag. A person only: an agent uses the tags there are |
 | `ag tags describe <tag> <description>` | Change what a tag is for |
 | `ag tags alias <alias> <tag>`, `ag tags unalias <alias>` | Let another name stand for a tag, or stop it |
@@ -100,6 +102,8 @@ A tag name is lowercase letters of any script, digits and hyphens, 1 to 40 chara
 A doc keeps its tags in its frontmatter as `tags: [macos, rust]`. Every write checks them: `ag docs put`, `write_doc`, the API and the web view save an alias as its tag, and refuse a name that is not a tag with the closest one, such as "#macso is not a tag; #macos is the closest one". A retired tag stays on a doc that has it, and goes on no new one. Who may change a tag's list and descriptions: people. Agents put tags that people added on docs and tasks.
 
 An agent that needs a tag the list lacks proposes it, with `ag tags propose` or the `propose_tag` tool and one line on why. A name that is a tag or an alias already answers that tag; a name close to a tag in use says so, and the agent may still propose. The proposal is a `tag` question in the [approvals](approvals.md) queue, which the person whose agent proposed it decides, on the approvals page, with `ag approvals` or with `ag tags approve` and `ag tags decline`. While it waits, the agent's session puts the tag on docs and tasks; anyone else gets how to join the proposal. A second agent that proposes the same name joins it and adds its reason, so there is one question per tag, and either agent's person decides. A decline takes the tag off every item, each doc as its own write in its history. A proposal stays open after the agent's session ends.
+
+A `#name` in any search keeps only what carries that tag: `ag search "#macos"`, the `search` tool, the search page and the palette. An alias finds its tag, so `#osx` finds the docs tagged `#macos`. Several tags must all match, and words beside them still have to appear: `dock #macos #rust`. `ag search --tag macos` adds a tag without the `#`, and the `search` tool takes `tags`. In the palette, typing `#` offers the tags that start with what you typed, the most used first, with how many docs and tasks carry each; picking one puts it in the box. A `#name` there also keeps only the tasks with that tag. Counts take only the projects you may read. `ag search` and `ag docs list` print each doc's tags.
 
 ### Finished docs
 

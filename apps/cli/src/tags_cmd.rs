@@ -246,7 +246,22 @@ fn line(tag: &Tag) -> String {
         let names: Vec<String> = tag.aliases.iter().map(|a| format!("#{a}")).collect();
         format!("  (aliases: {})", names.join(" "))
     };
-    format!("#{}\t{}{state}{aliases}", tag.name, tag.description)
+    let mut used = Vec::new();
+    if tag.docs > 0 {
+        used.push(docs_count(tag.docs));
+    }
+    if tag.tasks > 0 {
+        used.push(match tag.tasks {
+            1 => "1 task".to_string(),
+            n => format!("{n} tasks"),
+        });
+    }
+    let used = if used.is_empty() {
+        String::new()
+    } else {
+        format!("  [{}]", used.join(", "))
+    };
+    format!("#{}\t{}{state}{used}{aliases}", tag.name, tag.description)
 }
 
 /// The flags that came after the tags: a list that takes `-name` takes

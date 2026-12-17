@@ -1,7 +1,7 @@
 use super::{App, Shared, Viewer, home_crumb, render, shown};
 use crate::view::{self, Crumb, Layout};
 use ag_core::docs::Scope;
-use ag_core::server::db::{Message, Task, channel_label};
+use ag_core::server::db::{Message, TagState, Task, channel_label};
 use ag_core::{hub, kit, search};
 use askama::Template;
 use axum::extract::{Query, State};
@@ -128,6 +128,7 @@ struct Found {
     kind_class: &'static str,
     status: String,
     snippet: Vec<Part>,
+    tags: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -141,11 +142,69 @@ struct Part {
 // stores' hits are read only and never mix with the server's docs.
 #[derive(Serialize, Default)]
 struct Results {
+    // The tags whose name starts with the `#name` being typed last.
+    tags: Vec<TagFound>,
     hits: Vec<Found>,
     legacy: Vec<Found>,
     mail: Vec<Found>,
     tasks: Vec<Found>,
     skills: Vec<Found>,
+}
+
+// A tag the palette offers while a `#name` is typed, with how many docs
+// and tasks the viewer may read carry it.
+#[derive(Serialize)]
+struct TagFound {
+    name: String,
+    description: String,
+    docs: usize,
+    tasks: usize,
+}
+
+// Tags offered at most, beside the other groups.
+const TAG_LIMIT: usize = 8;
+
+// The tag being typed: the search's last word, when it starts with #.
+fn typing_tag(text: &str) -> Option<&str> {
+    text.split_whitespace().last()?.strip_prefix('#')
+}
+
+// The approved tags whose name or an alias starts with `partial`, the most
+// used first, and whether `partial` is a whole tag or alias already.
+fn suggest_tags(
+    app: &App,
+    viewer: &Viewer,
+    partial: &str,
+) -> ag_core::Result<(Vec<TagFound>, bool)> {
+    let partial = partial.to_lowercase();
+    let mut whole = false;
+    let mut found: Vec<TagFound> = Vec::new();
+    for tag in super::api::tags::list_tags(app, viewer)? {
+        if tag.state != TagState::Approved {
+            continue;
+        }
+        let names = std::iter::once(&tag.name).chain(&tag.aliases);
+        let mut starts = false;
+        for name in names {
+            whole |= *name == partial;
+            starts |= name.starts_with(&partial);
+        }
+        if starts {
+            found.push(TagFound {
+                name: tag.name,
+                description: tag.description,
+                docs: tag.docs,
+                tasks: tag.tasks,
+            });
+        }
+    }
+    found.sort_by(|a, b| {
+        (b.docs + b.tasks)
+            .cmp(&(a.docs + a.tasks))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    found.truncate(TAG_LIMIT);
+    Ok((found, whole))
 }
 
 fn found(h: search::Hit) -> Found {
@@ -158,6 +217,7 @@ fn found(h: search::Hit) -> Found {
         kind_letter: kind.letter,
         kind_class: kind.class,
         status: h.status.replace('_', " "),
+        tags: h.tags,
         snippet: h
             .snippet
             .into_iter()
@@ -331,6 +391,7 @@ fn mail_found(m: &Message, words: &[Vec<char>]) -> Found {
         kind_letter: "M".to_string(),
         kind_class: "k6",
         status: m.author.clone(),
+        tags: Vec::new(),
         snippet: if flat == title {
             Vec::new()
         } else {
@@ -348,6 +409,7 @@ fn task_found(t: &Task, words: &[Vec<char>]) -> Found {
         kind_letter: "T".to_string(),
         kind_class: "k2",
         status: t.state.as_str().to_string(),
+        tags: t.tags.clone(),
         snippet: if t.body.trim().is_empty() {
             Vec::new()
         } else {
@@ -436,6 +498,7 @@ fn skills(app: &App, viewer: &Viewer, text: &str, limit: usize) -> ag_core::Resu
                 kind_letter: "S".to_string(),
                 kind_class: "k4",
                 status: String::new(),
+                tags: Vec::new(),
                 snippet: snippet(&about, &words),
                 title: name,
             });
@@ -460,6 +523,17 @@ async fn results(
     let text = text.trim().to_string();
     tokio::task::spawn_blocking(move || {
         let mut out = Results::default();
+        // A `#name` typed last offers the tags that start so. Until it is a
+        // whole tag it filters nothing, so the rest of the search still shows.
+        let mut text = text;
+        if let Some(partial) = typing_tag(&text).filter(|_| !legacy_only) {
+            let (tags, whole) = suggest_tags(&app, &viewer, partial)?;
+            out.tags = tags;
+            if !whole {
+                let words: Vec<&str> = text.split_whitespace().collect();
+                text = words[..words.len() - 1].join(" ");
+            }
+        }
         let docs = want.limit(Want::Docs);
         if docs > 0 || legacy_only {
             let filter = search::Filter {

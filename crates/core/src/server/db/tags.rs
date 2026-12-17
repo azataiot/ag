@@ -52,6 +52,13 @@ pub struct Tag {
     pub created_by: String,
     pub created_at: i64,
     pub updated_at: i64,
+    /// How many docs carry it, in the projects the reader may read. Filled
+    /// by the server's list from its search index; zero elsewhere.
+    #[serde(default)]
+    pub docs: usize,
+    /// How many tasks carry it, in the projects the reader may read.
+    #[serde(default)]
+    pub tasks: usize,
 }
 
 // An item's tags after a write, and whether the write changed them.
@@ -82,6 +89,8 @@ fn tag_row(row: &rusqlite::Row) -> rusqlite::Result<Tag> {
         created_by: row.get(3)?,
         created_at: row.get(4)?,
         updated_at: row.get(5)?,
+        docs: 0,
+        tasks: 0,
     })
 }
 
@@ -165,6 +174,23 @@ impl Db {
             )
             .optional()
             .map_err(sql)
+    }
+
+    /// The tags a search names, each as the tag it stands for: an alias
+    /// gives the tag it points at, and a name that is no tag stays itself,
+    /// since a doc's own line may still carry it.
+    pub fn search_tags(&self, names: &[String]) -> Result<Vec<String>> {
+        let mut found: Vec<String> = Vec::new();
+        for name in names {
+            let Ok(normal) = normalize(name) else {
+                continue;
+            };
+            let tag = self.resolve_tag(&normal)?.unwrap_or(normal);
+            if !found.contains(&tag) {
+                found.push(tag);
+            }
+        }
+        Ok(found)
     }
 
     pub(super) fn alias_of(&self, name: &str) -> Result<Option<String>> {
@@ -563,6 +589,27 @@ impl Db {
     }
 
     // The tags of every task, by task id.
+    /// How many items of each kind carry each tag, by project.
+    pub fn tag_item_counts(&self) -> Result<Vec<(String, String, String, usize)>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT kind, project, tag, count(*) FROM item_tags GROUP BY kind, project, tag",
+            )
+            .map_err(sql)?;
+        stmt.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get::<_, i64>(3)? as usize,
+            ))
+        })
+        .map_err(sql)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(sql)
+    }
+
     pub(super) fn all_task_tags(&self) -> Result<std::collections::HashMap<i64, Vec<String>>> {
         let mut stmt = self
             .conn

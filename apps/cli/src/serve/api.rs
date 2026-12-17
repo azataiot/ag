@@ -422,6 +422,8 @@ struct DocEntry {
     title: String,
     kind: Option<String>,
     status: Option<String>,
+    // The tags its `tags:` line names.
+    tags: Vec<String>,
     // The SHA-256 of the doc's text, as a read returns it, so a mirror
     // fetches only the docs whose revision changed.
     revision: String,
@@ -469,6 +471,7 @@ fn doc_list(app: &App, project: Option<&str>) -> ag_core::Result<DocList> {
             title: r.title,
             kind: Some(r.kind).filter(|k| !k.is_empty()),
             status: Some(r.status).filter(|s| !s.is_empty()),
+            tags: r.tags,
             revision: r.revision,
             changed_at: r.changed_at,
             name: r.name,
@@ -769,7 +772,12 @@ pub(super) fn set_doc_state(
 
 #[derive(Deserialize)]
 struct SearchQuery {
+    // The words to find; a `#name` in them keeps only the docs tagged so.
+    #[serde(default)]
     q: String,
+    // Tags every hit carries, apart from the words: `macos,rust`.
+    #[serde(default)]
+    tags: Option<String>,
     #[serde(default)]
     limit: Option<usize>,
     #[serde(default)]
@@ -792,6 +800,8 @@ struct Found {
     url: String,
     // The doc's words around the match, with each matched word in [ and ].
     snippet: String,
+    // The doc's tags, as its `tags:` line names them.
+    tags: Vec<String>,
 }
 
 async fn find(State(app): Shared, viewer: Viewer, Query(query): Query<SearchQuery>) -> Response {
@@ -807,11 +817,20 @@ async fn find(State(app): Shared, viewer: Viewer, Query(query): Query<SearchQuer
 }
 
 fn found(app: &App, viewer: &Viewer, query: &SearchQuery) -> ag_core::Result<Vec<Found>> {
+    let tags: Vec<String> = query
+        .tags
+        .iter()
+        .flat_map(|list| list.split(','))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| t.trim_start_matches('#').to_string())
+        .collect();
     let filter = search::Filter {
         kind: query.kind.clone(),
         disposition: query.disposition.clone(),
         all: query.all,
         hidden: app.reach(viewer)?.hidden(),
+        tags,
     };
     let limit = query.limit.unwrap_or(20).clamp(1, SEARCH_LIMIT);
     let hits = app.search(&query.q, limit, &filter)?;
@@ -835,6 +854,7 @@ fn found(app: &App, viewer: &Viewer, query: &SearchQuery) -> ag_core::Result<Vec
             kind: h.kind,
             status: h.status,
             url: h.url,
+            tags: h.tags,
         })
         .collect())
 }

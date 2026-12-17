@@ -10,7 +10,7 @@ pub use list::{Catalog, Count, Cursor, ListFilter, Listing, Page, Status, Values
 // The index is derived from the doc files and never enters git, so a schema
 // change only drops it and builds it again.
 const INDEX: &str = "index.sqlite";
-const SCHEMA: i64 = 9;
+const SCHEMA: i64 = 10;
 const MARK_OPEN: char = '\u{1}';
 const MARK_CLOSE: char = '\u{2}';
 
@@ -25,6 +25,8 @@ pub struct Hit {
     pub disposition: String,
     pub url: String,
     pub snippet: Vec<Segment>,
+    /// The doc's tags, as its `tags:` line names them.
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -45,7 +47,7 @@ impl Hit {
 
 /// Which hits a search keeps. The default leaves finished docs out. A named
 /// disposition shows the docs that have it, finished or not.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Filter {
     pub kind: Option<String>,
     pub disposition: Option<String>,
@@ -53,6 +55,8 @@ pub struct Filter {
     /// Projects whose docs a search leaves out: an ag server's projects
     /// that the person searching may not read.
     pub hidden: HashSet<String>,
+    /// Tags every hit carries, as well as each `#tag` in the search text.
+    pub tags: Vec<String>,
 }
 
 impl Filter {
@@ -72,6 +76,7 @@ impl Filter {
             .as_deref()
             .is_none_or(|p| !self.hidden.contains(p));
         shown
+            && self.tags.iter().all(|t| hit.tags.contains(t))
             && same(&self.kind, &hit.kind)
             && same(&self.disposition, &hit.disposition)
             && (self.all
@@ -84,7 +89,7 @@ impl Filter {
 // Ranking reads only the index, but a snippet reads the doc's whole body,
 // so snippets are made for the kept hits alone and never for every match.
 pub fn search(home: &Home, text: &str, limit: usize, filter: &Filter) -> Result<Vec<Hit>> {
-    if fts_query(text).is_none() {
+    if doc_query(text, &filter.tags).is_none() {
         return Ok(Vec::new());
     }
     let mut db = open(home)?;
@@ -96,7 +101,7 @@ pub fn search(home: &Home, text: &str, limit: usize, filter: &Filter) -> Result<
 /// server keeps its index current as it writes, so it searches this way
 /// once [`rebuild`] has run at its start.
 pub fn search_indexed(home: &Home, text: &str, limit: usize, filter: &Filter) -> Result<Vec<Hit>> {
-    if fts_query(text).is_none() {
+    if doc_query(text, &filter.tags).is_none() {
         return Ok(Vec::new());
     }
     let db = open(home)?;
@@ -113,7 +118,7 @@ pub fn search_outside(
     limit: usize,
     filter: &Filter,
 ) -> Result<Vec<Hit>> {
-    if fts_query(text).is_none() {
+    if doc_query(text, &filter.tags).is_none() {
         return Ok(Vec::new());
     }
     let folder = index
@@ -131,7 +136,9 @@ pub fn search_outside(
 }
 
 fn query(db: &Connection, text: &str, limit: usize, filter: &Filter) -> Result<Vec<Hit>> {
-    let Some(query) = fts_query(text) else {
+    let (_, mut tags) = query_tags(text);
+    tags.extend(filter.tags.iter().cloned());
+    let Some(query) = doc_query(text, &filter.tags) else {
         return Ok(Vec::new());
     };
     // Rank on row ids alone, so a word in every doc sorts small numbers and
@@ -140,7 +147,7 @@ fn query(db: &Connection, text: &str, limit: usize, filter: &Filter) -> Result<V
         let mut ranked = db
             .prepare(
                 "SELECT rowid FROM docs WHERE docs MATCH ?1 \
-                 ORDER BY bm25(docs, 0.0, 0.0, 4.0, 10.0, 2.0, 2.0, 1.0, 2.0, 0.0, 0.0)",
+                 ORDER BY bm25(docs, 0.0, 0.0, 4.0, 10.0, 2.0, 2.0, 1.0, 2.0, 0.0, 0.0, 6.0)",
             )
             .map_err(db_error)?;
         ranked
@@ -151,7 +158,7 @@ fn query(db: &Connection, text: &str, limit: usize, filter: &Filter) -> Result<V
     };
     let mut fields = db
         .prepare(
-            "SELECT project, name, title, kind, status, disposition, work \
+            "SELECT project, name, title, kind, status, disposition, work, tags \
              FROM docs WHERE rowid = ?1",
         )
         .map_err(db_error)?;
@@ -160,7 +167,7 @@ fn query(db: &Connection, text: &str, limit: usize, filter: &Filter) -> Result<V
         if kept.len() == limit {
             break;
         }
-        let Some((project, name, title, kind, status, disposition, work)) = fields
+        let Some((project, name, title, kind, status, disposition, work, doc_tags)) = fields
             .query_row(params![rowid], |row| {
                 Ok((
                     row.get::<_, Option<String>>(0)?,
@@ -170,6 +177,7 @@ fn query(db: &Connection, text: &str, limit: usize, filter: &Filter) -> Result<V
                     row.get::<_, String>(4)?,
                     row.get::<_, String>(5)?,
                     row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
                 ))
             })
             .optional()
@@ -191,8 +199,9 @@ fn query(db: &Connection, text: &str, limit: usize, filter: &Filter) -> Result<V
             work,
             disposition,
             snippet: Vec::new(),
+            tags: doc_tags.split_whitespace().map(str::to_string).collect(),
         };
-        if filter.keeps(&hit) {
+        if filter.keeps(&hit) && tags.iter().all(|t| hit.tags.contains(t)) {
             kept.push((rowid, hit));
         }
     }
@@ -212,6 +221,43 @@ fn query(db: &Connection, text: &str, limit: usize, filter: &Filter) -> Result<V
         hits.push(hit);
     }
     Ok(hits)
+}
+
+/// The words of a search and the tags it names: each `#name` that is a tag
+/// name, made into one, in the order typed. Anything else stays a word.
+pub fn query_tags(text: &str) -> (String, Vec<String>) {
+    let mut words = Vec::new();
+    let mut tags: Vec<String> = Vec::new();
+    for part in text.split_whitespace() {
+        match part.strip_prefix('#').map(crate::tags::normalize) {
+            Some(Ok(tag)) => {
+                if !tags.contains(&tag) {
+                    tags.push(tag);
+                }
+            }
+            _ => words.push(part),
+        }
+    }
+    (words.join(" "), tags)
+}
+
+// The FTS5 query of a doc search: each word typed, and each tag, named in
+// the text or by the filter, as a phrase of the tags column. The tags
+// column is only where to look: a hit's tags are matched exactly after.
+fn doc_query(text: &str, tags: &[String]) -> Option<String> {
+    let (words, mut named) = query_tags(text);
+    named.extend(tags.iter().cloned());
+    let mut parts: Vec<String> = fts_query(&words).into_iter().collect();
+    for tag in &named {
+        let tokens: Vec<&str> = tag
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        if !tokens.is_empty() {
+            parts.push(format!("tags : \"{}\"", tokens.join(" ")));
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 // Each word the user typed must appear, as a word or the start of one. Only
@@ -321,9 +367,10 @@ fn open_file(path: &std::path::Path) -> Result<Connection> {
                  DROP TABLE IF EXISTS files;
                  DROP TABLE IF EXISTS doc_rows;
                  DROP TABLE IF EXISTS catalog_state;
+                 DROP TABLE IF EXISTS doc_tags;
                  CREATE VIRTUAL TABLE docs USING fts5(
                      path UNINDEXED, project UNINDEXED, name, title, kind, status, body,
-                     projects, disposition UNINDEXED, work UNINDEXED,
+                     projects, disposition UNINDEXED, work UNINDEXED, tags,
                      tokenize = 'unicode61 remove_diacritics 2',
                      prefix = '1 2 3'
                  );
@@ -348,8 +395,16 @@ fn open_file(path: &std::path::Path) -> Result<Connection> {
                      waiting INTEGER NOT NULL,
                      changed_at INTEGER NOT NULL,
                      revision TEXT NOT NULL,
-                     place TEXT NOT NULL
+                     place TEXT NOT NULL,
+                     tags TEXT NOT NULL
                  );
+                 CREATE TABLE doc_tags (
+                     folder TEXT NOT NULL,
+                     project TEXT,
+                     tag TEXT NOT NULL,
+                     PRIMARY KEY (folder, tag)
+                 );
+                 CREATE INDEX doc_tags_tag ON doc_tags(tag, project);
                  CREATE INDEX doc_rows_newest ON doc_rows(changed_at DESC, place);
                  CREATE INDEX doc_rows_project ON doc_rows(project, changed_at DESC, place);
                  CREATE INDEX doc_rows_needs ON doc_rows(changed_at)
@@ -523,7 +578,7 @@ fn insert_text(
     };
     tx.execute(
         "INSERT INTO docs (path, project, name, title, kind, status, body, projects, disposition, \
-         work) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+         work, tags) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             path,
             project,
@@ -534,11 +589,26 @@ fn insert_text(
             docs::body(text),
             projects.join(" "),
             field("disposition"),
-            field("work")
+            field("work"),
+            tags_of(text).join(" ")
         ],
     )
     .map_err(db_error)?;
     Ok(tx.last_insert_rowid())
+}
+
+// A doc's tags as its text names them, each made into a tag name; one that
+// cannot be a tag is left out.
+fn tags_of(text: &str) -> Vec<String> {
+    let mut tags: Vec<String> = Vec::new();
+    for tag in crate::tags::doc_tags(text) {
+        if let Ok(tag) = crate::tags::normalize(&tag)
+            && !tags.contains(&tag)
+        {
+            tags.push(tag);
+        }
+    }
+    tags
 }
 
 fn forget(tx: &rusqlite::Transaction, path: &str, doc_rowid: Option<i64>) -> Result<()> {
@@ -578,6 +648,8 @@ pub struct DocRow {
     pub changed_at: i64,
     /// The SHA-256 of the doc's text, as a write names it.
     pub revision: String,
+    /// The tags its `tags:` line names.
+    pub tags: Vec<String>,
 }
 
 impl DocRow {
@@ -655,6 +727,7 @@ pub fn rebuild(home: &Home) -> Result<Rebuilt> {
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error)?;
     tx.execute("DELETE FROM doc_rows", []).map_err(db_error)?;
+    tx.execute("DELETE FROM doc_tags", []).map_err(db_error)?;
     for (folder, row) in &rows {
         put_row(&tx, folder, row)?;
     }
@@ -724,6 +797,8 @@ fn index_doc(home: &Home, project: Option<&str>, name: &str, folder: &str, at: i
             forget(&tx, &file, rowid)?;
         }
         tx.execute("DELETE FROM doc_rows WHERE folder = ?1", [folder])
+            .map_err(db_error)?;
+        tx.execute("DELETE FROM doc_tags WHERE folder = ?1", [folder])
             .map_err(db_error)?;
     }
     if let Some(doc) = found {
@@ -810,7 +885,7 @@ fn select_rows(db: &Connection, filter: &str, args: impl rusqlite::Params) -> Re
 }
 
 const ROW_COLUMNS: &str = "project, name, title, kind, status, disposition, projects, open, \
-     waiting, changed_at, revision, work";
+     waiting, changed_at, revision, work, tags";
 
 // One catalog row, from a query that selects `ROW_COLUMNS` first.
 fn doc_row(row: &rusqlite::Row) -> rusqlite::Result<DocRow> {
@@ -832,14 +907,19 @@ fn doc_row(row: &rusqlite::Row) -> rusqlite::Result<DocRow> {
         changed_at: row.get(9)?,
         revision: row.get(10)?,
         work: row.get(11)?,
+        tags: row
+            .get::<_, String>(12)?
+            .split_whitespace()
+            .map(str::to_string)
+            .collect(),
     })
 }
 
 fn put_row(tx: &rusqlite::Transaction, folder: &str, row: &DocRow) -> Result<()> {
     tx.execute(
         "INSERT OR REPLACE INTO doc_rows (folder, project, name, title, kind, status, \
-         disposition, projects, open, waiting, changed_at, revision, place, work) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+         disposition, projects, open, waiting, changed_at, revision, place, work, tags) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             folder,
             row.project,
@@ -854,11 +934,35 @@ fn put_row(tx: &rusqlite::Transaction, folder: &str, row: &DocRow) -> Result<()>
             row.changed_at,
             row.revision,
             row.place(),
-            row.work
+            row.work,
+            row.tags.join(" ")
         ],
     )
     .map_err(db_error)?;
+    tx.execute("DELETE FROM doc_tags WHERE folder = ?1", [folder])
+        .map_err(db_error)?;
+    for tag in &row.tags {
+        tx.execute(
+            "INSERT OR IGNORE INTO doc_tags (folder, project, tag) VALUES (?1, ?2, ?3)",
+            params![folder, row.project, tag],
+        )
+        .map_err(db_error)?;
+    }
     Ok(())
+}
+
+/// How many docs carry each tag, by project: `None` for the user docs.
+pub fn tag_counts(home: &Home) -> Result<Vec<(Option<String>, String, usize)>> {
+    let db = open(home)?;
+    let mut statement = db
+        .prepare("SELECT project, tag, count(*) FROM doc_tags GROUP BY project, tag")
+        .map_err(db_error)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? as usize))
+        })
+        .map_err(db_error)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(db_error)
 }
 
 fn row_of(project: Option<String>, doc: &Doc, at: i64, unread: &mut Vec<String>) -> DocRow {
@@ -868,11 +972,11 @@ fn row_of(project: Option<String>, doc: &Doc, at: i64, unread: &mut Vec<String>)
             .map(|v| v.trim().to_string())
             .unwrap_or_default()
     };
-    let revision = match docs::read(doc) {
-        Ok(text) => docs::revision(&text),
+    let (revision, tags) = match docs::read(doc) {
+        Ok(text) => (docs::revision(&text), tags_of(&text)),
         Err(e) => {
             unread.push(format!("{}: {e}", doc.path.display()));
-            String::new()
+            (String::new(), Vec::new())
         }
     };
     let (open, waiting) = match crate::comments::load(&doc.comments_dir()) {
@@ -901,6 +1005,7 @@ fn row_of(project: Option<String>, doc: &Doc, at: i64, unread: &mut Vec<String>)
         waiting,
         changed_at: at,
         revision,
+        tags,
     }
 }
 
@@ -1148,6 +1253,62 @@ mod tests {
             );
         }
         assert_eq!(search(&home, "zeb", 20, &filter).unwrap().len(), 6);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_tag_in_the_search_keeps_only_docs_that_carry_it() {
+        let root =
+            std::env::temp_dir().join(format!("a3t-search-tags-{}", crate::fs_util::unique_tag()));
+        let docs = [
+            ("dock", "tags: [macos, rust]", "The dock hides."),
+            ("menu", "tags: [macos]", "The menu bar fills."),
+            ("sonoma", "tags: [macos-sonoma]", "The dock on macos."),
+            ("plain", "title: Plain", "No tags but the word macos."),
+        ];
+        for (name, field, body) in docs {
+            let doc = root.join(format!("projects/alpha/docs/{name}/index.md"));
+            std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
+            std::fs::write(&doc, format!("---\n{field}\n---\n# {name}\n\n{body}\n")).unwrap();
+        }
+        let home = Home { root: root.clone() };
+        let names = |text: &str, filter: &Filter| {
+            let mut names: Vec<String> = search(&home, text, 20, filter)
+                .unwrap()
+                .into_iter()
+                .map(|hit| hit.name)
+                .collect();
+            names.sort();
+            names
+        };
+        let all = Filter::everything();
+        assert_eq!(names("#macos", &all), ["dock", "menu"]);
+        assert_eq!(names("#MacOS #rust", &all), ["dock"]);
+        assert_eq!(names("dock #macos", &all), ["dock"]);
+        assert_eq!(names("#macos-sonoma", &all), ["sonoma"]);
+        assert!(names("#nothing", &all).is_empty());
+        let rust = Filter {
+            tags: vec!["rust".to_string()],
+            ..Filter::everything()
+        };
+        assert_eq!(names("", &rust), ["dock"]);
+        let hit = search(&home, "#rust", 1, &all).unwrap().remove(0);
+        assert_eq!(hit.tags, ["macos", "rust"]);
+        rebuild(&home).unwrap();
+        let rows = rows(&home, Scope::Project("alpha")).unwrap();
+        let dock = rows.iter().find(|r| r.name == "dock").unwrap();
+        assert_eq!(dock.tags, ["macos", "rust"]);
+        let mut counts = tag_counts(&home).unwrap();
+        counts.sort();
+        let alpha = Some("alpha".to_string());
+        assert_eq!(
+            counts,
+            [
+                (alpha.clone(), "macos".to_string(), 2),
+                (alpha.clone(), "macos-sonoma".to_string(), 1),
+                (alpha, "rust".to_string(), 1),
+            ]
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

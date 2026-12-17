@@ -309,22 +309,39 @@ impl Db {
     // At most `limit` tasks whose title or text holds every word of
     // `text`, from the projects the actor reads: work still to do first,
     // then the newest change.
+    /// The tasks the actor may read that hold every word, newest first and
+    /// done ones last. Each `#tag` in the text, or an alias of one, keeps
+    /// only the tasks that carry it.
     pub fn search_tasks(&self, by: &Actor, text: &str, limit: usize) -> Result<Vec<Task>> {
-        let words = super::like_words(text);
-        if words.is_empty() || limit == 0 {
+        let (words, tags) = crate::search::query_tags(text);
+        let tags = self.search_tags(&tags)?;
+        let mut params = super::like_words(&words);
+        if (params.is_empty() && tags.is_empty()) || limit == 0 {
             return Ok(Vec::new());
         }
         let reach = self.reach(by)?;
-        let matched = super::like_clause(words.len(), &["t.title", "t.body"]);
+        let mut clauses = Vec::new();
+        if !params.is_empty() {
+            clauses.push(super::like_clause(params.len(), &["t.title", "t.body"]));
+        }
+        for tag in tags {
+            params.push(tag);
+            clauses.push(format!(
+                "EXISTS (SELECT 1 FROM item_tags i WHERE i.kind = 'task' \
+                 AND i.project = t.project AND i.item = CAST(t.id AS TEXT) AND i.tag = ?{})",
+                params.len()
+            ));
+        }
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "{TASK_SELECT} WHERE {matched}
-                 ORDER BY t.state = 'done', t.updated_at DESC, t.id DESC"
+                "{TASK_SELECT} WHERE {}
+                 ORDER BY t.state = 'done', t.updated_at DESC, t.id DESC",
+                clauses.join(" AND ")
             ))
             .map_err(sql)?;
         let mut rows = stmt
-            .query(rusqlite::params_from_iter(words.iter()))
+            .query(rusqlite::params_from_iter(params.iter()))
             .map_err(sql)?;
         let mut found = Vec::new();
         while let Some(row) = rows.next().map_err(sql)? {

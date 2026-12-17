@@ -306,14 +306,32 @@ impl App {
     }
 
     // The server keeps its index current as it writes, so it searches
-    // without walking the doc folders.
+    // without walking the doc folders. Each tag the search names, in its
+    // text as `#name` or in the filter, counts as the tag an alias points
+    // at, so #osx finds the docs tagged #macos.
     fn search(
         &self,
         text: &str,
         limit: usize,
         filter: &ag_core::search::Filter,
     ) -> ag_core::Result<Vec<ag_core::search::Hit>> {
-        ag_core::search::search_indexed(&self.home, text, limit, filter)
+        let (words, named) = ag_core::search::query_tags(text);
+        if named.is_empty() && filter.tags.is_empty() {
+            return ag_core::search::search_indexed(&self.home, text, limit, filter);
+        }
+        let mut wanted = named;
+        for tag in &filter.tags {
+            wanted.push(ag_core::tags::normalize(tag)?);
+        }
+        let tags = {
+            let db = self.server.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.search_tags(&wanted)?
+        };
+        let filter = ag_core::search::Filter {
+            tags,
+            ..filter.clone()
+        };
+        ag_core::search::search_indexed(&self.home, &words, limit, &filter)
     }
 
     // When a doc last changed: the catalog's time, else the newest commit

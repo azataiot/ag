@@ -14,7 +14,7 @@
 | `ag config get <key>` | Print a `[workflow]` value from `ag.toml`, with its default |
 | `ag config check [--file PATH]`, `ag config schema` | Validate project settings or print the bundled schema |
 | `ag url <doc>` | Print the web address of a doc: its page on the ag server |
-| `ag search <words>` | Search the docs of all projects and of the user scope |
+| `ag search <words>` | Search the docs of all projects and of the user scope. `#name` in the words, or `--tag name`, keeps only docs with that tag |
 | `ag comments <doc>` | Read the comments on a doc, add one with `add`, or answer one with `reply` |
 | `ag docs list` | List a scope's docs on the ag server, kept on this machine to read when it cannot be reached. `--legacy` lists the docs of this machine's old stores instead |
 | `ag docs get`, `ag docs put` | Print a doc's text, or write it whole. `--base` refuses a write over a newer edit. `ag docs get --legacy` reads an old store's copy |

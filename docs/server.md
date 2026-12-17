@@ -199,7 +199,7 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 | `GET`, `POST /{scope}/docs/{doc}/comments`, `POST …/comments/{id}/replies` | Comments and replies |
 | `GET /{scope}/docs/{doc}/review?wait=N`, `POST …/review/done` | Wait up to a minute for a round, and answer it |
 | `POST /{scope}/docs/{doc}/handoff` | Record where the agent that waits on the doc works: its project, worktree, branch, commit and uncommitted count. Answers `recorded: false` when the latest record already shows that state |
-| `GET /search?q=…` | Search, with matched words in `[` and `]`. `kind`, `disposition` and `all=true` filter as `ag search` does |
+| `GET /search?q=…` | Search, with matched words in `[` and `]`, and each hit's `tags`. `kind`, `disposition` and `all=true` filter as `ag search` does. A `#name` in `q`, or `tags=macos,rust`, keeps only the docs with every tag |
 | `GET /{scope}/memory`, `GET`, `PUT /{scope}/memory/{path}` | Agents' memory files: markdown under the scope's `memory/` folder |
 | `GET /u/notes?q=…&tag=…`, `GET`, `PUT`, `DELETE /u/notes/{name}` | The caller's own notes: the list (`notes`), or with `q` the matches (`hits`); one note with `?at=<commit>` for an old version; a write takes `text` and `base`. An agent session's token lists and reads only the notes referenced in it, with no `q` or `at`, and writes none. See [Notes](notes.md) |
 | `POST /u/notes/{name}/rename`, `GET …/history`, `POST …/restore` | Rename a note (`to`), list its changes, and write a version back (`at`) |
@@ -212,7 +212,7 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 | `GET /tasks?state=S`, `GET /p/<project>/tasks?state=S` | The tasks of every project the caller reads, or of one. `state` is `active` (the default), `open`, `claimed`, `done` or `all` |
 | `POST /p/<project>/tasks`, `GET /p/<project>/tasks/{n}` | Add a task (`title`, `body`, `tags`), and read one with its `steps` |
 | `PUT /p/<project>/tasks/{n}/tags`, `PUT /{scope}/docs/{doc}/tags` | Put tags on a task or a doc: `add` and `remove`, or `tags` for the whole list. Answers `tags` and `changed` |
-| `GET`, `POST /tags`, `GET`, `PUT /tags/{tag}` | The tags with their descriptions and aliases; a person adds one (`name`, `description`) or changes its `description` |
+| `GET`, `POST /tags`, `GET`, `PUT /tags/{tag}` | The tags with their descriptions, aliases, and the `docs` and `tasks` that carry each in the projects the caller reads; a person adds one (`name`, `description`) or changes its `description` |
 | `POST /tags/{tag}/aliases`, `DELETE /tags/{tag}/aliases/{alias}`, `POST /tags/{tag}/rename`, `POST /tags/{tag}/retire` | A person adds an alias (`alias`), removes one, renames a tag (`to`) on every item, or retires it. See [Tags](documents.md#tags) |
 | `GET`, `POST /tags/proposals` | The proposed tags that wait on a person, with every reason; an agent proposes one (`name`, `reason`, `project`). Answers the `tag`, and `existing`, `joined`, `approval` and `close` |
 | `POST /tags/{tag}/approve`, `POST /tags/{tag}/decline` | A person decides a proposed tag: approve it (`alias_of` or `rename_to` to approve it as an alias or under another name, and `note`), or decline it (`note`). Answers `from`, `to`, the `docs` changed and the `approval` |
