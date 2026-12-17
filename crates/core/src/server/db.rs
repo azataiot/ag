@@ -3,10 +3,13 @@
 // store folders beside it; this file holds only who did what.
 
 mod access;
+mod admins;
+mod allowed_globals;
 mod approval_rules;
 mod approvals;
 mod devices;
 mod feedback;
+mod hub_settings;
 mod mail;
 mod notify;
 mod place;
@@ -16,6 +19,7 @@ mod skill_syncs;
 mod tasks;
 
 pub use access::{Grant, Level, Reach};
+pub use allowed_globals::{AllowChange, AllowList};
 pub use approval_rules::ProjectRules;
 pub use approvals::{
     APPROVED_TTL, Approval, ApprovalFilter, ApprovalKind, ApprovalState, DEFAULT_ASK_TTL,
@@ -24,6 +28,9 @@ pub use approvals::{
 pub use devices::{Device, DeviceKind, DeviceSignature, NewDevice, RECOVERY, Recipients};
 pub use feedback::{
     Feedback, FeedbackFilter, FeedbackKind, FeedbackState, FeedbackVia, NewFeedback,
+};
+pub use hub_settings::{
+    HUB_ENDPOINT, HUB_NAMESPACE, HUB_SECOND_COPY, HUB_TOKEN, HubChange, HubSettings,
 };
 pub use mail::{
     AgentName, Channel, ChannelKind, DEFAULT_HOPS, Envelope, InboxItem, LOG_LOAD_BUDGET, LogEntry,

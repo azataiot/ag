@@ -92,7 +92,7 @@ fn check_owner(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_word(what: &str, value: &str) -> Result<()> {
+pub(crate) fn check_word(what: &str, value: &str) -> Result<()> {
     if value.is_empty() || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(Error::new(format!(
             "{what} {value:?} must be one word with no space"
@@ -102,7 +102,7 @@ fn check_word(what: &str, value: &str) -> Result<()> {
 }
 
 // A hub endpoint carries a bearer token, so non-loopback hosts require https.
-fn check_hub_endpoint(value: &str) -> Result<()> {
+pub(crate) fn check_hub_endpoint(value: &str) -> Result<()> {
     check_word("hub endpoint", value)?;
     let trimmed = value.trim_end_matches('/');
     let (https, rest) = if let Some(r) = trimmed.strip_prefix("https://") {

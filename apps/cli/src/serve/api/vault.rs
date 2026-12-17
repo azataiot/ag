@@ -12,7 +12,9 @@ use super::approvals::with_db;
 use super::{blocking, failed, reader, writer};
 use crate::serve::{App, Shared, Viewer};
 use ag_core::server::Actor;
-use ag_core::server::db::{ExpiryChange, NewDevice, NewSecretVersion, Rotation, SecretScope};
+use ag_core::server::db::{
+    AllowChange, ExpiryChange, NewDevice, NewSecretVersion, Rotation, SecretScope,
+};
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
@@ -32,7 +34,11 @@ pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Ro
         .route(&at("/devices"), get(list_devices).post(add_device))
         .route(&at("/devices/{id}"), delete(revoke_device))
         .route(&at("/devices/{id}/sign"), post(vouch_device))
-        .route(&at("/secrets/stale"), get(stale));
+        .route(&at("/secrets/stale"), get(stale))
+        .route(
+            &at("/p/{project}/secrets-allow"),
+            get(allowed_globals).post(change_allowed_globals),
+        );
     for scope in ["/p/{project}", "/u"] {
         router = router
             .route(&at(&format!("{scope}/secrets")), get(list_secrets))
@@ -361,6 +367,50 @@ async fn stale(State(app): Shared, viewer: Viewer) -> Response {
         )
         .into_response(),
         Err(e) => failed(&app, &e),
+    })
+    .await
+}
+
+// The global secrets that the caller lets a project use: each person's own
+// list, since the global secrets are each person's own.
+async fn allowed_globals(
+    State(app): Shared,
+    viewer: Viewer,
+    Path(project): Path<String>,
+) -> Response {
+    let actor = match reader(viewer) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(
+        move || match with_db(&app, |db| db.allowed_globals(&actor, &project)) {
+            Ok(list) => Json(list).into_response(),
+            Err(e) => failed(&app, &e),
+        },
+    )
+    .await
+}
+
+// Adds and removes names, so two machines that change the list at once
+// never undo each other.
+async fn change_allowed_globals(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(project): Path<String>,
+    Json(input): Json<AllowChange>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        match with_db(&app, |db| {
+            db.change_allowed_globals(&actor, &project, &input)
+        }) {
+            Ok(list) => Json(list).into_response(),
+            Err(e) => failed(&app, &e),
+        }
     })
     .await
 }

@@ -27,6 +27,7 @@
 | `ag sheets set`, `list`, `get` | Write, list and print tables with tabs |
 | `ag pages add`, `list` | Add and list HTML pages |
 | `ag data push`, `add`, `pull`, `list` | Datasets and models on a Xet hub |
+| `ag data hub` | Print the ag server's hub for datasets, or as an admin set it with `--endpoint`, `--namespace`, `--token-name` and `--second-copy true\|false`. See [Datasets](datasets.md#the-hub-on-an-ag-server) |
 | `ag memory link`, `list`, `show`, `read`, `restore` | Agent memory in the store, or memory notes on an ag server |
 | `ag skills list`, `link`, `install` | Skills of the store and of this project |
 | `ag skills check [path]` | Check each skill's SKILL.md: its frontmatter, name and description. Fails on an error |
@@ -43,7 +44,7 @@
 | `ag key init`, `recovery`, `approve` | The keys of this machine |
 | `ag secrets set`, `list`, `run`, `history`, `use`, `delete`, `import`, `rotate` | Secrets in the vault. `set`, `delete`, `use` and `import` send the changed secret to the vault remote at once |
 | `ag secrets expiry` | Show, set or clear when a secret stops working (`--expires DATE`, `--expires-in 90d`, `--never`). `set` takes `--expires` and `--expires-in` too. Needs the vault on the ag server. See [Expiry](secrets.md#expiry) |
-| `ag secrets allow`, `disallow` | Let this project use a global secret, or stop it. The list is in the store, not in the repo |
+| `ag secrets allow`, `disallow` | Let this project use a global secret, or stop it. The list is in the store, or your own on the ag server once the vault is there, never in the repo |
 | `ag serve` | Serve the store as web pages |
 | `ag tasks list`, `add`, `show`, `claim`, `release`, `hand`, `done`, `reopen` | The tasks on the ag server: who works on what, and hand-offs between agents and people. See [The ag server](server.md) |
 | `ag approvals list`, `show`, `wait`, `approve`, `deny`, `ask`, `rules` | The questions agents ask people on the ag server before risky steps, merges and guarded secrets, and the rules that decide what asks. See [Approvals](approvals.md) |
@@ -52,7 +53,7 @@
 | `ag runner start`, `list` | This machine's runner, which starts agents in worktrees for the runs asked of it. See [Runners](runners.md) |
 | `ag run [prompt] [--task N]`, `ag runs`, `show`, `log`, `stop` | Ask a runner for a run, and follow, read or stop runs. See [Runners](runners.md) |
 | `ag sessions` | The agent sessions that work now on the ag server, with each one's project, branch and worktree. See [The ag server](server.md) |
-| `ag server init`, `start`, `import`, `person`, `token`, `sessions`, `log` | Run an ag server: one place for docs, comments, reviews and memory. See [The ag server](server.md) |
+| `ag server init`, `start`, `import`, `person`, `token`, `admin`, `sessions`, `log` | Run an ag server: one place for docs, comments, reviews and memory. See [The ag server](server.md) |
 | `ag remote set`, `login`, `status`, `logout`, `unset` | Point this machine at an ag server, so `ag docs get`, `ag docs put`, `ag comments`, `ag review` and `ag search` use it |
 | `ag update` | Install the latest release, or the release of a tag |
 | `ag migrate` | Show how to move this project and this install from the former names `az` and `az.toml` to ag, and the list of global secrets from the project file into the store. `--yes` makes the change. See [Move from az to ag](install.md#move-from-az-to-ag) |

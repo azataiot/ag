@@ -194,8 +194,8 @@ pub fn secrets(home: &Home, cwd: &Path, action: SecretsAction) -> Result<Outcome
                 .list(name.as_deref(), pattern.as_deref(), &allowed)?
                 .into()
         }
-        // The allow list stays in the store; the secret is checked on the
-        // server.
+        // The list is the person's own, on the server, and the secret is
+        // checked there too.
         SecretsAction::Allow { name } => {
             let project = Project::find(cwd)?;
             store::check_name(&name)?;
@@ -214,15 +214,22 @@ pub fn secrets(home: &Home, cwd: &Path, action: SecretsAction) -> Result<Outcome
                     "{name} is not set in the global layer: set it first with `ag secrets set --global {name}`"
                 )));
             }
-            let changed =
-                home.change_allowed_globals(&project.name, std::slice::from_ref(&name), &[])?;
+            let list =
+                remote.change_allowed_globals(&project.name, std::slice::from_ref(&name), &[])?;
             vec![secrets_cmd::allow_line(
-                changed,
+                list.changed,
                 &format!("{} may use {name}", project.name),
+                secrets_cmd::List::Server,
             )]
             .into()
         }
-        SecretsAction::Disallow { .. } => unreachable!("handled in the store"),
+        SecretsAction::Disallow { name } => {
+            let project = Project::find(cwd)?;
+            store::check_name(&name)?;
+            let list =
+                remote.change_allowed_globals(&project.name, &[], std::slice::from_ref(&name))?;
+            secrets_cmd::disallowed(&project, &name, list.changed, secrets_cmd::List::Server)
+        }
         SecretsAction::Run {
             env,
             explain,
@@ -419,6 +426,14 @@ pub fn migrate(home: &Home, yes: bool) -> Result<Vec<String>> {
                 "  copy {count} version(s) of {scope} secrets, sealed again to the devices that may read them"
             ));
         }
+        match home.all_allowed_globals() {
+            Ok(lists) if !lists.is_empty() => lines.push(format!(
+                "  add the store's lists of the global secrets that {} may use to your own lists on the server",
+                lists.keys().cloned().collect::<Vec<_>>().join(", ")
+            )),
+            Ok(_) => {}
+            Err(e) => lines.push(format!("  not copy the store's allow lists: {e}")),
+        }
         lines.push("  then every `ag secrets` command on this machine uses the server".to_string());
         lines
             .push("nothing changed yet: run it again with --yes to make these changes".to_string());
@@ -512,6 +527,7 @@ pub fn migrate(home: &Home, yes: bool) -> Result<Vec<String>> {
         "copied {sent} version(s) to the server, {kept} were there already"
     ));
     lines.extend(Vault::sealing_note(&sealing));
+    lines.extend(copy_allow_lists(home, &remote));
     if !failed.is_empty() {
         lines.push(
             "this machine still uses the git vault: fix the above and run `ag migrate --vault --yes` again"
@@ -527,9 +543,49 @@ pub fn migrate(home: &Home, yes: bool) -> Result<Vec<String>> {
     Ok(lines)
 }
 
+// Adds the store's lists of the global secrets each project may use to the
+// person's own lists on the server: a union, so every machine may run it and
+// none undoes another's. A list that cannot go is named, and the move goes
+// on: its project's secrets are the server's to give anyway.
+fn copy_allow_lists(home: &Home, remote: &Remote) -> Vec<String> {
+    let lists = match home.all_allowed_globals() {
+        Ok(lists) => lists,
+        Err(e) => return vec![format!("the store's allow lists were not copied: {e}")],
+    };
+    let mut lines = Vec::new();
+    let mut added = Vec::new();
+    for (project, names) in &lists {
+        match remote.change_allowed_globals(project, names, &[]) {
+            Ok(list) if list.changed => added.push(project.clone()),
+            Ok(_) => {}
+            Err(e) => lines.push(format!("the allow list of {project} was not copied: {e}")),
+        }
+    }
+    if !lists.is_empty() {
+        lines.insert(
+            0,
+            if added.is_empty() {
+                "the store's allow lists were on the server already".to_string()
+            } else {
+                format!(
+                    "added the store's allow lists of {} to your own lists on the server",
+                    added.join(", ")
+                )
+            },
+        );
+    }
+    lines
+}
+
 // Whether `ag secrets` on this machine goes to the server.
 pub fn on_server() -> bool {
     cache::on_server()
+}
+
+// The global secrets that this person lets a project use, from the server,
+// or from this machine's copy of the last answer when it cannot be reached.
+pub fn allowed_globals(project: &str) -> Result<Vec<String>> {
+    Ok(remote()?.allowed_globals(project)?.names)
 }
 
 pub fn value(home: &Home, project: &Project, name: &str) -> Result<Option<String>> {

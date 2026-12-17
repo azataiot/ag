@@ -31,6 +31,7 @@ pub(super) mod memory;
 mod notify;
 mod review;
 pub(super) mod runs;
+mod settings;
 pub(super) mod tasks;
 mod vault;
 
@@ -71,6 +72,7 @@ pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
     let router = runs::mount(router, &at);
     let router = approvals::mount(router, &at);
     let router = vault::mount(router, &at);
+    let router = settings::mount(router, &at);
     let router = feedback::mount(router, &at);
     let router = mail::mount(router, &at);
     let router = notify::mount(router, &at);

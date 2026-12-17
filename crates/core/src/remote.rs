@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod data;
+mod hub_settings;
 mod mail;
 mod notify;
 mod vault;

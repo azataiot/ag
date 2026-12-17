@@ -1,7 +1,6 @@
 use crate::secrets_cmd;
 use ag_core::docs::Listed;
 use ag_core::remote::Remote;
-use ag_core::user_settings::UserSettings;
 use ag_core::{Home, Project, Result, datasets, pages, sheets};
 use clap::{Args, Subcommand};
 use std::path::{Path, PathBuf};
@@ -69,6 +68,8 @@ pub enum DataAction {
     },
     /// Datasets of this project and the state of their kept copies
     List,
+    /// The hub on the ag server: print it, or as an admin set what is given
+    Hub(crate::data_hub::HubArgs),
 }
 
 #[derive(Subcommand)]
@@ -236,10 +237,10 @@ fn dataset_lines(
         .collect()
 }
 
-// The hub and its token. The settings and the token stay on this machine
-// for now; this is the one place that reads them, so they can move.
+// The hub and its token. The hub settings are the ag server's when the
+// machine has one; the token is read through the vault.
 fn hub(home: &Home, project: &Project) -> Result<datasets::Hub> {
-    let access = UserSettings::load()?.hub()?;
+    let access = crate::data_hub::hub_access()?;
     let token_name = access.token_name.clone();
     let globals = secrets_cmd::globals(home, project)?;
     if !globals.contains(&token_name) {
@@ -309,6 +310,7 @@ fn hub_work(
             to.as_deref(),
         )?]),
         DataAction::List => unreachable!("listed by the caller"),
+        DataAction::Hub(_) => unreachable!("handled in main, with no project"),
     }
 }
 

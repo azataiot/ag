@@ -34,6 +34,9 @@ pub enum ServerAction {
         /// Only docs: copy the ones the server lacks and list the ones it has at another revision
         #[arg(long)]
         docs: bool,
+        /// The person whose lists of allowed global secrets the store holds (default: the server's only person)
+        #[arg(long, conflicts_with = "docs")]
+        person: Option<String>,
     },
     /// Make each flat doc that an import brought in a folder, as `ag docs fold` does in a store
     Fold,
@@ -59,6 +62,11 @@ pub enum ServerAction {
     Access {
         #[command(subcommand)]
         action: AccessAction,
+    },
+    /// The admins, who change the settings of the whole server, such as the hub for datasets. Until one is named, the first person is the admin
+    Admin {
+        #[command(subcommand)]
+        action: AdminAction,
     },
     /// The agent sessions that have not ended
     Sessions,
@@ -116,6 +124,16 @@ pub enum AccessAction {
 }
 
 #[derive(Subcommand)]
+pub enum AdminAction {
+    /// Make a person an admin
+    Add { name: String },
+    /// Make a person no longer an admin
+    Remove { name: String },
+    /// List the admins
+    List,
+}
+
+#[derive(Subcommand)]
 pub enum TokenAction {
     /// Make another token for a person and print it, once
     Add {
@@ -161,6 +179,7 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
             from,
             replace,
             docs,
+            person,
         } => {
             let from = match from {
                 Some(dir) => ag_core::Home {
@@ -214,6 +233,7 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
                 if let Some(history) = report.history {
                     lines.push(format!("the store's history is kept at {history}"));
                 }
+                lines.extend(import_allow_lists(&server, &from, person.as_deref())?);
                 lines
             }
         }
@@ -402,6 +422,42 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
                 }
             }
         }
+        ServerAction::Admin { action } => {
+            let db = server.open()?;
+            match action {
+                AdminAction::Add { name } => {
+                    let changed = db.set_admin(&name, true)?;
+                    vec![if changed {
+                        format!("{name} is an admin: they change the server's hub settings")
+                    } else {
+                        format!("{name} is an admin already: nothing changed")
+                    }]
+                }
+                AdminAction::Remove { name } => {
+                    let changed = db.set_admin(&name, false)?;
+                    let mut lines = vec![if changed {
+                        format!("{name} is no longer an admin")
+                    } else {
+                        format!("{name} is not an admin: nothing changed")
+                    }];
+                    if db.admins()?.is_empty() {
+                        lines.push(
+                            "the server has no admin now: name one with `ag server admin add <name>`"
+                                .to_string(),
+                        );
+                    }
+                    lines
+                }
+                AdminAction::List => {
+                    let admins = db.admins()?;
+                    if admins.is_empty() {
+                        vec!["no admins: name one with `ag server admin add <name>`".to_string()]
+                    } else {
+                        admins.into_iter().map(|p| p.name).collect()
+                    }
+                }
+            }
+        }
         ServerAction::Sessions => {
             let sessions = server.open()?.live_sessions()?;
             if sessions.is_empty() {
@@ -453,6 +509,53 @@ fn shown_once(person: &str, token: String) -> Vec<String> {
         format!("token for {person} (shown once, keep it somewhere safe):"),
         token,
     ]
+}
+
+// The store's lists of the global secrets each project may use, added to
+// the lists of the person whose store it is. A store belongs to one person,
+// and global secrets are each person's own, so the lists go to that person
+// alone, added to what the server holds already.
+fn import_allow_lists(
+    server: &server::Server,
+    from: &ag_core::Home,
+    person: Option<&str>,
+) -> ag_core::Result<Vec<String>> {
+    let lists = from.all_allowed_globals()?;
+    if lists.is_empty() {
+        return Ok(Vec::new());
+    }
+    let db = server.open()?;
+    let owner = match person {
+        Some(name) => db.person(name)?,
+        None => {
+            let mut people = db.people()?;
+            if people.len() != 1 {
+                return Ok(vec![
+                    "the store's lists of allowed global secrets were not copied: name the person whose store it is with --person <name>"
+                        .to_string(),
+                ]);
+            }
+            people.remove(0)
+        }
+    };
+    let mut added = Vec::new();
+    for (project, names) in &lists {
+        if db.merge_allowed_globals(&owner, project, names)? {
+            added.push(project.as_str());
+        }
+    }
+    Ok(vec![if added.is_empty() {
+        format!(
+            "the store's lists of allowed global secrets were on the server already, as {}'s",
+            owner.name
+        )
+    } else {
+        format!(
+            "added the store's lists of allowed global secrets of {} to {}'s lists",
+            added.join(", "),
+            owner.name
+        )
+    }])
 }
 
 fn import_docs(server: &server::Server, from: &ag_core::Home) -> ag_core::Result<Vec<String>> {

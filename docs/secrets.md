@@ -39,6 +39,8 @@ The list lives in `user/settings.toml` of the store, keyed by project, and `ag s
 myapp = ["OPENAI_API_KEY"]
 ```
 
+Once `ag migrate --vault` moved the vault to an [ag server](#secrets-on-the-server), the list lives there instead: one list per person and project, since global secrets are each person's own. A list shared by everyone who writes in a project would let one of them choose which of another person's keys go into its commands. `ag secrets allow` and `disallow` change your list, each of your machines reads it, and the store's list no longer counts on that machine. Changing it needs write access to the project, and an agent never adds to it. `ag migrate --vault --yes` adds the store's lists to yours on the server, and so does `ag server import` (`--person` names whose store it is when the server has more than one person). When the server cannot be reached, `ag secrets run` uses the list it read last.
+
 The list is not in `ag.toml`, because a repo commits that file, and a name tells every reader which keys the project holds. An older project lists its globals in `[secrets] global` of `ag.toml`. That list still works, and `ag secrets run` and `ag doctor` then print a note. `ag migrate --yes` moves the names into the store and removes the list from the file. A name that a repo already committed stays in its git history.
 
 ## Secrets that need a yes
@@ -93,7 +95,7 @@ ag secrets rotate           # encrypt every version again to the devices trusted
 From then on every `ag secrets` command on that machine reads and writes the server. The commands and their flags stay the same.
 
 - **Devices.** `ag migrate --vault` registers the machine's key as a device of its person, signed by the machine's SSH signing key, and the vault's recovery key as a device too. A new device reads nothing until a device that is already trusted vouches for it with `ag devices trust`, after comparing the fingerprint that `ag devices` shows on both machines, and someone runs `ag secrets rotate`. The server never decides whom to trust: each machine checks the signatures itself, starting from its own key and the signers it approved before.
-- **Who reads.** A project's secrets are encrypted to the trusted devices of the people who may write in that project, and to the recovery key. A person's global secrets are encrypted to that person's devices and the recovery key; `ag secrets allow` still says which projects use them.
+- **Who reads.** A project's secrets are encrypted to the trusted devices of the people who may write in that project, and to the recovery key. A person's global secrets are encrypted to that person's devices and the recovery key; `ag secrets allow` still says which projects use them, from the person's own list on the server.
 - **Guarded layers.** For a layer that the project's rules guard, an agent's read waits for a person's yes, as before. The server checks the yes and spends it when it hands out the ciphertext.
 - **The read log.** The server logs every read of ciphertext: who, on which machine, which names and versions, and when. `GET /api/v1/{scope}/secrets-reads` returns it. It never holds a value.
 - **Offline.** Each read keeps the ciphertext on the machine in `~/.ag/vault-cache`. When the server cannot be reached, `ag secrets run` uses that copy for a layer that is not guarded, and says how old it is. A guarded layer is refused while the server is down, for agents and people alike.

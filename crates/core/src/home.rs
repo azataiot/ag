@@ -288,6 +288,20 @@ impl Home {
         allowed_in(&self.store_settings()?, project)
     }
 
+    // Every project's list, for a move of the lists to the ag server. A
+    // store with no settings file has none.
+    pub fn all_allowed_globals(&self) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+        let table = self.store_settings()?;
+        let mut lists = std::collections::BTreeMap::new();
+        for project in allow_table(&table)?.into_iter().flat_map(|t| t.keys()) {
+            let names = allowed_in(&table, project)?;
+            if !names.is_empty() {
+                lists.insert(project.clone(), names);
+            }
+        }
+        Ok(lists)
+    }
+
     // Adds or removes names in the list of a project. False when nothing
     // changed. A list that does not parse, of any project, is never
     // overwritten.
@@ -500,6 +514,19 @@ mod tests {
             );
             std::fs::remove_dir_all(&home.root).unwrap();
         }
+    }
+
+    #[test]
+    fn every_list_is_read_for_a_move() {
+        let home = store("[secrets.allow]\nmyapp = [\"B_TOKEN\", \"A_TOKEN\"]\nempty = []\n");
+        let lists = home.all_allowed_globals().unwrap();
+        assert_eq!(lists.len(), 1);
+        assert_eq!(lists["myapp"], ["B_TOKEN", "A_TOKEN"]);
+        std::fs::remove_dir_all(&home.root).unwrap();
+        let none = Home {
+            root: std::env::temp_dir().join(format!("ag-home-{}", unique_tag())),
+        };
+        assert!(none.all_allowed_globals().unwrap().is_empty());
     }
 
     #[test]
