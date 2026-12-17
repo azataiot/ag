@@ -98,6 +98,7 @@
 <section class="mail-pane mail-read-pane" aria-label="Conversation">
 {%- if let Some(r) = reading %}
 <article class="mail-read" aria-labelledby="ag_subject" data-reading="{{ r.focus }}">
+<header class="mail-read-top">
 <div class="mail-read-bar">
 <a class="mail-back" href="{{ list_href }}" data-mail-back title="Back to the list (U)"><span class="mail-back-long">Back to the list</span><span class="mail-back-short">Close</span></a>
 {%- if r.pos > 0 %}
@@ -108,6 +109,7 @@
 </div>
 <h2 class="mail-subject" id="ag_subject" dir="auto">{{ r.subject }}</h2>
 <p class="mail-where">{% if scope.is_none() %}<a href="{{ r.project_href }}">{{ r.project }}</a><span class="mail-muted" aria-hidden="true">›</span>{% endif %}<a href="{{ r.room_href }}">{{ r.room }}</a>{% if let Some(h) = r.label_href %} <a class="mail-muted" href="{{ h }}">{{ r.label }}</a>{% else %} <span class="mail-muted">{{ r.label }}</span>{% endif %}{% if r.messages.len() > 1 %} <span class="mail-muted">{{ r.messages.len() }} messages</span>{% endif %}</p>
+</header>
 {%- for m in r.messages %}
 <details class="mail-msg{% if m.unread %} is-unread{% endif %}" id="m{{ m.id }}"{% if m.open %} open{% endif %} data-message="{{ m.id }}"{% if m.auto_read && r.may_write %} data-auto-read="/p/{{ r.project }}/mail/{{ m.id }}/read"{% endif %}>
 <summary class="mail-msg-head">
