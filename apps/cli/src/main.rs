@@ -2,6 +2,7 @@ mod agents_cmd;
 mod approvals_cmd;
 mod assets;
 mod data_cmd;
+mod data_hub;
 mod docs_cmd;
 mod feedback_cmd;
 mod hub_cmd;
@@ -628,6 +629,9 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
         Command::Brief { address } => remote_cmd::brief(&remote, &address)?,
         Command::Sheets { action } => data_cmd::sheets_served(&remote, cwd, action)?,
         Command::Pages { action } => data_cmd::pages_served(&remote, cwd, action)?,
+        Command::Data {
+            action: DataAction::Hub(args),
+        } => data_hub::run(args)?,
         Command::Data { action } => data_cmd::data_served(&remote, cwd, action)?,
         _ => unreachable!("only the served commands reach here"),
     };
@@ -919,6 +923,9 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         }
         Command::Sheets { action } => data_cmd::sheets(&home, &cwd, action)?,
         Command::Pages { action } => data_cmd::pages(&home, &cwd, action)?,
+        Command::Data {
+            action: DataAction::Hub(args),
+        } => data_hub::run(args)?,
         Command::Data { action } => data_cmd::data(&home, &cwd, action)?,
         Command::Memory { action } => agents_cmd::memory(&home, &cwd, action)?,
         Command::Skills { action } if action.is_hub() => {

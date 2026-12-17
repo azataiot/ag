@@ -129,7 +129,7 @@ pub enum SecretsAction {
         #[arg(long)]
         check: bool,
     },
-    /// Let this project use a global secret. The list lives in the store, not in the repo
+    /// Let this project use a global secret. The list lives in the store, or on the ag server once the vault is there, never in the repo
     Allow { name: String },
     /// Stop this project from using a global secret
     Disallow { name: String },
@@ -190,9 +190,9 @@ fn approve_interactive(home: &Home, machine: &str) -> Result<String> {
 }
 
 pub fn secrets(home: &Home, cwd: &std::path::Path, action: SecretsAction) -> Result<Outcome> {
-    // Once `ag migrate --vault` moved them, secrets live on the ag server.
-    // The allow lists of global secrets stay in the store.
-    if crate::vault_cmd::on_server() && !matches!(action, SecretsAction::Disallow { .. }) {
+    // Once `ag migrate --vault` moved them, secrets live on the ag server,
+    // and so do the lists of the global secrets each project may use.
+    if crate::vault_cmd::on_server() {
         return crate::vault_cmd::secrets(home, cwd, action);
     }
     let machine = || home.settings().map(|s| s.machine);
@@ -241,6 +241,7 @@ pub fn secrets(home: &Home, cwd: &std::path::Path, action: SecretsAction) -> Res
             vec![allow_line(
                 changed,
                 &format!("{} may use {name}", project.name),
+                List::Store,
             )]
             .into()
         }
@@ -249,25 +250,7 @@ pub fn secrets(home: &Home, cwd: &std::path::Path, action: SecretsAction) -> Res
             store::check_name(&name)?;
             let changed =
                 home.change_allowed_globals(&project.name, &[], std::slice::from_ref(&name))?;
-            // A list in the project file still grants the name: say so, and
-            // do not report that access ended.
-            if project.listed_globals().contains(&name) {
-                let mut lines = Vec::new();
-                if changed {
-                    lines.push(format!("{name} is off the store list of {}", project.name));
-                }
-                lines.push(format!(
-                    "{} still uses {name}: {} lists it in [secrets] global. Remove it there",
-                    project.name,
-                    project.file.display()
-                ));
-                return Ok(Outcome { lines, code: 1 });
-            }
-            vec![allow_line(
-                changed,
-                &format!("{} no longer uses {name}", project.name),
-            )]
-            .into()
+            disallowed(&project, &name, changed, List::Store)
         }
         SecretsAction::Run {
             env,
@@ -382,10 +365,15 @@ fn layer(cwd: &std::path::Path, target: &Target) -> Result<Layer> {
     Layer::project(&Project::find(cwd)?.name, target.env.as_deref())
 }
 
-// The global secrets that the project may use: the list in the store, and
-// a list that the project file still holds until `ag migrate` moves it.
+// The global secrets that the project may use: the list in the store, or
+// the person's own list on the ag server once the vault is there, and a list
+// that the project file still holds until `ag migrate` moves it.
 pub fn globals(home: &Home, project: &Project) -> Result<Vec<String>> {
-    let mut names = home.allowed_globals(&project.name)?;
+    let mut names = if crate::vault_cmd::on_server() {
+        crate::vault_cmd::allowed_globals(&project.name)?
+    } else {
+        home.allowed_globals(&project.name)?
+    };
     for name in project.listed_globals() {
         if !names.contains(&name) {
             names.push(name);
@@ -394,12 +382,52 @@ pub fn globals(home: &Home, project: &Project) -> Result<Vec<String>> {
     Ok(names)
 }
 
-pub fn allow_line(changed: bool, done: &str) -> String {
-    if changed {
-        format!("{done}. The list is in the store: `ag sync` sends it to the other machines")
-    } else {
-        format!("{done} already: nothing changed")
+// Where a project's list of global secrets lives.
+#[derive(Clone, Copy)]
+pub enum List {
+    Store,
+    Server,
+}
+
+pub fn allow_line(changed: bool, done: &str, list: List) -> String {
+    match (changed, list) {
+        (false, _) => format!("{done} already: nothing changed"),
+        (true, List::Store) => {
+            format!("{done}. The list is in the store: `ag sync` sends it to the other machines")
+        }
+        (true, List::Server) => {
+            format!("{done}. The list is yours, on the ag server: each of your machines uses it")
+        }
     }
+}
+
+// What a disallow says. A list in the project file still grants the name:
+// say so, and do not report that access ended.
+pub fn disallowed(project: &Project, name: &str, changed: bool, list: List) -> Outcome {
+    if project.listed_globals().iter().any(|n| n == name) {
+        let mut lines = Vec::new();
+        if changed {
+            lines.push(match list {
+                List::Store => format!("{name} is off the store list of {}", project.name),
+                List::Server => format!(
+                    "{name} is off your list of {} on the ag server",
+                    project.name
+                ),
+            });
+        }
+        lines.push(format!(
+            "{} still uses {name}: {} lists it in [secrets] global. Remove it there",
+            project.name,
+            project.file.display()
+        ));
+        return Outcome { lines, code: 1 };
+    }
+    vec![allow_line(
+        changed,
+        &format!("{} no longer uses {name}", project.name),
+        list,
+    )]
+    .into()
 }
 
 pub fn read_value(name: &str) -> Result<Vec<u8>> {

@@ -5,11 +5,22 @@
 use super::{Remote, encode, scope_path};
 use crate::Result;
 use crate::server::db::{
-    Device, ExpiryChange, NewDevice, NewSecretVersion, Recipients, Rotation, SecretRead,
-    SecretVersion, SecretsOfEnv,
+    AllowChange, AllowList, Device, ExpiryChange, NewDevice, NewSecretVersion, Recipients,
+    Rotation, SecretRead, SecretVersion, SecretsOfEnv,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+// This machine's copy of each project's allow list, read when the server
+// cannot be reached, so `ag secrets run` still runs from the copy of the
+// vault with the same global secrets.
+const ALLOW_COPY: &str = "allowed-globals";
+
+#[derive(Serialize, Deserialize)]
+struct AllowCopy {
+    url: String,
+    list: AllowList,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Rotated {
@@ -128,5 +139,72 @@ impl Remote {
             "{}/secrets-reads?limit={limit}",
             scope_path(project)?
         ))
+    }
+
+    // The global secrets that this person lets a project use. When the
+    // server cannot be reached, the copy of the last answer counts.
+    pub fn allowed_globals(&self, project: &str) -> Result<AllowList> {
+        let path = format!("{}/secrets-allow", scope_path(Some(project))?);
+        match self.get::<AllowList>(&path) {
+            Ok(list) => {
+                self.keep_allow_copy(project, &list);
+                Ok(list)
+            }
+            Err(e) if e.is_unreachable() => self.allow_copy(project).ok_or(e),
+            Err(e) => Err(e),
+        }
+    }
+
+    // Adds and removes names in this person's list of a project.
+    pub fn change_allowed_globals(
+        &self,
+        project: &str,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<AllowList> {
+        let list: AllowList = self.send(
+            "POST",
+            &format!("{}/secrets-allow", scope_path(Some(project))?),
+            &AllowChange {
+                add: add.to_vec(),
+                remove: remove.to_vec(),
+            },
+        )?;
+        self.keep_allow_copy(project, &list);
+        Ok(list)
+    }
+
+    // A copy that cannot be written only costs the offline run its globals.
+    // The file is named by the project this machine asked for, checked
+    // already, never by the answer.
+    fn keep_allow_copy(&self, project: &str, list: &AllowList) {
+        let dir = self.dir.join(ALLOW_COPY);
+        let copy = AllowCopy {
+            url: self.url.clone(),
+            list: AllowList {
+                project: project.to_string(),
+                changed: false,
+                ..list.clone()
+            },
+        };
+        if let Ok(text) = serde_json::to_string(&copy)
+            && std::fs::create_dir_all(&dir).is_ok()
+        {
+            let _ = crate::fs_util::write_atomic(
+                &dir.join(format!("{project}.json")),
+                text.as_bytes(),
+                Some(0o600),
+                true,
+            );
+        }
+    }
+
+    fn allow_copy(&self, project: &str) -> Option<AllowList> {
+        let path = self.dir.join(ALLOW_COPY).join(format!("{project}.json"));
+        let text = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str::<AllowCopy>(&text)
+            .ok()
+            .filter(|c| c.url == self.url && c.list.project == project)
+            .map(|c| c.list)
     }
 }

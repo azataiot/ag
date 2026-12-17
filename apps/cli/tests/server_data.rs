@@ -195,10 +195,21 @@ fn dataset_pointers_live_on_the_server_and_the_hub_work_stays_here() {
     let heads = sb.root.join("heads");
     write(&heads.join("models/acme/demo-ocr-model"), SHA);
     let endpoint = hub(heads.clone());
-    write(
-        &sb.config_dir("dev").join("config.toml"),
-        &format!("[hub]\nendpoint = \"{endpoint}\"\nnamespace = \"acme\"\ntoken = \"HUB_TOKEN\"\n"),
-    );
+    // The hub settings are the server's, set by Ana, its admin.
+    ok(&sb.az(
+        "dev",
+        &repo,
+        &[
+            "data",
+            "hub",
+            "--endpoint",
+            &endpoint,
+            "--namespace",
+            "acme",
+            "--token-name",
+            "HUB_TOKEN",
+        ],
+    ));
     let stub = stub_hf(&sb);
     let data = |args: &[&str]| {
         let full = [&["data"], args].concat();

@@ -31,6 +31,8 @@ The data folder has the layout of a store (`projects/`, `user/`, `skills/`, `mem
 | `ag server sessions` | The agent sessions that have not ended, with the project, branch and worktree each one last reported |
 | `ag server log` | The newest writes, with who made each |
 | `ag server browser set`, `show`, `unset` | The address of a browser pool that runs share. See [Runners](runners.md#a-shared-browser-pool) |
+| `ag server admin add`, `remove`, `list` | The admins, who change the settings of the whole server through the API, such as the [hub for datasets](datasets.md#the-hub-on-an-ag-server). Until the host names one, the server's first person is its admin. An agent never is |
+| `ag server import --person <name>` | Also add the store's lists of allowed global secrets to that person's lists. Without it, the lists go to the server's only person, or wait for `--person` |
 
 ## Tokens
 
@@ -200,6 +202,8 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 | `PUT /{scope}/secrets/{env}/{name}` | Add a version: a value, a file, a delete or a pin, signed by one of the caller's devices. A value or file may carry `expires_at`, in seconds since 1970 in UTC. A version that is already there answers 409 |
 | `PUT /{scope}/secrets/{env}/{name}/expiry` | Set or clear when the version in use (or the `version` named) stops working: one of `expires_at`, `expires` (a date or RFC 3339 time), `expires_in` (`90d`, `12w`, `1y`, `48h`) or `never: true`. Plain text, not signed: see [Expiry](secrets.md#expiry) |
 | `POST /{scope}/secrets-rotate`, `GET /{scope}/secrets-recipients` | Replace the ciphertext of the versions in use, sealed again; and the devices a scope's secrets must be sealed to |
+| `GET /p/<project>/secrets-allow`, `POST /p/<project>/secrets-allow` | The caller's own list of the global secrets the project may use, and a change to it: `add` and `remove`, lists of names. Reading needs read access, a change write access, and an agent's token may only remove. Answers `names` and `changed` |
+| `GET /settings/hub`, `PUT /settings/hub` | The hub for datasets: `endpoint`, `namespace`, `token` (the name of the secret) and `second_copy`. Anyone signed in reads it; a `PUT` from an admin sets the values it gives, and an empty text clears one |
 | `GET /{scope}/secrets-reads?limit=N`, `GET /secrets/stale` | The read log of a scope, newest first, and the versions that a revoked or new device makes stale |
 | `GET /{scope}/skills` | The skills with their files: `u` is the hub skills, a project its own. Files that are not text or are over 1 MiB are named in `skipped` |
 
