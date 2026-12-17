@@ -762,7 +762,7 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
             &need(args.name, "name")?,
         )?),
         "list_notes" => to_value(json!({
-            "notes": super::notes::granted_rows(app, &actor, None)?,
+            "notes": super::notes::granted_rows(app, &actor, &[])?,
         })),
         "list_tasks" => to_value(tasks::list(
             app,

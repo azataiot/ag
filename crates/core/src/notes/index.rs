@@ -195,27 +195,50 @@ fn row_of(row: &rusqlite::Row) -> rusqlite::Result<Row> {
 const COLUMNS: &str =
     "r.name, r.title, r.source, r.source_author, r.tags, r.projects, r.revision, r.changed_at";
 
-/// A person's notes, the last changed first, with only those that have a
-/// tag when one is given.
-pub fn list(home: &Home, owner: i64, tag: Option<&str>) -> Result<Vec<Row>> {
+/// A person's notes, the last changed first, with only those that have
+/// every one of `tags` when some are given.
+pub fn list(home: &Home, owner: i64, tags: &[String]) -> Result<Vec<Row>> {
     let db = ready(home)?;
     let mut statement = db
         .prepare(&format!(
             "SELECT {COLUMNS} FROM note_rows r WHERE r.owner = ?1 \
-             AND (?2 IS NULL OR (',' || r.tags || ',') LIKE ('%,' || ?2 || ',%')) \
              ORDER BY r.changed_at DESC, r.name"
         ))
         .map_err(db_error)?;
     let rows = statement
-        .query_map(params![owner, tag], row_of)
+        .query_map(params![owner], row_of)
         .map_err(db_error)?;
-    rows.collect::<rusqlite::Result<_>>().map_err(db_error)
+    let rows: Vec<Row> = rows.collect::<rusqlite::Result<_>>().map_err(db_error)?;
+    Ok(rows.into_iter().filter(|r| has_tags(r, tags)).collect())
 }
 
-/// A person's notes that hold every word of `text`, the best match first.
-pub fn search(home: &Home, owner: i64, text: &str, limit: usize) -> Result<Vec<Hit>> {
+fn has_tags(row: &Row, tags: &[String]) -> bool {
+    tags.iter().all(|t| row.meta.tags.contains(t))
+}
+
+/// A person's notes that hold every word of `text` and have every one of
+/// `tags`, the best match first.
+pub fn search(
+    home: &Home,
+    owner: i64,
+    text: &str,
+    tags: &[String],
+    limit: usize,
+) -> Result<Vec<Hit>> {
     let Some(query) = fts_query(text) else {
-        return Ok(Vec::new());
+        // Tags alone: every note that has them, the last changed first.
+        if tags.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = list(home, owner, tags)?;
+        return Ok(rows
+            .into_iter()
+            .take(limit)
+            .map(|row| Hit {
+                row,
+                snippet: String::new(),
+            })
+            .collect());
     };
     let db = ready(home)?;
     let mut statement = db
@@ -223,16 +246,21 @@ pub fn search(home: &Home, owner: i64, text: &str, limit: usize) -> Result<Vec<H
             "SELECT {COLUMNS}, snippet(note_text, 5, '', '', '…', 16) \
              FROM note_text t JOIN note_rows r ON r.owner = t.owner AND r.name = t.name \
              WHERE note_text MATCH ?1 AND t.owner = ?2 \
-             ORDER BY rank LIMIT ?3"
+             ORDER BY rank"
         ))
         .map_err(db_error)?;
     let hits = statement
-        .query_map(params![query, owner, limit as i64], |row| {
+        .query_map(params![query, owner], |row| {
             Ok(Hit {
                 row: row_of(row)?,
                 snippet: row.get(8)?,
             })
         })
         .map_err(db_error)?;
-    hits.collect::<rusqlite::Result<_>>().map_err(db_error)
+    let hits: Vec<Hit> = hits.collect::<rusqlite::Result<_>>().map_err(db_error)?;
+    Ok(hits
+        .into_iter()
+        .filter(|h| has_tags(&h.row, tags))
+        .take(limit)
+        .collect())
 }

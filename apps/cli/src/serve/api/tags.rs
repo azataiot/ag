@@ -5,7 +5,7 @@
 //
 // A doc keeps its tags in its own frontmatter, `tags: [macos, rust]`, so a
 // write of its text is checked here too, before it is saved, and a rename
-// of a tag rewrites the `tags:` line of every doc that carries it.
+// of a tag rewrites the `tags:` line of every doc and note that carries it.
 
 use super::{WRITE_TURN, blocking, failed, reader, scope_of, writer};
 use crate::serve::{App, Shared, Viewer};
@@ -107,6 +107,9 @@ struct RenameDone {
     merged: bool,
     // The docs whose `tags:` line now names the new tag.
     docs: usize,
+    // The caller's own notes that now carry the new tag. Other people's
+    // notes change too, but a person counts only their own.
+    notes: usize,
 }
 
 // The text a doc write saves: its `tags:` checked against the vocabulary,
@@ -192,11 +195,13 @@ fn rename_everywhere(
     let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
     let renamed = with_db(app, |db| db.rename_tag(actor, from, to))?;
     let docs = retag_docs(app, viewer, &renamed.from, Some(&renamed.to))?;
+    let notes = super::notes::rename_tag(app, viewer, actor, &renamed.from, &renamed.to);
     Ok(RenameDone {
         from: renamed.from,
         to: renamed.to,
         merged: renamed.merged,
         docs,
+        notes,
     })
 }
 
@@ -220,26 +225,9 @@ fn retag_docs(app: &App, viewer: &Viewer, from: &str, to: Option<&str>) -> ag_co
                 continue;
             };
             let before = names::doc_tags(&text);
-            let carries = before
-                .iter()
-                .any(|t| names::normalize(t).is_ok_and(|t| t == from));
-            if !carries {
+            let Some(tags) = names::renamed(&before, from, to) else {
                 continue;
-            }
-            let mut tags: Vec<String> = Vec::new();
-            for tag in &before {
-                let tag = match names::normalize(tag) {
-                    Ok(t) if t == from => match to {
-                        Some(to) => to.to_string(),
-                        None => continue,
-                    },
-                    Ok(t) => t,
-                    Err(_) => tag.clone(),
-                };
-                if !tags.contains(&tag) {
-                    tags.push(tag);
-                }
-            }
+            };
             let updated = names::with_doc_tags(&text, &tags);
             match docs::put(
                 &app.home,

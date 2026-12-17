@@ -419,6 +419,22 @@ pub fn remove(home: &Home, owner: i64, name: &str, base: Option<&str>) -> Result
     })
 }
 
+/// The people who have a notes folder on the server, by id, in order.
+pub fn owners(home: &Home) -> Result<Vec<i64>> {
+    let root = home.root.join("notes");
+    if !crate::docs::real_dir(&root)? {
+        return Ok(Vec::new());
+    }
+    let mut owners: Vec<i64> = std::fs::read_dir(&root)
+        .map_err(|e| Error::io(&root, e))?
+        .flatten()
+        .filter(|e| !is_link(&e.path()))
+        .filter_map(|e| e.file_name().to_str()?.parse().ok())
+        .collect();
+    owners.sort();
+    Ok(owners)
+}
+
 /// The names of a person's notes, read from their folders, sorted.
 pub fn names(home: &Home, owner: i64) -> Result<Vec<String>> {
     let root = dir(home, owner);

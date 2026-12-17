@@ -129,8 +129,13 @@ pub fn run(cwd: &Path, action: Option<TagsAction>) -> Result<Vec<String>> {
                 "renamed to"
             };
             let docs = docs_count(done.docs);
+            let items = match done.notes {
+                0 => format!("tasks and {docs}"),
+                1 => format!("tasks, {docs} and 1 of your notes"),
+                n => format!("tasks, {docs} and {n} of your notes"),
+            };
             vec![format!(
-                "#{} {how} #{} on tasks and {docs}; #{} stays as an alias",
+                "#{} {how} #{} on {items}; #{} stays as an alias",
                 done.from, done.to, done.from
             )]
         }
