@@ -1954,7 +1954,9 @@ main.mail-page { padding-bottom: 24px; }
 @container mail (min-width: 900px) {
   .mail-split { grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr); grid-template-rows: minmax(0, 1fr); height: calc(100dvh - 80px); min-height: 360px; }
   .mail-page:not(.is-reading) .mail-read-pane, .mail-page.is-reading .mail-list-pane { display: block; }
-  .mail-list-pane, .mail-read-pane { min-height: 0; overflow-y: auto; }
+  /* Relative, so what is positioned inside a pane, as the hidden labels
+     are, scrolls in it and does not stretch the page below the panes. */
+  .mail-list-pane, .mail-read-pane { position: relative; min-height: 0; overflow-y: auto; }
   .mail-list-pane { align-self: start; max-height: 100%; }
   .mail-read-pane { padding-right: 4px; }
   .mail-read-pane .mail-read-top { top: 0; }
