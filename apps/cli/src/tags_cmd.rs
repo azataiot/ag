@@ -250,11 +250,17 @@ fn line(tag: &Tag) -> String {
     if tag.docs > 0 {
         used.push(docs_count(tag.docs));
     }
-    if tag.tasks > 0 {
-        used.push(match tag.tasks {
-            1 => "1 task".to_string(),
-            n => format!("{n} tasks"),
-        });
+    for (n, one) in [
+        (tag.tasks, "task"),
+        (tag.sheets, "sheet"),
+        (tag.pages, "page"),
+    ] {
+        if n > 0 {
+            used.push(match n {
+                1 => format!("1 {one}"),
+                n => format!("{n} {one}s"),
+            });
+        }
     }
     let used = if used.is_empty() {
         String::new()

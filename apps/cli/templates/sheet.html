@@ -1,8 +1,12 @@
 {% extends "base.html" %}
+{% import "macros.html" as m %}
 {% block content %}
 <div class="head" data-ui-sheet-tab="{{ tab }}">
 <h1 dir="auto">{{ title }}</h1>
 <p class="sub">{{ rows.len() }} {% if rows.len() == 1 %}row{% else %}rows{% endif %}{% if !tabs.is_empty() %} · tab {{ tab }}{% endif %} · read only</p>
+{%- if !tags.is_empty() %}
+<p class="tags-line">{% call m::tag_links(tags) %}{% endcall %}</p>
+{%- endif %}
 </div>
 {% if tabs.len() > 1 %}
 <nav class="tabs" aria-label="Tabs">{% for t in tabs %}<a data-ui-key="sheet-tab" data-ui-item="{{ t.label }}" class="tab{% if t.on %} on{% endif %}" href="{{ t.href }}"{% if t.on %} aria-current="page"{% endif %}>{{ t.label }}</a>{% endfor %}</nav>

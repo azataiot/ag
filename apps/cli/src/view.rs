@@ -236,6 +236,22 @@ pub struct Kind {
 
 const HUES: [&str; 6] = ["k0", "k1", "k2", "k3", "k4", "k5"];
 
+/// How many items carry a tag, as "2 docs, 1 task": docs and tasks
+/// always, sheets and pages only when some do.
+pub fn carried(docs: usize, tasks: usize, sheets: usize, pages: usize) -> String {
+    let count = |n: usize, one: &str| match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {one}s"),
+    };
+    let mut parts = vec![count(docs, "doc"), count(tasks, "task")];
+    for (n, one) in [(sheets, "sheet"), (pages, "page")] {
+        if n > 0 {
+            parts.push(count(n, one));
+        }
+    }
+    parts.join(", ")
+}
+
 pub fn kind(kind: &str) -> Kind {
     let label = if kind.trim().is_empty() {
         "doc"

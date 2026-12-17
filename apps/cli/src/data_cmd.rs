@@ -21,6 +21,13 @@ pub enum SheetsAction {
         #[arg(long)]
         tab: String,
     },
+    /// Put tags on a sheet and take some off: `ag sheets tag budget +finance -draft`
+    Tag {
+        name: String,
+        /// +name puts a tag on, -name takes one off; a bare name puts it on
+        #[arg(required = true, allow_hyphen_values = true)]
+        tags: Vec<String>,
+    },
 }
 
 #[derive(Args)]
@@ -77,6 +84,13 @@ pub enum PagesAction {
     Add { name: String, path: PathBuf },
     /// Page names and sizes
     List,
+    /// Put tags on a page and take some off: `ag pages tag report +finance`
+    Tag {
+        name: String,
+        /// +name puts a tag on, -name takes one off; a bare name puts it on
+        #[arg(required = true, allow_hyphen_values = true)]
+        tags: Vec<String>,
+    },
 }
 
 // `ag sheets`: the sheets are the ag server's.
@@ -95,13 +109,22 @@ pub fn sheets_served(remote: &Remote, cwd: &Path, action: SheetsAction) -> Resul
             Ok(listed
                 .sheets
                 .into_iter()
-                .map(|s| format!("{}: {}", s.name, s.tabs.join(", ")))
+                .map(|s| format!("{}: {}{}", s.name, s.tabs.join(", "), tag_words(&s.tags)))
                 .collect())
         }
         SheetsAction::Get { name, tab } => {
             let csv = remote.sheet_tab(&project.name, &name, &tab)?;
             std::io::Write::write_all(&mut std::io::stdout(), csv.as_bytes())?;
             Ok(vec![])
+        }
+        SheetsAction::Tag { name, tags } => {
+            let change = ag_core::tags::Change::parse(&tags)?;
+            let tagged = remote.tag_sheet(&project.name, &name, &change.add, &change.remove)?;
+            Ok(vec![crate::tasks_cmd::tags_line(
+                &format!("sheet {name}"),
+                &tagged.tags,
+                tagged.changed,
+            )])
         }
     }
 }
@@ -123,10 +146,24 @@ pub fn pages_served(remote: &Remote, cwd: &Path, action: PagesAction) -> Result<
             Ok(listed
                 .pages
                 .into_iter()
-                .map(|p| format!("{} {} bytes", p.name, p.bytes))
+                .map(|p| format!("{} {} bytes{}", p.name, p.bytes, tag_words(&p.tags)))
                 .collect())
         }
+        PagesAction::Tag { name, tags } => {
+            let change = ag_core::tags::Change::parse(&tags)?;
+            let tagged = remote.tag_page(&project.name, &name, &change.add, &change.remove)?;
+            Ok(vec![crate::tasks_cmd::tags_line(
+                &format!("page {name}"),
+                &tagged.tags,
+                tagged.changed,
+            )])
+        }
     }
+}
+
+// An item's tags after its line, as `  #finance #draft`.
+fn tag_words(tags: &[String]) -> String {
+    tags.iter().map(|t| format!("  #{t}")).collect()
 }
 
 fn warn_server(unreadable: &[String]) {

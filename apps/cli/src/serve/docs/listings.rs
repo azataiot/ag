@@ -322,6 +322,17 @@ struct DatasetRow {
     when: Option<Ago>,
 }
 
+// A sheet or a page on the project page, with its tags as chips.
+struct SheetRow {
+    sheet: sheets::Sheet,
+    tags: Vec<view::TagChip>,
+}
+
+struct PageRow {
+    page: pages::Page,
+    tags: Vec<view::TagChip>,
+}
+
 #[derive(Template)]
 #[template(path = "project.html")]
 struct ProjectPage {
@@ -339,8 +350,8 @@ struct ProjectPage {
     matching: usize,
     older: Option<String>,
     last: String,
-    sheets: Vec<sheets::Sheet>,
-    pages: Vec<pages::Page>,
+    sheets: Vec<SheetRow>,
+    pages: Vec<PageRow>,
     pages_base: String,
     datasets: Vec<DatasetRow>,
     secret_names: Vec<String>,
@@ -586,8 +597,22 @@ fn render_project(
         })
         .collect();
     let docs_unread = !unread.is_empty();
-    let sheets = listed(sheets::list(&app.home, &project), "sheets", &mut unread);
-    let pages = listed(pages::list(&app.home, &project), "pages", &mut unread);
+    let mut sheet_tags = crate::serve::api::tags_of(app, "sheet", &project);
+    let sheets = listed(sheets::list(&app.home, &project), "sheets", &mut unread)
+        .into_iter()
+        .map(|sheet| SheetRow {
+            tags: look.chips(&sheet_tags.remove(&sheet.name).unwrap_or_default()),
+            sheet,
+        })
+        .collect();
+    let mut page_tags = crate::serve::api::tags_of(app, "page", &project);
+    let pages = listed(pages::list(&app.home, &project), "pages", &mut unread)
+        .into_iter()
+        .map(|page| PageRow {
+            tags: look.chips(&page_tags.remove(&page.name).unwrap_or_default()),
+            page,
+        })
+        .collect();
     let datasets = match datasets::list(&app.home, &project) {
         Ok(listing) => {
             unread.extend(listing.unreadable.iter().map(|n| format!("dataset {n}")));
@@ -657,6 +682,7 @@ struct SheetPage {
     layout: Layout,
     name: String,
     title: String,
+    tags: Vec<view::TagChip>,
     tab: String,
     tabs: Vec<Chip>,
     head: Vec<view::Cell>,
@@ -691,6 +717,15 @@ pub(in crate::serve) fn render_sheet(
         Err(e) => return app.fail_error(&e),
     };
     let (stored_project, stored_name) = sheets::stored_names(home, &project, &name);
+    // Only the server's own sheets carry tags; an old store's have none.
+    let tags = if prompt {
+        let carried = crate::serve::api::tags_of(app, "sheet", &project)
+            .remove(&found.name)
+            .unwrap_or_default();
+        app.tag_look().chips(&carried)
+    } else {
+        Vec::new()
+    };
     crumbs.push(Crumb::here(&found.title));
     let mut layout = Layout::new(&found.title, crumbs);
     if prompt {
@@ -711,6 +746,7 @@ pub(in crate::serve) fn render_sheet(
             layout,
             name,
             title: found.title,
+            tags,
             tab: String::new(),
             tabs: Vec::new(),
             head: Vec::new(),
@@ -735,6 +771,7 @@ pub(in crate::serve) fn render_sheet(
         layout,
         name,
         title: found.title,
+        tags,
         tab,
         tabs,
         head,

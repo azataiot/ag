@@ -555,6 +555,10 @@ struct Args {
     add: Vec<String>,
     #[serde(default)]
     remove: Vec<String>,
+    #[serde(default)]
+    sheet: Option<String>,
+    #[serde(default)]
+    page: Option<String>,
 }
 
 fn need<T>(value: Option<T>, name: &str) -> ag_core::Result<T> {
@@ -692,7 +696,22 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
                 all: args.all,
             },
         )?),
-        "list_docs" => to_value(doc_list(app, project)?),
+        "list_docs" => {
+            let mut listed = doc_list(app, project)?;
+            let wanted = super::tags::filter_tags(app, args.tags.as_deref().unwrap_or_default())?;
+            if !wanted.is_empty() {
+                let carried = |tags: &[String]| super::tags::filter_tags(app, tags);
+                let mut kept = Vec::new();
+                for doc in listed.docs {
+                    let has = carried(&doc.tags)?;
+                    if wanted.iter().all(|t| has.contains(t)) {
+                        kept.push(doc);
+                    }
+                }
+                listed.docs = kept;
+            }
+            to_value(listed)
+        }
         "read_doc" => to_value(doc_text(app, project, &need(args.doc, "doc")?)?),
         "write_doc" => to_value(put_doc(
             app,
@@ -764,12 +783,12 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
         "list_notes" => to_value(json!({
             "notes": super::notes::granted_rows(app, &actor, None)?,
         })),
-        "list_tasks" => to_value(tasks::list(
-            app,
-            &Viewer(Some(actor)),
-            project,
-            args.state.as_deref(),
-        )?),
+        "list_tasks" => {
+            let mut found = tasks::list(app, &Viewer(Some(actor)), project, args.state.as_deref())?;
+            let wanted = super::tags::filter_tags(app, args.tags.as_deref().unwrap_or_default())?;
+            found.retain(|t| wanted.iter().all(|w| t.tags.contains(w)));
+            to_value(found)
+        }
         "add_task" => to_value(tasks::add(
             app,
             &actor,
@@ -797,15 +816,36 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
                 add: args.add,
                 remove: args.remove,
             };
+            let sheet_or_page = match (args.sheet, args.page) {
+                (Some(sheet), None) => Some(("sheet", sheet)),
+                (None, Some(page)) => Some(("page", page)),
+                (None, None) => None,
+                _ => {
+                    return Err(ag_core::Error::invalid(
+                        "tag_item takes a `doc`, a `task`, a `sheet` or a `page`, one of them",
+                    ));
+                }
+            };
             match (args.doc, args.task) {
-                (Some(doc), None) => to_value(super::tags::tag_doc(
+                (None, None) if sheet_or_page.is_some() => {
+                    let (kind, name) = sheet_or_page.unwrap_or_default();
+                    to_value(super::tags::tag_item(
+                        app,
+                        &actor,
+                        &need(args.project.clone(), "project")?,
+                        kind,
+                        &name,
+                        &change,
+                    )?)
+                }
+                (Some(doc), None) if sheet_or_page.is_none() => to_value(super::tags::tag_doc(
                     app,
                     &Viewer(Some(actor)),
                     project,
                     &doc,
                     &change,
                 )?),
-                (None, Some(task)) => to_value(super::tags::tag_task(
+                (None, Some(task)) if sheet_or_page.is_none() => to_value(super::tags::tag_task(
                     app,
                     &actor,
                     &need(args.project.clone(), "project")?,
@@ -813,7 +853,7 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
                     &change,
                 )?),
                 _ => Err(ag_core::Error::invalid(
-                    "tag_item takes a `doc` or a `task`, one of them",
+                    "tag_item takes a `doc`, a `task`, a `sheet` or a `page`, one of them",
                 )),
             }
         }
@@ -1071,6 +1111,7 @@ type Tool = (
     &'static [&'static str],
 );
 
+const TAG_FILTER: &str = r#""tags": {"type": "array", "items": {"type": "string"}, "description": "Keep only what carries every one of these tags, as list_tags gives them; an alias finds its tag."}"#;
 const PROJECT: &str = r#""project": {"type": "string", "description": "The project's name. Leave it out for the person's own docs or memory."}"#;
 const DOC: &str = r#""doc": {"type": "string", "description": "The doc's name, as list_docs or search gives it."}"#;
 
@@ -1098,9 +1139,9 @@ const TOOLS: [Tool; 45] = [
     ),
     (
         "list_docs",
-        "The docs of a project, or the person's own, with their titles, kinds, statuses and tags.",
+        "The docs of a project, or the person's own, with their titles, kinds, statuses and tags. `tags` keeps only the docs that carry every one of them.",
         true,
-        "PROJECT",
+        r#"PROJECT, TAG_FILTER"#,
         &[],
     ),
     (
@@ -1203,9 +1244,9 @@ const TOOLS: [Tool; 45] = [
     ),
     (
         "list_tasks",
-        "The tasks of a project, or of every project you read: who holds each, who it was handed to and its last note. Without `state`, the open and claimed ones.",
+        "The tasks of a project, or of every project you read: who holds each, who it was handed to and its last note. Without `state`, the open and claimed ones. `tags` keeps only the tasks that carry every one of them.",
         true,
-        r#""project": {"type": "string", "description": "The project's name. Leave it out for every project."}, "state": {"type": "string", "enum": ["active", "open", "claimed", "done", "all"]}"#,
+        r#""project": {"type": "string", "description": "The project's name. Leave it out for every project."}, "state": {"type": "string", "enum": ["active", "open", "claimed", "done", "all"]}, TAG_FILTER"#,
         &[],
     ),
     (
@@ -1231,9 +1272,9 @@ const TOOLS: [Tool; 45] = [
     ),
     (
         "tag_item",
-        "Change the tags of a doc or a task: `add` puts tags on after the ones it has, `remove` takes some off, or `tags` sets them all. An alias is saved as its tag; a name that is no tag is refused with the closest one.",
+        "Change the tags of a doc, a task, a sheet or a page (name one of them; a task, sheet or page needs its `project`): `add` puts tags on after the ones it has, `remove` takes some off, or `tags` sets them all. An alias is saved as its tag; a name that is no tag is refused with the closest one.",
         false,
-        r#"PROJECT, DOC, TASK, "add": {"type": "array", "items": {"type": "string"}}, "remove": {"type": "array", "items": {"type": "string"}}, "tags": {"type": "array", "items": {"type": "string"}}"#,
+        r#"PROJECT, DOC, TASK, "sheet": {"type": "string", "description": "A sheet's name, as ag sheets list gives it."}, "page": {"type": "string", "description": "A page's name."}, "add": {"type": "array", "items": {"type": "string"}}, "remove": {"type": "array", "items": {"type": "string"}}, "tags": {"type": "array", "items": {"type": "string"}}"#,
         &[],
     ),
     (
@@ -1411,6 +1452,7 @@ fn tools() -> Vec<Value> {
                 .replace("SKILL_PROJECT", SKILL_PROJECT)
                 .replace("SKILL_NAME", SKILL_NAME)
                 .replace("TASK_PROJECT", TASK_PROJECT)
+                .replace("TAG_FILTER", TAG_FILTER)
                 .replace("PROJECT", PROJECT)
                 .replace("DOC", DOC)
                 .replace("TASK", TASK)

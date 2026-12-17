@@ -18,6 +18,9 @@ pub struct SheetEntry {
     pub name: String,
     pub title: String,
     pub tabs: Vec<String>,
+    // Empty from a server older than tags on sheets.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -38,6 +41,9 @@ pub struct TabText {
 pub struct PageEntry {
     pub name: String,
     pub bytes: u64,
+    // Empty from a server older than tags on pages.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

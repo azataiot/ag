@@ -59,6 +59,12 @@ pub struct Tag {
     /// How many tasks carry it, in the projects the reader may read.
     #[serde(default)]
     pub tasks: usize,
+    /// How many sheets and pages carry it, in the projects the reader may
+    /// read.
+    #[serde(default)]
+    pub sheets: usize,
+    #[serde(default)]
+    pub pages: usize,
 }
 
 // An item's tags after a write, and whether the write changed them.
@@ -91,6 +97,8 @@ fn tag_row(row: &rusqlite::Row) -> rusqlite::Result<Tag> {
         updated_at: row.get(5)?,
         docs: 0,
         tasks: 0,
+        sheets: 0,
+        pages: 0,
     })
 }
 
@@ -608,6 +616,88 @@ impl Db {
         .map_err(sql)?
         .collect::<rusqlite::Result<_>>()
         .map_err(sql)
+    }
+
+    /// Sets the tags of a sheet or a page, checked as every tag write is:
+    /// the item keeps a tag it had even when that tag is retired now.
+    pub fn set_item_tags(
+        &self,
+        by: &Actor,
+        kind: &str,
+        project: &str,
+        item: &str,
+        wanted: &[String],
+    ) -> Result<Tagged> {
+        if !matches!(kind, "sheet" | "page") {
+            return Err(Error::invalid(format!(
+                "a {kind} keeps no tags here: tag a sheet or a page"
+            )));
+        }
+        let had = self.item_tags(kind, project, item)?;
+        let tags = self.check_tags(by, wanted, &had)?;
+        let changed = self.put_item_tags(kind, project, item, &tags)?;
+        Ok(Tagged { tags, changed })
+    }
+
+    /// The tags of every sheet or every page of a project, by its name.
+    pub fn project_item_tags(
+        &self,
+        kind: &str,
+        project: &str,
+    ) -> Result<std::collections::HashMap<String, Vec<String>>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT item, tag FROM item_tags WHERE kind = ?1 AND project = ?2
+                 ORDER BY item, position, tag",
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map(params![kind, project], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(sql)?;
+        let mut found: std::collections::HashMap<String, Vec<String>> = Default::default();
+        for row in rows {
+            let (item, tag) = row.map_err(sql)?;
+            found.entry(item).or_default().push(tag);
+        }
+        Ok(found)
+    }
+
+    /// The sheets or pages, as (project, name), that carry every one of
+    /// these tags.
+    pub fn items_with_tags(&self, kind: &str, tags: &[String]) -> Result<Vec<(String, String)>> {
+        if tags.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT project, item, tag FROM item_tags WHERE kind = ?1
+                 ORDER BY project, item",
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([kind], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(sql)?;
+        let mut carried: std::collections::BTreeMap<(String, String), Vec<String>> =
+            Default::default();
+        for row in rows {
+            let (project, item, tag) = row.map_err(sql)?;
+            carried.entry((project, item)).or_default().push(tag);
+        }
+        Ok(carried
+            .into_iter()
+            .filter(|(_, has)| tags.iter().all(|t| has.contains(t)))
+            .map(|(key, _)| key)
+            .collect())
     }
 
     pub(super) fn all_task_tags(&self) -> Result<std::collections::HashMap<i64, Vec<String>>> {
