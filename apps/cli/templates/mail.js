@@ -8,9 +8,34 @@
   var ag = window.agConsole || {};
   var reading = main.querySelector("[data-reading]");
 
+  // Brings el into view inside the pane that scrolls it, and only there.
+  // scrollIntoView would scroll the page too, and the page then carried
+  // the open conversation's header, with its Close, up out of sight. On a
+  // narrow screen the page itself scrolls, so there it moves the page,
+  // keeping el clear of the top bar and the conversation's pinned header.
+  function reveal(el, block) {
+    var pane = el.closest(".mail-pane");
+    var pinned = 0;
+    var head = reading && reading.contains(el) ? reading.querySelector(".mail-read-top") : null;
+    if (head && head !== el && !head.contains(el)) pinned = head.getBoundingClientRect().height;
+    var box = el.getBoundingClientRect();
+    if (pane && /auto|scroll/.test(getComputedStyle(pane).overflowY)) {
+      var view = pane.getBoundingClientRect();
+      var top = box.top - view.top - pinned, bottom = box.bottom - view.bottom;
+      if (block === "start" || top < 0) pane.scrollTop += top - 8;
+      else if (bottom > 0) pane.scrollTop += Math.min(bottom + 8, top - 8);
+      return;
+    }
+    var bar = document.querySelector("header.top");
+    var cover = (bar ? bar.getBoundingClientRect().height : 0) + pinned;
+    var above = box.top - cover, below = box.bottom - window.innerHeight;
+    if (block === "start" || above < 0) window.scrollBy(0, above - 8);
+    else if (below > 0) window.scrollBy(0, Math.min(below + 8, above - 8));
+  }
+
   // The conversation open beside the list stays in sight in the list.
   var picked = main.querySelector(".mail-row.is-on");
-  if (picked) picked.scrollIntoView({ block: "nearest" });
+  if (picked && picked.offsetParent) reveal(picked, "nearest");
 
   function openDialog(id) {
     var dlg = document.getElementById(id);
@@ -72,7 +97,7 @@
     if (name) name.textContent = button.getAttribute("data-reply-author");
     if (num) num.textContent = "#" + id;
     var text = form.querySelector("textarea");
-    form.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    reveal(form, "nearest");
     if (text) text.focus({ preventScroll: true });
   }
 
@@ -172,7 +197,7 @@
       else if (key === "u" || key === "Escape") done = follow("[data-mail-back]");
       else if (key === "r") {
         var form = document.getElementById("ag_reply"), text = form && form.querySelector("textarea");
-        if (text) { form.scrollIntoView({ block: "nearest" }); text.focus({ preventScroll: true }); done = true; }
+        if (text) { reveal(form, "nearest"); text.focus({ preventScroll: true }); done = true; }
       }
     }
     if (done) { e.preventDefault(); e.stopImmediatePropagation(); }
@@ -180,9 +205,12 @@
 
   if (!reading) return;
 
-  // The message the address names comes into view.
+  // The message the address names comes into view, under the header. The
+  // first message already sits there, so the page stays where it is.
   var focus = document.getElementById("m" + reading.getAttribute("data-reading"));
-  if (focus && !location.hash) focus.scrollIntoView({ block: "start" });
+  var named = location.hash ? document.getElementById(decodeURIComponent(location.hash.slice(1))) : null;
+  if (named && reading.contains(named)) reveal(named, "start");
+  else if (focus && !location.hash && focus !== reading.querySelector(".mail-msg")) reveal(focus, "start");
 
   // Opening a conversation reads it: each unread message in it is marked
   // read, as a mail client does. A task handed to you waits for your own

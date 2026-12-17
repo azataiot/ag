@@ -1943,11 +1943,22 @@ main .head .sub { order: 3; }
 .mail-page:not(.is-reading) .mail-read-pane { display: none; }
 .mail-page.is-reading .mail-list-pane { display: none; }
 .mail-back-short { display: none; }
+/* Wide: the list and the conversation sit side by side, one screen tall,
+   each scrolling on its own. Neither is sticky: a sticky pane as tall as
+   its grid row cannot stick, so the page scrolled it away under the top
+   bar with the conversation's header and Close. A pane that reaches its
+   end hands the scroll on to the page, so the page head always comes
+   back, and the page ends just under the panes, so at its end the panes
+   sit whole below the top bar. */
+main.mail-page { padding-bottom: 24px; }
 @container mail (min-width: 900px) {
-  .mail-split { grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr); align-items: start; }
+  .mail-split { grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr); grid-template-rows: minmax(0, 1fr); height: calc(100dvh - 80px); min-height: 360px; }
   .mail-page:not(.is-reading) .mail-read-pane, .mail-page.is-reading .mail-list-pane { display: block; }
-  .mail-list-pane, .mail-read-pane { position: sticky; top: 64px; max-height: calc(100dvh - 80px); overflow-y: auto; overscroll-behavior: contain; }
+  .mail-list-pane, .mail-read-pane { min-height: 0; overflow-y: auto; }
+  .mail-list-pane { align-self: start; max-height: 100%; }
   .mail-read-pane { padding-right: 4px; }
+  .mail-read-pane .mail-read-top { top: 0; }
+  .mail-read-pane .mail-read .mail-msg, .mail-read-pane .mail-read .mail-reply-box { scroll-margin-top: 130px; }
   .mail-back-long { display: none; }
   .mail-back-short { display: inline; }
 }
@@ -1984,8 +1995,13 @@ main .head .sub { order: 3; }
 .mail-more-body { padding: 0 14px 12px; }
 .mail-more-body > .list { margin: 0; }
 
-/* A conversation open to read. */
+/* A conversation open to read. Its header, with Close, Previous and
+   Next, the subject and where it was sent, stays at the top while the
+   messages scroll under it: pinned under the top bar on a narrow screen,
+   at the top of its own pane on a wide one. */
 .mail-read { display: grid; gap: 10px; }
+.mail-read .mail-msg, .mail-read .mail-reply-box { scroll-margin-top: 180px; }
+.mail-read-top { position: sticky; top: 52px; z-index: 3; display: grid; gap: 6px; margin: 0 -4px; padding: 8px 4px 10px; border-bottom: 1px solid var(--line); background: var(--bg); }
 .mail-read-bar { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; font-size: 13px; }
 .mail-back { margin-right: auto; font-weight: 560; }
 .mail-back::before { content: "\2190\00a0"; }

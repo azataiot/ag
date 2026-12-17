@@ -2650,10 +2650,16 @@ fn the_mail_page_filters_orders_and_groups_its_list_in_a_browser() {
             .as_i64()
             .unwrap()
     };
+    // Long enough that the open conversation scrolls in its pane.
+    let steps: String = (1..=40)
+        .map(|n| {
+            format!("\n\nStep {n}: sign in, follow the redirect and look for the session cookie.")
+        })
+        .collect();
     let started = send(
         "demo",
         &codex,
-        json!({"room": "fix", "to": ["Ana"], "body": "Login fails on Safari\n\nThe cookie is dropped after the redirect."}),
+        json!({"room": "fix", "to": ["Ana"], "body": format!("Login fails on Safari\n\nThe cookie is dropped after the redirect.{steps}")}),
     );
     send(
         "demo",
