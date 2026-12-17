@@ -77,6 +77,25 @@ The `set_doc_status` tool and `PUT /api/v1/p/<project>/docs/<doc>/state` set eit
 
 `ag server statuses` lists every status in use on an ag server and what each would become; `--apply` changes them and records one commit. A value that plainly means a state of the doc goes to `status`, such as `review` to `awaiting_approval`. One that means a state of the work goes to `work`, such as `final` or `shipped` to `done`, and the doc is left with no status. The old text is kept under `_status:` either way, and any other value moves there. A doc that already has `_status`, or a `work` that differs, stays as it is and is named. `ag server import` brings docs into the sets in the same way.
 
+### Tags
+
+A tag says what a doc or a task is about, such as `#macos` or `#billing`. Tags are one list for the whole server, kept by people, so every agent and person uses the same names.
+
+A tag name is lowercase letters of any script, digits and hyphens, 1 to 40 characters. What you type is made into a name: `#MacOS` is `macos` and `mac os` is `mac-os`. Each tag has a one-line description, and may have aliases: a write with an alias saves the tag it stands for, so `osx` on a doc is saved as `macos`.
+
+| Command | What it does |
+|---|---|
+| `ag tags` | Every tag, with its description and aliases. `ag tags show <tag>` prints one |
+| `ag tags add <tag> <description>` | Add a tag. A person only: an agent uses the tags there are |
+| `ag tags describe <tag> <description>` | Change what a tag is for |
+| `ag tags alias <alias> <tag>`, `ag tags unalias <alias>` | Let another name stand for a tag, or stop it |
+| `ag tags rename <tag> <new>` | Rename a tag on every doc and task. The old name stays as an alias. A new name that is already a tag merges the two |
+| `ag tags retire <tag>` | Keep a tag on the items that have it but put it on no new one |
+| `ag docs tag <doc> +macos -rust` | Put tags on a doc and take some off. Only its `tags:` line changes |
+| `ag tasks tag <n> +macos -rust`, `ag tasks add <title> --tag macos` | The same for a task |
+
+A doc keeps its tags in its frontmatter as `tags: [macos, rust]`. Every write checks them: `ag docs put`, `write_doc`, the API and the web view save an alias as its tag, and refuse a name that is not a tag with the closest one, such as "#macso is not a tag; #macos is the closest one". A retired tag stays on a doc that has it, and goes on no new one. Who may change a tag's list and descriptions: people. Agents put tags that people added on docs and tasks.
+
 ### Finished docs
 
 A doc is finished when its `work` is `done` or `dropped`, its `status` is `declined` or `superseded`, it is `approved` with `work: none`, or its `disposition` is `archive` or `superseded`. A `status` of `done` or `final` from before the sets counts too. `ag search` and the project page leave finished docs out by default. A doc with `disposition: partial` stays in the list with a label. The project page filters by type, status, work and disposition. The search page of the web view shows every doc.

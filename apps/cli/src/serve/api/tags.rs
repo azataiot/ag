@@ -1,0 +1,494 @@
+// Tags over the API: the vocabulary, which a person shapes, and the tags
+// on docs and tasks, which anyone who may write the item changes. Tags are
+// global, so the vocabulary routes sit outside every project; the routes
+// that tag a doc or a task sit under its project and need writing there.
+//
+// A doc keeps its tags in its own frontmatter, `tags: [macos, rust]`, so a
+// write of its text is checked here too, before it is saved, and a rename
+// of a tag rewrites the `tags:` line of every doc that carries it.
+
+use super::{WRITE_TURN, blocking, failed, reader, scope_of, writer};
+use crate::serve::{App, Shared, Viewer};
+use ag_core::docs::{self, Base, Scope};
+use ag_core::server::Actor;
+use ag_core::server::db::{Db, Tag, Tagged};
+use ag_core::tags as names;
+use axum::Json;
+use axum::Router;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Router<Arc<App>> {
+    router
+        .route(&at("/tags"), get(list).post(add))
+        .route(&at("/tags/{tag}"), get(show).put(describe))
+        .route(&at("/tags/{tag}/aliases"), post(alias))
+        .route(
+            &at("/tags/{tag}/aliases/{alias}"),
+            axum::routing::delete(unalias),
+        )
+        .route(&at("/tags/{tag}/rename"), post(rename))
+        .route(&at("/tags/{tag}/retire"), post(retire))
+        .route(&at("/p/{project}/docs/{doc}/tags"), put(project_doc))
+        .route(&at("/u/docs/{doc}/tags"), put(user_doc))
+        .route(&at("/p/{project}/tasks/{id}/tags"), put(task))
+}
+
+fn with_db<T>(app: &App, work: impl FnOnce(&Db) -> ag_core::Result<T>) -> ag_core::Result<T> {
+    let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
+    work(&db)
+}
+
+#[derive(Deserialize)]
+pub(in crate::serve) struct NewTag {
+    pub(in crate::serve) name: String,
+    #[serde(default)]
+    pub(in crate::serve) description: String,
+}
+
+#[derive(Deserialize)]
+struct Description {
+    description: String,
+}
+
+#[derive(Deserialize)]
+struct NewAlias {
+    alias: String,
+}
+
+#[derive(Deserialize)]
+struct RenameTo {
+    to: String,
+}
+
+// A change to an item's tags: `tags` sets them all; otherwise `remove`
+// takes some off and `add` puts some on, after the ones it has.
+#[derive(Deserialize, Default)]
+pub(in crate::serve) struct TagChange {
+    #[serde(default)]
+    pub(in crate::serve) tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub(in crate::serve) add: Vec<String>,
+    #[serde(default)]
+    pub(in crate::serve) remove: Vec<String>,
+}
+
+impl TagChange {
+    fn apply(&self, current: &[String]) -> Vec<String> {
+        match &self.tags {
+            Some(tags) => tags.clone(),
+            None => names::Change {
+                add: self.add.clone(),
+                remove: self.remove.clone(),
+            }
+            .apply(current),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(in crate::serve) struct DocTagged {
+    pub(in crate::serve) tags: Vec<String>,
+    pub(in crate::serve) revision: String,
+    pub(in crate::serve) changed: bool,
+}
+
+#[derive(Serialize)]
+struct RenameDone {
+    from: String,
+    to: String,
+    merged: bool,
+    // The docs whose `tags:` line now names the new tag.
+    docs: usize,
+}
+
+// The text a doc write saves: its `tags:` checked against the vocabulary,
+// with every name as the tag it means. A tag the doc had already passes,
+// so a doc that keeps a retired tag can still be written. A text whose
+// tags need no change is saved as it came.
+pub(super) fn checked_doc_text(
+    app: &App,
+    viewer: &Viewer,
+    project: Option<&str>,
+    name: &str,
+    text: &str,
+) -> ag_core::Result<String> {
+    let wanted = names::doc_tags(text);
+    let before = match docs::find(&app.home, scope_of(project), name) {
+        Ok(doc) => names::doc_tags(&docs::read(&doc)?),
+        Err(_) => Vec::new(),
+    };
+    if wanted.is_empty() {
+        return Ok(text.to_string());
+    }
+    let actor = actor_of(viewer)?;
+    let tags = with_db(app, |db| db.check_tags(actor, &wanted, &before))
+        .map_err(|e| ag_core::Error::invalid(format!("{name}: {e}")))?;
+    if tags == wanted {
+        return Ok(text.to_string());
+    }
+    Ok(names::with_doc_tags(text, &tags))
+}
+
+fn actor_of(viewer: &Viewer) -> ag_core::Result<&Actor> {
+    viewer
+        .0
+        .as_ref()
+        .ok_or_else(|| ag_core::Error::permission("this write needs a token"))
+}
+
+// Changes one doc's tags, and only its `tags:` line.
+pub(in crate::serve) fn tag_doc(
+    app: &App,
+    viewer: &Viewer,
+    project: Option<&str>,
+    name: &str,
+    change: &TagChange,
+) -> ag_core::Result<DocTagged> {
+    let actor = actor_of(viewer)?;
+    let scope = scope_of(project);
+    let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let doc = docs::find(&app.home, scope, name).map_err(|e| docs::rules_not_doc(name, e))?;
+    let text = docs::read(&doc)?;
+    let before = names::doc_tags(&text);
+    let tags = with_db(app, |db| {
+        db.check_tags(actor, &change.apply(&before), &before)
+    })?;
+    let updated = names::with_doc_tags(&text, &tags);
+    let put = docs::put(
+        &app.home,
+        scope,
+        name,
+        &updated,
+        Base::Revision(&docs::revision(&text)),
+    )?;
+    if put.changed {
+        app.wrote(viewer, "doc.tag", &put.doc.path);
+    }
+    Ok(DocTagged {
+        tags,
+        revision: put.revision,
+        changed: put.changed,
+    })
+}
+
+// Renames a tag everywhere: the vocabulary, tasks, and the `tags:` line of
+// every doc in every scope that carries it, each as its own write in the
+// doc's history.
+fn rename_everywhere(
+    app: &App,
+    viewer: &Viewer,
+    from: &str,
+    to: &str,
+) -> ag_core::Result<RenameDone> {
+    let actor = actor_of(viewer)?;
+    let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let renamed = with_db(app, |db| db.rename_tag(actor, from, to))?;
+    let mut scopes: Vec<Option<String>> = vec![None];
+    scopes.extend(docs::projects(&app.home)?.into_iter().map(Some));
+    let mut moved = 0;
+    for project in &scopes {
+        let scope = match project {
+            Some(p) => Scope::Project(p),
+            None => Scope::User,
+        };
+        let Ok(listing) = docs::docs(&app.home, scope) else {
+            continue;
+        };
+        for doc in listing.items {
+            let Ok(text) = docs::read(&doc) else {
+                continue;
+            };
+            let before = names::doc_tags(&text);
+            let carries = before
+                .iter()
+                .any(|t| names::normalize(t).is_ok_and(|t| t == renamed.from));
+            if !carries {
+                continue;
+            }
+            let mut tags: Vec<String> = Vec::new();
+            for tag in &before {
+                let tag = match names::normalize(tag) {
+                    Ok(t) if t == renamed.from => renamed.to.clone(),
+                    Ok(t) => t,
+                    Err(_) => tag.clone(),
+                };
+                if !tags.contains(&tag) {
+                    tags.push(tag);
+                }
+            }
+            let updated = names::with_doc_tags(&text, &tags);
+            match docs::put(
+                &app.home,
+                scope,
+                &doc.name,
+                &updated,
+                Base::Revision(&docs::revision(&text)),
+            ) {
+                Ok(put) if put.changed => {
+                    app.wrote(viewer, "doc.tag", &put.doc.path);
+                    moved += 1;
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!(
+                    "ag: #{} stays on {} for now: {e}",
+                    renamed.from,
+                    doc.path.display()
+                ),
+            }
+        }
+    }
+    Ok(RenameDone {
+        from: renamed.from,
+        to: renamed.to,
+        merged: renamed.merged,
+        docs: moved,
+    })
+}
+
+pub(in crate::serve) fn tag_task(
+    app: &App,
+    actor: &Actor,
+    project: &str,
+    id: i64,
+    change: &TagChange,
+) -> ag_core::Result<Tagged> {
+    with_db(app, |db| {
+        let task = db.task(id)?;
+        if task.project != project {
+            return Err(ag_core::Error::not_found(format!(
+                "no task {id} in the project {project}"
+            )));
+        }
+        db.set_task_tags(actor, id, &change.apply(&task.tags))
+    })
+}
+
+pub(in crate::serve) fn list_tags(app: &App) -> ag_core::Result<Vec<Tag>> {
+    with_db(app, |db| db.tags())
+}
+
+async fn list(State(app): Shared, viewer: Viewer) -> Response {
+    if let Err(response) = reader(viewer) {
+        return response;
+    }
+    blocking(move || match list_tags(&app) {
+        Ok(tags) => Json(tags).into_response(),
+        Err(e) => failed(&app, &e),
+    })
+    .await
+}
+
+async fn show(State(app): Shared, viewer: Viewer, Path(tag): Path<String>) -> Response {
+    if let Err(response) = reader(viewer) {
+        return response;
+    }
+    blocking(move || {
+        let found = with_db(&app, |db| {
+            let name = db.resolve_tag(&tag)?.unwrap_or(tag.clone());
+            db.tag(&name)?
+                .ok_or_else(|| ag_core::Error::not_found(format!("#{name} is not a tag")))
+        });
+        match found {
+            Ok(tag) => Json(tag).into_response(),
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
+}
+
+async fn add(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Json(input): Json<NewTag>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        match with_db(&app, |db| {
+            db.add_tag(&actor, &input.name, &input.description)
+        }) {
+            Ok(tag) => (StatusCode::CREATED, Json(tag)).into_response(),
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
+}
+
+async fn describe(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(tag): Path<String>,
+    Json(input): Json<Description>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(
+        move || match with_db(&app, |db| db.describe_tag(&actor, &tag, &input.description)) {
+            Ok(tag) => Json(tag).into_response(),
+            Err(e) => failed(&app, &e),
+        },
+    )
+    .await
+}
+
+async fn alias(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(tag): Path<String>,
+    Json(input): Json<NewAlias>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(
+        move || match with_db(&app, |db| db.alias_tag(&actor, &input.alias, &tag)) {
+            Ok(tag) => Json(tag).into_response(),
+            Err(e) => failed(&app, &e),
+        },
+    )
+    .await
+}
+
+async fn unalias(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path((_tag, alias)): Path<(String, String)>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(
+        move || match with_db(&app, |db| db.remove_alias(&actor, &alias)) {
+            Ok(tag) => Json(tag).into_response(),
+            Err(e) => failed(&app, &e),
+        },
+    )
+    .await
+}
+
+async fn rename(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(tag): Path<String>,
+    Json(input): Json<RenameTo>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(
+        move || match rename_everywhere(&app, &Viewer(Some(actor)), &tag, &input.to) {
+            Ok(done) => Json(done).into_response(),
+            Err(e) => failed(&app, &e),
+        },
+    )
+    .await
+}
+
+async fn retire(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(tag): Path<String>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(
+        move || match with_db(&app, |db| db.retire_tag(&actor, &tag)) {
+            Ok(tag) => Json(tag).into_response(),
+            Err(e) => failed(&app, &e),
+        },
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct DocPath {
+    project: String,
+    doc: String,
+}
+
+async fn project_doc(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(path): Path<DocPath>,
+    Json(change): Json<TagChange>,
+) -> Response {
+    doc_write(app, viewer, headers, Some(path.project), path.doc, change).await
+}
+
+async fn user_doc(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(doc): Path<String>,
+    Json(change): Json<TagChange>,
+) -> Response {
+    doc_write(app, viewer, headers, None, doc, change).await
+}
+
+async fn doc_write(
+    app: Arc<App>,
+    viewer: Viewer,
+    headers: HeaderMap,
+    project: Option<String>,
+    name: String,
+    change: TagChange,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        match tag_doc(
+            &app,
+            &Viewer(Some(actor)),
+            project.as_deref(),
+            &name,
+            &change,
+        ) {
+            Ok(tagged) => Json(tagged).into_response(),
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
+}
+
+async fn task(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path((project, id)): Path<(String, i64)>,
+    Json(change): Json<TagChange>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(
+        move || match tag_task(&app, &actor, &project, id, &change) {
+            Ok(tagged) => Json(tagged).into_response(),
+            Err(e) => failed(&app, &e),
+        },
+    )
+    .await
+}

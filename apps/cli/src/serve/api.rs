@@ -33,6 +33,7 @@ mod notify;
 mod review;
 pub(super) mod runs;
 mod settings;
+pub(super) mod tags;
 pub(super) mod tasks;
 mod vault;
 
@@ -70,6 +71,7 @@ pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
     let router = kit::mount(router, &at);
     let router = data::mount(router, &at);
     let router = hub::mount(router, &at);
+    let router = tags::mount(router, &at);
     let router = tasks::mount(router, &at);
     let router = runs::mount(router, &at);
     let router = approvals::mount(router, &at);
@@ -577,7 +579,7 @@ async fn write_user_doc(
 
 // One write at a time, so two writers who name the same revision cannot
 // both pass the check.
-static WRITE_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(super) static WRITE_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 async fn write(
     app: Arc<App>,
@@ -634,11 +636,12 @@ fn put_doc(
         eprintln!("ag: {name}: {why}; written without that check");
     }
     let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let text = tags::checked_doc_text(app, &viewer, project, name, &input.text)?;
     let put = docs::put(
         &app.home,
         scope_of(project),
         name,
-        &input.text,
+        &text,
         base_of(input.base.as_deref()),
     )?;
     if put.changed {

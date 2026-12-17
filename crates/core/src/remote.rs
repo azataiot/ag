@@ -29,6 +29,7 @@ mod mail;
 mod memory;
 mod notes;
 mod notify;
+mod tags;
 mod vault;
 pub use data::{
     BriefLines, DatasetFound, DatasetList, PageEntry, PageList, PageUpload, PageUploadFile,
@@ -37,6 +38,7 @@ pub use data::{
 pub use mail::OpenedMail;
 pub use memory::MemoryWritten;
 pub use notes::{NoteRenamed, NoteWritten};
+pub use tags::{DocTagged, TagRenamed};
 pub use vault::{Rotated, Stale};
 
 pub const HOME_ENV: &str = "AG_CLIENT_HOME";
@@ -997,11 +999,17 @@ impl Remote {
         }
     }
 
-    pub fn add_task(&self, project: &str, title: &str, body: &str) -> Result<Task> {
+    pub fn add_task(
+        &self,
+        project: &str,
+        title: &str,
+        body: &str,
+        tags: &[String],
+    ) -> Result<Task> {
         self.send(
             "POST",
             &format!("{}/tasks", scope_path(Some(project))?),
-            &serde_json::json!({"title": title, "body": body}),
+            &serde_json::json!({"title": title, "body": body, "tags": tags}),
         )
     }
 

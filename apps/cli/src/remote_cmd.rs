@@ -514,6 +514,22 @@ pub fn docs(remote: &Remote, cwd: &Path, action: DocsAction) -> Result<Vec<Strin
                 set.changed,
             )])
         }
+        DocsAction::Tag {
+            doc,
+            tags,
+            user,
+            project,
+        } => {
+            let (tags, project, user) = crate::tags_cmd::split_flags(tags, project, user)?;
+            let change = ag_core::tags::Change::parse(&tags)?;
+            let project = doc_project(cwd, user, project.as_deref())?;
+            let tagged = remote.tag_doc(project.as_deref(), &doc, &change.add, &change.remove)?;
+            Ok(vec![crate::tasks_cmd::tags_line(
+                &doc,
+                &tagged.tags,
+                tagged.changed,
+            )])
+        }
         DocsAction::Check {
             path: Some(path), ..
         } => docs_cmd::check_path(cwd, &path),

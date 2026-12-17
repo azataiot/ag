@@ -88,6 +88,20 @@ pub enum DocsAction {
         #[arg(long)]
         project: Option<String>,
     },
+    /// Put tags on a doc and take some off: `ag docs tag plan +macos -rust`
+    ///
+    /// Only the `tags:` line changes. Each tag must be one `ag tags` lists;
+    /// an alias is saved as its tag.
+    Tag {
+        doc: String,
+        /// +name puts a tag on, -name takes one off; a bare name puts it on
+        #[arg(required = true, allow_hyphen_values = true)]
+        tags: Vec<String>,
+        #[arg(long, conflicts_with = "project")]
+        user: bool,
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// Write a doc's whole text from a file, or from stdin with `-`
     Put {
         doc: String,

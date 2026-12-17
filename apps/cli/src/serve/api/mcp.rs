@@ -756,6 +756,7 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
             &NewTask {
                 title: need(args.title, "title")?,
                 body: args.body.unwrap_or_default(),
+                tags: Vec::new(),
             },
         )?),
         "claim_task" | "release_task" | "hand_off_task" | "finish_task" | "reopen_task" => {

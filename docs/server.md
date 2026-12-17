@@ -127,7 +127,8 @@ Each project has tasks that people and their agents claim, hand off and finish, 
 | Command | What it does |
 |---|---|
 | `ag tasks list [--state S] [--project P \| --everywhere]` | The tasks of this folder's project, or of every project you read. `--state` is `active` (open and claimed, the default), `open`, `claimed`, `done` or `all` |
-| `ag tasks add <title> [--body B] [--project P]` | Add an open task |
+| `ag tasks add <title> [--body B] [--tag T]... [--project P]` | Add an open task, with tags from `ag tags` |
+| `ag tasks tag <n> +T -T` | Put tags on a task and take some off. See [Tags](documents.md#tags) |
 | `ag tasks show <n>` | One task, with each step it took: who added, claimed, handed off or finished it, and their notes |
 | `ag tasks claim <n>` | Take an open task. A task claimed by someone else, or handed to someone else, is refused |
 | `ag tasks release <n> [--note N]` | Let go of a task you hold, back to anyone |
@@ -208,7 +209,10 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 | `GET /{scope}/docs/{doc}/brief`, `GET /p/<project>/sheets/{sheet}/brief` | The brief of a doc or a sheet as `lines` and `warnings`, with no address and no server path |
 | `GET`, `PUT /{scope}/rules` | The rules: `u` is the global `AGENTS.md`, a project its own. Read gives `text` and `revision`; write takes `text` and `base` |
 | `GET /tasks?state=S`, `GET /p/<project>/tasks?state=S` | The tasks of every project the caller reads, or of one. `state` is `active` (the default), `open`, `claimed`, `done` or `all` |
-| `POST /p/<project>/tasks`, `GET /p/<project>/tasks/{n}` | Add a task (`title`, `body`), and read one with its `steps` |
+| `POST /p/<project>/tasks`, `GET /p/<project>/tasks/{n}` | Add a task (`title`, `body`, `tags`), and read one with its `steps` |
+| `PUT /p/<project>/tasks/{n}/tags`, `PUT /{scope}/docs/{doc}/tags` | Put tags on a task or a doc: `add` and `remove`, or `tags` for the whole list. Answers `tags` and `changed` |
+| `GET`, `POST /tags`, `GET`, `PUT /tags/{tag}` | The tags with their descriptions and aliases; a person adds one (`name`, `description`) or changes its `description` |
+| `POST /tags/{tag}/aliases`, `DELETE /tags/{tag}/aliases/{alias}`, `POST /tags/{tag}/rename`, `POST /tags/{tag}/retire` | A person adds an alias (`alias`), removes one, renames a tag (`to`) on every item, or retires it. See [Tags](documents.md#tags) |
 | `POST /p/<project>/tasks/{n}/{claim, release, hand, done or reopen}` | Act on a task. `hand` takes `to`, a person, and each takes `note` |
 | `GET /approvals?state=S`, `GET /p/<project>/approvals?state=S` | The approvals of every project the caller reads, or of one. `state` is `open` (the default), `pending`, `approved`, `denied`, `used`, `expired` or `all` |
 | `POST /p/<project>/approvals` | From an agent session, ask for a yes: `kind` (`secret`, `merge` or `step`), `subject`, `details`, `ttl` in seconds, and `use`, which spends a yes that already waits. Answers 201 with the approval |

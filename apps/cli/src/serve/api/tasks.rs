@@ -37,6 +37,9 @@ pub(super) struct NewTask {
     pub(super) title: String,
     #[serde(default)]
     pub(super) body: String,
+    // Its tags, checked as every tag write is.
+    #[serde(default)]
+    pub(super) tags: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -90,7 +93,14 @@ pub(super) fn add(
     input: &NewTask,
 ) -> ag_core::Result<Task> {
     with_db(app, |db| {
-        db.add_task(actor, project, &input.title, &input.body)
+        // The tags are checked first, so a refused tag adds no task.
+        let tags = db.check_tags(actor, &input.tags, &[])?;
+        let task = db.add_task(actor, project, &input.title, &input.body)?;
+        if tags.is_empty() {
+            return Ok(task);
+        }
+        db.set_task_tags(actor, task.id, &tags)?;
+        db.task(task.id)
     })
 }
 
