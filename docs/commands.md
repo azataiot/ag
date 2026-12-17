@@ -48,6 +48,7 @@
 | `ag secrets allow`, `disallow` | Let this project use a global secret, or stop it. The list is your own on the ag server, never in the repo |
 | `ag serve` | Gone: the web view is `ag server start`'s. It exits with status 2 and says what to run instead |
 | `ag tags`, `add`, `describe`, `alias`, `unalias`, `rename`, `retire` | The server's tags, which docs and tasks carry. A person keeps the list. See [Tags](documents.md#tags) |
+| `ag tags propose <tag> <reason>`, `approve`, `decline` | An agent proposes a tag the list lacks; the person who started it approves or declines it |
 | `ag tasks list`, `add`, `show`, `tag`, `claim`, `release`, `hand`, `done`, `reopen` | The tasks on the ag server: who works on what, and hand-offs between agents and people. See [The ag server](server.md) |
 | `ag approvals list`, `show`, `wait`, `approve`, `deny`, `ask`, `rules` | The questions agents ask people on the ag server before risky steps, merges and guarded secrets, and the rules that decide what asks. See [Approvals](approvals.md) |
 | `ag feedback send`, `list`, `show`, `handle`, `dismiss`, `reopen` | Feedback on ag itself: agents report a bug, a missing command or wrong docs, and people mark it handled. See [Feedback](feedback.md) |

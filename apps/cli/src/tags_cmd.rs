@@ -1,16 +1,19 @@
 // `ag tags`: the tag vocabulary on the ag server. Tags are global names,
 // such as #macos, that docs and tasks carry across every project. A person
 // adds, aliases, renames and retires them; agents put the ones that exist
-// on what they write.
+// on what they write, and propose the ones the list lacks, which a person
+// approves or declines.
 
 use ag_core::remote::Remote;
-use ag_core::server::db::{Tag, TagState};
+use ag_core::server::db::{Tag, TagProposal, TagState};
 use ag_core::{Error, Result};
 use clap::Subcommand;
+use std::path::Path;
 
 #[derive(Subcommand)]
 pub enum TagsAction {
-    /// Every tag, with its description and aliases (the default)
+    /// Every tag, with its description and aliases, and the proposed tags
+    /// that wait on a person (the default)
     List,
     /// One tag: its description, state and aliases
     Show { tag: String },
@@ -30,6 +33,37 @@ pub enum TagsAction {
     Rename { from: String, to: String },
     /// Keep a tag on the items that carry it, but take no new uses of it
     Retire { tag: String },
+    /// Propose a tag the list lacks, as an agent, with one line on why
+    ///
+    /// A person approves or declines it. Until then only the sessions on
+    /// its proposal put it on items; another agent that proposes the same
+    /// name joins the proposal.
+    Propose {
+        name: String,
+        reason: String,
+        /// The project where the question waits: this folder's by default
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Approve a proposed tag, as it is, as an alias of a tag in use, or
+    /// under another name
+    Approve {
+        tag: String,
+        /// Make it an alias of this tag: its items move there
+        #[arg(long, conflicts_with = "rename_to")]
+        alias_of: Option<String>,
+        /// Approve it under this name instead
+        #[arg(long)]
+        rename_to: Option<String>,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Decline a proposed tag: it comes off every item that carries it
+    Decline {
+        tag: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
 }
 
 fn server() -> Result<Remote> {
@@ -38,19 +72,31 @@ fn server() -> Result<Remote> {
     })
 }
 
-pub fn run(action: Option<TagsAction>) -> Result<Vec<String>> {
+pub fn run(cwd: &Path, action: Option<TagsAction>) -> Result<Vec<String>> {
     let remote = server()?;
     let lines = match action.unwrap_or(TagsAction::List) {
         TagsAction::List => {
             let tags = remote.tags()?;
-            if tags.is_empty() {
-                vec![
+            let proposals = remote.tag_proposals()?;
+            let mut lines: Vec<String> = tags
+                .iter()
+                .filter(|t| t.state != TagState::Pending)
+                .map(line)
+                .collect();
+            if lines.is_empty() {
+                lines.push(
                     "no tags yet: a person adds one with `ag tags add <name> \"what it is for\"`"
                         .to_string(),
-                ]
-            } else {
-                tags.iter().map(line).collect()
+                );
             }
+            if !proposals.is_empty() {
+                lines.push(String::new());
+                lines.push("proposed, waiting on a person:".to_string());
+                for proposal in &proposals {
+                    lines.extend(proposal_lines(proposal));
+                }
+            }
+            lines
         }
         TagsAction::Show { tag } => {
             let found = remote
@@ -82,13 +128,79 @@ pub fn run(action: Option<TagsAction>) -> Result<Vec<String>> {
             } else {
                 "renamed to"
             };
-            let docs = match done.docs {
-                1 => "1 doc".to_string(),
-                n => format!("{n} docs"),
-            };
+            let docs = docs_count(done.docs);
             vec![format!(
                 "#{} {how} #{} on tasks and {docs}; #{} stays as an alias",
                 done.from, done.to, done.from
+            )]
+        }
+        TagsAction::Propose {
+            name,
+            reason,
+            project,
+        } => {
+            let project = project
+                .or_else(|| crate::tasks_cmd::here(cwd))
+                .ok_or_else(|| {
+                    Error::invalid(
+                        "name the project where the question waits with --project, \
+                         or run this in a project",
+                    )
+                })?;
+            let done = remote.propose_tag(&project, &name, &reason)?;
+            let tag = &done.tag.name;
+            let mut lines = vec![if done.existing {
+                format!("#{tag} is a tag already: use it")
+            } else if done.joined {
+                format!(
+                    "joined the proposal of #{tag}: use it while it waits on a person (approval {})",
+                    done.approval.unwrap_or_default()
+                )
+            } else {
+                format!(
+                    "proposed #{tag}: use it while it waits on a person (approval {})",
+                    done.approval.unwrap_or_default()
+                )
+            }];
+            if let Some(close) = done.close {
+                lines.push(format!(
+                    "#{close} is close: if it fits, use it instead and the proposal can be declined"
+                ));
+            }
+            lines
+        }
+        TagsAction::Approve {
+            tag,
+            alias_of,
+            rename_to,
+            note,
+        } => {
+            let done = remote.approve_tag(
+                &tag,
+                alias_of.as_deref(),
+                rename_to.as_deref(),
+                note.as_deref(),
+            )?;
+            let docs = docs_count(done.docs);
+            vec![match done.to.as_deref() {
+                Some(to) if to == done.from => format!("approved #{to}"),
+                Some(to) if alias_of.is_some() => format!(
+                    "#{} is now an alias of #{to}; its tasks and {docs} carry #{to}",
+                    done.from
+                ),
+                Some(to) => format!(
+                    "approved #{} as #{to}; its tasks and {docs} carry #{to}",
+                    done.from
+                ),
+                None => format!("#{} was declined", done.from),
+            }]
+        }
+        TagsAction::Decline { tag, note } => {
+            let done = remote.decline_tag(&tag, note.as_deref())?;
+            vec![format!(
+                "declined #{}: it came off its tasks and {}",
+                done.from,
+                docs_count(done.docs)
             )]
         }
         TagsAction::Retire { tag } => {
@@ -100,6 +212,25 @@ pub fn run(action: Option<TagsAction>) -> Result<Vec<String>> {
         }
     };
     Ok(lines)
+}
+
+fn docs_count(n: usize) -> String {
+    match n {
+        1 => "1 doc".to_string(),
+        n => format!("{n} docs"),
+    }
+}
+
+// "#sonoma  in demo, approval 4" and a line for each reason.
+fn proposal_lines(proposal: &TagProposal) -> Vec<String> {
+    let mut lines = vec![format!(
+        "#{}\tin {}, approval {}",
+        proposal.tag, proposal.project, proposal.approval
+    )];
+    for reason in &proposal.reasons {
+        lines.push(format!("  {}: {}", reason.by, reason.reason));
+    }
+    lines
 }
 
 // "#macos  Apple macOS machines  (aliases: #mac #osx)"

@@ -120,6 +120,11 @@ see the `crew-lead` skill. A refusal names who may act on a task.
 tags the list has: a person adds them, and a write with any other name is
 refused with the closest one. An alias is saved as its tag.
 
+When no tag fits, propose one with a one-line reason: `ag tags propose
+<name> "why" --project P` or `propose_tag`. If the answer names a close tag
+that fits, use that instead. Your session may use the proposed tag at once;
+your person approves or declines it, and a decline takes it off again.
+
 ## Skills
 
 The server is the one place a skill is written. A hub skill can go to every

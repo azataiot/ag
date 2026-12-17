@@ -7,7 +7,7 @@ use super::{blocking, failed, reader, writer};
 use crate::serve::{App, Shared, Viewer};
 use ag_core::gate::Rules;
 use ag_core::server::Actor;
-use ag_core::server::db::{Approval, ApprovalFilter, Db, Level, NewApproval};
+use ag_core::server::db::{Approval, ApprovalFilter, ApprovalKind, Db, Level, NewApproval};
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
@@ -101,6 +101,19 @@ pub(super) fn act(
     note: Option<&str>,
 ) -> ag_core::Result<Approval> {
     let note = note.filter(|n| !n.trim().is_empty());
+    // A proposed tag is decided with the docs that carry it, which need
+    // the write turn and the database by turns.
+    let question = with_db(app, |db| of_project(db, project, id))?;
+    if question.kind == ApprovalKind::Tag {
+        let viewer = Viewer(Some(actor.clone()));
+        return match action {
+            "approve" => super::tags::decide_question(app, &viewer, &question, true, note),
+            "deny" => super::tags::decide_question(app, &viewer, &question, false, note),
+            other => Err(ag_core::Error::invalid(format!(
+                "a proposed tag is approved or denied, not {other}"
+            ))),
+        };
+    }
     with_db(app, |db| {
         of_project(db, project, id)?;
         match action {

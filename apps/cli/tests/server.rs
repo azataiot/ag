@@ -2536,6 +2536,198 @@ fn a_person_keeps_the_tags_and_agents_use_them() {
 }
 
 #[test]
+fn an_agent_proposes_a_tag_and_its_person_decides() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let token_of = |name: &str| {
+        let added = text(&ag(&["person", "add", name]));
+        added.lines().nth(1).unwrap().to_string()
+    };
+    let (ana, sam) = (token_of("Ana"), token_of("Sam"));
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+
+    // Ana's agent works on dev, Ana herself on home, Sam on lab.
+    let run = |machine: &str, args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut command = sb.command(env!("CARGO_BIN_EXE_ag"), machine, &sb.root, args);
+        if machine == "dev" {
+            command.env("CLAUDE_CODE_SESSION_ID", "c-1");
+        }
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for (machine, token) in [("dev", &ana), ("home", &ana), ("lab", &sam)] {
+        text(&run(
+            machine,
+            &["remote", "set", &server.base, "--machine", machine],
+            "",
+        ));
+        text(&run(machine, &["remote", "login"], &format!("{token}\n")));
+    }
+    let failed = |out: std::process::Output| {
+        assert!(!out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stderr).to_string()
+    };
+    let doc =
+        || std::fs::read_to_string(data_dir.join("projects/demo/docs/dock/index.md")).unwrap();
+    text(&run(
+        "lab",
+        &["tags", "add", "macos", "Apple's desktop system"],
+        "",
+    ));
+
+    // A tag in use is the answer; a person never proposes.
+    let known = text(&run(
+        "dev",
+        &["tags", "propose", "MacOS", "the dock", "--project", "demo"],
+        "",
+    ));
+    assert_eq!(known.trim(), "#macos is a tag already: use it");
+    assert!(
+        failed(run(
+            "home",
+            &["tags", "propose", "sonoma", "why", "--project", "demo"],
+            ""
+        ))
+        .contains("only an agent proposes")
+    );
+
+    // The agent proposes, and uses the tag while it waits.
+    let proposed = text(&run(
+        "dev",
+        &[
+            "tags",
+            "propose",
+            "sonoma",
+            "notes for macOS 15",
+            "--project",
+            "demo",
+        ],
+        "",
+    ));
+    assert!(
+        proposed.contains("proposed #sonoma: use it while it waits on a person (approval 1)"),
+        "{proposed}"
+    );
+    text(&run(
+        "dev",
+        &[
+            "tasks",
+            "add",
+            "Fix the dock",
+            "--project",
+            "demo",
+            "--tag",
+            "sonoma",
+        ],
+        "",
+    ));
+    text(&run(
+        "dev",
+        &["docs", "put", "dock", "-", "--project", "demo"],
+        "---\ntitle: Dock\ntags: [sonoma, macos]\n---\n\n# Dock\n",
+    ));
+    let waits = failed(run(
+        "lab",
+        &[
+            "tasks",
+            "add",
+            "Other",
+            "--project",
+            "demo",
+            "--tag",
+            "sonoma",
+        ],
+        "",
+    ));
+    assert!(waits.contains("waits on a person's approval"), "{waits}");
+    let listed = text(&run("lab", &["tags"], ""));
+    assert!(
+        listed.contains("proposed, waiting on a person:"),
+        "{listed}"
+    );
+    assert!(listed.contains("#sonoma\tin demo, approval 1"), "{listed}");
+    assert!(listed.contains("notes for macOS 15"), "{listed}");
+    let queued = text(&run(
+        "home",
+        &["approvals", "list", "--project", "demo"],
+        "",
+    ));
+    assert!(queued.contains("add the tag #sonoma"), "{queued}");
+
+    // Only Ana, whose agent proposed it, decides; never the agent.
+    assert!(failed(run("lab", &["tags", "approve", "sonoma"], "")).contains("only Ana"));
+    assert!(failed(run("dev", &["tags", "approve", "sonoma"], "")).contains("agent"));
+    let approved = text(&run(
+        "home",
+        &["tags", "approve", "sonoma", "--rename-to", "macos-sonoma"],
+        "",
+    ));
+    assert_eq!(
+        approved.trim(),
+        "approved #sonoma as #macos-sonoma; its tasks and 1 doc carry #macos-sonoma"
+    );
+    assert!(doc().contains("tags: [macos-sonoma, macos]"), "{}", doc());
+    let shown = text(&run("lab", &["tasks", "show", "1"], ""));
+    assert!(shown.contains("#macos-sonoma"), "{shown}");
+    text(&run("lab", &["tasks", "tag", "1", "+macos-sonoma"], ""));
+
+    // A name close to a tag in use says so; a no from the queue declines
+    // it and takes it off every item.
+    let close = text(&run(
+        "dev",
+        &["tags", "propose", "macso", "typo test", "--project", "demo"],
+        "",
+    ));
+    assert!(close.contains("#macos is close"), "{close}");
+    text(&run(
+        "dev",
+        &["docs", "tag", "dock", "+macso", "--project", "demo"],
+        "",
+    ));
+    text(&run("dev", &["tasks", "tag", "1", "+macso"], ""));
+    text(&run(
+        "home",
+        &["approvals", "deny", "2", "--project", "demo"],
+        "",
+    ));
+    assert!(doc().contains("tags: [macos-sonoma, macos]"), "{}", doc());
+    let shown = text(&run("lab", &["tasks", "show", "1"], ""));
+    assert!(
+        shown
+            .lines()
+            .next()
+            .unwrap()
+            .ends_with("Fix the dock #macos-sonoma\tanyone"),
+        "{shown}"
+    );
+    let listed = text(&run("lab", &["tags"], ""));
+    assert!(
+        !listed.contains("macso") && !listed.contains("proposed"),
+        "{listed}"
+    );
+}
+
+#[test]
 fn a_runner_takes_a_run_over_the_api() {
     let sb = Sandbox::new();
     let data_dir = sb.root.join("server-data");
