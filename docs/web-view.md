@@ -1,33 +1,22 @@
 # Web view
 
 ```bash
-ag serve --listen 127.0.0.1:3410 --allow-host ag.example
+ag server start --listen 127.0.0.1:3410 --allow-host ag.example
 ```
 
-`serve` shows the docs, sheets and pages of the store, and takes comments on docs. It answers only its listen address and each host name that `--allow-host` gives.
+The web view is the ag server's: `ag server start` shows the server's docs, sheets and pages, and takes comments on docs. It answers only its listen address and each host name that `--allow-host` gives. See [The ag server](server.md) for setting one up. `ag serve`, which served a store's own web view, is gone: it now only says where to go instead. Bring a store to a server with `ag server import`.
 
-## Access token
+## Signing in
 
-By default the web view has no login. To require one shared token on every request, set it in the environment of `serve`:
-
-```bash
-export A3T_SERVE_TOKEN="$(openssl rand -hex 32)"
-ag serve --listen 127.0.0.1:3410 --allow-host ag.example
-```
-
-`--token <token>` does the same, but other users of the host can see a command line, so the environment is the better place. A token has at least 16 characters, each a letter, a digit or one of `-._~`. With no token, `serve` answers every request as before.
-
-A request passes in one of three ways:
+Every request needs a person's token, as `ag server person add` or `ag server token add` prints it. A request passes in one of three ways:
 
 - **Bearer header**: `Authorization: Bearer <token>`, for scripts and tools.
-- **Sign-in form**: a browser that opens a page without the cookie gets a form. Paste the token and press **Sign in**. The server sets a cookie and returns to the page that you opened. The cookie lasts a year. The form is also at `/sign-in`.
-- **Login link**: open any page once with `?az_token=<token>` added, such as `https://ag.example/?az_token=<token>`. The server sets a cookie and sends the browser on to the same address without the token. The browser history can keep the first address, so the form is the better way.
+- **Sign-in form**: a browser that opens a page without the cookie gets a form. Paste the token and press **Sign in**. The server sets a cookie and returns to the page that you opened. The cookie lasts 30 days. The form is also at `/sign-in`.
+- **Login link**: open any page once with `?ag_token=<token>` added, such as `https://ag.example/?ag_token=<token>`. The server sets a cookie and sends the browser on to the same address without the token. The browser history can keep the first address, so the form is the better way.
 
-Sign in once on each host name, `--pages-host` too. Any other request gets status 401. A link with an old token still shows the page to a browser that already has the cookie. The bundled styles and scripts under `/assets/` need no token: they hold no data of the store, and the sign-in page needs them.
+Sign in once on each host name, `--pages-host` too. Any other request gets status 401. A link with an old token still shows the page to a browser that already has the cookie. The bundled styles and scripts under `/assets/` need no token: they hold no data, and the sign-in page needs them.
 
-The cookie is `Secure` only when the TLS proxy marks the request with `X-Forwarded-Proto: https` (or `Forwarded: proto=https`), so let the proxy set that header. Caddy does by default; nginx needs `proxy_set_header X-Forwarded-Proto $scheme;`. Without the mark the cookie is not `Secure` and has no `SameSite` value. A browser that treats that as `Lax`, such as Chrome, may then not send it for the files that a sandboxed page or doc file loads.
-
-`ag sync` tells the host with the same token when its machine has `A3T_SERVE_TOKEN` set, the host's own machine too. `serve --token` alone does not give the token to `ag sync`, so set the variable instead. One machine sends one token: a machine that runs its own `serve` with one token cannot tell another host that uses a different one. Without it, the host answers 401, the sync still succeeds, and the host shows the change after its next own sync.
+The cookie is `Secure` only when the TLS proxy marks the request with `X-Forwarded-Proto: https` (or `Forwarded: proto=https`), so let the proxy set that header. Caddy does by default; nginx needs `proxy_set_header X-Forwarded-Proto $scheme;`.
 
 Name the address of the web view one time, on any machine. It goes to the store, so every machine has it after a sync:
 
@@ -38,15 +27,13 @@ ag url plan                          # https://ag.example/p/myapp/docs/plan
 
 A machine that reaches the host by another address sets its own value with `--web-url-here`. `--web-url` removes that own value on the machine where you run it.
 
-After a push, `ag sync` tells the web host, and the host pulls at once. It does not wait for the host. A page that the host does not find yet gets one sync before the answer. Run `ag sync` on a timer on the host as the fallback.
-
 A doc page and a sheet page have **Copy agent prompt** (the bot icon) in the top bar. It copies a short prompt for a new agent session. The prompt names the doc or the sheet and tells the agent to run `ag sync` and `ag brief <path>`. It holds the web path, never the host. When the page cannot reach the clipboard, a dialog shows the text, selected.
 
 In **Viewer options** (⋯), enable **UI review mode** for the current tab. Choose **Comment on UI** (speech bubble with a plus) to select a control and save a note. Choose **View UI comments** (stacked speech bubbles) to read notes or send a review round. An agent can wait for that round with `ag review --user ui-feedback`. Selecting words within a document opens its existing text comment tools.
 
 ## Console and keyboard
 
-Every page has a sidebar with the inbox, the board, tasks, runs, approvals, mail, feedback, skills, memory and agents (on a server), all docs, and the projects that you can read. Press `\` to fold it to a rail of icons; the choice stays in the browser. On a narrow screen it opens from the menu button. Every page, a doc included, keeps the sidebar beside it and shares one page width. A doc shows its comments beside the text when the room left by the sidebar allows; otherwise they open in place of the doc, and folding the sidebar to a rail can make the room. On a server, the sidebar shows how many agent sessions work now, how many questions wait for your yes, how much mail waits unread for you and how much feedback on ag is open, and keeps them live: each open tab holds one event stream (`GET /events`) that sends the counts when they change and a note on every change on the server. A list page (the inbox, the board, docs, a project) then patches its rows in place, without a reload, and a screen reader hears how many rows changed. The inbox's **Recent** list and a project's docs show the newest 100, newest first; **Load older** adds the next 100 below them, and the address then keeps the rows shown (`?through=…`), so a patch or a reload keeps them too. Without scripts, **Load older** opens the next 100 as a page of their own. While you type in a field or a dialog is open, the page leaves your work alone and a **New activity** button offers the update instead. A hidden tab closes its stream and opens it again when you come back. A browser without event streams falls back to a check every 20 seconds.
+Every page has a sidebar with the inbox, the board, tasks, runs, approvals, mail, feedback, skills, memory and agents , all docs, and the projects that you can read. Press `\` to fold it to a rail of icons; the choice stays in the browser. On a narrow screen it opens from the menu button. Every page, a doc included, keeps the sidebar beside it and shares one page width. A doc shows its comments beside the text when the room left by the sidebar allows; otherwise they open in place of the doc, and folding the sidebar to a rail can make the room. The sidebar shows how many agent sessions work now, how many questions wait for your yes, how much mail waits unread for you and how much feedback on ag is open, and keeps them live: each open tab holds one event stream (`GET /events`) that sends the counts when they change and a note on every change on the server. A list page (the inbox, the board, docs, a project) then patches its rows in place, without a reload, and a screen reader hears how many rows changed. The inbox's **Recent** list and a project's docs show the newest 100, newest first; **Load older** adds the next 100 below them, and the address then keeps the rows shown (`?through=…`), so a patch or a reload keeps them too. Without scripts, **Load older** opens the next 100 as a page of their own. While you type in a field or a dialog is open, the page leaves your work alone and a **New activity** button offers the update instead. A hidden tab closes its stream and opens it again when you come back. A browser without event streams falls back to a check every 20 seconds.
 
 The board opens with tiles for what waits for a yes, works, is claimed or open, and runs, and a filter by project. On a wide screen, runs and runners sit in a column on the right.
 
@@ -60,7 +47,7 @@ The board opens with tiles for what waits for a yes, works, is claimed or open, 
 
 **Agents** lists the agent sessions that work now and those seen in the last day, in the projects you read: the name each writes as in mail (linked to its mail), its harness, the person who started it, the machine, the branch and worktree its hooks named, what its hooks last said, the tasks it holds and the rooms its name was taken for. `/agents?project=<name>` shows one project.
 
-The command palette (`/` or `⌘K`) jumps to a page, a project or a command from the first letter you type. From two letters on, once you stop typing for 200 ms, it also searches: the docs, and on a server the mail of the projects you read (people only, not deleted rooms), their tasks, and the skills of the hub and of those projects, each in its own group, with old stores' docs apart. A newer search cancels the one before. The chips under the box (All, Docs, Mail, Tasks, Skills; a store without a server has docs alone and shows none) narrow it to one kind; Tab reaches them and the arrow keys move between them. `Enter` opens the picked hit, a message in its conversation on the mail page, or, with nothing picked, the full search page. When a search fails, the palette says why: the server cannot be reached, you are signed out (with a way to sign in again), or the server could not search (`Enter` then opens the full search page). `GET /search/results?q=<text>&kind=all|docs|mail|tasks|skills` answers with `hits`, `legacy`, `mail`, `tasks` and `skills`.
+The command palette (`/` or `⌘K`) jumps to a page, a project or a command from the first letter you type. From two letters on, once you stop typing for 200 ms, it also searches: the docs, and on a server the mail of the projects you read (people only, not deleted rooms), their tasks, and the skills of the hub and of those projects, each in its own group, with old stores' docs apart. A newer search cancels the one before. The chips under the box (All, Docs, Mail, Tasks, Skills) narrow it to one kind; Tab reaches them and the arrow keys move between them. `Enter` opens the picked hit, a message in its conversation on the mail page, or, with nothing picked, the full search page. When a search fails, the palette says why: the server cannot be reached, you are signed out (with a way to sign in again), or the server could not search (`Enter` then opens the full search page). `GET /search/results?q=<text>&kind=all|docs|mail|tasks|skills` answers with `hits`, `legacy`, `mail`, `tasks` and `skills`.
 
 The theme follows the system. **Shift+T** cycles system, light and dark, and the choice stays in the browser.
 

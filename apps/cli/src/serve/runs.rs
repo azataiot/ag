@@ -3,8 +3,7 @@
 // and its output. The output shows only to the person whose run it is and
 // to their agents, as over the API, and it grows while the run goes: the
 // page's script asks for what came after the part it has. A stop is a form
-// post from the run's page, checked as one of this site's own pages. Only an
-// ag server has runs, so a store's own web view has none.
+// post from the run's page, checked as one of this site's own pages.
 
 use super::board::{RunRow, run_badge, run_row};
 use super::{App, Shared, Viewer, blocking, home_crumb, project_crumb, render, same_origin};
@@ -82,13 +81,6 @@ struct RunPage {
     run_script_href: &'static str,
 }
 
-fn no_runs(app: &App) -> Response {
-    app.fail(
-        StatusCode::NOT_FOUND,
-        "runs live on an ag server, and this is a store's web view",
-    )
-}
-
 pub(super) async fn list(
     State(app): Shared,
     viewer: Viewer,
@@ -98,9 +90,6 @@ pub(super) async fn list(
 }
 
 fn render_list(app: &App, viewer: &Viewer, project: Option<String>) -> Response {
-    if app.server.is_none() {
-        return no_runs(app);
-    }
     let reach = match app.reach(viewer) {
         Ok(reach) => reach,
         Err(e) => return app.fail_error(&e),
@@ -169,9 +158,7 @@ fn render_run(
     id: i64,
     error: Option<(StatusCode, String)>,
 ) -> Response {
-    let Some(mode) = &app.server else {
-        return no_runs(app);
-    };
+    let mode = &app.server;
     let Some(actor) = viewer.0.as_ref() else {
         return app.fail(StatusCode::UNAUTHORIZED, "sign in to see a run");
     };
@@ -284,9 +271,6 @@ pub(super) async fn stop(
             .into_response();
     }
     blocking(move || {
-        if app.server.is_none() {
-            return no_runs(&app);
-        }
         let Some(actor) = viewer.0.clone() else {
             return app.fail(StatusCode::UNAUTHORIZED, "sign in to stop a run");
         };

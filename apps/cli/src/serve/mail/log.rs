@@ -4,7 +4,7 @@
 // is a form post from this site's own pages, made as the signed-in person.
 
 use super::super::{App, Shared, Viewer, blocking, home_crumb, project_crumb, render, same_origin};
-use super::{View, foreign, in_project, no_server, person, room_badge};
+use super::{View, foreign, in_project, person, room_badge};
 use crate::view::{self, Ago, Badge, Crumb, Layout};
 use ag_core::ErrorKind;
 use ag_core::server::Actor;
@@ -222,9 +222,7 @@ fn render_log(
     filled: Filled,
     error: Option<String>,
 ) -> Response {
-    let Some(mode) = &app.server else {
-        return no_server(app);
-    };
+    let mode = &app.server;
     let by = match person(viewer) {
         Ok(by) => by.clone(),
         Err((status, why)) => return app.fail(status, why),
@@ -360,9 +358,7 @@ fn change<F>(
 where
     F: FnOnce(&Db, &Actor) -> ag_core::Result<i64>,
 {
-    let Some(mode) = &app.server else {
-        return no_server(app);
-    };
+    let mode = &app.server;
     let by = match person(viewer) {
         Ok(by) => by.clone(),
         Err((status, why)) => return app.fail(status, why),
@@ -438,9 +434,7 @@ pub(in crate::serve) async fn on_entry(
     blocking(move || {
         // The room the entry is in, to come back to.
         let room = {
-            let Some(mode) = &app.server else {
-                return no_server(&app);
-            };
+            let mode = &app.server;
             let by = match person(&viewer) {
                 Ok(by) => by.clone(),
                 Err((status, why)) => return app.fail(status, why),

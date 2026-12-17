@@ -15,20 +15,12 @@ pub(super) const PATH: &str = "/sign-in";
 const MAX_NEXT: usize = 2048;
 const TOKEN_QUERIES: [&str; 2] = ["ag_token", "az_token"];
 
-// Which web view asks, for the help line on where a token comes from.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Kind {
-    Server,
-    Serve,
-}
-
 #[derive(Template)]
 #[template(path = "sign-in.html")]
 struct SignInPage {
     layout: Layout,
     next: String,
     error: Option<&'static str>,
-    server: bool,
 }
 
 #[derive(Deserialize)]
@@ -135,12 +127,11 @@ fn query_next(uri: &Uri) -> String {
     safe_next(&next)
 }
 
-fn page(status: StatusCode, next: String, error: Option<&'static str>, kind: Kind) -> Response {
+fn page(status: StatusCode, next: String, error: Option<&'static str>) -> Response {
     let page = SignInPage {
         layout: Layout::new("Sign in", vec![home_crumb(), Crumb::here("Sign in")]),
         next,
         error,
-        server: kind == Kind::Server,
     };
     let mut response = (status, render(page)).into_response();
     let headers = response.headers_mut();
@@ -156,8 +147,8 @@ fn page(status: StatusCode, next: String, error: Option<&'static str>, kind: Kin
 
 // The answer to a browser that asked for a page without a token: the form,
 // with the page it asked for as the place to return to.
-pub(super) fn wall(uri: &Uri, kind: Kind) -> Response {
-    page(StatusCode::UNAUTHORIZED, return_to(uri), None, kind)
+pub(super) fn wall(uri: &Uri) -> Response {
+    page(StatusCode::UNAUTHORIZED, return_to(uri), None)
 }
 
 // The address that was asked for, without a token of a login link, so a
@@ -166,12 +157,11 @@ fn return_to(uri: &Uri) -> String {
     safe_next(uri.path_and_query().map_or("/", |p| p.as_str()))
 }
 
-pub(super) fn not_accepted(next: String, kind: Kind) -> Response {
+pub(super) fn not_accepted(next: String) -> Response {
     page(
         StatusCode::UNAUTHORIZED,
         next,
         Some("That token was not accepted. Check it and try again."),
-        kind,
     )
 }
 
@@ -206,8 +196,8 @@ pub(super) async fn read(req: axum::extract::Request, listen: &str) -> Request {
     }
 }
 
-pub(super) fn show(next: String, kind: Kind) -> Response {
-    page(StatusCode::OK, next, None, kind)
+pub(super) fn show(next: String) -> Response {
+    page(StatusCode::OK, next, None)
 }
 
 #[cfg(test)]

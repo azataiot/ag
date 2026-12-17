@@ -35,7 +35,6 @@ pub mod secrets;
 pub mod server;
 pub mod setup;
 pub mod sheets;
-pub mod signal;
 pub mod skills;
 pub mod store_link;
 pub mod sync;

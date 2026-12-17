@@ -103,7 +103,7 @@ The update does these steps:
 
 An update takes the `ag` archive of the release, or for a release from before the rename the `az` archive. A copy of the binary under its other name in the same folder, as a release archive unpacks it, becomes a link to the updated binary.
 
-After an update, run `ag hooks install --all --permissions`, `ag rules install --all`, `ag skills install --all` and `ag doctor`. Restart `ag serve` if it runs from this binary.
+After an update, run `ag hooks install --all --permissions`, `ag rules install --all`, `ag skills install --all` and `ag doctor`. Restart `ag server start` if it runs from this binary.
 
 ### Build from source
 

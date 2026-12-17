@@ -165,14 +165,7 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
         } => {
             let _lock = server.take_lock()?;
             let home = server.home.clone();
-            crate::serve::serve(
-                home,
-                &listen,
-                &allow_hosts,
-                pages_host.as_deref(),
-                None,
-                Some(server),
-            )?;
+            crate::serve::serve(home, &listen, &allow_hosts, pages_host.as_deref(), server)?;
             vec![]
         }
         ServerAction::Import {

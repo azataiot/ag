@@ -135,12 +135,6 @@ fn writer(viewer: Viewer, headers: &HeaderMap) -> Result<Actor, Response> {
     Ok(actor)
 }
 
-fn mode(app: &App) -> Result<Arc<ServerMode>, Response> {
-    app.server
-        .clone()
-        .ok_or_else(|| problem(StatusCode::NOT_FOUND, "this is not an ag server"))
-}
-
 #[derive(Serialize)]
 struct Whoami {
     person: String,
@@ -235,9 +229,7 @@ impl From<Session> for SessionView {
 // The agent sessions that still work, and where, as far as their hooks
 // said. A session in a project the reader cannot reach is left out.
 pub(super) fn working(app: &App, viewer: &Viewer) -> ag_core::Result<Vec<SessionView>> {
-    let Some(mode) = &app.server else {
-        return Ok(Vec::new());
-    };
+    let mode = &app.server;
     let hidden = app.reach(viewer)?.hidden();
     let sessions = mode
         .db
@@ -256,9 +248,6 @@ async fn sessions(State(app): Shared, viewer: Viewer) -> Response {
         Ok(actor) => actor,
         Err(response) => return response,
     };
-    if let Err(response) = mode(&app) {
-        return response;
-    }
     blocking(move || match working(&app, &Viewer(Some(actor))) {
         Ok(found) => Json(found).into_response(),
         Err(e) => failed(&app, &e),
@@ -318,7 +307,7 @@ fn writer_on(
     viewer: Viewer,
     headers: &HeaderMap,
 ) -> Result<(Actor, Arc<ServerMode>), Response> {
-    Ok((writer(viewer, headers)?, mode(app)?))
+    Ok((writer(viewer, headers)?, app.server.clone()))
 }
 
 // A person's token starts an agent session: the hook of an agent's session

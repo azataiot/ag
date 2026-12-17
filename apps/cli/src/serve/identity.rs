@@ -2,19 +2,16 @@
 // person's or an agent session's as a bearer header, or the cookie of a
 // browser that signed in. A browser signs in once with a link that ends in
 // `?ag_token=<a person's token>`: the server makes the browser a sign-in of
-// its own, sets it as a cookie and sends the browser on without the token.
-//
-// A plain `ag serve` of a store has no people: its pages write as the owner
-// of the store, and a request carries no viewer.
+// its own, sets it as a cookie and sends the browser on without the token,
+// so the token does not stay in the address bar or the history.
 
-use super::access::{bearer_token, cookies_named, login_link_named, secure_request, see_other};
 use super::{fail, sign_in};
 use ag_core::server::db::{Level, Reach};
 use ag_core::server::{Actor, Db, Server, db::WEB_TTL, history};
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
-use axum::response::Response;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
 use std::sync::{Arc, Mutex};
 
 const COOKIE: &str = "ag_session";
@@ -120,6 +117,103 @@ fn refused() -> Response {
     response
 }
 
+pub(super) fn bearer_token(value: &str) -> Option<&str> {
+    let (scheme, rest) = value.trim().split_once(' ')?;
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then(|| rest.trim())
+        .filter(|t| !t.is_empty())
+}
+
+pub(super) fn cookies_named<'a>(
+    headers: &'a HeaderMap,
+    cookie: &'a str,
+) -> impl Iterator<Item = &'a str> + 'a {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(move |pair| {
+            let (name, value) = pair.trim().split_once('=')?;
+            (name == cookie).then_some(value)
+        })
+}
+
+// The token of a sign-in link, under any of the query names given, and the
+// address without it: the server takes `ag_token` and the former
+// `az_token`.
+fn login_link_named(uri: &Uri, names: &[&str]) -> Option<(String, String)> {
+    let query = uri.query()?;
+    let mut token = None;
+    let mut kept = Vec::new();
+    for pair in query.split('&') {
+        match pair.split_once('=') {
+            Some((name, value)) if names.contains(&name) => {
+                token = Some(
+                    percent_encoding::percent_decode_str(value)
+                        .decode_utf8_lossy()
+                        .into_owned(),
+                );
+            }
+            _ if names.contains(&pair) => token = Some(String::new()),
+            _ => kept.push(pair),
+        }
+    }
+    let token = token?;
+    let mut target = uri.path().to_string();
+    if !kept.is_empty() {
+        target.push('?');
+        target.push_str(&kept.join("&"));
+    }
+    Some((token, target))
+}
+
+// A browser drops a Secure cookie that a plain http page sets, and then the
+// sign-in link leads straight back to 401. So the cookie is Secure only
+// when the TLS proxy says that the request came over https.
+fn secure_request(headers: &HeaderMap) -> bool {
+    let x_forwarded = headers
+        .get_all("x-forwarded-proto")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .next()
+        .is_some_and(|p| p.trim().eq_ignore_ascii_case("https"));
+    let forwarded = headers
+        .get_all(header::FORWARDED)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .next()
+        .is_some_and(|hop| {
+            hop.split(';').any(|pair| {
+                pair.trim().split_once('=').is_some_and(|(k, v)| {
+                    k.trim().eq_ignore_ascii_case("proto")
+                        && v.trim().trim_matches('"').eq_ignore_ascii_case("https")
+                })
+            })
+        });
+    x_forwarded || forwarded
+}
+
+pub(super) fn see_other(target: &str, cookie: Option<&str>) -> Response {
+    let Ok(location) = HeaderValue::from_str(target) else {
+        return refused();
+    };
+    let mut response = StatusCode::SEE_OTHER.into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::LOCATION, location);
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Some(cookie) = cookie {
+        let Ok(cookie) = HeaderValue::from_str(cookie) else {
+            return refused();
+        };
+        headers.insert(header::SET_COOKIE, cookie);
+    }
+    response
+}
+
 // The cookie of a browser that signed in, Secure when the proxy says the
 // request came over https.
 fn session_cookie(value: &str, headers: &HeaderMap) -> String {
@@ -135,7 +229,7 @@ fn session_cookie(value: &str, headers: &HeaderMap) -> String {
 // gets the plain refusal.
 fn refused_for(method: &Method, uri: &axum::http::Uri, headers: &HeaderMap) -> Response {
     if matches!(*method, Method::GET | Method::HEAD) && sign_in::wants_html(headers) {
-        sign_in::wall(uri, sign_in::Kind::Server)
+        sign_in::wall(uri)
     } else {
         refused()
     }
@@ -156,7 +250,7 @@ async fn sign_in_page(
             if signed_in {
                 see_other(&next, None)
             } else {
-                sign_in::show(next, sign_in::Kind::Server)
+                sign_in::show(next)
             }
         }
         sign_in::Request::Check(form) => {
@@ -177,7 +271,7 @@ async fn sign_in_page(
             .unwrap_or_else(|e| Err(e.to_string()));
             match made {
                 Ok(Some(value)) => see_other(&next, Some(&session_cookie(&value, &headers))),
-                Ok(None) => sign_in::not_accepted(next, sign_in::Kind::Server),
+                Ok(None) => sign_in::not_accepted(next),
                 Err(e) => {
                     eprintln!("ag: cannot sign a browser in: {e}");
                     fail(
@@ -304,7 +398,49 @@ fn project_of(path: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::project_of;
+    use super::*;
+
+    #[test]
+    fn only_a_request_the_proxy_marks_https_gets_a_secure_cookie() {
+        let plain = HeaderMap::new();
+        assert!(!secure_request(&plain));
+        let mut https = HeaderMap::new();
+        https.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        assert!(secure_request(&https));
+        let mut http = HeaderMap::new();
+        http.insert("x-forwarded-proto", HeaderValue::from_static("http"));
+        assert!(!secure_request(&http));
+        let mut forwarded = HeaderMap::new();
+        forwarded.insert(
+            header::FORWARDED,
+            HeaderValue::from_static("for=10.0.0.1;Proto=\"https\";host=ag.example"),
+        );
+        assert!(secure_request(&forwarded));
+    }
+
+    #[test]
+    fn the_login_link_drops_only_the_token() {
+        let uri: Uri = "/p/a?x=1&ag_token=abc%2Dd&y=2".parse().unwrap();
+        assert_eq!(
+            login_link_named(&uri, &QUERIES),
+            Some(("abc-d".to_string(), "/p/a?x=1&y=2".to_string()))
+        );
+        let uri: Uri = "/?az_token=abc".parse().unwrap();
+        assert_eq!(
+            login_link_named(&uri, &QUERIES),
+            Some(("abc".to_string(), "/".to_string()))
+        );
+        let uri: Uri = "/p/a?x=1".parse().unwrap();
+        assert_eq!(login_link_named(&uri, &QUERIES), None);
+    }
+
+    #[test]
+    fn a_bearer_header_names_its_token() {
+        assert_eq!(bearer_token("bearer abc"), Some("abc"));
+        assert_eq!(bearer_token("Bearer  abc "), Some("abc"));
+        assert_eq!(bearer_token("Basic abc"), None);
+        assert_eq!(bearer_token("Bearer "), None);
+    }
 
     #[test]
     fn a_path_names_its_project() {

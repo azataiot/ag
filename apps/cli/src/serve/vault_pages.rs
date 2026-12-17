@@ -20,7 +20,6 @@ use ag_core::server::db::{
 };
 use askama::Template;
 use axum::extract::State;
-use axum::http::StatusCode;
 use axum::response::Response;
 use std::collections::BTreeMap;
 
@@ -209,7 +208,8 @@ fn scopes(app: &App, actor: &Actor, reach: &Reach) -> ag_core::Result<Vec<Secret
 }
 
 fn scope_rows(app: &App, viewer: &Viewer) -> ag_core::Result<Vec<ScopeRow>> {
-    let (Some(mode), Some(actor)) = (&app.server, &viewer.0) else {
+    let mode = &app.server;
+    let Some(actor) = &viewer.0 else {
         return Ok(Vec::new());
     };
     let reach = app.reach(viewer)?;
@@ -260,20 +260,8 @@ fn scope_rows(app: &App, viewer: &Viewer) -> ag_core::Result<Vec<ScopeRow>> {
     Ok(rows)
 }
 
-fn server_only(app: &App, what: &str) -> Option<Response> {
-    app.server.is_none().then(|| {
-        app.fail(
-            StatusCode::NOT_FOUND,
-            &format!("{what} live on an ag server, and this is a store's web view"),
-        )
-    })
-}
-
 pub(super) async fn secrets(State(app): Shared, viewer: Viewer) -> Response {
     blocking(move || {
-        if let Some(refused) = server_only(&app, "secrets") {
-            return refused;
-        }
         let scopes = match scope_rows(&app, &viewer) {
             Ok(found) => found,
             Err(e) => return app.fail_error(&e),
@@ -331,7 +319,8 @@ fn event_shown(target: &str, reach: &Reach, projects: &[String]) -> bool {
 }
 
 fn admin_page(app: &App, viewer: &Viewer) -> ag_core::Result<AdminPage> {
-    let (Some(mode), Some(actor)) = (&app.server, &viewer.0) else {
+    let mode = &app.server;
+    let Some(actor) = &viewer.0 else {
         return Err(ag_core::Error::permission("sign in to see the admin page"));
     };
     let reach = app.reach(viewer)?;
@@ -419,14 +408,9 @@ fn admin_page(app: &App, viewer: &Viewer) -> ag_core::Result<AdminPage> {
 }
 
 pub(super) async fn admin(State(app): Shared, viewer: Viewer) -> Response {
-    blocking(move || {
-        if let Some(refused) = server_only(&app, "people and devices") {
-            return refused;
-        }
-        match admin_page(&app, &viewer) {
-            Ok(page) => render(page),
-            Err(e) => app.fail_error(&e),
-        }
+    blocking(move || match admin_page(&app, &viewer) {
+        Ok(page) => render(page),
+        Err(e) => app.fail_error(&e),
     })
     .await
 }

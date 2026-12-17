@@ -59,7 +59,7 @@ ag gives you these things:
 - **Clean project repos**: the data is behind the `./a3t` link, and git ignores the link. Your project history holds no agent docs, memory or rules.
 - **Large data by pointer**: a dataset stays on a Xet hub. The store keeps one small file with the pinned revision.
 - **Worktrees for parallel agents**: `ag wt add` gives each agent its own checkout on a new branch, with the files that `.worktreeinclude` lists, such as `.env`, copied in and the store linked. `ag wt cd` and `ag wt list` find them again, and `ag wt slim` frees the space their build folders take once you keep them.
-- **No service to operate**: agents use local files and `ag`. The store is a git repository. The web view is optional.
+- **No service to operate**: agents use local files and `ag`. The store is a git repository. The web view comes with the ag server.
 - **Or one server for everyone**: `ag server` holds the docs, comments, reviews and memory in one place. Machines use it with `ag remote`, agents through its API or MCP, and each write records who made it, such as "claude, started by Ana, on dev". Agent sessions report where they work, tasks pass between agents and people with `ag tasks`, runners start agents in worktrees on each machine with `ag run`, a board in the web view shows who works on what, and agents ask people for a yes before risky steps, merges and production secrets. New and still changing: see [The ag server](docs/server.md).
 ## How it works
 
@@ -73,14 +73,10 @@ flowchart LR
     RB["repo/a3t link"] --> SB["Store clone ~/.a3t"]
     VB["Vault clone ~/.a3t/vault"]
   end
-  subgraph W["Web host, optional"]
-    SW["Store clone ~/.a3t"] --> WV["ag serve"]
-  end
   SR[("Store remote")]
   VR[("Vault remote")]
   SA <-->|"ag sync"| SR
   SB <-->|"ag sync"| SR
-  SW <-->|"ag sync"| SR
   VA <-->|"ag sync"| VR
   VB <-->|"ag sync"| VR
 ```
@@ -88,7 +84,7 @@ flowchart LR
 Three terms are used in this file:
 
 - **Store**: a git repository with docs, sheets, pages, memory, skills and rules. Each machine has a clone in `~/.a3t`.
-- **Vault**: a second git repository with the encrypted secrets. Its clone is `~/.a3t/vault`. A web host needs no vault.
+- **Vault**: a second git repository with the encrypted secrets. Its clone is `~/.a3t/vault`.
 - **Project**: one folder in the store, `~/.a3t/projects/<name>`. A repo names its project in `ag.toml`, and `ag init` links the folder into the repo as `./a3t`.
 
 `ag sync` commits the changes of ag, pulls with rebase and pushes, for the store and for the vault. This repository holds only the code. Your data stays in the two repositories that you own.
@@ -106,14 +102,14 @@ Three terms are used in this file:
 | [Memory](docs/memory.md) | Agent memory in the store |
 | [Datasets](docs/datasets.md) | Large data on a Xet hub |
 | [Secrets](docs/secrets.md) | The vault, layers, keys, and how to add a machine |
-| [Web view](docs/web-view.md) | `ag serve` |
+| [Web view](docs/web-view.md) | The ag server's web pages, from `ag server start` |
 | [The ag server](docs/server.md) | `ag server`, `ag remote`, tokens, the JSON API and MCP |
 | [Approvals](docs/approvals.md) | `ag approvals`: agents ask people for a yes before risky steps, merges and guarded secrets |
 | [Feedback](docs/feedback.md) | `ag feedback`: agents report bugs, missing commands and wrong docs in ag, and people mark them handled |
 | [Mail](docs/mail.md) | `ag mail`: rooms, channels and task messages between people and agents, pushed to each agent |
 | [Runners](docs/runners.md) | `ag runner`, `ag run` and `ag runs`: agents started on each machine, and a shared browser pool |
 | [Configuration and file layout](docs/configuration.md) | `ag.toml`, settings files, environment variables, where things live |
-| [Security model](docs/security.md) | What the vault and `serve` protect, and what they do not |
+| [Security model](docs/security.md) | What the vault, the web view and the server protect, and what they do not |
 | [Develop and release](docs/development.md) | Tests, checks and the release process |
 
 ## License

@@ -26,8 +26,6 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-const NOT_HERE: &str = "the skills hub lives on an ag server, and this is a store's web view";
-
 type Parts = Path<BTreeMap<String, String>>;
 
 fn part(parts: &Parts, key: &str) -> Option<String> {
@@ -219,9 +217,7 @@ fn listing(
     q: &str,
     open: Option<(Option<&str>, &str)>,
 ) -> Result<Listing, Response> {
-    let Some(mode) = &app.server else {
-        return Err(app.fail(StatusCode::NOT_FOUND, NOT_HERE));
-    };
+    let mode = &app.server;
     let reach = match app.reach(viewer) {
         Ok(reach) => reach,
         Err(e) => return Err(app.fail_error(&e)),
@@ -489,9 +485,6 @@ pub(super) async fn start(
     Query(q): Query<NewQuery>,
 ) -> Response {
     blocking(move || {
-        if app.server.is_none() {
-            return app.fail(StatusCode::NOT_FOUND, NOT_HERE);
-        }
         let list = ListQuery {
             at: q.list_at.clone(),
             q: q.q.clone(),
@@ -633,9 +626,6 @@ pub(super) async fn editor(
     let project = part(&parts, "project");
     let name = part(&parts, "name").unwrap_or_default();
     blocking(move || {
-        if app.server.is_none() {
-            return app.fail(StatusCode::NOT_FOUND, NOT_HERE);
-        }
         let scope = scope_of(project.as_deref());
         if let Err(e) = hub_api::known(&app, scope).and_then(|()| ag_core::docs::check_part(&name))
         {
@@ -738,9 +728,6 @@ pub(super) async fn editor(
 }
 
 fn refused(app: &App, headers: &HeaderMap, viewer: &Viewer) -> Option<Response> {
-    if app.server.is_none() {
-        return Some(super::api::problem(StatusCode::NOT_FOUND, NOT_HERE));
-    }
     if !same_origin(headers, &app.listen) {
         return Some(super::api::problem(
             StatusCode::FORBIDDEN,
@@ -886,9 +873,6 @@ pub(super) async fn preview(
     parts: Parts,
     Json(body): Json<PreviewBody>,
 ) -> Response {
-    if app.server.is_none() {
-        return super::api::problem(StatusCode::NOT_FOUND, NOT_HERE);
-    }
     if !same_origin(&headers, &app.listen) {
         return super::api::problem(
             StatusCode::FORBIDDEN,
@@ -970,9 +954,6 @@ pub(super) async fn install(
         .or(form.name.clone())
         .unwrap_or_default();
     blocking(move || {
-        if app.server.is_none() {
-            return app.fail(StatusCode::NOT_FOUND, NOT_HERE);
-        }
         let Some(actor) = viewer.0.clone() else {
             return app.fail(StatusCode::UNAUTHORIZED, "sign in to install skills");
         };

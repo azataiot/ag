@@ -45,7 +45,7 @@
 | `ag secrets set`, `list`, `run`, `history`, `use`, `delete`, `import`, `rotate` | Secrets in the vault. `set`, `delete`, `use` and `import` send the changed secret to the vault remote at once |
 | `ag secrets expiry` | Show, set or clear when a secret stops working (`--expires DATE`, `--expires-in 90d`, `--never`). `set` takes `--expires` and `--expires-in` too. Needs the vault on the ag server. See [Expiry](secrets.md#expiry) |
 | `ag secrets allow`, `disallow` | Let this project use a global secret, or stop it. The list is in the store, or your own on the ag server once the vault is there, never in the repo |
-| `ag serve` | Serve the store as web pages |
+| `ag serve` | Gone: the web view is `ag server start`'s. It exits with status 2 and says what to run instead |
 | `ag tasks list`, `add`, `show`, `claim`, `release`, `hand`, `done`, `reopen` | The tasks on the ag server: who works on what, and hand-offs between agents and people. See [The ag server](server.md) |
 | `ag approvals list`, `show`, `wait`, `approve`, `deny`, `ask`, `rules` | The questions agents ask people on the ag server before risky steps, merges and guarded secrets, and the rules that decide what asks. See [Approvals](approvals.md) |
 | `ag feedback send`, `list`, `show`, `handle`, `dismiss`, `reopen` | Feedback on ag itself: agents report a bug, a missing command or wrong docs, and people mark it handled. See [Feedback](feedback.md) |

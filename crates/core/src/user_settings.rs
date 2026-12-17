@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 const FILE: &str = "config.toml";
-const DEFAULT_OWNER: &str = "owner";
 // A comment author with this prefix is an agent, so the owner cannot have it.
 pub const AGENT_PREFIX: &str = "agent@";
 
@@ -161,10 +160,6 @@ impl UserSettings {
             check_hub_endpoint(endpoint)?;
         }
         Ok(settings)
-    }
-
-    pub fn owner(&self) -> &str {
-        self.owner.name.as_deref().unwrap_or(DEFAULT_OWNER)
     }
 
     pub fn hub(&self) -> Result<HubAccess> {

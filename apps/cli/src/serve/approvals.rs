@@ -150,9 +150,7 @@ pub(super) fn rows(
     viewer: &Viewer,
     project: Option<&str>,
 ) -> ag_core::Result<(Vec<ApprovalRow>, Vec<ApprovalRow>)> {
-    let Some(mode) = &app.server else {
-        return Ok((Vec::new(), Vec::new()));
-    };
+    let mode = &app.server;
     let reach = app.reach(viewer)?;
     let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
     let found = db.approvals(None, ApprovalFilter::All)?;
@@ -181,7 +179,8 @@ pub(super) fn rows(
 // The approval rules of every project the viewer reads. Only a person, never
 // an agent's session, gets a form, and only where they write.
 fn rules_rows(app: &App, viewer: &Viewer) -> ag_core::Result<Vec<RulesRow>> {
-    let (Some(mode), Some(actor)) = (&app.server, &viewer.0) else {
+    let mode = &app.server;
+    let Some(actor) = &viewer.0 else {
         return Ok(Vec::new());
     };
     let reach = app.reach(viewer)?;
@@ -214,12 +213,6 @@ pub(super) async fn page(State(app): Shared, viewer: Viewer) -> Response {
 }
 
 fn render_page(app: &App, viewer: &Viewer, error: Option<String>) -> Response {
-    if app.server.is_none() {
-        return app.fail(
-            StatusCode::NOT_FOUND,
-            "approvals live on an ag server, and this is a store's web view",
-        );
-    }
     let (open, answered) = match rows(app, viewer, None) {
         Ok(found) => found,
         Err(e) => return app.fail_error(&e),
@@ -273,12 +266,7 @@ pub(super) async fn decide(
         }
     };
     blocking(move || {
-        let Some(mode) = &app.server else {
-            return app.fail(
-                StatusCode::NOT_FOUND,
-                "approvals live on an ag server, and this is a store's web view",
-            );
-        };
+        let mode = &app.server;
         let Some(actor) = viewer.0.clone() else {
             return app.fail(StatusCode::UNAUTHORIZED, "sign in to answer");
         };
@@ -326,12 +314,7 @@ pub(super) async fn set_rules(
             .into_response();
     }
     blocking(move || {
-        let Some(mode) = &app.server else {
-            return app.fail(
-                StatusCode::NOT_FOUND,
-                "approval rules live on an ag server, and this is a store's web view",
-            );
-        };
+        let mode = &app.server;
         let Some(actor) = viewer.0.clone() else {
             return app.fail(StatusCode::UNAUTHORIZED, "sign in to change approval rules");
         };

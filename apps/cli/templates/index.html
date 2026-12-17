@@ -1,10 +1,10 @@
 {% extends "base.html" %}
 {% import "macros.html" as m %}
-{% block main_class %}{% if layout.server %} data-live{% endif %}{% endblock %}
+{% block main_class %} data-live{% endblock %}
 {% block content %}
 <div class="head">
 <h1>Inbox</h1>
-<p class="sub">{% if needs.is_empty() && !unread.is_empty() %}Some docs could not be read.{% else if needs.is_empty() %}Nothing waits on you.{% else %}<b>{{ needs.len() }}</b> {% if needs.len() == 1 %}doc waits{% else %}docs wait{% endif %} on you.{% endif %} {{ doc_total }} docs in {{ projects.len() }} {% if projects.len() == 1 %}project{% else %}projects{% endif %}.{% if to_answer > 0 %} <a href="/approvals"><b>{{ to_answer }}</b> {% if to_answer == 1 %}agent question waits{% else %}agent questions wait{% endif %} for your yes</a>.{% endif %}{% if board %} <a href="/board">See who works on what</a>.{% endif %}</p>
+<p class="sub">{% if needs.is_empty() && !unread.is_empty() %}Some docs could not be read.{% else if needs.is_empty() %}Nothing waits on you.{% else %}<b>{{ needs.len() }}</b> {% if needs.len() == 1 %}doc waits{% else %}docs wait{% endif %} on you.{% endif %} {{ doc_total }} docs in {{ projects.len() }} {% if projects.len() == 1 %}project{% else %}projects{% endif %}.{% if to_answer > 0 %} <a href="/approvals"><b>{{ to_answer }}</b> {% if to_answer == 1 %}agent question waits{% else %}agent questions wait{% endif %} for your yes</a>.{% endif %} <a href="/board">See who works on what</a>.</p>
 </div>
 
 <form class="find-field" action="/search" role="search">

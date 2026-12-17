@@ -34,11 +34,7 @@ pub(super) fn since(
     after: Option<NoticeCursor>,
 ) -> ag_core::Result<Notices> {
     let by = person(viewer)?.clone();
-    let Some(mode) = &app.server else {
-        return Err(ag_core::Error::not_found(
-            "notifications come from an ag server",
-        ));
-    };
+    let mode = &app.server;
     // The cursor is read first, and nothing newer than it is told now, so
     // a message written during this look is told on the next one.
     let (now, prefs) = {
@@ -107,9 +103,7 @@ fn mail(
     after: i64,
     upto: i64,
 ) -> ag_core::Result<Vec<Notice>> {
-    let Some(mode) = &app.server else {
-        return Ok(Vec::new());
-    };
+    let mode = &app.server;
     let reach = app.reach(viewer)?;
     let projects = reach.readable(docs::projects(&app.home)?);
     let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());

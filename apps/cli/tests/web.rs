@@ -1,59 +1,14 @@
 mod common;
 
 use common::*;
-use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Child, Stdio};
 
 // A web view under test: an ag server's, where each request carries Ana's
-// token, or the store's own `ag serve`, kept for what only a store has.
+// token unless the test signs in for itself.
 struct Server {
     base: String,
     bearer: Option<String>,
-    running: Running,
-}
-
-enum Running {
-    Store(Child),
-    Test(TestServer),
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        if let Running::Store(child) = &mut self.running {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
-// The store's own web view of a machine.
-fn serve(s: &Sandbox, machine: &str) -> Server {
-    serve_with(s, machine, &[])
-}
-
-fn serve_with(s: &Sandbox, machine: &str, extra: &[&str]) -> Server {
-    let args = [&["serve", "--listen", "127.0.0.1:0"], extra].concat();
-    let mut child = s
-        .command(env!("CARGO_BIN_EXE_ag"), machine, &s.root, &args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let addr = line
-        .trim()
-        .strip_prefix("listening on ")
-        .unwrap()
-        .to_string();
-    Server {
-        base: format!("http://{addr}"),
-        bearer: None,
-        running: Running::Store(child),
-    }
+    server: TestServer,
 }
 
 // The web view of an ag server whose data folder the test filled by hand.
@@ -67,7 +22,7 @@ fn on_server_with(s: &Sandbox, data: &ServerData, flags: &[&str]) -> Server {
     Server {
         base: server.base.clone(),
         bearer: Some(server.bearer()),
-        running: Running::Test(server),
+        server,
     }
 }
 
@@ -78,13 +33,19 @@ fn on_server_for(s: &Sandbox, data: &ServerData, machine: &str) -> Server {
     server
 }
 
+// The web view of an ag server reached as a stranger, for what a request
+// with no token or a wrong one gets.
+fn anonymous(s: &Sandbox, data: &ServerData) -> Server {
+    Server {
+        bearer: None,
+        ..on_server(s, data)
+    }
+}
+
 impl Server {
     // The test server behind the web view.
     fn test(&self) -> &TestServer {
-        match &self.running {
-            Running::Test(server) => server,
-            Running::Store(_) => panic!("a store's web view has no test server"),
-        }
+        &self.server
     }
 }
 
@@ -305,17 +266,16 @@ fn a_doc_renders_headings_tables_and_mermaid() {
 #[test]
 fn a_web_comment_reaches_another_machine_and_a_reply_shows_on_the_page() {
     let s = Sandbox::new();
-    s.setup("alpha");
+    let data = s.server_data();
     doc(
-        &s.a3t_home("alpha"),
+        &data.data,
         "myapp",
         "plan-x",
         "plan",
         "draft",
         "# Plan X\n\nShip it soon.",
     );
-    assert_ok(&s.az("alpha", &s.root, &["sync"]));
-    let server = serve(&s, "alpha");
+    let server = on_server_for(&s, &data, "beta");
     assert_eq!(
         post(
             &server,
@@ -324,20 +284,8 @@ fn a_web_comment_reaches_another_machine_and_a_reply_shows_on_the_page() {
         ),
         303
     );
-    assert!(comment_files(&s.a3t_home("alpha"), "plan-x").contains("Which week?"));
+    assert!(comment_files(&data.data, "plan-x").contains("Which week?"));
 
-    let remote = s.root.join("store.git");
-    let mut pushed = false;
-    for _ in 0..50 {
-        if git(&remote, &["ls-tree", "-r", "--name-only", "main"]).contains("plan-x/comments/") {
-            pushed = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
-    assert!(pushed, "serve did not sync the comment");
-
-    s.setup("beta");
     let repo = s.repo("work-beta", "[project]\nname = \"myapp\"\n");
     let listed = stdout(&s.az("beta", &repo, &["comments", "plan-x"]));
     assert!(
@@ -352,8 +300,6 @@ fn a_web_comment_reaches_another_machine_and_a_reply_shows_on_the_page() {
             "comments", "plan-x", "reply", &id, "--status", "done", "Week 2.",
         ],
     ));
-    assert_ok(&s.az("beta", &s.root, &["sync"]));
-    assert_ok(&s.az("alpha", &s.root, &["sync"]));
     let (_, html) = get(&server, "/p/myapp/docs/plan-x");
     assert!(html.contains("Week 2.") && html.contains("done"), "{html}");
 }
@@ -410,62 +356,6 @@ fn a_comment_from_a_foreign_origin_is_refused() {
             .clone()
             .join("projects/myapp/docs/plan-x/comments")
             .exists()
-    );
-}
-
-#[test]
-fn a_web_comment_and_an_agent_reply_at_the_same_time_both_sync() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    doc(
-        &s.a3t_home("alpha"),
-        "myapp",
-        "plan-x",
-        "plan",
-        "draft",
-        "# X",
-    );
-    let alpha_repo = s.repo("work-alpha", "[project]\nname = \"myapp\"\n");
-    let server = serve(&s, "alpha");
-    assert_eq!(
-        post(
-            &server,
-            "/p/myapp/docs/plan-x",
-            &[("id", "c-first-one-1"), ("body", "first")]
-        ),
-        303
-    );
-    std::thread::sleep(std::time::Duration::from_secs(2));
-    s.setup("beta");
-    let beta_repo = s.repo("work-beta", "[project]\nname = \"myapp\"\n");
-    assert_eq!(
-        post(
-            &server,
-            "/p/myapp/docs/plan-x",
-            &[("id", "c-second-one-2"), ("body", "second")]
-        ),
-        303
-    );
-    assert_ok(&s.az(
-        "beta",
-        &beta_repo,
-        &[
-            "comments",
-            "plan-x",
-            "reply",
-            "c-first-one-1",
-            "--status",
-            "done",
-            "ok",
-        ],
-    ));
-    std::thread::sleep(std::time::Duration::from_secs(2));
-    assert_ok(&s.az("beta", &s.root, &["sync"]));
-    assert_ok(&s.az("alpha", &s.root, &["sync"]));
-    let listed = stdout(&s.az("alpha", &alpha_repo, &["comments", "plan-x"]));
-    assert!(
-        listed.contains("first") && listed.contains("second") && listed.contains("[done]"),
-        "{listed}"
     );
 }
 
@@ -550,51 +440,6 @@ fn raw_html_in_a_doc_is_shown_as_text() {
     let (_, html) = get(&server, "/p/myapp/docs/plan-x");
     assert!(!html.contains("<script>alert(1)</script>"), "{html}");
     assert!(html.contains("&lt;script&gt;"));
-}
-
-#[test]
-fn a_failed_sync_after_a_comment_shows_a_banner() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    doc(
-        &s.a3t_home("alpha"),
-        "myapp",
-        "plan-x",
-        "plan",
-        "draft",
-        "# X",
-    );
-    assert_ok(&s.az("alpha", &s.root, &["sync"]));
-    std::fs::rename(s.root.join("store.git"), s.root.join("store-gone.git")).unwrap();
-    let server = serve(&s, "alpha");
-    assert_eq!(
-        post(
-            &server,
-            "/p/myapp/docs/plan-x",
-            &[("body", "while offline")]
-        ),
-        303
-    );
-    let mut shown = false;
-    for _ in 0..50 {
-        if get(&server, "/p/myapp/docs/plan-x")
-            .1
-            .contains("last sync failed")
-        {
-            shown = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
-    assert!(shown);
-    let (_, page) = get(&server, "/p/myapp/docs/plan-x");
-    assert!(!page.contains(&s.root.display().to_string()), "{page}");
-
-    // The sync timer sends the comment later, so the banner goes.
-    std::fs::rename(s.root.join("store-gone.git"), s.root.join("store.git")).unwrap();
-    assert_ok(&s.az("alpha", &s.root, &["sync"]));
-    let (_, page) = get(&server, "/p/myapp/docs/plan-x");
-    assert!(!page.contains("last sync failed"), "{page}");
 }
 
 #[test]
@@ -1239,24 +1084,19 @@ fn user_doc(home: &Path, name: &str, projects: &str, body: &str) {
 }
 
 #[test]
-fn a_user_doc_syncs_and_takes_comments_on_the_web_and_the_cli() {
+fn a_user_doc_takes_comments_on_the_web_and_the_cli() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
-    let path = stdout(&s.az("alpha", &s.root, &["path", "--user"]));
-    assert_eq!(path.trim(), home.join("user").display().to_string());
-    user_doc(&home, "handoff", "[myapp, other]", "Across repos.");
-    doc(&home, "myapp", "handoff", "plan", "draft", "Project only.");
-    assert_ok(&s.az("alpha", &s.root, &["sync"]));
-
-    s.setup("beta");
-    assert!(
-        s.a3t_home("beta")
-            .join("user/docs/handoff/index.md")
-            .is_file()
+    let data = s.server_data();
+    user_doc(&data.data, "handoff", "[myapp, other]", "Across repos.");
+    doc(
+        &data.data,
+        "myapp",
+        "handoff",
+        "plan",
+        "draft",
+        "Project only.",
     );
-
-    let server = serve(&s, "alpha");
+    let server = on_server_for(&s, &data, "alpha");
     let (code, html) = get(&server, "/u/docs/handoff");
     assert_eq!(code, 200);
     assert!(
@@ -1283,7 +1123,7 @@ fn a_user_doc_syncs_and_takes_comments_on_the_web_and_the_cli() {
     ));
     let (_, html) = get(&server, "/u/docs/handoff");
     assert!(html.contains("Me."), "{html}");
-    let repo = myapp_repo(&s, "alpha");
+    let repo = s.repo("work-alpha", "[project]\nname = \"myapp\"\n");
     let project = stdout(&s.az("alpha", &repo, &["comments", "handoff"]));
     assert!(!project.contains("Who takes it?"), "{project}");
 }
@@ -1327,18 +1167,32 @@ fn the_index_lists_user_docs_and_each_named_project_links_them() {
 #[test]
 fn a_symlinked_user_folder_is_never_read() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
+    let data = s.server_data();
     let outside = s.root.join("outside");
     write(
         &outside.join("docs/secret/index.md"),
         "---\ntitle: s\n---\n\nOutside.\n",
     );
-    std::os::unix::fs::symlink(&outside, home.join("user")).unwrap();
-    let server = serve(&s, "alpha");
+    // A server does not start on a linked user folder, so the link comes
+    // while it runs.
+    let server = on_server(&s, &data);
+    let user = data.data.join("user");
+    std::fs::remove_dir_all(&user).unwrap();
+    std::os::unix::fs::symlink(&outside, &user).unwrap();
     let (code, html) = get(&server, "/u/docs/secret");
     assert_eq!(code, 404);
     assert!(!html.contains("Outside."));
+    std::fs::remove_file(&user).unwrap();
+    std::fs::create_dir_all(&user).unwrap();
+    std::os::unix::fs::symlink(outside.join("docs"), user.join("docs")).unwrap();
+    let (code, html) = get(&server, "/u/docs/secret");
+    assert_eq!(code, 404);
+    assert!(!html.contains("Outside."));
+
+    // The store's own commands refuse the same link, and doctor names it.
+    s.setup("alpha");
+    let home = s.a3t_home("alpha");
+    std::os::unix::fs::symlink(&outside, home.join("user")).unwrap();
     let out = s.az("alpha", &s.root, &["comments", "secret", "--user"]);
     assert!(!out.status.success());
     let doctor = stdout(&s.az("alpha", &s.root, &["doctor"]));
@@ -1358,8 +1212,6 @@ fn a_symlinked_user_folder_is_never_read() {
     std::fs::remove_file(home.join("user")).unwrap();
     std::fs::create_dir_all(home.join("user")).unwrap();
     std::os::unix::fs::symlink(outside.join("docs"), home.join("user/docs")).unwrap();
-    let (code, _) = get(&server, "/u/docs/secret");
-    assert_eq!(code, 404);
     let doctor = stdout(&s.az("alpha", &s.root, &["doctor"]));
     assert!(
         doctor.contains("user docs:") && doctor.contains("symlink"),
@@ -1776,15 +1628,15 @@ fn recent_lists_the_newest_docs_first_and_keeps_those_that_need_you() {
 }
 
 #[test]
-fn a_stores_web_view_pages_its_docs_100_at_a_time() {
+fn the_web_view_pages_its_docs_100_at_a_time() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
+    let data = s.server_data();
+    let home = data.data.clone();
     for i in 0..105 {
         doc(&home, "myapp", &format!("d{i:03}"), "note", "draft", "x");
     }
     commit_at(&s, &home, "projects/myapp", "2026-01-01T00:00:00+0000");
-    let server = serve(&s, "alpha");
+    let server = on_server(&s, &data);
     let rows = |page: &str| page.matches("class=\"row\"").count();
     let (_, index) = get(&server, "/");
     // One commit gives every doc one time, so they follow by name.
@@ -1803,43 +1655,7 @@ fn a_stores_web_view_pages_its_docs_100_at_a_time() {
     let (_, project) = get(&server, "/p/myapp");
     assert!(project.contains("/docs/d099\"") && !project.contains("/docs/d100\""));
     assert!(project.contains("data-older"), "{project}");
-    assert!(
-        !project.contains("data-live"),
-        "a store's web view is not live"
-    );
-}
-
-#[test]
-fn a_comment_not_yet_committed_does_not_reorder_recent() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
-    doc(&home, "myapp", "old", "note", "draft", "x");
-    commit_at(
-        &s,
-        &home,
-        "projects/myapp/docs/old/index.md",
-        "2026-01-01T00:00:00+0000",
-    );
-    doc(&home, "myapp", "new", "note", "draft", "x");
-    commit_at(
-        &s,
-        &home,
-        "projects/myapp/docs/new/index.md",
-        "2026-06-01T00:00:00+0000",
-    );
-    thread_event(
-        &home,
-        "old",
-        "c1",
-        r#"{"kind":"comment","id":"c1","at":"20260701T000000.000Z","author":"sam","quote":"","body":"Later."}"#,
-    );
-    let server = serve(&s, "alpha");
-    let (_, index) = get(&server, "/");
-    let recent = section(&index, "recent");
-    let new = recent.find("/docs/new\"").expect(recent);
-    let old = recent.find("/docs/old\"").expect(recent);
-    assert!(new < old, "{recent}");
+    assert!(project.contains("data-live"), "{project}");
 }
 
 #[test]
@@ -1912,40 +1728,6 @@ fn a_doc_folder_that_loses_a_file_to_a_rename_counts_as_changed() {
     let fa = recent.find("/docs/fa\"").expect(recent);
     let mid = recent.find("/docs/mid\"").expect(recent);
     assert!(fa < mid, "{recent}");
-}
-
-#[test]
-fn an_unreadable_comments_folder_makes_the_inbox_say_it_is_incomplete() {
-    use std::os::unix::fs::PermissionsExt;
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
-    doc(&home, "myapp", "hidden", "note", "draft", "x");
-    thread_event(
-        &home,
-        "hidden",
-        "c1",
-        r#"{"kind":"comment","id":"c1","at":"20261201T090000.000Z","author":"sam","quote":"","body":"Why?"}"#,
-    );
-    let dir = home.join("projects/myapp/docs/hidden/comments");
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let server = serve(&s, "alpha");
-    let (_, index) = get(&server, "/");
-    let (_, project) = get(&server, "/p/myapp");
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(!index.contains("all caught up"), "{index}");
-    assert!(!index.contains("Nothing waits on you"), "{index}");
-    let root = home.display().to_string();
-    assert!(
-        !index.contains(&root) && !project.contains(&root),
-        "{index}"
-    );
-    for html in [&index, &project] {
-        assert!(
-            html.contains("may be incomplete") && html.contains("hidden"),
-            "{html}"
-        );
-    }
 }
 
 #[test]
@@ -2046,172 +1828,6 @@ fn a_sheet_page_and_a_doc_page_share_the_one_page_width() {
 }
 
 #[test]
-fn an_unreadable_user_docs_folder_is_reported_and_not_called_empty() {
-    use std::os::unix::fs::PermissionsExt;
-    if running_as_root() {
-        return;
-    }
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
-    user_doc(&home, "handoff", "[myapp]", "x");
-    let user_docs = home.join("user/docs");
-    std::fs::set_permissions(&user_docs, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let server = serve(&s, "alpha");
-    let (_, empty_index) = get(&server, "/");
-    std::fs::set_permissions(&user_docs, std::fs::Permissions::from_mode(0o755)).unwrap();
-    doc(&home, "myapp", "plan-x", "plan", "draft", "x");
-    std::fs::set_permissions(&user_docs, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let (_, project) = get(&server, "/p/myapp");
-    std::fs::set_permissions(&user_docs, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(
-        empty_index.contains("may be incomplete") && !empty_index.contains("No docs yet"),
-        "{empty_index}"
-    );
-    assert!(project.contains("may be incomplete"), "{project}");
-}
-
-#[test]
-fn a_read_error_names_paths_inside_the_store_only() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
-    doc(&home, "myapp", "plan-x", "plan", "draft", "x");
-    let elsewhere = s.root.join("elsewhere");
-    std::fs::create_dir_all(&elsewhere).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, home.join("projects/myapp/docs/plan-x/comments"))
-        .unwrap();
-    let server = serve(&s, "alpha");
-    let (_, index) = get(&server, "/");
-    assert!(
-        index.contains("projects/myapp/docs/plan-x/comments is a symlink"),
-        "{index}"
-    );
-    assert!(!index.contains(&home.display().to_string()), "{index}");
-}
-
-#[test]
-fn an_unreadable_reply_never_reads_as_caught_up() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
-    doc(&home, "myapp", "plan-x", "plan", "draft", "x");
-    let dir = home.join("projects/myapp/docs/plan-x/comments");
-    write(
-        &dir.join("c-20261203000000-a.json"),
-        r#"{"kind":"comment","id":"c-20261203000000-a","at":"20261203T000000.000Z","author":"sam","quote":"","body":"why?"}"#,
-    );
-    write(&dir.join("c-20261203000000-a.reply.1.json"), "{ not json");
-    write(&dir.join(".DS_Store"), "finder data");
-    let server = serve(&s, "alpha");
-    let (_, index) = get(&server, "/");
-    let (_, page) = get(&server, "/p/myapp/docs/plan-x");
-    assert!(
-        index.contains("may be incomplete") && !index.contains("caught up"),
-        "{index}"
-    );
-    assert!(
-        index.contains("projects/myapp/docs/plan-x/comments/c-20261203000000-a.reply.1.json"),
-        "{index}"
-    );
-    assert!(!index.contains(".DS_Store"), "{index}");
-    assert!(page.contains("may be incomplete"), "{page}");
-}
-
-#[test]
-fn a_doc_or_a_folder_the_server_cannot_read_is_named() {
-    use std::os::unix::fs::PermissionsExt;
-    if running_as_root() {
-        return;
-    }
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
-    doc(&home, "myapp", "plan-x", "plan", "awaiting_approval", "x");
-    let file = home.join("projects/myapp/docs/plan-x/index.md");
-    let project = home.join("projects/myapp");
-    let server = serve(&s, "alpha");
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let (_, unreadable_doc) = get(&server, "/");
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-    std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let (_, closed_project) = get(&server, "/");
-    std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(
-        unreadable_doc.contains("may be incomplete")
-            && unreadable_doc.contains("projects/myapp/docs/plan-x/index.md"),
-        "{unreadable_doc}"
-    );
-    assert!(
-        closed_project.contains("may be incomplete") && !closed_project.contains("caught up"),
-        "{closed_project}"
-    );
-}
-
-#[test]
-fn a_failed_history_read_is_named() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
-    doc(&home, "myapp", "plan-x", "plan", "draft", "x");
-    assert_ok(&s.az("alpha", &s.root, &["sync"]));
-    let server = serve(&s, "alpha");
-    let (_, clean) = get(&server, "/");
-    write(&home.join(".git/config"), "[core\n");
-    let (_, broken) = get(&server, "/");
-    assert!(!clean.contains("may be incomplete"), "{clean}");
-    assert!(
-        broken.contains("may be incomplete") && broken.contains("change times"),
-        "{broken}"
-    );
-}
-
-#[test]
-fn a_fresh_store_with_no_commit_is_not_called_incomplete() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
-    let server = serve(&s, "alpha");
-    let (_, index) = get(&server, "/");
-    let unborn = git_command()
-        .args([
-            "-C",
-            &home.display().to_string(),
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            "HEAD",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(unborn.status.code(), Some(1));
-    assert!(!index.contains("may be incomplete"), "{index}");
-}
-
-#[test]
-fn a_filter_over_a_partial_read_does_not_claim_no_match() {
-    use std::os::unix::fs::PermissionsExt;
-    if running_as_root() {
-        return;
-    }
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
-    doc(&home, "myapp", "plan-x", "plan", "draft", "x");
-    doc(&home, "myapp", "plan-y", "note", "done", "x");
-    user_doc(&home, "handoff", "[myapp]", "x");
-    let user_docs = home.join("user/docs");
-    let server = serve(&s, "alpha");
-    std::fs::set_permissions(&user_docs, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let (_, page) = get(&server, "/p/myapp?status=active");
-    std::fs::set_permissions(&user_docs, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(
-        page.contains("may be incomplete") && !page.contains("No doc matches this filter"),
-        "{page}"
-    );
-}
-
-#[test]
 fn no_page_names_a_path_outside_the_store() {
     let s = Sandbox::new();
     let data = s.server_data();
@@ -2267,59 +1883,6 @@ fn running_as_root() -> bool {
 }
 
 #[test]
-fn a_symlinked_event_file_or_an_unenterable_doc_folder_is_named() {
-    use std::os::unix::fs::PermissionsExt;
-    if running_as_root() {
-        return;
-    }
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
-    doc(&home, "myapp", "plan-x", "plan", "draft", "x");
-    let events = home.join("projects/myapp/docs/plan-x/comments");
-    std::fs::create_dir_all(&events).unwrap();
-    std::os::unix::fs::symlink("/nowhere", events.join("c-20261203000000-a.json")).unwrap();
-    let book = home.join("projects/myapp/docs/book");
-    write(
-        &book.join("index.md"),
-        "---\ntitle: Book\nstatus: awaiting_approval\n---\n",
-    );
-    let server = serve(&s, "alpha");
-    std::fs::set_permissions(&book, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let (_, index) = get(&server, "/");
-    std::fs::set_permissions(&book, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(
-        index.contains("plan-x/comments/c-20261203000000-a.json"),
-        "{index}"
-    );
-    assert!(index.contains("projects/myapp/docs/book"), "{index}");
-    assert!(!index.contains("caught up"), "{index}");
-}
-
-#[test]
-fn an_unreadable_linked_user_doc_is_named_under_a_filter() {
-    use std::os::unix::fs::PermissionsExt;
-    if running_as_root() {
-        return;
-    }
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
-    doc(&home, "myapp", "plan-x", "plan", "draft", "x");
-    doc(&home, "myapp", "plan-y", "note", "done", "x");
-    user_doc(&home, "handoff", "[myapp]", "x");
-    let file = home.join("user/docs/handoff/index.md");
-    let server = serve(&s, "alpha");
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let (_, page) = get(&server, "/p/myapp?status=active");
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(
-        page.contains("user/docs/handoff/index.md") && !page.contains("No doc matches this filter"),
-        "{page}"
-    );
-}
-
-#[test]
 fn an_unreadable_sheets_folder_is_named_on_the_project_page() {
     use std::os::unix::fs::PermissionsExt;
     if running_as_root() {
@@ -2339,127 +1902,6 @@ fn an_unreadable_sheets_folder_is_named_on_the_project_page() {
         page.contains("may be incomplete") && page.contains("sheets"),
         "{page}"
     );
-}
-
-#[test]
-fn a_history_error_names_no_server_path_and_no_other_repo() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
-    doc(&home, "myapp", "plan-x", "plan", "draft", "x");
-    assert_ok(&s.az("alpha", &s.root, &["sync"]));
-    let server = serve(&s, "alpha");
-    write(&home.join(".git/config"), "[core\n");
-    let (_, broken) = get(&server, "/");
-    let (_, doc_page) = get(&server, "/p/myapp/docs/plan-x");
-    assert!(!broken.contains(&s.root.display().to_string()), "{broken}");
-    assert!(
-        doc_page.contains("this page may be incomplete"),
-        "{doc_page}"
-    );
-    write(&home.join(".git/config"), "");
-    std::fs::rename(home.join(".git"), s.root.join("moved.git")).unwrap();
-    let outer = home.parent().unwrap();
-    s.git(outer, &["init", "-q", "-b", "main"]);
-    let (_, no_git) = get(&server, "/");
-    assert!(no_git.contains("change times"), "{no_git}");
-}
-
-#[test]
-fn an_unenterable_comments_folder_is_not_a_doc() {
-    use std::os::unix::fs::PermissionsExt;
-    if running_as_root() {
-        return;
-    }
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
-    doc(&home, "myapp", "plan-x", "plan", "draft", "x");
-    let events = home.join("projects/myapp/docs/plan-x/comments");
-    std::fs::create_dir_all(&events).unwrap();
-    let server = serve(&s, "alpha");
-    std::fs::set_permissions(&events, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let (_, index) = get(&server, "/");
-    let (_, project) = get(&server, "/p/myapp");
-    std::fs::set_permissions(&events, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(index.contains("may be incomplete"), "{index}");
-    assert!(!index.contains("/p/myapp/docs/plan-x/comments"), "{index}");
-    assert!(
-        !project.contains("/p/myapp/docs/plan-x/comments"),
-        "{project}"
-    );
-}
-
-#[test]
-fn a_git_error_naming_a_file_outside_the_store_stays_in_the_log() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
-    doc(&home, "myapp", "plan-x", "plan", "draft", "x");
-    assert_ok(&s.az("alpha", &s.root, &["sync"]));
-    let server = serve(&s, "alpha");
-    let global = s.root.join("gitconfig");
-    let kept = std::fs::read_to_string(&global).unwrap_or_default();
-    write(&global, "[core\n");
-    let (_, index) = get(&server, "/");
-    write(&global, &kept);
-    assert!(index.contains("change times"), "{index}");
-    assert!(!index.contains(&s.root.display().to_string()), "{index}");
-    assert!(!index.contains("gitconfig"), "{index}");
-}
-
-#[test]
-fn a_symlinked_store_without_git_never_reads_the_repo_above_its_target() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
-    doc(&home, "myapp", "plan-x", "plan", "draft", "x");
-    assert_ok(&s.az("alpha", &s.root, &["sync"]));
-    std::fs::rename(home.join(".git"), s.root.join("moved.git")).unwrap();
-    let outer = home.parent().unwrap();
-    s.git(outer, &["init", "-q", "-b", "main"]);
-    s.git(
-        outer,
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.org",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "outer",
-        ],
-    );
-    let link = s.root.join("store-link");
-    std::os::unix::fs::symlink(&home, &link).unwrap();
-    let mut child = s
-        .command(
-            env!("CARGO_BIN_EXE_ag"),
-            "alpha",
-            &s.root,
-            &["serve", "--listen", "127.0.0.1:0"],
-        )
-        .env("A3T_HOME", &link)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let server = Server {
-        base: format!(
-            "http://{}",
-            line.trim().strip_prefix("listening on ").unwrap()
-        ),
-        bearer: None,
-        running: Running::Store(child),
-    };
-    let (_, index) = get(&server, "/");
-    assert!(index.contains("change times"), "{index}");
 }
 
 #[test]
@@ -2911,8 +2353,8 @@ fn a_doc_page_offers_a_comment_card_at_the_selection_and_keeps_the_form() {
 #[test]
 fn search_shows_results_as_a_page_and_as_json() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
+    let data = s.server_data();
+    let home = data.data.clone();
     doc(
         &home,
         "myapp",
@@ -2929,7 +2371,7 @@ fn search_shows_results_as_a_page_and_as_json() {
         "draft",
         "zebra <script>alert(1)</script>",
     );
-    let server = serve(&s, "alpha");
+    let server = on_server(&s, &data);
     let (code, page) = get(&server, "/search?q=zebra");
     assert_eq!(code, 200);
     assert!(page.contains("href=\"/p/myapp/docs/alpha\""), "{page}");
@@ -2939,7 +2381,7 @@ fn search_shows_results_as_a_page_and_as_json() {
     assert_eq!(code, 200);
     assert!(json.contains("\"url\":\"/p/myapp/docs/alpha\""), "{json}");
     assert!(json.contains("\"title\":\"alpha title\""), "{json}");
-    // A store has no server, so docs are all the palette finds.
+    // Only docs hold the word, so mail, tasks and skills find nothing.
     assert!(
         json.contains("\"mail\":[],\"tasks\":[],\"skills\":[]"),
         "{json}"
@@ -2950,8 +2392,7 @@ fn search_shows_results_as_a_page_and_as_json() {
     assert!(none.contains("No matches"), "{none}");
     let (_, home_page) = get(&server, "/");
     assert!(home_page.contains("<dialog id=\"a3t_find\""), "{home_page}");
-    assert!(!home_page.contains("data-find-kind"), "{home_page}");
-    assert!(home_page.contains("action=\"/search\""), "{home_page}");
+    assert!(home_page.contains("data-find-kind=\"mail\""), "{home_page}");
     let (_, doc_page) = get(&server, "/p/myapp/docs/alpha");
     assert!(doc_page.contains("<dialog id=\"a3t_find\""), "{doc_page}");
 }
@@ -3168,10 +2609,15 @@ fn files_under(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 }
 
 #[test]
-fn a_project_page_lists_secret_key_names_from_a_store_with_no_vault() {
+fn a_project_page_lists_the_secret_names_the_server_holds() {
     const VALUE: &str = "sentinel-value-never-shown";
     let s = Sandbox::new();
-    let east = s.machine("east");
+    let data = s.server_data();
+    std::fs::create_dir_all(data.data.join("projects/app/docs")).unwrap();
+    let server = on_server(&s, &data);
+    let (_store, east) = s.old_machine("east");
+    s.connect(server.test(), "east");
+    assert_ok(&s.az("east", &s.root, &["migrate", "--vault", "--yes"]));
     assert_ok(&s.az_input("east", &east, &["secrets", "set", "API_KEY"], VALUE));
     assert_ok(&s.az_input(
         "east",
@@ -3179,17 +2625,7 @@ fn a_project_page_lists_secret_key_names_from_a_store_with_no_vault() {
         &["secrets", "set", "DB_URL", "--env", "prod"],
         VALUE,
     ));
-    assert_ok(&s.az("east", &s.root, &["sync"]));
 
-    let store = s.remote("store.git");
-    assert_ok(&s.az(
-        "air",
-        &s.root,
-        &["setup", "--store-remote", &store, "--no-vault"],
-    ));
-    let air = s.a3t_home("air");
-    assert!(!air.join("vault").exists());
-    let server = serve(&s, "air");
     let (code, page) = get(&server, "/p/app");
     assert_eq!(code, 200, "{page}");
     assert!(page.contains("<h2>Secrets</h2>"), "{page}");
@@ -3201,7 +2637,7 @@ fn a_project_page_lists_secret_key_names_from_a_store_with_no_vault() {
     assert_eq!(get(&server, "/").0, 200);
     assert_eq!(get(&server, "/search?q=API").0, 200);
     let mut files = Vec::new();
-    files_under(&air, &mut files);
+    files_under(&data.data, &mut files);
     for file in files {
         let bytes = std::fs::read(&file).unwrap();
         assert!(
@@ -3212,205 +2648,11 @@ fn a_project_page_lists_secret_key_names_from_a_store_with_no_vault() {
     }
 
     assert_ok(&s.az("east", &east, &["secrets", "delete", "API_KEY"]));
-    assert_ok(&s.az("east", &s.root, &["sync"]));
-    assert_ok(&s.az("air", &s.root, &["sync"]));
     let (_, page) = get(&server, "/p/app");
     assert!(
         !page.contains("API_KEY") && page.contains("DB_URL"),
         "{page}"
     );
-}
-
-#[test]
-fn a_web_comment_carries_the_owner_name_of_this_machine() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    doc(
-        &s.a3t_home("alpha"),
-        "myapp",
-        "plan-x",
-        "plan",
-        "draft",
-        "# Plan X\n\nShip it.",
-    );
-    for (owner, expected) in [
-        (Some("kim"), "\"author\": \"kim\""),
-        (None, "\"author\": \"owner\""),
-    ] {
-        match owner {
-            Some(name) => assert_ok(&s.az("alpha", &s.root, &["setup", "--owner", name])),
-            None => std::fs::remove_file(s.config_dir("alpha").join("config.toml")).unwrap(),
-        }
-        let server = serve(&s, "alpha");
-        assert_eq!(
-            post(
-                &server,
-                "/p/myapp/docs/plan-x",
-                &[("quote", ""), ("body", "Why?")]
-            ),
-            303
-        );
-        let files = comment_files(&s.a3t_home("alpha"), "plan-x");
-        assert!(files.contains(expected), "{expected}: {files}");
-    }
-}
-
-fn signal(server: &Server) -> u16 {
-    ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .build()
-        .new_agent()
-        .post(&format!("{}/sync", server.base))
-        .send_empty()
-        .unwrap()
-        .status()
-        .as_u16()
-}
-
-fn push_user_doc(s: &Sandbox, machine: &str, name: &str, text: &str) {
-    write(
-        &s.a3t_home(machine)
-            .join(format!("user/docs/{name}/index.md")),
-        text,
-    );
-    assert_ok(&s.az(machine, &s.root, &["sync"]));
-}
-
-fn shows_within(server: &Server, path: &str, text: &str, seconds: u64) -> bool {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
-    while std::time::Instant::now() < end {
-        if get(server, path).1.contains(text) {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    false
-}
-
-#[test]
-fn a_sync_signal_makes_the_host_show_what_another_machine_pushed() {
-    let s = Sandbox::new();
-    s.setup("east");
-    s.setup("west");
-    push_user_doc(&s, "west", "plan", "# Plan\n\nfirst words\n");
-    assert_ok(&s.az("east", &s.root, &["sync"]));
-    let server = serve(&s, "east");
-    assert!(get(&server, "/u/docs/plan").1.contains("first words"));
-
-    push_user_doc(&s, "west", "plan", "# Plan\n\nsecond words\n");
-    assert!(get(&server, "/u/docs/plan").1.contains("first words"));
-    for _ in 0..5 {
-        assert_eq!(signal(&server), 202);
-    }
-    assert!(shows_within(&server, "/u/docs/plan", "second words", 10));
-}
-
-#[test]
-fn a_sync_signal_from_a_page_of_another_site_is_refused() {
-    let s = Sandbox::new();
-    s.setup("east");
-    let server = serve(&s, "east");
-    assert_eq!(
-        post_from(&server, "http://other.example", "/sync", &[]),
-        403
-    );
-    assert_eq!(get(&server, "/sync").0, 405);
-}
-
-#[test]
-fn a_doc_that_only_the_remote_has_is_served_after_one_sync_and_misses_are_limited() {
-    let s = Sandbox::new();
-    s.setup("east");
-    s.setup("west");
-    assert_ok(&s.az("east", &s.root, &["sync"]));
-    let server = serve(&s, "east");
-
-    push_user_doc(&s, "west", "fresh", "# Fresh\n\nnew words\n");
-    let (status, page) = get(&server, "/u/docs/fresh");
-    assert_eq!(status, 200, "{page}");
-    assert!(page.contains("new words"));
-
-    push_user_doc(&s, "west", "late", "# Late\n\nlate words\n");
-    assert_eq!(get(&server, "/u/docs/late").0, 404);
-    assert!(!s.a3t_home("east").join("user/docs/late/index.md").exists());
-}
-
-#[test]
-fn many_sync_signals_at_once_make_few_syncs() {
-    let s = Sandbox::new();
-    s.setup("east");
-    assert_ok(&s.az("east", &s.root, &["sync"]));
-    let (bin, log) = counting_git(&s);
-    let mut child = s
-        .command(
-            env!("CARGO_BIN_EXE_ag"),
-            "east",
-            &s.root,
-            &["serve", "--listen", "127.0.0.1:0"],
-        )
-        .env("PATH", path_with(&bin))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let server = Server {
-        base: format!(
-            "http://{}",
-            line.trim().strip_prefix("listening on ").unwrap()
-        ),
-        bearer: None,
-        running: Running::Store(child),
-    };
-
-    for _ in 0..30 {
-        assert_eq!(signal(&server), 202);
-    }
-    std::thread::sleep(std::time::Duration::from_secs(3));
-    let fetches = std::fs::read_to_string(&log)
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| *l == "fetch")
-        .count();
-    // One sync fetches the store and the vault.
-    assert!(fetches >= 2, "{fetches}");
-    assert!(fetches <= 2 * 10, "{fetches} fetches for 30 signals");
-}
-
-#[test]
-fn a_request_that_another_site_embeds_starts_no_sync() {
-    let s = Sandbox::new();
-    s.setup("east");
-    s.setup("west");
-    assert_ok(&s.az("east", &s.root, &["sync"]));
-    let server = serve(&s, "east");
-    push_user_doc(&s, "west", "fresh", "# Fresh\n\nnew words\n");
-
-    let embedded = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .build()
-        .new_agent()
-        .get(&format!("{}/u/docs/fresh", server.base))
-        .header("Sec-Fetch-Site", "cross-site")
-        .header("Sec-Fetch-Mode", "no-cors")
-        .call()
-        .unwrap();
-    assert_eq!(embedded.status().as_u16(), 404);
-    let framed = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .build()
-        .new_agent()
-        .get(&format!("{}/u/docs/fresh", server.base))
-        .header("Sec-Fetch-Site", "cross-site")
-        .header("Sec-Fetch-Mode", "navigate")
-        .header("Sec-Fetch-Dest", "iframe")
-        .call()
-        .unwrap();
-    assert_eq!(framed.status().as_u16(), 404);
-    assert_eq!(get(&server, "/u/docs/fresh").0, 200);
 }
 
 #[test]
@@ -5163,18 +4405,19 @@ fn changes_compares_a_documents_revision_without_headings_or_review_rounds() {
 #[ignore = "requires Node, Playwright, and Chrome"]
 fn saving_after_a_document_edit_focuses_the_inserted_question() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
+    let data = s.server_data();
+    let home = data.data.clone();
     let body = concat!(
         ":::question key=first mode=boolean\nContinue?\n- [ ] Yes (Recommended)\n- [ ] No\n:::\n\n",
         ":::question key=later mode=multiple\nWhich checks?\n- [ ] API (Recommended)\n- [ ] Worker\n:::\n",
     );
     doc(&home, "myapp", "method", "plan", "draft", body);
-    let server = serve(&s, "alpha");
+    let server = on_server(&s, &data);
     let status = std::process::Command::new("node")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/question-revision.cjs"))
         .arg(format!("{}/p/myapp/docs/method", server.base))
         .arg(home.join("projects/myapp/docs/method/index.md"))
+        .arg(&data.token)
         .status()
         .unwrap();
     assert!(status.success());
@@ -5184,17 +4427,18 @@ fn saving_after_a_document_edit_focuses_the_inserted_question() {
 #[ignore = "requires Node, Playwright, and Chrome"]
 fn diagrams_and_patches_load_their_viewers_only_near_the_screen() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    let home = s.a3t_home("alpha");
+    let data = s.server_data();
+    let home = data.data.clone();
     let filler = "Filler paragraph.\n\n".repeat(150);
     let body = format!(
         "# Long\n\n{filler}```mermaid\nflowchart LR\n  A --> B\n```\n\n{filler}```diff viewer=pierre\n--- a/file\n+++ b/file\n@@ -1 +1 @@\n-one\n+two\n```\n"
     );
     doc(&home, "myapp", "long", "plan", "draft", &body);
-    let server = serve(&s, "alpha");
+    let server = on_server(&s, &data);
     let status = std::process::Command::new("node")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/lazy-viewers.cjs"))
         .arg(format!("{}/p/myapp/docs/long", server.base))
+        .arg(&data.token)
         .status()
         .unwrap();
     assert!(status.success());
@@ -5559,37 +4803,6 @@ fn uyghur_docs_serve_bundled_fonts_and_dir_auto() {
     }
 }
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
-
-fn serve_env(s: &Sandbox, machine: &str, token: &str) -> Server {
-    let mut child = s
-        .command(
-            env!("CARGO_BIN_EXE_ag"),
-            machine,
-            &s.root,
-            &["serve", "--listen", "127.0.0.1:0"],
-        )
-        .env("A3T_SERVE_TOKEN", token)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let addr = line
-        .trim()
-        .strip_prefix("listening on ")
-        .unwrap()
-        .to_string();
-    Server {
-        base: format!("http://{addr}"),
-        bearer: None,
-        running: Running::Store(child),
-    }
-}
-
 struct Answer {
     status: u16,
     headers: Vec<(String, String)>,
@@ -5636,50 +4849,18 @@ fn request(server: &Server, method: &str, path: &str, headers: &[(&str, &str)]) 
 }
 
 #[test]
-fn a_server_without_a_token_answers_every_request_as_before() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    doc(
-        &s.a3t_home("alpha"),
-        "myapp",
-        "plan-x",
-        "plan",
-        "draft",
-        "# Plan X",
-    );
-    let server = serve(&s, "alpha");
-    assert_eq!(get(&server, "/").0, 200);
-    assert_eq!(get(&server, "/p/myapp/docs/plan-x").0, 200);
-    let bogus = request(&server, "GET", "/", &[("Authorization", "Bearer nope")]);
-    assert_eq!(bogus.status, 200);
-    assert!(bogus.header("set-cookie").is_none());
-    assert_eq!(
-        post(
-            &server,
-            "/p/myapp/docs/plan-x",
-            &[("quote", ""), ("body", "Why?")]
-        ),
-        303
-    );
-    assert_eq!(signal(&server), 202);
-}
-
-#[test]
 fn a_token_is_required_on_every_route_as_a_bearer_header() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    doc(
-        &s.a3t_home("alpha"),
-        "myapp",
-        "plan-x",
-        "plan",
-        "draft",
-        "# Plan X",
-    );
-    let server = serve_with(&s, "alpha", &["--token", TOKEN]);
-    let bearer = format!("Bearer {TOKEN}");
+    let data = s.server_data();
+    doc(&data.data, "myapp", "plan-x", "plan", "draft", "# Plan X");
+    let token = data.token.clone();
+    let server = anonymous(&s, &data);
+    let bearer = format!("Bearer {token}");
     let good = [("Authorization", bearer.as_str())];
-    let bad = [("Authorization", "Bearer 0123456789abcdef0123456789abcdeX")];
+    let bad = [(
+        "Authorization",
+        "Bearer agp_0123456789abcdef0123456789abcdeX",
+    )];
 
     for path in [
         "/",
@@ -5706,7 +4887,8 @@ fn a_token_is_required_on_every_route_as_a_bearer_header() {
         401
     );
     assert!(
-        !s.a3t_home("alpha")
+        !data
+            .data
             .join("projects/myapp/docs/plan-x/comments")
             .exists()
     );
@@ -5714,29 +4896,21 @@ fn a_token_is_required_on_every_route_as_a_bearer_header() {
         request(&server, "POST", "/p/myapp/docs/plan-x", &good).status,
         303
     );
-    assert!(comment_files(&s.a3t_home("alpha"), "plan-x").contains("Why?"));
-    assert_eq!(signal(&server), 401);
-    assert_eq!(request(&server, "POST", "/sync", &good).status, 202);
+    assert!(comment_files(&data.data, "plan-x").contains("Why?"));
 }
 
 #[test]
 fn a_login_link_sets_a_cookie_and_drops_the_token_from_the_address() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    doc(
-        &s.a3t_home("alpha"),
-        "myapp",
-        "plan-x",
-        "plan",
-        "draft",
-        "# Plan X",
-    );
-    let server = serve_env(&s, "alpha", TOKEN);
+    let data = s.server_data();
+    doc(&data.data, "myapp", "plan-x", "plan", "draft", "# Plan X");
+    let token = data.token.clone();
+    let server = anonymous(&s, &data);
 
     let wrong = request(
         &server,
         "GET",
-        "/p/myapp?az_token=0123456789abcdef0123456789abcdeX",
+        "/p/myapp?az_token=agp_0123456789abcdef0123456789abcdeX",
         &[],
     );
     assert_eq!(wrong.status, 401);
@@ -5745,17 +4919,20 @@ fn a_login_link_sets_a_cookie_and_drops_the_token_from_the_address() {
     let login = request(
         &server,
         "GET",
-        &format!("/p/myapp?status=any&az_token={TOKEN}"),
+        &format!("/p/myapp?status=any&az_token={token}"),
         &[],
     );
     assert_eq!(login.status, 303);
     assert_eq!(login.header("location"), Some("/p/myapp?status=any"));
     let set = login.header("set-cookie").unwrap().to_string();
     assert!(
-        set.starts_with("a3t_token=") && set.contains("HttpOnly"),
+        set.starts_with("ag_session=") && set.contains("HttpOnly"),
         "{set}"
     );
-    assert!(!set.contains(TOKEN), "the cookie holds no raw token: {set}");
+    assert!(
+        !set.contains(&token),
+        "the cookie holds no raw token: {set}"
+    );
     assert!(
         !set.contains("Secure"),
         "plain http keeps the cookie usable: {set}"
@@ -5772,7 +4949,7 @@ fn a_login_link_sets_a_cookie_and_drops_the_token_from_the_address() {
     let stale = request(
         &server,
         "GET",
-        "/p/myapp?az_token=0123456789abcdef0123456789abcdeX&status=any",
+        "/p/myapp?az_token=agp_0123456789abcdef0123456789abcdeX&status=any",
         &[("Cookie", &cookie)],
     );
     assert_eq!(
@@ -5792,109 +4969,9 @@ fn a_login_link_sets_a_cookie_and_drops_the_token_from_the_address() {
         303
     );
     assert_eq!(
-        request(&server, "GET", "/", &[("Cookie", "a3t_token=forged")]).status,
+        request(&server, "GET", "/", &[("Cookie", "ag_session=forged")]).status,
         401
     );
-    assert_eq!(
-        request(
-            &server,
-            "GET",
-            "/",
-            &[("Cookie", &format!("a3t_token={TOKEN}"))]
-        )
-        .status,
-        401
-    );
-}
-
-#[test]
-fn only_a_request_marked_https_by_the_proxy_gets_a_secure_cookie() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let server = serve_with(
-        &s,
-        "alpha",
-        &[
-            "--token",
-            TOKEN,
-            "--allow-host",
-            "a3t.example",
-            "--allow-host",
-            "192.168.1.20:3410",
-        ],
-    );
-    let lan = request(
-        &server,
-        "GET",
-        &format!("/?az_token={TOKEN}"),
-        &[("Host", "192.168.1.20:3410")],
-    );
-    assert_eq!(lan.status, 303);
-    let set = lan.header("set-cookie").unwrap();
-    assert!(!set.contains("Secure"), "{set}");
-    let bare = request(
-        &server,
-        "GET",
-        &format!("/?az_token={TOKEN}"),
-        &[("Host", "a3t.example")],
-    );
-    let set = bare.header("set-cookie").unwrap();
-    assert!(!set.contains("Secure"), "no proxy mark, no Secure: {set}");
-    let login = request(
-        &server,
-        "GET",
-        &format!("/?az_token={TOKEN}"),
-        &[("Host", "a3t.example"), ("X-Forwarded-Proto", "https")],
-    );
-    assert_eq!(login.status, 303);
-    let set = login.header("set-cookie").unwrap();
-    assert!(
-        set.contains("Secure") && set.contains("SameSite=None"),
-        "{set}"
-    );
-}
-
-#[test]
-fn a_weak_token_stops_the_server() {
-    let s = Sandbox::new();
-    s.setup("alpha");
-    let out = s.az(
-        "alpha",
-        &s.root,
-        &["serve", "--listen", "127.0.0.1:0", "--token", "short"],
-    );
-    assert!(!out.status.success());
-    assert!(
-        stderr(&out).contains("at least 16 characters"),
-        "{}",
-        stderr(&out)
-    );
-}
-
-#[test]
-fn a_sync_tells_a_host_that_needs_a_token_when_the_machine_has_it() {
-    let s = Sandbox::new();
-    s.setup("east");
-    let server = serve_env(&s, "east", TOKEN);
-    assert_ok(&s.az("east", &s.root, &["setup", "--web-url-here", &server.base]));
-
-    write(&s.a3t_home("east").join("user/docs/one.md"), "one\n");
-    let out = s.az("east", &s.root, &["sync"]);
-    assert_ok(&out);
-    assert!(
-        stdout(&out).contains("the host answered 401"),
-        "{}",
-        stdout(&out)
-    );
-
-    write(&s.a3t_home("east").join("user/docs/two.md"), "two\n");
-    let out = s
-        .command(env!("CARGO_BIN_EXE_ag"), "east", &s.root, &["sync"])
-        .env("A3T_SERVE_TOKEN", TOKEN)
-        .output()
-        .unwrap();
-    assert_ok(&out);
-    assert!(!stdout(&out).contains("not told"), "{}", stdout(&out));
 }
 
 #[test]
@@ -5975,16 +5052,9 @@ const BROWSER: (&str, &str) = ("Accept", "text/html,application/xhtml+xml");
 #[test]
 fn a_browser_without_the_token_gets_a_sign_in_form_with_help() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    doc(
-        &s.a3t_home("alpha"),
-        "myapp",
-        "plan-x",
-        "plan",
-        "draft",
-        "# Plan X",
-    );
-    let server = serve_with(&s, "alpha", &["--token", TOKEN]);
+    let data = s.server_data();
+    doc(&data.data, "myapp", "plan-x", "plan", "draft", "# Plan X");
+    let server = anonymous(&s, &data);
 
     let page = exchange(&server, "GET", "/p/myapp/docs/plan-x", &[BROWSER], &[]);
     assert_eq!(page.status, 401);
@@ -6004,7 +5074,7 @@ fn a_browser_without_the_token_gets_a_sign_in_form_with_help() {
         page.body
     );
     assert!(
-        page.body.contains("--token"),
+        page.body.contains("ag server token add"),
         "the help names where the token comes from: {}",
         page.body
     );
@@ -6036,16 +5106,10 @@ fn a_browser_without_the_token_gets_a_sign_in_form_with_help() {
 #[test]
 fn the_sign_in_form_sets_the_cookie_and_returns_to_the_page() {
     let s = Sandbox::new();
-    s.setup("alpha");
-    doc(
-        &s.a3t_home("alpha"),
-        "myapp",
-        "plan-x",
-        "plan",
-        "draft",
-        "# Plan X",
-    );
-    let server = serve_with(&s, "alpha", &["--token", TOKEN]);
+    let data = s.server_data();
+    doc(&data.data, "myapp", "plan-x", "plan", "draft", "# Plan X");
+    let token = data.token.clone();
+    let server = anonymous(&s, &data);
     let base = server.base.clone();
     let origin = ("Origin", base.as_str());
 
@@ -6055,7 +5119,7 @@ fn the_sign_in_form_sets_the_cookie_and_returns_to_the_page() {
         "/sign-in",
         &[BROWSER, origin],
         &[
-            ("token", "0123456789abcdef0123456789abcdeX"),
+            ("token", "agp_0123456789abcdef0123456789abcdeX"),
             ("next", "/p/myapp/docs/plan-x"),
         ],
     );
@@ -6078,7 +5142,7 @@ fn the_sign_in_form_sets_the_cookie_and_returns_to_the_page() {
             "POST",
             "/sign-in",
             &headers,
-            &[("token", TOKEN), ("next", "/")],
+            &[("token", token.as_str()), ("next", "/")],
         );
         assert_eq!(foreign.status, 403, "origin {from:?}");
         assert!(foreign.header("set-cookie").is_none());
@@ -6102,7 +5166,10 @@ fn the_sign_in_form_sets_the_cookie_and_returns_to_the_page() {
         "POST",
         "/sign-in",
         &[BROWSER, origin],
-        &[("token", TOKEN), ("next", "/p/myapp?ag_token=leaked")],
+        &[
+            ("token", token.as_str()),
+            ("next", "/p/myapp?ag_token=leaked"),
+        ],
     );
     assert_eq!(kept.status, 303);
     assert_eq!(kept.header("location"), Some("/p/myapp"));
@@ -6112,7 +5179,7 @@ fn the_sign_in_form_sets_the_cookie_and_returns_to_the_page() {
         "POST",
         "/sign-in",
         &[BROWSER, origin],
-        &[("token", TOKEN), ("next", "/p/myapp/docs/plan-x")],
+        &[("token", token.as_str()), ("next", "/p/myapp/docs/plan-x")],
     );
     assert_eq!(good.status, 303);
     assert_eq!(good.header("location"), Some("/p/myapp/docs/plan-x"));
@@ -6123,7 +5190,7 @@ fn the_sign_in_form_sets_the_cookie_and_returns_to_the_page() {
         .next()
         .unwrap()
         .to_string();
-    assert!(!cookie.contains(TOKEN), "the cookie is not the token");
+    assert!(!cookie.contains(&token), "the cookie is not the token");
     let page = exchange(
         &server,
         "GET",
@@ -6145,7 +5212,7 @@ fn the_sign_in_form_sets_the_cookie_and_returns_to_the_page() {
             "POST",
             "/sign-in",
             &[BROWSER, origin],
-            &[("token", TOKEN), ("next", next)],
+            &[("token", token.as_str()), ("next", next)],
         );
         assert_eq!(away.status, 303, "{next}");
         assert_eq!(away.header("location"), Some("/"), "{next}");

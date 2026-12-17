@@ -1,8 +1,7 @@
 // The board: who works on what. It shows the agent sessions that work now
 // and where, with the tasks each one holds, then the runs that runners do or
 // wait to do, the questions agents wait on, the tasks that are claimed, open and done lately, and the
-// runners, in the projects the viewer reads. Only an ag server
-// has sessions and tasks, so a store's own web view has no board.
+// runners, in the projects the viewer reads.
 
 use super::{App, Shared, Viewer, blocking, home_crumb, project_crumb, render};
 use crate::view::{self, Ago, Badge, Crumb, Layout};
@@ -100,12 +99,7 @@ pub(super) async fn board(
 }
 
 fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response {
-    let Some(mode) = &app.server else {
-        return app.fail(
-            StatusCode::NOT_FOUND,
-            "the board shows an ag server's sessions and tasks, and this is a store's web view",
-        );
-    };
+    let mode = &app.server;
     let reach = match app.reach(viewer) {
         Ok(reach) => reach,
         Err(e) => return app.fail_error(&e),

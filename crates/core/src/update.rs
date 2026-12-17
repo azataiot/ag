@@ -144,7 +144,9 @@ pub fn update(tag: Option<&str>, check: bool, with_gh: bool) -> Result<Vec<Strin
     lines.extend(refresh_sibling(&real, &scratch.0));
     lines.extend(sibling_hint(&real));
     lines.push(next_steps(parsed >= current).to_string());
-    lines.push(format!("restart {NAME} serve if it runs from this binary"));
+    lines.push(format!(
+        "restart {NAME} server start if it runs from this binary"
+    ));
     Ok(lines)
 }
 

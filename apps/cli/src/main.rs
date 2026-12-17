@@ -241,20 +241,12 @@ enum Command {
         #[command(subcommand)]
         action: RulesAction,
     },
-    /// Serve the store as web pages: docs, comments, sheets, pages
+    /// Gone: the web view is the ag server's. It takes any arguments and
+    /// says where to go instead
+    #[command(hide = true)]
     Serve {
-        /// Address to listen on
-        #[arg(long, default_value = "127.0.0.1:3410")]
-        listen: String,
-        /// A host name the server answers, such as ag.example. Repeat for more
-        #[arg(long = "allow-host")]
-        allow_hosts: Vec<String>,
-        /// Optional separate host name dedicated to /pages/ so full JS pages run on their own origin
-        #[arg(long = "pages-host")]
-        pages_host: Option<String>,
-        /// Require this access token on every request (default: none, or A3T_SERVE_TOKEN)
-        #[arg(long)]
-        token: Option<String>,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        _ignored: Vec<std::ffi::OsString>,
     },
     /// The agent sessions that work now, and where: their project, worktree and branch
     Sessions,
@@ -440,6 +432,10 @@ fn notices(name: &str, command: &Command) {
     }
 }
 
+// `ag serve` served a store's web view; the web view is now the ag
+// server's, so the command only says where to go.
+const SERVE_GONE: &str = "`ag serve` is gone: the web view is the ag server's. Run `ag server import <store>` and `ag server start` on the machine that serves, and `ag remote set <url>` then `ag remote login` on the others.";
+
 fn main() -> ExitCode {
     let name = invoked_name();
     // `COMPLETE=<shell> ag` prints the completion that `ag shell` loads,
@@ -460,6 +456,10 @@ fn main() -> ExitCode {
     match cli.command {
         Command::Worktree(worktree_args) => return worktree::run(worktree_args, &args),
         Command::Shell { shell, w3 } => return shell_cmd(name, shell, w3),
+        Command::Serve { .. } => {
+            eprintln!("{name}: {SERVE_GONE}");
+            return ExitCode::from(2);
+        }
         _ => {}
     }
     match run(cli) {
@@ -901,32 +901,12 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         | Command::Mail { .. }
         | Command::Run { .. }
         | Command::Runs { .. }
-        | Command::Runner { .. } => {
+        | Command::Runner { .. }
+        | Command::Serve { .. } => {
             unreachable!("handled above")
         }
         Command::Hooks { action } => agents_cmd::hooks(&home, action)?,
         Command::Rules { action } => agents_cmd::rules(&home, &cwd, action)?,
-        Command::Serve {
-            listen,
-            allow_hosts,
-            pages_host,
-            token,
-        } => {
-            let token = token.or_else(|| {
-                std::env::var(serve::TOKEN_ENV)
-                    .ok()
-                    .filter(|t| !t.is_empty())
-            });
-            serve::serve(
-                home,
-                &listen,
-                &allow_hosts,
-                pages_host.as_deref(),
-                token.as_deref(),
-                None,
-            )?;
-            vec![]
-        }
         Command::Sheets { action } => data_cmd::sheets(&home, &cwd, action)?,
         Command::Pages { action } => data_cmd::pages(&home, &cwd, action)?,
         Command::Data {

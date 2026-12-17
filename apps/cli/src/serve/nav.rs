@@ -1,14 +1,13 @@
-// What the console's sidebar shows: the projects the viewer reads and, on
-// an ag server, how much waits or works now. Pages fetch it after they
-// paint, so no page waits on it. On an ag server each tab then holds one
-// event stream, which sends the sidebar again when it changes and tells a
-// live page to patch its rows.
+// What the console's sidebar shows: the projects the viewer reads and how
+// much waits or works now. Pages fetch it after they paint, so no page
+// waits on it. Each tab then holds one event stream, which sends the
+// sidebar again when it changes and tells a live page to patch its rows.
 
 use super::{App, Shared, Viewer, blocking};
 use ag_core::docs;
 use ag_core::server::db::{Level, RunFilter, TaskFilter, TaskState};
 use axum::extract::State;
-use axum::http::{StatusCode, header};
+use axum::http::header;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
@@ -24,9 +23,8 @@ const SETTLE: Duration = Duration::from_millis(300);
 
 #[derive(Serialize, PartialEq)]
 struct Nav {
-    server: bool,
     projects: Vec<String>,
-    counts: Option<Counts>,
+    counts: Counts,
 }
 
 #[derive(Serialize, Default, PartialEq)]
@@ -54,53 +52,41 @@ pub(super) async fn nav(State(app): Shared, viewer: Viewer) -> Response {
 fn find(app: &App, viewer: &Viewer) -> ag_core::Result<Nav> {
     let reach = app.reach(viewer)?;
     let projects = reach.readable(docs::projects(&app.home)?);
-    let counts = match &app.server {
-        Some(mode) => {
-            let mut counts = Counts {
-                approvals: super::approvals::rows(app, viewer, None)?
-                    .0
-                    .iter()
-                    .filter(|a| a.may_decide)
-                    .count(),
-                working: super::api::working(app, viewer)?.len(),
-                mail: super::mail::unread_total(app, viewer)?,
-                feedback: super::agent_feedback::open_count(app, viewer)?,
-                ..Counts::default()
-            };
-            let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
-            for t in db.tasks(None, TaskFilter::Active)? {
-                if !reach.can(&t.project, Level::Read) {
-                    continue;
-                }
-                match t.state {
-                    TaskState::Claimed => counts.claimed += 1,
-                    TaskState::Open => counts.open += 1,
-                    TaskState::Done => {}
-                }
-            }
-            counts.runs = db
-                .runs(None, RunFilter::Active)?
-                .iter()
-                .filter(|r| reach.can(&r.project, Level::Read))
-                .count();
-            Some(counts)
-        }
-        None => None,
+    let mut counts = Counts {
+        approvals: super::approvals::rows(app, viewer, None)?
+            .0
+            .iter()
+            .filter(|a| a.may_decide)
+            .count(),
+        working: super::api::working(app, viewer)?.len(),
+        mail: super::mail::unread_total(app, viewer)?,
+        feedback: super::agent_feedback::open_count(app, viewer)?,
+        ..Counts::default()
     };
-    Ok(Nav {
-        server: app.server.is_some(),
-        projects,
-        counts,
-    })
+    let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
+    for t in db.tasks(None, TaskFilter::Active)? {
+        if !reach.can(&t.project, Level::Read) {
+            continue;
+        }
+        match t.state {
+            TaskState::Claimed => counts.claimed += 1,
+            TaskState::Open => counts.open += 1,
+            TaskState::Done => {}
+        }
+    }
+    counts.runs = db
+        .runs(None, RunFilter::Active)?
+        .iter()
+        .filter(|r| reach.can(&r.project, Level::Read))
+        .count();
+    Ok(Nav { projects, counts })
 }
 
 // One stream per tab: `nav` carries the sidebar whenever it differs from
 // what the tab has, and `changed` says that something was written, so a
 // live page fetches itself and patches the rows that differ.
 pub(super) async fn events(State(app): Shared, viewer: Viewer) -> Response {
-    let Some(mode) = app.server.clone() else {
-        return app.fail(StatusCode::NOT_FOUND, "live events come from an ag server");
-    };
+    let mode = app.server.clone();
     let mut woken = mode.changed.subscribe();
     let (send, receive) = tokio::sync::mpsc::channel::<Event>(4);
     tokio::spawn(async move {

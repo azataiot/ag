@@ -5,7 +5,7 @@
 // Only a person's own token reads them, never an agent session's.
 
 use super::approvals::MAX_WAIT;
-use super::{blocking, failed, mode, reader, writer};
+use super::{blocking, failed, reader, writer};
 use crate::serve::{App, Shared, Viewer};
 use ag_core::server::db::{NoticeCursor, NotifyChange};
 use axum::Json;
@@ -43,10 +43,7 @@ async fn notices(State(app): Shared, viewer: Viewer, Query(q): Query<NoticeQuery
         Ok(actor) => actor,
         Err(response) => return response,
     };
-    let server = match mode(&app) {
-        Ok(server) => server,
-        Err(response) => return response,
-    };
+    let server = app.server.clone();
     let after = match q.after.as_deref().map(NoticeCursor::parse).transpose() {
         Ok(after) => after,
         Err(e) => return failed(&app, &e),

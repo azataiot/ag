@@ -64,7 +64,6 @@
 </nav>
 {% endif %}
 <div class="doc-center">
-{% if sync_failed %}<p class="alert" role="alert">The last sync failed, so other machines may not see new comments yet. The server log has the error.</p>{% endif %}
 {% call m::unread(unread, "this page") %}{% endcall %}
 <div class="doc-meta"{% if preview.is_some() %} hidden{% endif %}>
 <span class="kind sm {{ kind.class }}" aria-hidden="true">{{ kind.letter }}</span>

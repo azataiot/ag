@@ -150,7 +150,7 @@
       })
       .catch(function () { /* the sidebar keeps what it has */ });
   }
-  // On an ag server each visible tab holds one event stream: it sends the
+  // Each visible tab holds one event stream: it sends the
   // sidebar when it changes, and says when something was written so a live
   // page patches its rows. A hidden tab lets its stream go, since a browser
   // holds only a few connections to one server, and takes a fresh one when
@@ -172,12 +172,11 @@
     stream.addEventListener("changed", function () { patch(); document.dispatchEvent(new CustomEvent("ag-changed")); });
   }
   function quiet() { if (stream) { stream.close(); stream = null; } }
-  function server() { return !!(ag.nav ? ag.nav.server : document.querySelector('a.side-link[href="/board"]')); }
-  if (server()) listen(); else poll();
-  ag.onNav(function (nav) { if (nav.server) listen(); });
+  // Every page with the sidebar listens; the sign-in page has none.
+  if (side) listen();
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) quiet();
-    else if (server()) listen();
+    else if (side) listen();
   });
   window.addEventListener("pagehide", quiet);
 
@@ -358,9 +357,9 @@
       // The key after g belongs to the chord, never to the page.
       e.preventDefault(); e.stopImmediatePropagation();
       var lower = key.toLowerCase();
-      // Legacy is there only on a server that mounts old stores.
+      // Legacy is there only when the server mounts old stores.
       if (lower === "l") { if (document.querySelector('a.side-link[href="/legacy"]')) location.href = go.l; return; }
-      if (go[lower] && (lower === "i" || lower === "s" || (ag.nav ? ag.nav.server : document.querySelector('a.side-link[href="/board"]')))) { location.href = go[lower]; return; }
+      if (go[lower]) { location.href = go[lower]; return; }
       if (/^[1-9]$/.test(key)) {
         var target = document.querySelectorAll("#ag_side-projects a")[Number(key) - 1];
         if (target) location.href = target.href;
@@ -451,7 +450,7 @@
 }());
 
 // The command palette: jump to a section, a project or a command, or
-// search the docs, and on a server mail, tasks and skills, from one box.
+// search the docs, mail, tasks and skills from one box.
 // A search waits for two letters and a pause in the typing, and a newer
 // one cancels the request of the one before.
 (function () {
@@ -475,29 +474,26 @@
   }
   ag.find = show;
   function commands() {
-    var nav = ag.nav || {}, server = nav.server || !!document.querySelector('a.side-link[href="/board"]');
+    var nav = ag.nav || {};
     var out = [
       { label: "Inbox", hint: "G I", icon: "→", href: "/", words: "home needs" },
+      { label: "Board", hint: "G B", icon: "→", href: "/board", words: "sessions tasks runs runners agents work" },
+      { label: "Tasks", hint: "G T", icon: "→", href: "/tasks", words: "tasks claim hand off finish work" },
+      { label: "Runs", hint: "G R", icon: "→", href: "/runs", words: "runs runners output log agents" },
+      { label: "Approvals", hint: "G A", icon: "→", href: "/approvals", words: "questions yes deny approve" },
+      { label: "Mail", hint: "G M", icon: "→", href: "/mail", words: "mail rooms channels messages inbox agents" },
+      { label: "Feedback", hint: "G F", icon: "→", href: "/feedback", words: "feedback reports bugs missing docs agents ag" },
+      { label: "Skills", hint: "G K", icon: "→", href: "/skills", words: "skills hub global install edit" },
+      { label: "Memory", hint: "G Y", icon: "→", href: "/memory", words: "memory notes agents history edit" },
+      { label: "Agents", icon: "→", href: "/agents", words: "agents sessions working machines harness" },
       { label: "All docs", hint: "G S", icon: "→", href: "/search", words: "search find" }
     ];
-    if (server) {
-      out.splice(1, 0,
-        { label: "Board", hint: "G B", icon: "→", href: "/board", words: "sessions tasks runs runners agents work" },
-        { label: "Tasks", hint: "G T", icon: "→", href: "/tasks", words: "tasks claim hand off finish work" },
-        { label: "Runs", hint: "G R", icon: "→", href: "/runs", words: "runs runners output log agents" },
-        { label: "Approvals", hint: "G A", icon: "→", href: "/approvals", words: "questions yes deny approve" },
-        { label: "Mail", hint: "G M", icon: "→", href: "/mail", words: "mail rooms channels messages inbox agents" },
-        { label: "Feedback", hint: "G F", icon: "→", href: "/feedback", words: "feedback reports bugs missing docs agents ag" },
-        { label: "Skills", hint: "G K", icon: "→", href: "/skills", words: "skills hub global install edit" },
-        { label: "Memory", hint: "G Y", icon: "→", href: "/memory", words: "memory notes agents history edit" },
-        { label: "Agents", icon: "→", href: "/agents", words: "agents sessions working machines harness" });
-    }
     if (document.querySelector('a.side-link[href="/legacy"]')) {
       out.push({ label: "Legacy", hint: "G L", icon: "→", href: "/legacy", words: "old store a3t read-only import" });
     }
     (nav.projects || []).forEach(function (p, i) {
       out.push({ label: p, sub: "Project", hint: i < 9 ? "G " + (i + 1) : "", icon: "#", href: "/p/" + encodeURIComponent(p), words: "project open" });
-      if (server) out.push({ label: p + " on the board", sub: "Board", icon: "→", href: "/board?project=" + encodeURIComponent(p), words: "project board tasks" });
+      out.push({ label: p + " on the board", sub: "Board", icon: "→", href: "/board?project=" + encodeURIComponent(p), words: "project board tasks" });
     });
     out.push(
       { label: "Switch theme", sub: "Light, dark or system", hint: "⇧ T", icon: "◐", run: function () { ag.cycleTheme && ag.cycleTheme(); }, words: "dark light mode appearance" },

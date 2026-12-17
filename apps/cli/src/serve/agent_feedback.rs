@@ -149,12 +149,6 @@ pub(super) async fn page(
 }
 
 fn render_page(app: &App, viewer: &Viewer, query: &ListQuery, error: Option<String>) -> Response {
-    if app.server.is_none() {
-        return app.fail(
-            StatusCode::NOT_FOUND,
-            "feedback lives on an ag server, and this is a store's web view",
-        );
-    }
     let state = query
         .state
         .as_deref()

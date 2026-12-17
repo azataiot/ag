@@ -5139,7 +5139,7 @@ fn a_tab_holds_one_event_stream_that_sends_the_sidebar_and_each_change() {
 
     // The sidebar comes first, with its counts.
     let nav: serde_json::Value = serde_json::from_str(&next("nav")).unwrap();
-    assert_eq!(nav["server"], true, "{nav}");
+    assert_eq!(nav["projects"], serde_json::json!(["demo"]), "{nav}");
     assert_eq!(nav["counts"]["open"], 0, "{nav}");
 
     // A write wakes the stream at once: a doc says that something changed,

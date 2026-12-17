@@ -2795,73 +2795,6 @@ fn a_push_that_loses_a_race_is_tried_again() {
     assert!(remote.contains("user/docs/west.md"), "{remote}");
 }
 
-// A web host that records the first line of each request and answers 202.
-fn recording_host() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-    use std::io::{BufRead, BufReader, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
-    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let log = seen.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let mut reader = BufReader::new(stream);
-            let mut first = String::new();
-            let _ = reader.read_line(&mut first);
-            let mut line = String::new();
-            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
-                line.clear();
-            }
-            log.lock().unwrap().push(first.trim().to_string());
-            let _ = reader.get_mut().write_all(
-                b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            );
-        }
-    });
-    (address, seen)
-}
-
-#[test]
-fn a_sync_that_pushed_tells_the_web_host_and_a_sync_with_nothing_new_does_not() {
-    let s = Sandbox::new();
-    s.setup("east");
-    let (address, seen) = recording_host();
-    assert_ok(&s.az("east", &s.root, &["setup", "--web-url-here", &address]));
-    assert_ok(&s.az("east", &s.root, &["sync"]));
-    seen.lock().unwrap().clear();
-
-    write(&s.a3t_home("east").join("user/docs/plan.md"), "plan\n");
-    let out = s.az("east", &s.root, &["sync"]);
-    assert_ok(&out);
-    assert_eq!(*seen.lock().unwrap(), ["POST /sync HTTP/1.1"]);
-    assert!(!stdout(&out).contains("not told"), "{}", stdout(&out));
-
-    assert_ok(&s.az("east", &s.root, &["sync"]));
-    assert_eq!(seen.lock().unwrap().len(), 1);
-}
-
-#[test]
-fn a_web_host_that_is_down_never_fails_a_sync() {
-    let s = Sandbox::new();
-    s.setup("east");
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", closed.local_addr().unwrap());
-    drop(closed);
-    assert_ok(&s.az("east", &s.root, &["setup", "--web-url-here", &address]));
-    write(&s.a3t_home("east").join("user/docs/plan.md"), "plan\n");
-    let out = s.az("east", &s.root, &["sync"]);
-    assert_ok(&out);
-    assert!(
-        stdout(&out).contains("the web view is not told"),
-        "{}",
-        stdout(&out)
-    );
-    let remote = git(
-        &s.root.join("store.git"),
-        &["ls-tree", "-r", "--name-only", "main"],
-    );
-    assert!(remote.contains("user/docs/plan.md"), "{remote}");
-}
-
 #[test]
 fn the_web_address_reaches_a_second_machine_through_the_store() {
     let s = Sandbox::new();
@@ -2934,14 +2867,11 @@ fn a_second_push_address_that_is_behind_still_gets_the_commits() {
         );
     }
 
-    let (address, seen) = recording_host();
-    assert_ok(&s.az("east", &s.root, &["setup", "--web-url-here", &address]));
     assert_ok(&s.az("east", &s.root, &["sync"]));
     assert_eq!(
         git(&second, &["rev-parse", "refs/heads/main"]),
         git(&first, &["rev-parse", "refs/heads/main"])
     );
-    assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
 #[test]
@@ -2962,34 +2892,6 @@ fn setup_does_not_write_the_web_address_through_a_link() {
     assert!(!out.status.success());
     assert!(stderr(&out).contains("link"), "{}", stderr(&out));
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "other = 1\n");
-}
-
-#[test]
-fn a_push_that_sends_nothing_does_not_tell_the_web_host() {
-    let s = Sandbox::new();
-    s.setup("east");
-    let (address, seen) = recording_host();
-    assert_ok(&s.az("east", &s.root, &["setup", "--web-url-here", &address]));
-    let home = s.a3t_home("east");
-    let first = s.root.join("store.git");
-    git(&s.root, &["init", "--quiet", "--bare", "second.git"]);
-    for url in [&first, &s.root.join("second.git")] {
-        git(
-            &home,
-            &[
-                "config",
-                "--add",
-                "remote.origin.pushurl",
-                &url.display().to_string(),
-            ],
-        );
-    }
-    write(&home.join("user/docs/plan.md"), "plan\n");
-    assert_ok(&s.az("east", &s.root, &["sync"]));
-    assert_eq!(seen.lock().unwrap().len(), 1);
-
-    assert_ok(&s.az("east", &s.root, &["sync"]));
-    assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
 #[test]
@@ -3045,26 +2947,6 @@ fn a_local_tag_with_the_name_of_the_branch_does_not_move_the_push() {
         git(&home, &["rev-parse", "HEAD"])
     );
     assert_eq!(git(&remote, &["for-each-ref", "refs/heads/heads"]), "");
-}
-
-#[test]
-fn a_push_is_told_to_the_web_host_also_after_a_sync_that_could_not_write_git_config() {
-    let s = Sandbox::new();
-    s.setup("east");
-    let (address, seen) = recording_host();
-    assert_ok(&s.az("east", &s.root, &["setup", "--web-url-here", &address]));
-    let home = s.a3t_home("east");
-    assert_ok(&s.az("east", &s.root, &["sync"]));
-    seen.lock().unwrap().clear();
-    git(&home, &["config", "--unset-all", "branch.main.remote"]);
-    let lock = home.join(".git/config.lock");
-    write(&lock, "");
-
-    write(&home.join("user/docs/plan.md"), "plan\n");
-    assert!(!s.az("east", &s.root, &["sync"]).status.success());
-    std::fs::remove_file(&lock).unwrap();
-    assert_ok(&s.az("east", &s.root, &["sync"]));
-    assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
 #[test]
@@ -3172,42 +3054,13 @@ fn a_setup_that_cannot_write_the_shared_web_address_keeps_the_own_one() {
 }
 
 #[test]
-fn a_push_that_landed_with_a_lost_answer_is_still_told_to_the_web_host() {
-    use std::os::unix::fs::PermissionsExt;
-    let s = Sandbox::new();
-    s.setup("east");
-    let (address, seen) = recording_host();
-    assert_ok(&s.az("east", &s.root, &["setup", "--web-url-here", &address]));
-    assert_ok(&s.az("east", &s.root, &["sync"]));
-    seen.lock().unwrap().clear();
-
-    let bin = s.root.join("lossy-bin");
-    let script = format!(
-        "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = push ] && [ ! -e \"{mark}\" ]; then : > \"{mark}\"; \"{real}\" \"$@\" >/dev/null 2>&1; echo lost >&2; exit 1; fi; done\nexec \"{real}\" \"$@\"\n",
-        mark = s.root.join("lossy.mark").display(),
-        real = which("git").unwrap().display(),
-    );
-    write(&bin.join("git"), &script);
-    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    write(&s.a3t_home("east").join("user/docs/plan.md"), "plan\n");
-    let out = counted_sync(&s, "east", &bin, None);
-    assert_ok(&out);
-    assert!(s.root.join("lossy.mark").exists());
-    assert_eq!(seen.lock().unwrap().len(), 1);
-}
-
-#[test]
 fn a_last_push_that_landed_with_a_lost_answer_is_a_push() {
     use std::os::unix::fs::PermissionsExt;
     let s = Sandbox::new();
     s.setup("east");
     s.setup("west");
-    let (address, seen) = recording_host();
-    assert_ok(&s.az("east", &s.root, &["setup", "--web-url-here", &address]));
     assert_ok(&s.az("east", &s.root, &["sync"]));
     assert_ok(&s.az("west", &s.root, &["sync"]));
-    seen.lock().unwrap().clear();
 
     // Pushes one and two lose a race against west. Push three lands, and
     // its answer is lost.
@@ -3236,7 +3089,6 @@ fn a_last_push_that_landed_with_a_lost_answer_is_a_push() {
         std::fs::read_to_string(s.root.join("inner.log")).unwrap_or_default()
     );
     assert_ok(&out);
-    assert_eq!(seen.lock().unwrap().len(), 1);
     let remote = git(
         &s.root.join("store.git"),
         &["ls-tree", "-r", "--name-only", "main"],
@@ -3642,4 +3494,29 @@ fn setup_owner_creates_private_config_dir_and_refuses_symlink_config() {
     cmd.env("A3T_CONFIG_DIR", &config_dir);
     assert!(!cmd.output().unwrap().status.success());
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep = true\n");
+}
+
+#[test]
+fn ag_serve_says_the_web_view_is_the_servers_and_exits_2() {
+    let s = Sandbox::new();
+    for args in [
+        &["serve"][..],
+        &["serve", "--listen", "127.0.0.1:0", "--token", "abc"][..],
+    ] {
+        let out = s.az("alpha", &s.root, args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let said = stderr(&out);
+        assert!(
+            said.contains("`ag serve` is gone")
+                && said.contains("ag server start")
+                && said.contains("ag server import"),
+            "{said}"
+        );
+        assert!(stdout(&out).is_empty(), "{args:?}");
+    }
+    let help = stdout(&s.az("alpha", &s.root, &["--help"]));
+    assert!(
+        !help.contains("serve "),
+        "a gone command is not listed: {help}"
+    );
 }

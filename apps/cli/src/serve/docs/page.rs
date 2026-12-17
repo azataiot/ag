@@ -130,7 +130,6 @@ struct DocPage {
     threads: Vec<ThreadView>,
     files: Vec<FileLink>,
     datasets: Vec<DataLink>,
-    sync_failed: bool,
     comment_id: String,
     unread: Vec<String>,
 }
@@ -368,7 +367,6 @@ pub(in crate::serve) fn doc_page(
             .collect(),
         files,
         datasets,
-        sync_failed: app.sync.failed_unsent(&app.home),
         comment_id: comments::new_id(),
         unread: in_store(&app.home, unread),
         title,
