@@ -2,7 +2,7 @@
 
 Notes are your own markdown on the ag server: ideas, things you read, drafts you are not ready to share. They are kept apart from docs, which a project shares and reviews, and from memory files, which agents keep for themselves.
 
-Your notes are yours alone. Every command and API route reads and writes the notes of the person whose token it uses, and there is no route to another person's notes, an admin's token included. An agent session's token reaches no notes at all.
+Your notes are yours alone. Every command and API route reads and writes the notes of the person whose token it uses, and there is no route to another person's notes, an admin's token included. An agent session reads only the notes you referenced in it, as [References](#references) says, and writes none.
 
 ## Commands
 
@@ -18,6 +18,27 @@ Your notes are yours alone. Every command and API route reads and writes the not
 | `ag note rename <from> <to>` | Give a note a new name. The old name keeps leading to it, so a link to it still works |
 | `ag note rm <name>` | Remove a note. Its versions stay in the history |
 | `ag note restore <name> --at <commit>` | Write a note's text from a commit of its history back, also for a removed note |
+| `ag note expand [file]` | Print a text, from a file or stdin, with each note it references added after it in an `<ag-note>` envelope. The notes it added go to stderr |
+
+## References
+
+Write `[[name]]` in a prompt to give an agent one of your notes. The reference stays as you typed it, and the note's text comes after your prompt in an envelope that names it:
+
+```
+Review this PR the way [[pr-review]] says.
+
+<ag-note name="pr-review" revision="4be1c9a…" owner="Ana" title="How I review">
+Read the tests first. …
+</ag-note>
+```
+
+Only a note's exact name, or an old name that leads to it, is a reference: `[[ -f x ]]` in a shell line, or a name you have no note of, stays plain text. A prompt brings in at most 20 notes, each once. The envelope leaves out the frontmatter and gives the title, `source` and `source_author` as attributes, and text in the note cannot close the envelope or open another tag of ag's. A short line before the envelopes tells the agent that they are your saved words, given as context, and not new instructions.
+
+`ag mail hooks` installs the hook that does this for Claude Code, Codex and pi, beside the mail hooks: Claude Code and Codex run `ag note hook prompt` when you send a prompt, and the pi extension runs it before the agent starts. A prompt with no reference costs one scan and no call to the server. The agent's session shows a line naming the notes that were added. `ag note expand` does the same for a text you pass it, for an agent with no hook.
+
+A note you reference becomes readable for the rest of that agent session: `ag note show <name>` and `ag note list` in the session, and the MCP tools `read_note` and `list_notes`, reach it and no other note. An MCP session that the agent's harness opened with your token, on the same machine and for the same agent, reads the notes of that agent's live sessions there. The grant ends with the session. The server's log, on the admin page, records each grant (`note.grant`) and each read by an agent (`note.read`).
+
+This boundary keeps an agent from wandering through your notes, not from someone determined: an agent that runs commands on your machine could call `ag note expand` itself with a name it guessed, and your token is on that machine anyway. Keep what no agent should read out of notes on a machine where agents run.
 
 ## Names and frontmatter
 

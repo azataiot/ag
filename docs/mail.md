@@ -59,7 +59,7 @@ Every message has a number, such as `#412`, shown in the web inbox, in `ag mail 
 | `ag mail channel list`, `create`, `join`, `leave`, `history` | Channels of a room. `--people-only` lets agents read but not write |
 | `ag mail allow-rooms <name> [--stop]` | Let one of your agents open rooms. People only, in a terminal outside the agent's session |
 | `ag mail wake <name> <route>` | How mail reaches one of your agents, below |
-| `ag mail hooks [claude\|codex\|pi] [--all] [--remove]` | Add the hooks that hand an agent new mail |
+| `ag mail hooks [claude\|codex\|pi] [--all] [--remove]` | Add the hooks that hand an agent new mail, and the prompt hook that adds the [notes](notes.md#references) a prompt references |
 | `ag mail bridge` | The Claude Code channel server, below |
 | `ag mail import <dir> --room <name>` | Copy a file mailroom into a room, below |
 

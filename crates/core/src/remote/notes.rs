@@ -22,6 +22,24 @@ pub struct NoteRenamed {
     pub to: String,
 }
 
+/// A note a text referenced, as the server expanded it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExpandedNote {
+    pub name: String,
+    pub revision: String,
+    pub referenced: String,
+}
+
+/// A text with its references expanded. `text` is the text and then every
+/// envelope; `context` is the envelopes alone, after a line that tells an
+/// agent what they are, or empty when the text referenced no note.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Expansion {
+    pub text: String,
+    pub context: String,
+    pub notes: Vec<ExpandedNote>,
+}
+
 fn note_path(name: &str) -> Result<String> {
     check_name(name)?;
     Ok(format!("/u/notes/{}", encode(name)))
@@ -110,5 +128,16 @@ impl Remote {
             &format!("{}/restore", note_path(name)?),
             &Body { at },
         )
+    }
+
+    // Expands the references to notes in a text. From an agent's session
+    // it also lets that session read the notes it referenced until the
+    // session ends.
+    pub fn expand_notes(&self, text: &str) -> Result<Expansion> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            text: &'a str,
+        }
+        self.send("POST", "/notes/expand", &Body { text })
     }
 }

@@ -4,7 +4,7 @@
 
 use ag_core::remote::Remote;
 use ag_core::{Error, Result};
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 use std::path::{Path, PathBuf};
 
 #[derive(Subcommand)]
@@ -59,6 +59,21 @@ pub enum NoteAction {
         #[arg(long)]
         at: String,
     },
+    /// Print a text with each [[name]] of your notes followed by the note's
+    /// text, from a file or stdin, for a tool that ag does not reach
+    Expand { file: Option<PathBuf> },
+    /// Run by an agent's prompt hook: adds the notes a prompt references
+    #[command(hide = true)]
+    Hook {
+        #[arg(value_enum)]
+        event: HookEvent,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum HookEvent {
+    /// The person sent a prompt: the notes it references reach the agent
+    Prompt,
 }
 
 pub fn run(remote: &Remote, action: Option<NoteAction>) -> Result<Vec<String>> {
@@ -87,6 +102,16 @@ pub fn run(remote: &Remote, action: Option<NoteAction>) -> Result<Vec<String>> {
             Ok(vec![note.text.trim_end_matches('\n').to_string()])
         }
         NoteAction::Edit { name } => edit(remote, &name),
+        NoteAction::Expand { file } => {
+            let text = input(file.as_deref())?;
+            let expansion = remote.expand_notes(&text)?;
+            for note in &expansion.notes {
+                eprintln!("added {} {}", note.name, short(&note.revision));
+            }
+            Ok(vec![expansion.text.trim_end_matches('\n').to_string()])
+        }
+        // Handled before the server is needed.
+        NoteAction::Hook { .. } => Ok(Vec::new()),
         NoteAction::Cp { name } => {
             let note = remote.note(&name, None)?;
             let body = ag_core::docs::body(&note.text).trim();
@@ -201,6 +226,74 @@ fn frontmatter(meta: &ag_core::notes::Meta) -> String {
 
 fn has_frontmatter(text: &str) -> bool {
     text.starts_with("---\n") || text.starts_with("---\r\n")
+}
+
+// A text from a file, `-` for stdin, or stdin when no file is named.
+fn input(file: Option<&Path>) -> Result<String> {
+    crate::docs_cmd::read_input(file.unwrap_or(Path::new("-")))
+}
+
+/// The prompt hook: when the person's prompt references notes of theirs,
+/// their text reaches the agent as context beside the prompt, which stays
+/// as typed, and the session may read those notes again until it ends. It
+/// never fails the session: without a server, a reference or a note it
+/// prints nothing, and a problem goes to stderr.
+pub fn hook(event: HookEvent) -> Vec<String> {
+    let HookEvent::Prompt = event;
+    let input = crate::mail_cmd::hook_input();
+    let Some((prompt, session)) = prompt_of(&input) else {
+        return Vec::new();
+    };
+    if ag_core::notes::refs::references(&prompt).is_empty() {
+        return Vec::new();
+    }
+    let Ok(Some(remote)) = Remote::configured() else {
+        return Vec::new();
+    };
+    let remote = remote.quick().in_hook_session(session.as_deref());
+    match remote.expand_notes(&prompt) {
+        Ok(expansion) => hook_output(&expansion).into_iter().collect(),
+        Err(e) => {
+            eprintln!("ag note: {e}");
+            Vec::new()
+        }
+    }
+}
+
+// The prompt in a hook's input, and the session id when it has one: Claude
+// Code, Codex and the pi extension all send the prompt as `prompt`.
+fn prompt_of(input: &[u8]) -> Option<(String, Option<String>)> {
+    let value: serde_json::Value = serde_json::from_slice(input).ok()?;
+    let prompt = value.get("prompt")?.as_str()?;
+    let session = value
+        .get("session_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    Some((prompt.to_string(), session))
+}
+
+// What the hook prints: the notes as context for the agent, and one line
+// for the person naming each note it added.
+fn hook_output(expansion: &ag_core::remote::Expansion) -> Option<String> {
+    if expansion.notes.is_empty() || expansion.context.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = expansion
+        .notes
+        .iter()
+        .map(|n| format!("{} ({})", n.name, short(&n.revision)))
+        .collect();
+    let what = if names.len() == 1 { "note" } else { "notes" };
+    Some(
+        serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": expansion.context,
+            },
+            "systemMessage": format!("ag added the {what} {}", names.join(", ")),
+        })
+        .to_string(),
+    )
 }
 
 fn add(

@@ -596,6 +596,10 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
         Command::Skills {
             action: SkillsAction::Check { path: Some(path) },
         } => return Ok(Ok(agents_cmd::check_skill_path(cwd, path)?)),
+        // A hook never fails a session, a server or none.
+        Command::Note {
+            action: Some(note_cmd::NoteAction::Hook { event }),
+        } => return Ok(Ok(note_cmd::hook(*event))),
         _ => {}
     }
     let remote = remote_cmd::require(lives(&cli.command))?;

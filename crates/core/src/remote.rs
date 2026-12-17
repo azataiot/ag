@@ -37,7 +37,7 @@ pub use data::{
 };
 pub use mail::OpenedMail;
 pub use memory::MemoryWritten;
-pub use notes::{NoteRenamed, NoteWritten};
+pub use notes::{ExpandedNote, Expansion, NoteRenamed, NoteWritten};
 pub use tags::{DocTagged, TagRenamed};
 pub use vault::{Rotated, Stale};
 
@@ -287,6 +287,19 @@ impl Remote {
                 .build()
                 .new_agent(),
         }))
+    }
+
+    // A hook's client: when the agent's variables name no session, the
+    // session id that the hook's input gives stands in for it, so the hook
+    // acts as the session the person typed into.
+    pub fn in_hook_session(mut self, harness: Option<&str>) -> Remote {
+        if let (Some(agent), Some(id)) = (self.agent.as_mut(), harness)
+            && agent.session.is_none()
+            && crate::agent::valid_session(id)
+        {
+            agent.session = Some(id.to_string());
+        }
+        self
     }
 
     // Who the server takes this client for.

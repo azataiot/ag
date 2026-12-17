@@ -10,6 +10,7 @@
 // a removed note.
 
 pub mod index;
+pub mod refs;
 
 use crate::docs::{Base, is_link, revision};
 use crate::{Error, Home, Result};
@@ -81,6 +82,11 @@ pub fn check_name(name: &str) -> Result<()> {
             "{name:?} is not a note name: use 1 to {MAX_NAME} lowercase letters, digits and hyphens, such as standup-ideas"
         )))
     }
+}
+
+/// Whether a word is a valid note name, as `check_name` checks it.
+pub fn is_name(name: &str) -> bool {
+    is_word(name, MAX_NAME)
 }
 
 fn is_word(word: &str, max: usize) -> bool {
