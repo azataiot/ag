@@ -15,6 +15,20 @@
 * A mail room's lead manages its crew's tasks for their whole life: it claims or takes over, releases, hands off and finishes them, with `ag tasks`, `ag mail done`, MCP and the API, even after the crew's sessions have stopped. A task is the crew's when it was handed out in a room the agent leads, or its holder sits in that room. A task a person claimed stays theirs. Each step records the lead and "as lead of <room>", and a refusal names who may act. MCP gains `reopen_task`.
 * Setting a doc's status to a state of its work, such as `implementing` from a project's own chain of states, is refused with the `work` value to set instead, from `ag docs status`, the `set_doc_status` tool and the API as well as from a write. The skill and the docs map a chain's states onto `status` and `work`: an approved doc being built stays `approved` with `work: in_progress`.
 
+## [0.22.0](https://github.com/azataiot/ag/compare/v0.21.0...v0.22.0) (2026-12-17)
+
+
+### Features
+
+* note references, the prompt hook and read_note ([#177](https://github.com/azataiot/ag/issues/177)) ([fe6cf86](https://github.com/azataiot/ag/commit/fe6cf86d664d229e5c003bd0556a82d66b8e8640))
+* note tags follow the tag list ([#180](https://github.com/azataiot/ag/issues/180)) ([0e74db9](https://github.com/azataiot/ag/commit/0e74db9b10454c7846ff0351d00dfd765083aa58))
+* notes, a person's own markdown on the ag server ([#175](https://github.com/azataiot/ag/issues/175)) ([de6d0ba](https://github.com/azataiot/ag/commit/de6d0ba5647b2f06ac14901cb8660c340e357bd7))
+* search by tag, with counts and palette suggestions ([#179](https://github.com/azataiot/ag/issues/179)) ([e3e48c7](https://github.com/azataiot/ag/commit/e3e48c7194ce18ca782b987e94eadd4d6635b5d8))
+* tag chips, the Tags page and tag cards in approvals ([#181](https://github.com/azataiot/ag/issues/181)) ([73ecd0c](https://github.com/azataiot/ag/commit/73ecd0cea295b3e0deb18a2f02e40eddad14ac7a))
+* tag proposals in the approvals queue ([#178](https://github.com/azataiot/ag/issues/178)) ([99644c6](https://github.com/azataiot/ag/commit/99644c6f7e2fd620972d5a8bd1664135a14869f9))
+* tags on docs and tasks, kept by people ([#174](https://github.com/azataiot/ag/issues/174)) ([4d71884](https://github.com/azataiot/ag/commit/4d718841e3c096d8ffa2c69a2ea25a2461adb4ad))
+* tags on sheets and pages, and tag filters on list_docs and list_tasks ([#182](https://github.com/azataiot/ag/issues/182)) ([2e92928](https://github.com/azataiot/ag/commit/2e92928067fa4016edf7bc70d57b66df0445193f))
+
 ## [0.21.0](https://github.com/azataiot/ag/compare/v0.20.0...v0.21.0) (2026-12-17)
 
 
