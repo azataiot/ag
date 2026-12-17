@@ -6,7 +6,7 @@
 
 ```toml
 [project]
-name = "myapp"        # the project folder in the store: letters, digits, '.', '_' and '-'
+name = "myapp"        # the project on the ag server: letters, digits, '.', '_' and '-'
 store = "a3t"         # the session hooks work only with this value
 
 [secrets]
@@ -54,17 +54,16 @@ With no base, a new branch starts at the current checkout’s `HEAD`. `[git.work
 
 | File | What it holds | Written by |
 |---|---|---|
-| `~/.a3t/config.toml` | the machine name, the two remotes, the own web address of this machine | `ag setup` |
-| `~/.config/a3t/config.toml` | your name as owner, the hub endpoint, namespace and token name; your worktree defaults under `[wt]` | `ag setup --owner`, `--hub-*`; `[wt]` by hand |
-| `~/.a3t/user/settings.toml` | the web address, and the global secrets that each project may use, for every machine. It syncs with the store | `ag setup --web-url`, `ag secrets allow` |
+| `~/.ag/client.toml` | the ag server's address and this machine's name on it | `ag remote set` |
+| `~/.config/a3t/config.toml` | your worktree defaults under `[wt]` | by hand |
 
 ### Environment variables
 
 | Variable | Effect |
 |---|---|
-| `A3T_HOME` | the folder of the store clone, in place of `~/.a3t` |
+| `A3T_HOME` | the folder of this machine's cache, in place of `~/.a3t` |
 | `A3T_CONFIG_DIR` | the folder of the keys and of your settings, in place of `~/.config/a3t`. On macOS each folder has its own key in the keychain |
-| `A3T_MACHINE` | the machine name that `ag setup` records, in place of the short host name |
+| `A3T_MACHINE` | this machine's name, in place of the short host name |
 | `A3T_AGENT` | the agent name on replies and hand-off records |
 | `A3T_WT_*` | the settings of `ag worktree`: see [Worktrees](worktree.md#settings) |
 | `A3T_RELEASE_REPO` | the `owner/name` repository for `ag update` (build time in release builds, also run time in debug builds) |
@@ -75,9 +74,9 @@ With no base, a new branch starts at the current checkout’s `HEAD`. `[git.work
 | What | Where | Why there |
 |---|---|---|
 | The `ag` binary | `~/.local/bin/ag`, with the link `~/.local/bin/az` (and `~/.local/bin/a3t` after `just install`) | on your `PATH`, so the hooks find `az` |
-| Docs, sheets, pages, memory, skills, rules | `~/.a3t`, synced with the store remote | one copy for all repos, the same on each machine after `ag sync` |
+| Docs, sheets, pages, memory, skills, rules | on the ag server, with a cache in `~/.a3t` and `~/.ag/mirror` on each machine | one copy for all repos and all machines |
 | Files for one machine only | `./a3t/local` in each repo, never synced. A lost disk loses them | scratch data stays out of git and off the other machines |
-| Secrets | `~/.a3t/vault`, a separate repository, never on the web host | the web host and the store remote hold no secret value |
+| Secrets | the vault on the ag server, encrypted for each trusted device | the server holds no key, so it cannot read a secret value |
 | This machine’s key | the login keychain on macOS, `~/.config/a3t/identity` on Linux | it never enters a repository |
 | This machine’s signing key | `~/.config/a3t/signing` | git and `ssh-keygen` read it from a file |
 | Your settings | `config.toml`, in the same folder as the signing key | they are per machine |

@@ -5,7 +5,7 @@
 ag needs these things:
 
 - macOS or Linux. The release builds are for macOS on Apple silicon and for Linux on x86_64 and arm64.
-- `git`, for every command that reads or syncs the store.
+- `git`, for the worktree commands and for the data folder of an ag server.
 - `ssh-keygen` from OpenSSH, for the secrets. It makes the signing key of a machine.
 - `curl`, `tar` and `gzip`, for the release install. `ag update` needs only `tar` and `gzip`, because `tar` unpacks the archive with `gzip`.
 - `gh`, the GitHub command line tool, only for `ag update --gh` with a private release repository.
@@ -136,6 +136,6 @@ az migrate --yes    # rename az.toml to ag.toml, and add ag beside az
 - It renames `az.toml` to `ag.toml` in the project of the current folder, with `git mv` when git tracks the file. With `--keep`, it copies the file and leaves `az.toml` as it is.
 - Run as `az`, it adds a link named `ag` beside that `az`, unless something named `ag` is already there.
 - It never writes over a file. If `ag.toml` appears while it runs, it stops and leaves `az.toml` as it was.
-- It moves the names of `[secrets] global` into the list of the store, and then removes that list from `ag.toml`. It keeps the other keys and the comments of the file. See [Layers](secrets.md#layers).
+- It moves the names of `[secrets] global` into your list of the project on the ag server, and then removes that list from `ag.toml`. It keeps the other keys and the comments of the file. See [Layers](secrets.md#layers).
 
-The store, the vault, the agent hooks, `A3T_*` variables and the `./a3t` link keep their names, so a migrated project needs nothing else. Commit the changed `ag.toml`, and run `ag sync` to send the list to the other machines.
+The agent hooks, `A3T_*` variables and the `./a3t` link keep their names, so a migrated project needs nothing else. Commit the changed `ag.toml`.

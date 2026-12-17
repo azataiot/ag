@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+* **Breaking:** ag keeps shared data only on an ag server. `ag setup`, `ag sync` and the git store mode are gone: both commands exit with status 2 and say what to run instead (`ag remote set <url>` or `ag server init`, and `ag server import` for an old store). With no server, the commands for shared data say so and exit non-zero, and the session hooks do nothing. The legacy reader (`--legacy`), `ag server import` and `ag migrate --vault` stay.
 * `az serve --token` (or `A3T_SERVE_TOKEN`) requires an access token on every request, as a bearer header or a cookie from a login link. Off by default.
 * Sync keeps the lines of both machines when they add to the same agent memory file, instead of stopping on a conflict. The same holds for the lines that different versions of az add to the store's `.gitignore`.
 * A conflict in the store no longer stops the vault from syncing.

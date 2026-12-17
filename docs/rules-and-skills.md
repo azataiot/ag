@@ -4,9 +4,9 @@
 
 ### Project rules
 
-The rules for agents live in the store, not in the repo: `~/.a3t/projects/myapp/AGENTS.md`. `ag init` and the session hook link the file into the repo as `./AGENTS.md`. Git does not track the link.
+The rules for agents live on the ag server, not in the repo: `projects/myapp/AGENTS.md` in its data folder. `ag init` and the session hook fetch the file into `~/.ag/mirror` and link it into the repo as `./AGENTS.md`. Git does not track the link.
 
-The benefit: every machine gets the same rules after `ag sync`. Thus all agents on all machines follow one set of rules, and the repo stays free of agent files. A repo with its own `AGENTS.md` keeps it.
+The benefit: every machine gets the same rules at its next session start. Thus all agents on all machines follow one set of rules, and the repo stays free of agent files. A repo with its own `AGENTS.md` keeps it.
 
 Read and write the rules with `ag rules get` and `ag rules put`, from the project's folder or with `--project`:
 
@@ -17,26 +17,26 @@ ag rules put rules.md --base <revision>
 
 `--base` is the revision you read, or `new` for rules that must not exist yet; rules that changed since you read them are refused. The rules are not a doc, so `ag docs get AGENTS` finds nothing and points here.
 
-A project can also keep a worktree include file in the store: `~/.a3t/projects/myapp/worktreeinclude`. `ag init` and the session hook link it into the repo as `./.worktreeinclude`, in the same way. A repo with its own file of that name keeps it.
+A project can also keep a worktree include file on the server: `projects/myapp/worktreeinclude` in its data folder, written there by hand or brought in by `ag server import`. `ag init` and the session hook fetch it and link it into the repo as `./.worktreeinclude`, in the same way. A repo with its own file of that name keeps it.
 
 ### Global rules
 
-One rules file can hold for every project and every agent: `~/.a3t/user/AGENTS.md`. Link it to the place where each agent reads its global rules:
+One rules file can hold for every project and every agent: the global rules on the server, `user/AGENTS.md` in its data folder. Link it to the place where each agent reads its global rules:
 
 ```bash
 ag rules install --all   # or one of: claude, codex, agy, grok, pi
 ```
 
-The benefit: you change one file. After `ag sync`, each agent that you linked, on each machine, reads the new text through its link. `ag rules get --global` and `ag rules put --global` read and write it.
+The benefit: you change one file. After the next fetch, each agent that you linked, on each machine, reads the new text through its link. `ag rules get --global` and `ag rules put --global` read and write it.
 
 A file that is in the way moves to `<name>.before-a3t` beside it. An agent with no config folder is skipped. `ag doctor` shows each link.
 
 ## Skills
 
-A skill is a folder with a `SKILL.md` file. The store has two places for skills:
+A skill is a folder with a `SKILL.md` file. The server has two places for skills:
 
-- **Hub skills**: `~/.a3t/skills/<skill>`, for every project.
-- **Project skills**: `~/.a3t/projects/<name>/skills/<skill>`, for one project.
+- **Hub skills**: `skills/<skill>`, for every project.
+- **Project skills**: `projects/<name>/skills/<skill>`, for one project.
 
 ```bash
 ag skills list             # hub skills and this project's skills
@@ -46,7 +46,7 @@ ag skills link             # link this project's skills into .claude/skills and 
 
 Claude gets the links in `~/.claude/skills`. Codex, agy, Grok and pi all read `~/.agents/skills`, so one link there reaches the four of them. pi gets no second link in `~/.pi/agent/skills`, where the same skill would clash with the first.
 
-The benefit: you write a skill one time, and no repo holds a copy that can drift. On each machine, the session-start hook syncs and then links the skills for every agent. `ag skills install --all` and `ag skills link` do the same links by hand. When a skill leaves the store, ag removes its link.
+The benefit: you write a skill one time, and no repo holds a copy that can drift. On each machine, the session-start hook fetches and then links the skills for every agent. `ag skills install --all` and `ag skills link` do the same links by hand. When a skill leaves the server, ag removes its link.
 
 ag keeps the project links out of git through the `info/exclude` file of the repo. An entry that is a real folder, or a link to another place, stays as it is.
 
@@ -64,7 +64,7 @@ ag skills enable review             # this project's repo gets it
 
 ### Writing skills
 
-`ag init` makes the project's `skills` folder and an empty `skills.toml`, links the project's skills into the repo, and prints how to write them. On a machine that uses a server, it fetches the project's skills from the server first.
+`ag init` makes the project's `skills` folder and an empty `skills.toml`, fetches the project's skills from the server, links them into the repo, and prints how to write them.
 
 `ag skills new`, `edit`, `pull`, `push` and `rm` write a skill in one go, against the version it was read at, so two people cannot overwrite each other: a copy that is out of date is refused, and you read the skill again. Every version stays in the history (`ag skills history`, `ag skills show --at <commit>`).
 
@@ -79,7 +79,7 @@ A `SKILL.md` starts with frontmatter: `name`, the folder's name in lowercase let
 
 ## With an ag server
 
-On a machine that uses an [ag server](server.md), the rules and skills come from the server, not the store: the session-start hook and the `ag rules` and `ag skills` commands fetch them into `~/.ag/mirror` and link them from there.
+The rules and skills come from the [ag server](server.md): the session-start hook and the `ag rules` and `ag skills` commands fetch them into `~/.ag/mirror` and link them from there.
 
 The server is the one place a skill is written. The copies in the mirror are read-only, and each session start fetches only the skills whose version changed. The server records which version of each skill each machine holds.
 
@@ -99,6 +99,6 @@ The skill opens in an editor with Markdown and YAML highlighting, a list of its 
 
 The file list folds away with the **Files** button or `⌘B` (`Ctrl+B` off a Mac). A skill with only its `SKILL.md` opens with the list folded; once you open or fold it, the choice stays in the browser. A Markdown file shows in one of three views: **Edit**, the text; **Preview**, the page it reads as, with its frontmatter as a small header; and **Split**, both side by side. `⌘E` switches between Edit and Preview, and `⌘\` between Edit and Split. The server renders the preview as it renders a doc, so HTML in the file shows as text and never runs. A link in the preview to another file of the skill opens that file. The check, **Changes** and the shortcut list under `?` work in every view.
 
-**Delete** says who has the skill now (the global list, the projects that install it, the machines that hold it) and asks you to type the skill's full name before it deletes it, as GitHub asks before a repository goes. The server refuses a delete from the web view without that name. Machines drop the skill at their next sync, and its history stays on the server.
+**Delete** says who has the skill now (the global list, the projects that install it, the machines that hold it) and asks you to type the skill's full name before it deletes it, as GitHub asks before a repository goes. The server refuses a delete from the web view without that name. Machines drop the skill at their next fetch, and its history stays on the server.
 
 A save names the version it was read at. When someone saved the skill since you opened it, the save is refused and **Compare with theirs** shows your edits against their version, so you can save yours over it on purpose. A browser signs in as a person, so its changes to hub skills need no approval.

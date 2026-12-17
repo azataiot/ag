@@ -7,33 +7,24 @@ Install ag and set it up on this machine. Do the steps in order. The pages in [d
 - Get each value in the table below from the user, or propose one and use it after the user agrees. Never use a URL, a name or a key that the user did not give or accept.
 - Never print a secret value. Never read the key files of this machine or the files in the vault. The ag guard hook refuses such a read after step 6.
 - Run each command, then read its output. If a command fails, stop and show the user the error and the command.
-- Create a git repository only with the user's yes.
+- Start an ag server only with the user's yes.
 - At the end, give the user the report from step 9.
 
 ## 0. Collect the values
 
 | Value | Example | Needed |
 |---|---|---|
-| Store remote: an empty private git repository, or the store of an earlier machine | `git@example.com:you/store.git` | always |
-| Vault remote: a second empty private git repository, or the vault of an earlier machine | `git@example.com:you/vault.git` | always, except on a web host |
+| The ag server's address, or run a new server on this machine | `https://ag.example` | always |
+| The user's token for that server | `agp_…` | always: the user pastes it into `ag remote login` |
+| This machine's name in the server's history | `laptop` | always |
 | First machine, or a machine that joins | first | always |
-| Your name for comments in the web view | `sam` | optional |
 | Repos to connect, each with a project name | `~/code/myapp` as `myapp` | optional |
 
-If the user has no store and no vault yet, offer to create both on GitHub. With the user's yes, and with `gh auth status` logged in, run:
-
-```bash
-gh repo create a3t-store --private
-gh repo create a3t-vault --private
-gh repo view a3t-store --json sshUrl --jq .sshUrl
-gh repo view a3t-vault --json sshUrl --jq .sshUrl
-```
-
-Both repositories must be private. Use the two SSH URLs as the store remote and the vault remote, if `ssh -T git@github.com` greets the user. If it does not, use `--json url --jq .url` in place of `--json sshUrl --jq .sshUrl` to get HTTPS URLs. If the user picks other names or another git host, use those.
+ag keeps shared data only on an ag server. If the user has none yet, [Set up a server](server.md#set-up-a-server) shows how to run one with `ag server init` and `ag server start`. Run a server only with the user's yes. If this machine has a store from an earlier release in `~/.a3t`, `ag server import` copies it to the new server.
 
 For the other values, you can propose a default and ask the user to accept it:
 
-- The name for comments: the output of `git config user.name`.
+- The machine name: the output of `hostname -s`.
 - The project name of a repo: the name of its folder.
 
 ## 1. Find the platform
@@ -110,20 +101,14 @@ The paths must be `~/.local/bin/ag` and `~/.local/bin/az`, and the version lines
 ## 4. Set up the machine
 
 ```bash
-ag setup --store-remote <store-url> --vault-remote <vault-url>
+ag remote set <server-url> --machine <machine>
+ag remote login
+ag remote status
 ```
 
-On a web host that must not hold secrets, use `--no-vault` in place of `--vault-remote`, and skip step 5.
-
-If the user gave a name for comments:
-
-```bash
-ag setup --owner <name>
-```
+`ag remote login` asks for the token: let the user paste it, and never print it. `ag remote status` names the server and the person it takes this machine for.
 
 ## 5. Create the keys of this machine
-
-Secrets live on the ag server, so this step needs one: skip it on a machine that uses none.
 
 ```bash
 ag key init
@@ -151,7 +136,7 @@ Find the agents on this machine:
 for a in claude codex agy grok; do command -v "$a" >/dev/null && echo "found $a"; done
 ```
 
-Before you continue, tell the user this: for each agent, `ag rules install` moves an existing global rules file, such as `~/.claude/CLAUDE.md`, to a name that ends in `.before-a3t`, and links the store file in its place. Continue only with the user's yes.
+Before you continue, tell the user this: for each agent, `ag rules install` moves an existing global rules file, such as `~/.claude/CLAUDE.md`, to a name that ends in `.before-a3t`, and links the server's global rules in its place. Continue only with the user's yes.
 
 Run these three commands for each agent that you found, with its name in place of `<agent>`:
 
@@ -161,7 +146,7 @@ ag rules install <agent>
 ag skills install <agent>
 ```
 
-A new store has no rules yet. Then `ag rules install` says that the store holds no `user/AGENTS.md`. That is expected: continue. After the user writes `~/.a3t/user/AGENTS.md`, run the command again.
+A new server has no global rules yet. Then `ag rules install` says that the server holds no global rules. That is expected: continue. After the user writes them with `ag rules put --global <file>`, run the command again.
 
 ## 7. Connect each repo
 
@@ -183,9 +168,8 @@ ag doctor
 
 Read each line. These lines are expected and need no fix:
 
-- `<agent> memory: not linked, run ag memory link <agent>`. `ag memory link` moves the memory of that agent into the store, where every machine syncs it. Offer it to the user, and run it only with their yes.
-- `<agent> rules: not linked`, while the store has no `user/AGENTS.md`.
-- `vault: missing at …`, on a web host that you set up with `--no-vault`.
+- `<agent> memory: not linked, run ag memory link <agent>`. `ag memory link` keeps the memory of that agent on the server, where every machine reads it. Offer it to the user, and run it only with their yes.
+- `<agent> rules: not linked`, while the server has no global rules.
 - A line for an agent that is not on this machine.
 
 For any other problem, run the command that the line names, or tell the user.

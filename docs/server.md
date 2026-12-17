@@ -1,6 +1,6 @@
 # The ag server
 
-The ag server is one place that holds the docs, comments, review rounds, memory, skills and rules of everyone who uses it. Machines and agents read and write it over HTTP, so no machine needs `ag sync` to see what another wrote. Every write names who made it, such as `claude, started by Ana, on dev`, in the server's log and in a git history of its data.
+The ag server is one place that holds the docs, comments, review rounds, memory, skills and rules of everyone who uses it. Machines and agents read and write it over HTTP, so each machine sees at once what another wrote. It is the only place ag keeps shared data: with no server set, the commands for shared data say how to set one. Every write names who made it, such as `claude, started by Ana, on dev`, in the server's log and in a git history of its data.
 
 The server is the same `ag` binary. It is new in this release and its API may change before 1.0.
 
@@ -27,7 +27,7 @@ The data folder has the layout of a store (`projects/`, `user/`, `skills/`, `mem
 | `ag server import --docs` | Copy only the docs the server lacks, each with its comments and files. A doc the server has at another revision is listed, never overwritten |
 | `ag server statuses`, `--apply` | List every doc status in use and what each becomes in the fixed sets of `status` and `work`; with `--apply`, change them and record one commit, the old text kept as `_status`. See [Status and work](documents.md#status-and-work). `--apply` runs only while the server is stopped |
 | `ag server reindex` | Read every doc again into the search index and the doc list. The server indexes docs at start and on each write, so run this only after files in the data folder changed by hand |
-| `ag server fold` | Make each flat doc an import brought in a folder, as `ag docs fold` does in a store, with the moves in the history. It runs only while the server is stopped |
+| `ag server fold` | Make each flat doc an import brought in a folder, with the moves in the history. It runs only while the server is stopped |
 | `ag server sessions` | The agent sessions that have not ended, with the project, branch and worktree each one last reported |
 | `ag server log` | The newest writes, with who made each |
 | `ag server browser set`, `show`, `unset` | The address of a browser pool that runs share. See [Runners](runners.md#a-shared-browser-pool) |
@@ -63,7 +63,7 @@ ag remote status                     # the server, you, and who this shell write
 
 The server keeps each doc's row and its search text in `index.sqlite`, updated in the same write that changes the doc, so search and the console's lists never read the doc folders. The inbox and a project's page read only the rows they show: the newest 100 docs, and **Load older** for the next 100 after the last one shown (`?before=<time>:<project>/<doc>`), so they stay fast with tens of thousands of docs.
 
-From then on these commands go to the server instead of the store:
+From then on these commands use the server:
 
 | Command | With a server |
 |---|---|
@@ -76,17 +76,18 @@ From then on these commands go to the server instead of the store:
 | `ag search <words>` | Search every doc on the server |
 | `ag docs check <doc>` | Check the doc's typed questions and mermaid diagrams. `ag docs put` and `write_doc` refuse a diagram that does not parse. `ag docs fold` points to `ag server fold`, which runs where the server does |
 | `ag rules get`, `ag rules put <file> --base <revision>` | A project's `AGENTS.md`, or the global rules with `--global`. A put refreshes this machine's copy, which the repo's `AGENTS.md` links to |
-| `ag memory list`, `ag memory read <path> [--user]` | The memory notes of the person and of this project, and one note's text. `ag memory show` reads agent folders in a store, so it points to these |
+| `ag memory list`, `ag memory read <path> [--user]` | The memory notes of the person and of this project, and one note's text |
 | `ag memory link <agent>` | Keep the agent's memory folder on the server, as [Agent memory on a server machine](#agent-memory-on-a-server-machine) says |
-| `ag init` | Link the repo to its project folder as `./a3t`, with no store: the folder in `~/.a3t` is then only this machine's cache |
+| `ag init` | Link the repo to its project folder as `./a3t`: the folder in `~/.a3t` is only this machine's cache |
+| `ag memory restore <agent> --machine M` | Copy the Codex notes that machine M sent to the server into an empty `~/.codex/memories` |
 | `ag sheets set`, `list`, `get` | Write one tab of a sheet from a CSV file, list the sheets, and print one tab |
 | `ag pages add <name> <file or folder>`, `ag pages list` | Send a page whole, an HTML file or a folder with `index.html`, up to 40 MiB, and list the pages. A page that holds a symlink is refused before anything is sent |
 | `ag data list`, `push`, `add`, `pull` | Dataset pointers live on the server; the upload and download to the hub still run on this machine, with its hub settings and the hub token from the vault |
 | `ag brief <address>` | The brief of a doc or a sheet, with the `ag` commands that fetch its files in place of the server's paths |
 
-Rules and skills come from the server too. The session-start hook fetches the global rules, the hub skills and the project's rules and skills into `~/.ag/mirror`, links the project's `AGENTS.md` and skills into the repo, and links the hub skills for each installed agent, as a store's hook does. `ag skills list`, `ag skills link`, `ag skills install` and `ag rules install` fetch first and then work from that copy. The linked `AGENTS.md` is read-only: `ag rules get` and `ag rules put` read and write the rules on the server, and a put updates this machine's copy at once. An agent's change to the global rules waits for its person's yes. A repo with its own `AGENTS.md` keeps it, and a link the store made gives way to the server's. When the server cannot be reached, the links stay as the last fetch left them.
+Rules and skills come from the server too. The session-start hook fetches the global rules, the hub skills and the project's rules and skills into `~/.ag/mirror`, links the project's `AGENTS.md` and skills into the repo, and links the hub skills for each installed agent. `ag skills list`, `ag skills link`, `ag skills install` and `ag rules install` fetch first and then work from that copy. The linked `AGENTS.md` is read-only: `ag rules get` and `ag rules put` read and write the rules on the server, and a put updates this machine's copy at once. An agent's change to the global rules waits for its person's yes. A repo with its own `AGENTS.md` keeps it, and a link the store made gives way to the server's. When the server cannot be reached, the links stay as the last fetch left them.
 
-On a machine that uses a server, the session-start and stop hooks do not sync the store with git, because the server is the source of truth. Such a machine needs no store at all: `ag init` and the session-start hook make the `./a3t` link to `~/.a3t/projects/<name>` without `ag setup`, and that folder is only a cache. Writes to the server never sync the store either: `ag review <doc> --done` writes only the round, and `ag docs put` only the doc. `ag sync` by hand still syncs a store.
+The server is the source of truth, and a machine needs no store: `ag init` and the session-start hook make the `./a3t` link to `~/.a3t/projects/<name>`, and that folder is only a cache. `ag setup` and `ag sync` are gone: they exit with status 2 and say what to run instead. A machine with an old store copies it to a server with `ag server import`.
 
 Docs are kept on each machine the same way, read-only, in `~/.ag/mirror/docs`. The session-start hook and `ag docs list` fetch only the docs whose revision changed and drop the ones the server no longer has, and `ag docs get` keeps the doc it read. When the server cannot be reached, `ag docs get` and `ag docs list` answer from that copy and say how old it is. Write docs with `ag docs put`: the copies are read-only, and a fetch replaces them.
 
@@ -149,7 +150,7 @@ A task is reached by its number from any folder. An agent holds only what its ow
 
 The lead of a [mail room](mail.md) manages its crew's tasks for the whole of their life: it claims or takes over, releases, hands off and finishes them, and reopens them as anyone who writes in the project may. A task is the crew's when a task message handed it out in a room the agent leads, or when the agent session that holds it sits in such a room. This holds after the crew's sessions have stopped, so a captain closes what a stopped agent left open. A lead never manages a task that a person claimed themselves, never a task of another room or project, and its person must write in the project. Each such step is recorded with the lead as its actor and "as lead of <room>" in its note, so `ag tasks show` and the task's page say who did it. When someone may not act on a task, the refusal names who may: the holder, the person behind an agent that holds it, and the room's leads.
 
-`ag remote logout` forgets this machine's tokens, and `ag remote unset` points the commands back at the store. `AG_SERVER_URL` and `AG_TOKEN` set the server and the token for one shell, `AG_MACHINE` names the machine, and `AG_CLIENT_HOME` moves `~/.ag`. An agent in a sandbox uses them in place of `~/.ag`: see [Sandboxed agents](#sandboxed-agents). The client sends a token only over https, or over plain http to this machine.
+`ag remote logout` forgets this machine's tokens, and `ag remote unset` stops using the server: the commands for shared data then say how to set one. `AG_SERVER_URL` and `AG_TOKEN` set the server and the token for one shell, `AG_MACHINE` names the machine, and `AG_CLIENT_HOME` moves `~/.ag`. An agent in a sandbox uses them in place of `~/.ag`: see [Sandboxed agents](#sandboxed-agents). The client sends a token only over https, or over plain http to this machine.
 
 ## Sandboxed agents
 
@@ -196,7 +197,8 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 | `PUT /{scope}/docs/{doc}/state` | Set the doc's `status`, its `work` or both: `{"status": "in_discussion", "work": "in_review"}`. Answers both, the revision and whether the text changed |
 | `GET`, `POST /{scope}/docs/{doc}/comments`, `POST …/comments/{id}/replies` | Comments and replies |
 | `GET /{scope}/docs/{doc}/review?wait=N`, `POST …/review/done` | Wait up to a minute for a round, and answer it |
-| `GET /search?q=…` | Search, with matched words in `[` and `]` |
+| `POST /{scope}/docs/{doc}/handoff` | Record where the agent that waits on the doc works: its project, worktree, branch, commit and uncommitted count. Answers `recorded: false` when the latest record already shows that state |
+| `GET /search?q=…` | Search, with matched words in `[` and `]`. `kind`, `disposition` and `all=true` filter as `ag search` does |
 | `GET /{scope}/memory`, `GET`, `PUT /{scope}/memory/{path}` | Agents' memory notes: markdown under the scope's `memory/` folder |
 | `GET /p/<project>/sheets`, `GET`, `PUT /p/<project>/sheets/{sheet}/tabs/{tab}` | The sheets with their tabs, and one tab's CSV as `text`, read or written whole. A new tab joins the sheet |
 | `GET /p/<project>/pages`, `PUT /p/<project>/pages/{page}` | The pages with their sizes, and a page replaced whole: `files`, each a `path` inside the page and its `content` in base64, one of them `index.html` |
