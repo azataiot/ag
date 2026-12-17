@@ -41,6 +41,10 @@ pub enum ApprovalKind {
     // Opening a mail room, for an agent that its person has not let open
     // rooms on its own. The subject is the room's name.
     Room,
+    // A new tag an agent proposes, `#name`, with each session's reason in
+    // the details. It waits until a person decides, whenever that is: it
+    // does not lapse with time or with the sessions that asked.
+    Tag,
 }
 
 impl ApprovalKind {
@@ -51,6 +55,7 @@ impl ApprovalKind {
             ApprovalKind::Step => "step",
             ApprovalKind::Skill => "skill",
             ApprovalKind::Room => "room",
+            ApprovalKind::Tag => "tag",
         }
     }
 
@@ -61,8 +66,9 @@ impl ApprovalKind {
             "step" => Ok(ApprovalKind::Step),
             "skill" => Ok(ApprovalKind::Skill),
             "room" => Ok(ApprovalKind::Room),
+            "tag" => Ok(ApprovalKind::Tag),
             other => Err(Error::invalid(format!(
-                "{other:?} is not a kind of approval: use secret, merge, step, skill or room"
+                "{other:?} is not a kind of approval: use secret, merge, step, skill, room or tag"
             ))),
         }
     }
@@ -136,6 +142,7 @@ impl Approval {
             ApprovalKind::Merge | ApprovalKind::Step => format!("run {first}"),
             ApprovalKind::Skill => first.to_string(),
             ApprovalKind::Room => format!("open the room {first}"),
+            ApprovalKind::Tag => format!("add the tag {first}"),
         }
     }
 }
@@ -235,17 +242,25 @@ fn approval_row(row: &Row) -> rusqlite::Result<Approval> {
     let stored: String = row.get(8)?;
     let expires_at: i64 = row.get(10)?;
     let ended: Option<i64> = row.get(15)?;
-    let kind: String = row.get(2)?;
+    let kind = ApprovalKind::parse(&row.get::<_, String>(2)?).unwrap_or(ApprovalKind::Step);
+    // A tag proposal waits for a person, however long, and outlives the
+    // sessions on it.
+    let lasting = kind == ApprovalKind::Tag;
     Ok(Approval {
         id: row.get(0)?,
         project: row.get(1)?,
-        kind: ApprovalKind::parse(&kind).unwrap_or(ApprovalKind::Step),
+        kind,
         subject: row.get(3)?,
         details: row.get(4)?,
         asked_by: row.get(5)?,
         person: row.get(6)?,
         session: row.get(7)?,
-        state: state_at(&stored, expires_at, ended.is_some(), now()),
+        state: state_at(
+            &stored,
+            if lasting { i64::MAX } else { expires_at },
+            ended.is_some() && !lasting,
+            now(),
+        ),
         created_at: row.get(9)?,
         expires_at,
         decided_by: row.get(11)?,
@@ -271,6 +286,11 @@ impl Db {
                 "an approval needs a kind: secret, merge, step, skill or room",
             ));
         };
+        if kind == ApprovalKind::Tag {
+            return Err(Error::invalid(
+                "a new tag is asked for with `ag tags propose` or the propose_tag tool",
+            ));
+        }
         text(&ask.subject, "subject", MAX_SUBJECT, false)?;
         text(&ask.details, "details", MAX_DETAILS, true)?;
         let ttl = ask.ttl.unwrap_or(DEFAULT_ASK_TTL);
@@ -389,6 +409,11 @@ impl Db {
             text(note, "note", MAX_NOTE, true)?;
         }
         let approval = self.approval(id)?;
+        if approval.kind == ApprovalKind::Tag {
+            return Err(Error::invalid(format!(
+                "approval {id} proposes a tag, which `ag tags approve` or `ag tags decline` decides"
+            )));
+        }
         self.check_may_decide(by, &approval)?;
         match approval.state {
             ApprovalState::Pending => {}
@@ -443,7 +468,7 @@ impl Db {
     }
 
     // Whether this person decides this question; errors say who does.
-    fn check_may_decide(&self, by: &Actor, approval: &Approval) -> Result<()> {
+    pub(super) fn check_may_decide(&self, by: &Actor, approval: &Approval) -> Result<()> {
         match approval.kind {
             ApprovalKind::Secret if by.person_id != self.approval_person_id(approval.id)? => {
                 Err(Error::permission(format!(
@@ -468,6 +493,14 @@ impl Db {
                 )))
             }
             ApprovalKind::Room => Ok(()),
+            // Each person whose agent proposed or joined the tag decides it.
+            ApprovalKind::Tag if !self.on_tag_approval(by.person_id, approval.id)? => {
+                Err(Error::permission(format!(
+                    "only {}, whose agent proposed it, decides a proposed tag",
+                    self.tag_deciders(approval.id)?.join(" or ")
+                )))
+            }
+            ApprovalKind::Tag => Ok(()),
             ApprovalKind::Merge | ApprovalKind::Step => {
                 self.check_access(by, &approval.project, Level::Write)
             }

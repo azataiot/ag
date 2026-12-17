@@ -547,6 +547,14 @@ struct Args {
     expires_in: Option<String>,
     #[serde(default)]
     never: bool,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+    #[serde(default)]
+    add: Vec<String>,
+    #[serde(default)]
+    remove: Vec<String>,
 }
 
 fn need<T>(value: Option<T>, name: &str) -> ag_core::Result<T> {
@@ -764,9 +772,46 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
             &NewTask {
                 title: need(args.title, "title")?,
                 body: args.body.unwrap_or_default(),
-                tags: Vec::new(),
+                tags: args.tags.unwrap_or_default(),
             },
         )?),
+        "list_tags" => to_value(json!({
+            "tags": super::tags::list_tags(app)?,
+            "proposals": super::tags::proposals(app)?,
+        })),
+        "propose_tag" => to_value(super::tags::propose(
+            app,
+            &actor,
+            &need(args.project.clone(), "project")?,
+            &need(args.name, "name")?,
+            &need(args.reason, "reason")?,
+        )?),
+        "tag_item" => {
+            let change = super::tags::TagChange {
+                tags: args.tags,
+                add: args.add,
+                remove: args.remove,
+            };
+            match (args.doc, args.task) {
+                (Some(doc), None) => to_value(super::tags::tag_doc(
+                    app,
+                    &Viewer(Some(actor)),
+                    project,
+                    &doc,
+                    &change,
+                )?),
+                (None, Some(task)) => to_value(super::tags::tag_task(
+                    app,
+                    &actor,
+                    &need(args.project.clone(), "project")?,
+                    task,
+                    &change,
+                )?),
+                _ => Err(ag_core::Error::invalid(
+                    "tag_item takes a `doc` or a `task`, one of them",
+                )),
+            }
+        }
         "claim_task" | "release_task" | "hand_off_task" | "finish_task" | "reopen_task" => {
             let action = match name {
                 "claim_task" => "claim",
@@ -1024,7 +1069,7 @@ type Tool = (
 const PROJECT: &str = r#""project": {"type": "string", "description": "The project's name. Leave it out for the person's own docs or memory."}"#;
 const DOC: &str = r#""doc": {"type": "string", "description": "The doc's name, as list_docs or search gives it."}"#;
 
-const TOOLS: [Tool; 42] = [
+const TOOLS: [Tool; 45] = [
     (
         "whoami",
         "Who this connection acts as: the person, and the agent and machine when it is an agent session.",
@@ -1162,8 +1207,29 @@ const TOOLS: [Tool; 42] = [
         "add_task",
         "Add an open task to a project.",
         false,
-        r#"TASK_PROJECT, "title": {"type": "string", "description": "One line."}, "body": {"type": "string", "description": "Markdown: what to do, and how to tell it is done."}"#,
+        r#"TASK_PROJECT, "title": {"type": "string", "description": "One line."}, "body": {"type": "string", "description": "Markdown: what to do, and how to tell it is done."}, "tags": {"type": "array", "items": {"type": "string"}, "description": "Tags in use, as list_tags gives them."}"#,
         &["project", "title"],
+    ),
+    (
+        "list_tags",
+        "Every tag, each with what it is for, its state and its aliases, and the proposed tags that wait on a person. Use a tag in use before you propose one.",
+        true,
+        "",
+        &[],
+    ),
+    (
+        "propose_tag",
+        "Propose a tag the list lacks, with a one-line reason. A name that is a tag in use, or an alias of one, answers that tag (`existing`): use it. `close` names a tag in use that is close to the name: use it if it fits. A new tag waits on your person's yes in the approvals queue; until then only sessions on its proposal put it on items, and another session that proposes the same name joins the proposal. A declined tag comes off every item.",
+        false,
+        r#""project": {"type": "string", "description": "The project you work in, where the question waits."}, "name": {"type": "string", "description": "Lowercase letters, digits and hyphens, such as macos-sonoma."}, "reason": {"type": "string", "description": "One line: what the tag is for and why the items need it."}"#,
+        &["project", "name", "reason"],
+    ),
+    (
+        "tag_item",
+        "Change the tags of a doc or a task: `add` puts tags on after the ones it has, `remove` takes some off, or `tags` sets them all. An alias is saved as its tag; a name that is no tag is refused with the closest one.",
+        false,
+        r#"PROJECT, DOC, TASK, "add": {"type": "array", "items": {"type": "string"}}, "remove": {"type": "array", "items": {"type": "string"}}, "tags": {"type": "array", "items": {"type": "string"}}"#,
+        &[],
     ),
     (
         "claim_task",

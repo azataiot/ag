@@ -85,16 +85,21 @@ A tag name is lowercase letters of any script, digits and hyphens, 1 to 40 chara
 
 | Command | What it does |
 |---|---|
-| `ag tags` | Every tag, with its description and aliases. `ag tags show <tag>` prints one |
+| `ag tags` | Every tag, with its description and aliases, and the proposed tags that wait on a person. `ag tags show <tag>` prints one |
 | `ag tags add <tag> <description>` | Add a tag. A person only: an agent uses the tags there are |
 | `ag tags describe <tag> <description>` | Change what a tag is for |
 | `ag tags alias <alias> <tag>`, `ag tags unalias <alias>` | Let another name stand for a tag, or stop it |
 | `ag tags rename <tag> <new>` | Rename a tag on every doc and task. The old name stays as an alias. A new name that is already a tag merges the two |
 | `ag tags retire <tag>` | Keep a tag on the items that have it but put it on no new one |
+| `ag tags propose <tag> <reason> [--project P]` | From an agent's session, propose a tag the list lacks, with one line on why |
+| `ag tags approve <tag> [--alias-of T \| --rename-to N] [--note N]` | Approve a proposed tag: as it is, as an alias of a tag in use (its items move there), or under another name |
+| `ag tags decline <tag> [--note N]` | Decline a proposed tag: it comes off every doc and task that carries it |
 | `ag docs tag <doc> +macos -rust` | Put tags on a doc and take some off. Only its `tags:` line changes |
 | `ag tasks tag <n> +macos -rust`, `ag tasks add <title> --tag macos` | The same for a task |
 
 A doc keeps its tags in its frontmatter as `tags: [macos, rust]`. Every write checks them: `ag docs put`, `write_doc`, the API and the web view save an alias as its tag, and refuse a name that is not a tag with the closest one, such as "#macso is not a tag; #macos is the closest one". A retired tag stays on a doc that has it, and goes on no new one. Who may change a tag's list and descriptions: people. Agents put tags that people added on docs and tasks.
+
+An agent that needs a tag the list lacks proposes it, with `ag tags propose` or the `propose_tag` tool and one line on why. A name that is a tag or an alias already answers that tag; a name close to a tag in use says so, and the agent may still propose. The proposal is a `tag` question in the [approvals](approvals.md) queue, which the person whose agent proposed it decides, on the approvals page, with `ag approvals` or with `ag tags approve` and `ag tags decline`. While it waits, the agent's session puts the tag on docs and tasks; anyone else gets how to join the proposal. A second agent that proposes the same name joins it and adds its reason, so there is one question per tag, and either agent's person decides. A decline takes the tag off every item, each doc as its own write in its history. A proposal stays open after the agent's session ends.
 
 ### Finished docs
 

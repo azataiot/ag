@@ -4,7 +4,7 @@
 
 use super::{Remote, doc_path, encode, scope_path};
 use crate::Result;
-use crate::server::db::{Tag, Tagged};
+use crate::server::db::{Approval, Proposed, Tag, TagProposal, Tagged};
 use crate::tags::normalize;
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +23,17 @@ pub struct DocTagged {
     pub tags: Vec<String>,
     pub revision: String,
     pub changed: bool,
+}
+
+// What deciding a proposed tag did: the tag its items carry now, none when
+// it was declined, and how many docs changed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagDecided {
+    pub from: String,
+    #[serde(default)]
+    pub to: Option<String>,
+    pub docs: usize,
+    pub approval: Approval,
 }
 
 #[derive(Serialize)]
@@ -106,5 +117,42 @@ impl Remote {
     ) -> Result<Tagged> {
         let path = format!("{}/tasks/{id}/tags", scope_path(Some(project))?);
         self.send("PUT", &path, &Change { add, remove })
+    }
+
+    pub fn tag_proposals(&self) -> Result<Vec<TagProposal>> {
+        self.get("/tags/proposals")
+    }
+
+    // An agent proposes a tag the list lacks, or joins its open proposal.
+    pub fn propose_tag(&self, project: &str, name: &str, reason: &str) -> Result<Proposed> {
+        self.send(
+            "POST",
+            "/tags/proposals",
+            &serde_json::json!({"name": name, "reason": reason, "project": project}),
+        )
+    }
+
+    // A person approves a proposed tag: as it is, as an alias of a tag in
+    // use, or under another name.
+    pub fn approve_tag(
+        &self,
+        name: &str,
+        alias_of: Option<&str>,
+        rename_to: Option<&str>,
+        note: Option<&str>,
+    ) -> Result<TagDecided> {
+        self.send(
+            "POST",
+            &format!("{}/approve", tag_path(name)?),
+            &serde_json::json!({"alias_of": alias_of, "rename_to": rename_to, "note": note}),
+        )
+    }
+
+    pub fn decline_tag(&self, name: &str, note: Option<&str>) -> Result<TagDecided> {
+        self.send(
+            "POST",
+            &format!("{}/decline", tag_path(name)?),
+            &serde_json::json!({"note": note}),
+        )
     }
 }

@@ -11,7 +11,7 @@ use super::{WRITE_TURN, blocking, failed, reader, scope_of, writer};
 use crate::serve::{App, Shared, Viewer};
 use ag_core::docs::{self, Base, Scope};
 use ag_core::server::Actor;
-use ag_core::server::db::{Db, Tag, Tagged};
+use ag_core::server::db::{Db, Proposed, Tag, TagDecision, TagProposal, Tagged};
 use ag_core::tags as names;
 use axum::Json;
 use axum::Router;
@@ -33,6 +33,9 @@ pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Ro
         )
         .route(&at("/tags/{tag}/rename"), post(rename))
         .route(&at("/tags/{tag}/retire"), post(retire))
+        .route(&at("/tags/proposals"), get(open).post(proposed))
+        .route(&at("/tags/{tag}/approve"), post(approve))
+        .route(&at("/tags/{tag}/decline"), post(decline))
         .route(&at("/p/{project}/docs/{doc}/tags"), put(project_doc))
         .route(&at("/u/docs/{doc}/tags"), put(user_doc))
         .route(&at("/p/{project}/tasks/{id}/tags"), put(task))
@@ -188,6 +191,19 @@ fn rename_everywhere(
     let actor = actor_of(viewer)?;
     let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
     let renamed = with_db(app, |db| db.rename_tag(actor, from, to))?;
+    let docs = retag_docs(app, viewer, &renamed.from, Some(&renamed.to))?;
+    Ok(RenameDone {
+        from: renamed.from,
+        to: renamed.to,
+        merged: renamed.merged,
+        docs,
+    })
+}
+
+// Moves a tag on every doc in every scope that carries it to another tag,
+// or with none takes it off them, each doc as its own write in its history.
+// The caller holds the write turn. Answers how many docs changed.
+fn retag_docs(app: &App, viewer: &Viewer, from: &str, to: Option<&str>) -> ag_core::Result<usize> {
     let mut scopes: Vec<Option<String>> = vec![None];
     scopes.extend(docs::projects(&app.home)?.into_iter().map(Some));
     let mut moved = 0;
@@ -206,14 +222,17 @@ fn rename_everywhere(
             let before = names::doc_tags(&text);
             let carries = before
                 .iter()
-                .any(|t| names::normalize(t).is_ok_and(|t| t == renamed.from));
+                .any(|t| names::normalize(t).is_ok_and(|t| t == from));
             if !carries {
                 continue;
             }
             let mut tags: Vec<String> = Vec::new();
             for tag in &before {
                 let tag = match names::normalize(tag) {
-                    Ok(t) if t == renamed.from => renamed.to.clone(),
+                    Ok(t) if t == from => match to {
+                        Some(to) => to.to_string(),
+                        None => continue,
+                    },
                     Ok(t) => t,
                     Err(_) => tag.clone(),
                 };
@@ -234,20 +253,79 @@ fn rename_everywhere(
                     moved += 1;
                 }
                 Ok(_) => {}
-                Err(e) => eprintln!(
-                    "ag: #{} stays on {} for now: {e}",
-                    renamed.from,
-                    doc.path.display()
-                ),
+                Err(e) => eprintln!("ag: #{from} stays on {} for now: {e}", doc.path.display()),
             }
         }
     }
-    Ok(RenameDone {
-        from: renamed.from,
-        to: renamed.to,
-        merged: renamed.merged,
-        docs: moved,
+    Ok(moved)
+}
+
+// What deciding a proposed tag did, for the answer.
+#[derive(Serialize)]
+pub(in crate::serve) struct Decided {
+    pub(in crate::serve) from: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(in crate::serve) to: Option<String>,
+    // The docs whose `tags:` line changed.
+    pub(in crate::serve) docs: usize,
+    pub(in crate::serve) approval: ag_core::server::db::Approval,
+}
+
+// A person decides a proposed tag; the docs that carry it follow, moved to
+// the tag it became or, when it was declined, taken off.
+pub(in crate::serve) fn decide(
+    app: &App,
+    viewer: &Viewer,
+    tag: &str,
+    decision: &TagDecision,
+    note: Option<&str>,
+) -> ag_core::Result<Decided> {
+    let actor = actor_of(viewer)?;
+    let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let decided = with_db(app, |db| db.decide_tag(actor, tag, decision, note))?;
+    let docs = if decided.to.as_deref() == Some(decided.from.as_str()) {
+        0
+    } else {
+        retag_docs(app, viewer, &decided.from, decided.to.as_deref())?
+    };
+    Ok(Decided {
+        from: decided.from,
+        to: decided.to,
+        docs,
+        approval: decided.approval,
     })
+}
+
+// Decides the tag a question in the approvals queue proposes: a yes
+// approves it as it was proposed, a no declines it.
+pub(in crate::serve) fn decide_question(
+    app: &App,
+    viewer: &Viewer,
+    approval: &ag_core::server::db::Approval,
+    yes: bool,
+    note: Option<&str>,
+) -> ag_core::Result<ag_core::server::db::Approval> {
+    let tag = approval.subject.trim_start_matches('#');
+    let decision = if yes {
+        TagDecision::Approve
+    } else {
+        TagDecision::Decline
+    };
+    Ok(decide(app, viewer, tag, &decision, note)?.approval)
+}
+
+pub(in crate::serve) fn propose(
+    app: &App,
+    actor: &Actor,
+    project: &str,
+    name: &str,
+    reason: &str,
+) -> ag_core::Result<Proposed> {
+    with_db(app, |db| db.propose_tag(actor, project, name, reason))
+}
+
+pub(in crate::serve) fn proposals(app: &App) -> ag_core::Result<Vec<TagProposal>> {
+    with_db(app, |db| db.tag_proposals())
 }
 
 pub(in crate::serve) fn tag_task(
@@ -490,5 +568,130 @@ async fn task(
             Err(e) => failed(&app, &e),
         },
     )
+    .await
+}
+
+#[derive(Deserialize)]
+struct Proposal {
+    name: String,
+    reason: String,
+    project: String,
+}
+
+// A proposal's decision: approve it as proposed, as an alias of a tag in
+// use, or under another name.
+#[derive(Deserialize, Default)]
+pub(in crate::serve) struct Approve {
+    #[serde(default)]
+    pub(in crate::serve) alias_of: Option<String>,
+    #[serde(default)]
+    pub(in crate::serve) rename_to: Option<String>,
+    #[serde(default)]
+    pub(in crate::serve) note: Option<String>,
+}
+
+impl Approve {
+    pub(in crate::serve) fn decision(&self) -> ag_core::Result<TagDecision> {
+        let pick = |s: &Option<String>| s.clone().filter(|s| !s.trim().is_empty());
+        match (pick(&self.alias_of), pick(&self.rename_to)) {
+            (Some(_), Some(_)) => Err(ag_core::Error::invalid(
+                "approve a tag as an alias or under another name, not both",
+            )),
+            (Some(tag), None) => Ok(TagDecision::AliasOf(tag)),
+            (None, Some(name)) => Ok(TagDecision::RenameTo(name)),
+            (None, None) => Ok(TagDecision::Approve),
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct Decline {
+    #[serde(default)]
+    note: Option<String>,
+}
+
+async fn open(State(app): Shared, viewer: Viewer) -> Response {
+    if let Err(response) = reader(viewer) {
+        return response;
+    }
+    blocking(move || match proposals(&app) {
+        Ok(found) => Json(found).into_response(),
+        Err(e) => failed(&app, &e),
+    })
+    .await
+}
+
+async fn proposed(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Json(input): Json<Proposal>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(
+        move || match propose(&app, &actor, &input.project, &input.name, &input.reason) {
+            Ok(done) if done.existing => Json(done).into_response(),
+            Ok(done) => (StatusCode::CREATED, Json(done)).into_response(),
+            Err(e) => failed(&app, &e),
+        },
+    )
+    .await
+}
+
+async fn approve(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(tag): Path<String>,
+    Json(input): Json<Approve>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        let done = input.decision().and_then(|decision| {
+            decide(
+                &app,
+                &Viewer(Some(actor)),
+                &tag,
+                &decision,
+                input.note.as_deref(),
+            )
+        });
+        match done {
+            Ok(done) => Json(done).into_response(),
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
+}
+
+async fn decline(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(tag): Path<String>,
+    Json(input): Json<Decline>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        match decide(
+            &app,
+            &Viewer(Some(actor)),
+            &tag,
+            &TagDecision::Decline,
+            input.note.as_deref(),
+        ) {
+            Ok(done) => Json(done).into_response(),
+            Err(e) => failed(&app, &e),
+        }
+    })
     .await
 }

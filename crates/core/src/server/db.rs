@@ -17,6 +17,7 @@ mod place;
 mod runs;
 mod secrets;
 mod skill_syncs;
+mod tag_proposals;
 mod tags;
 mod tasks;
 
@@ -54,6 +55,7 @@ pub use secrets::{
     SecretVersion, SecretsOfEnv, encode as encode_ciphertext, in_use,
 };
 pub use skill_syncs::SkillSync;
+pub use tag_proposals::{ProposalReason, Proposed, TagDecided, TagDecision, TagProposal};
 pub use tags::{Tag, TagState, Tagged};
 pub use tasks::{Task, TaskFilter, TaskState, TaskStep};
 

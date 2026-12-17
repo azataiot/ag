@@ -136,6 +136,10 @@ pub(super) fn row(db: &Db, viewer: &Viewer, now: i64, a: &Approval) -> ApprovalR
             ag_core::server::db::ApprovalKind::Secret
             | ag_core::server::db::ApprovalKind::Skill
             | ag_core::server::db::ApprovalKind::Room => a.person.clone(),
+            ag_core::server::db::ApprovalKind::Tag => db
+                .tag_deciders(a.id)
+                .map(|people| people.join(" or "))
+                .unwrap_or_else(|_| a.person.clone()),
             _ => format!("anyone who writes in {}", a.project),
         },
     }
@@ -271,9 +275,30 @@ pub(super) async fn decide(
             return app.fail(StatusCode::UNAUTHORIZED, "sign in to answer");
         };
         let note = input.note.trim();
-        let decided = {
+        let note_given = (!note.is_empty()).then_some(note);
+        let tag_question = {
             let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
-            let note = (!note.is_empty()).then_some(note);
+            db.approval(id)
+                .ok()
+                .filter(|a| a.kind == ag_core::server::db::ApprovalKind::Tag)
+        };
+        let decided = if let Some(question) = tag_question {
+            if always {
+                Err(ag_core::Error::invalid(
+                    "a proposed tag is approved or denied, never always",
+                ))
+            } else {
+                super::api::tags::decide_question(
+                    &app,
+                    &Viewer(Some(actor.clone())),
+                    &question,
+                    yes,
+                    note_given,
+                )
+            }
+        } else {
+            let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
+            let note = note_given;
             if always {
                 db.approve_room_always(&actor, id, note)
             } else {

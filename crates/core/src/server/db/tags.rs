@@ -167,7 +167,7 @@ impl Db {
             .map_err(sql)
     }
 
-    fn alias_of(&self, name: &str) -> Result<Option<String>> {
+    pub(super) fn alias_of(&self, name: &str) -> Result<Option<String>> {
         self.conn
             .query_row(
                 "SELECT tag FROM tag_aliases WHERE alias = ?1",
@@ -452,9 +452,10 @@ impl Db {
                 )),
                 Some(TagState::Pending) if !kept && !self.on_proposal(by, &tag)? => {
                     problems.push(format!(
-                        "#{tag} waits on a person's approval, and only the sessions that \
-                         proposed it use it until then: join its proposal with \
-                         `ag tags propose {tag} \"why\"`"
+                        "#{tag} waits on a person's approval, and only the sessions on its \
+                         proposal use it until then: an agent joins the proposal with \
+                         `ag tags propose {tag} \"why\"`, and a person approves it with \
+                         `ag tags approve {tag}`"
                     ))
                 }
                 _ => {}
@@ -492,13 +493,7 @@ impl Db {
     // Why a name is refused: no such tag, with the closest one if a name
     // is close, and how a new tag comes to be.
     fn unknown(&self, name: &str) -> String {
-        let mut known: Vec<String> = Vec::new();
-        if let Ok(mut stmt) = self.conn.prepare(
-            "SELECT name FROM tags WHERE state != 'retired' UNION SELECT alias FROM tag_aliases",
-        ) && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0))
-        {
-            known.extend(rows.flatten());
-        }
+        let known = self.known_names();
         let near = match closest(name, known.iter().map(String::as_str)) {
             Some(near) => format!("; #{near} is the closest one"),
             None => String::new(),
@@ -508,6 +503,18 @@ impl Db {
              `ag tags add {name} \"what it is for\"`, and an agent proposes one with \
              `ag tags propose {name} \"why\"`; `ag tags` lists them all"
         )
+    }
+
+    // Every name a write may use: the tags in use or waiting, and aliases.
+    pub(super) fn known_names(&self) -> Vec<String> {
+        let mut known: Vec<String> = Vec::new();
+        if let Ok(mut stmt) = self.conn.prepare(
+            "SELECT name FROM tags WHERE state != 'retired' UNION SELECT alias FROM tag_aliases",
+        ) && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0))
+        {
+            known.extend(rows.flatten());
+        }
+        known
     }
 
     // The tags of a task, sheet or page, in the order they were written.

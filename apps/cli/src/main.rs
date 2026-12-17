@@ -712,7 +712,7 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         return Ok(remote_cmd::sessions()?.into());
     }
     if let Command::Tags { action } = cli.command {
-        return Ok(tags_cmd::run(action)?.into());
+        return Ok(tags_cmd::run(&std::env::current_dir()?, action)?.into());
     }
     if let Command::Tasks { action } = cli.command {
         return Ok(tasks_cmd::run(&std::env::current_dir()?, action)?.into());
