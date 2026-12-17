@@ -105,6 +105,8 @@ An agent that needs a tag the list lacks proposes it, with `ag tags propose` or 
 
 A `#name` in any search keeps only what carries that tag: `ag search "#macos"`, the `search` tool, the search page and the palette. An alias finds its tag, so `#osx` finds the docs tagged `#macos`. Several tags must all match, and words beside them still have to appear: `dock #macos #rust`. `ag search --tag macos` adds a tag without the `#`, and the `search` tool takes `tags`. In the palette, typing `#` offers the tags that start with what you typed, the most used first, with how many docs and tasks carry each; picking one puts it in the box. A `#name` there also keeps only the tasks with that tag. Counts take only the projects you may read. `ag search` and `ag docs list` print each doc's tags.
 
+In the [web view](web-view.md), docs and tasks show their tags as chips that search by the tag, a proposed tag as a dashed chip, and **Tags** (`/tags`) lists every tag with its description, counts, aliases and the open proposals.
+
 ### Finished docs
 
 A doc is finished when its `work` is `done` or `dropped`, its `status` is `declined` or `superseded`, it is `approved` with `work: none`, or its `disposition` is `archive` or `superseded`. A `status` of `done` or `final` from before the sets counts too. `ag search` and the project page leave finished docs out by default. A doc with `disposition: partial` stays in the list with a label. The project page filters by type, status, work and disposition. The search page of the web view shows every doc.

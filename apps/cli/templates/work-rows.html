@@ -1,8 +1,9 @@
+{% import "macros.html" as m %}
 {% macro task_row(t) %}
 <li><div class="row" data-ui-key="board-task" data-ui-item="{{ t.id }}">
 <span class="row-main">
 <a class="row-title" dir="auto" href="/p/{{ t.project }}/tasks/{{ t.id }}">#{{ t.id }} {{ t.title }}</a>
-<span class="row-meta"><span class="badge {{ t.badge.class }}">{{ t.badge.label }}</span><a href="/p/{{ t.project }}">{{ t.project }}</a><span class="dot-sep" dir="auto">{{ t.who }}</span><span class="dot-sep" title="{{ t.when.full }}">{{ t.when.short }}</span></span>
+<span class="row-meta"><span class="badge {{ t.badge.class }}">{{ t.badge.label }}</span><a href="/p/{{ t.project }}">{{ t.project }}</a><span class="dot-sep" dir="auto">{{ t.who }}</span><span class="dot-sep" title="{{ t.when.full }}">{{ t.when.short }}</span>{% call m::tag_links(t.tags) %}{% endcall %}</span>
 {%- if let Some(note) = t.note %}
 <span class="snippet" dir="auto">{{ note }}</span>
 {%- endif %}

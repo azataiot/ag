@@ -46,6 +46,7 @@ pub(super) struct TaskRow {
     pub(super) who: String,
     pub(super) when: Ago,
     pub(super) note: Option<String>,
+    pub(super) tags: Vec<view::TagChip>,
 }
 
 // A run's row, here, on the runs page and on its task's page: it links to
@@ -178,7 +179,8 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
             worktree: s.worktree,
         })
         .collect();
-    let row = |t: &Task| task_row(now, t);
+    let look = app.tag_look();
+    let row = |t: &Task| task_row(now, t, &look);
     let claimed = tasks
         .iter()
         .filter(|t| t.state == TaskState::Claimed)
@@ -287,7 +289,7 @@ pub(super) fn task_badge(state: TaskState) -> Badge {
     }
 }
 
-pub(super) fn task_row(now: i64, t: &Task) -> TaskRow {
+pub(super) fn task_row(now: i64, t: &Task, look: &view::TagLook) -> TaskRow {
     let who = match (t.state, &t.holder, &t.handed_to) {
         (TaskState::Open, _, Some(to)) => format!("handed to {to}"),
         (TaskState::Open, _, None) => "anyone".to_string(),
@@ -302,5 +304,6 @@ pub(super) fn task_row(now: i64, t: &Task) -> TaskRow {
         who,
         when: view::ago(now, t.updated_at),
         note: t.note.clone(),
+        tags: look.chips(&t.tags),
     }
 }

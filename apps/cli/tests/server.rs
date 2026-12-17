@@ -2879,6 +2879,167 @@ fn an_agent_proposes_a_tag_and_its_person_decides() {
 }
 
 #[test]
+fn tags_show_as_chips_with_their_own_page_and_cards_in_the_web_view() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+    let http = client();
+    let url = |path: &str| format!("{}{path}", server.base);
+    let run = |machine: &str, args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut command = sb.command(env!("CARGO_BIN_EXE_ag"), machine, &sb.root, args);
+        if machine == "dev" {
+            command.env("CLAUDE_CODE_SESSION_ID", "c-1");
+        }
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for machine in ["dev", "home"] {
+        text(&run(
+            machine,
+            &["remote", "set", &server.base, "--machine", machine],
+            "",
+        ));
+        text(&run(machine, &["remote", "login"], &format!("{token}\n")));
+    }
+    text(&run(
+        "home",
+        &["tags", "add", "macos", "Apple's desktop system"],
+        "",
+    ));
+    text(&run("home", &["tags", "alias", "osx", "macos"], ""));
+    text(&run(
+        "dev",
+        &[
+            "tags",
+            "propose",
+            "sonoma",
+            "notes for macOS 15",
+            "--project",
+            "demo",
+        ],
+        "",
+    ));
+    text(&run(
+        "dev",
+        &["docs", "put", "dock", "-", "--project", "demo"],
+        "---\ntitle: Dock\ntags: [osx, sonoma]\n---\n\n# Dock\n",
+    ));
+    text(&run(
+        "dev",
+        &[
+            "tasks",
+            "add",
+            "Fix the dock",
+            "--project",
+            "demo",
+            "--tag",
+            "macos",
+        ],
+        "",
+    ));
+
+    let signed = http
+        .post(&url("/sign-in"))
+        .header("Origin", &server.base)
+        .send_form([("token", token.as_str()), ("next", "/")])
+        .unwrap();
+    let cookie = signed
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let page = |path: &str| {
+        let mut got = http
+            .get(&url(path))
+            .header("Cookie", &cookie)
+            .call()
+            .unwrap();
+        assert_eq!(got.status().as_u16(), 200, "{path}");
+        got.body_mut().read_to_string().unwrap()
+    };
+
+    // A doc row carries its tags as chips, an alias shown as its tag, and
+    // a tag that waits on a person as a dashed chip.
+    let chip =
+        r##"data-tag-href="/search?q=%23macos" title="Apple&#39;s desktop system">#macos</span>"##;
+    let pending = r##"<span class="tag-chip pending" data-tag-href="/search?q=%23sonoma""##;
+    let project = page("/p/demo");
+    assert!(project.contains(chip), "{project}");
+    assert!(project.contains(pending), "{project}");
+    assert!(!project.contains("#osx"), "{project}");
+    // The doc page and a task link the chip to a search by that tag.
+    let link = r##"<a class="tag-chip" href="/search?q=%23macos""##;
+    let doc = page("/p/demo/docs/dock");
+    assert!(doc.contains(link), "{doc}");
+    assert!(page("/p/demo/tasks/1").contains(link));
+    assert!(page("/board").contains(link));
+
+    // A search by a tag names the tag and finds its docs and tasks.
+    let found = page("/search?q=%23osx");
+    assert!(found.contains(r#"href="/tags#tag-macos""#), "{found}");
+    assert!(found.contains("Apple&#39;s desktop system"), "{found}");
+    assert!(found.contains("Fix the dock"), "{found}");
+    assert!(found.contains("/p/demo/docs/dock"), "{found}");
+    assert!(page("/search?q=%23nope").contains("is not a tag"));
+
+    // The Tags page lists every tag, its aliases and what is proposed.
+    let tags = page("/tags");
+    assert!(tags.contains(r#"id="tag-macos""#), "{tags}");
+    assert!(tags.contains("#osx"), "{tags}");
+    assert!(tags.contains("notes for macOS 15"), "{tags}");
+    assert!(tags.contains(r#"href="/approvals#a1""#), "{tags}");
+
+    // The approvals queue shows a tag card that can make it an alias.
+    let approvals = page("/approvals");
+    assert!(approvals.contains("tag-card"), "{approvals}");
+    assert!(approvals.contains("notes for macOS 15"), "{approvals}");
+    assert!(
+        approvals.contains(r#"action="/approvals/1/alias""#),
+        "{approvals}"
+    );
+    let decided = http
+        .post(&url("/approvals/1/alias"))
+        .header("Cookie", &cookie)
+        .header("Origin", &server.base)
+        .send_form([("note", ""), ("to", "#macos")])
+        .unwrap();
+    assert_eq!(decided.status().as_u16(), 303);
+    let listed = text(&run("home", &["tags"], ""));
+    assert!(listed.contains("#sonoma"), "{listed}");
+    assert!(!listed.contains("proposed"), "{listed}");
+    let doc = std::fs::read_to_string(data_dir.join("projects/demo/docs/dock/index.md")).unwrap();
+    assert!(doc.contains("tags: [macos]"), "{doc}");
+    assert!(!page("/p/demo").contains("tag-chip pending"));
+}
+
+#[test]
 fn a_runner_takes_a_run_over_the_api() {
     let sb = Sandbox::new();
     let data_dir = sb.root.join("server-data");

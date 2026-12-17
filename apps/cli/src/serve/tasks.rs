@@ -66,6 +66,7 @@ struct TaskPage {
     title: String,
     body: String,
     badge: Badge,
+    tags: Vec<view::TagChip>,
     created_by: String,
     created: Ago,
     holder: Option<String>,
@@ -120,13 +121,18 @@ fn render_list(app: &App, viewer: &Viewer, project: Option<String>) -> Response 
         Err(e) => return app.fail_error(&e),
     };
     let now = view::now();
+    let look = app.tag_look();
     let of = |state: TaskState| tasks.iter().filter(move |t| t.state == state);
-    let claimed = of(TaskState::Claimed).map(|t| task_row(now, t)).collect();
-    let open = of(TaskState::Open).map(|t| task_row(now, t)).collect();
+    let claimed = of(TaskState::Claimed)
+        .map(|t| task_row(now, t, &look))
+        .collect();
+    let open = of(TaskState::Open)
+        .map(|t| task_row(now, t, &look))
+        .collect();
     let done_total = of(TaskState::Done).count();
     let done = of(TaskState::Done)
         .take(DONE_SHOWN)
-        .map(|t| task_row(now, t))
+        .map(|t| task_row(now, t, &look))
         .collect();
     let mut crumbs = vec![home_crumb()];
     if let Some(p) = &project {
@@ -270,6 +276,7 @@ fn render_task(
         layout: Layout::new(&format!("#{id} {}", task.title), crumbs).with_section("tasks"),
         project: project.to_string(),
         id,
+        tags: app.tag_look().chips(&task.tags),
         body: if task.body.trim().is_empty() {
             String::new()
         } else {

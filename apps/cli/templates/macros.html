@@ -13,11 +13,23 @@
 <span>{{ r.kind.label }}</span>
 {%- if let Some(ctx) = r.context %}<span class="dot-sep">{{ ctx }}</span>{% endif %}
 {%- if r.open > 0 && r.reason.is_none() %}<span class="dot-sep">{{ r.open }} open</span>{% endif %}
+{%- call tag_spans(r.tags) %}{% endcall %}
 </span>
 </span>
 <span class="row-side"><time title="{{ r.when.full }}">{{ r.when.short }}</time><span class="chev" aria-hidden="true"></span></span>
 </a></li>
 {% endmacro %}
+
+{# A row is one link, so its tag chips are spans that base.js opens as a
+   search by the tag; elsewhere they are links. A pending tag is dashed,
+   and the description shows on hover. #}
+{% macro tag_spans(tags) %}
+{%- for t in tags.iter() %}<span class="tag-chip{% if t.pending %} pending{% endif %}" data-tag-href="{{ t.href() }}"{% if t.pending %} title="Waits on a person's approval{% if !t.description.is_empty() %}: {{ t.description }}{% endif %}"{% else if !t.description.is_empty() %} title="{{ t.description }}"{% endif %}>#{{ t.name }}</span>{% endfor %}
+{%- endmacro %}
+
+{% macro tag_links(tags) %}
+{%- for t in tags.iter() %}<a class="tag-chip{% if t.pending %} pending{% endif %}" href="{{ t.href() }}"{% if t.pending %} title="Waits on a person's approval{% if !t.description.is_empty() %}: {{ t.description }}{% endif %}"{% else if !t.description.is_empty() %} title="{{ t.description }}"{% endif %}>#{{ t.name }}</a>{% endfor %}
+{%- endmacro %}
 
 {% macro unread(list, what) %}
 {% if !list.is_empty() %}<div class="alert" role="alert"><p>Some files could not be read, so {{ what }} may be incomplete:</p><ul>{% for u in list %}<li>{{ u }}</li>{% endfor %}</ul></div>{% endif %}

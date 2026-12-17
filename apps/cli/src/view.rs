@@ -267,6 +267,7 @@ pub struct Row {
     pub href: String,
     pub title: String,
     pub kind: Kind,
+    pub tags: Vec<TagChip>,
     pub status: Option<Badge>,
     pub work: Option<Badge>,
     pub context: Option<String>,
@@ -555,6 +556,68 @@ pub fn history_rows(h: &ag_core::docs::History, imported: bool) -> Vec<MetaField
         .into_iter()
         .chain([MetaField::new("Revisions", h.revisions.to_string())])
         .collect()
+}
+
+/// A tag as a chip: a click searches by it, its description shows on
+/// hover, and a tag that waits on a person's approval shows dashed.
+pub struct TagChip {
+    pub name: String,
+    pub description: String,
+    pub pending: bool,
+}
+
+impl TagChip {
+    /// The search page for the tag. A tag name is lowercase letters,
+    /// digits and hyphens, so only the `#` needs escaping.
+    pub fn href(&self) -> String {
+        format!("/search?q=%23{}", self.name)
+    }
+}
+
+/// The vocabulary as chips read it: each tag and alias by name, to the
+/// tag it stands for.
+#[derive(Default)]
+pub struct TagLook {
+    by_name: std::collections::HashMap<String, usize>,
+    tags: Vec<ag_core::server::db::Tag>,
+}
+
+impl TagLook {
+    pub fn of(tags: Vec<ag_core::server::db::Tag>) -> TagLook {
+        let mut by_name = std::collections::HashMap::new();
+        for (at, tag) in tags.iter().enumerate() {
+            by_name.insert(tag.name.clone(), at);
+            for alias in &tag.aliases {
+                by_name.entry(alias.clone()).or_insert(at);
+            }
+        }
+        TagLook { by_name, tags }
+    }
+
+    /// The chips of an item's tags, in its order, an alias as its tag and
+    /// no tag twice. A name the vocabulary lacks, as a doc edited by hand
+    /// may carry, still shows, with no description.
+    pub fn chips(&self, names: &[String]) -> Vec<TagChip> {
+        let mut out: Vec<TagChip> = Vec::new();
+        for name in names {
+            let chip = match self.by_name.get(name).map(|&at| &self.tags[at]) {
+                Some(tag) => TagChip {
+                    name: tag.name.clone(),
+                    description: tag.description.clone(),
+                    pending: tag.state == ag_core::server::db::TagState::Pending,
+                },
+                None => TagChip {
+                    name: name.clone(),
+                    description: String::new(),
+                    pending: false,
+                },
+            };
+            if !out.iter().any(|c| c.name == chip.name) {
+                out.push(chip);
+            }
+        }
+        out
+    }
 }
 
 pub struct Chip {

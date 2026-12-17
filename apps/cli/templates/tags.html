@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block main_class %} class="console tags-page" data-live{% endblock %}
+{% macro counts(docs, tasks) %}<span class="dot-sep">{{ docs }} {% if docs == 1 %}doc{% else %}docs{% endif %}, {{ tasks }} {% if tasks == 1 %}task{% else %}tasks{% endif %}</span>{% endmacro %}
+{% block content %}
+<div class="head">
+<h1>Tags</h1>
+<p class="sub">{% if tags.is_empty() %}No tags yet.{% else if tags.len() == 1 %}1 tag is in use.{% else %}{{ tags.len() }} tags are in use.{% endif %} Tags are shared by every project; counts take only the projects you may read. A click on a tag searches by it.{% if person %} Add one with <code>ag tags add name "what it is for"</code>.{% endif %}</p>
+</div>
+
+<section aria-labelledby="in-use">
+<div class="sec"><h2 id="in-use">In use</h2>{% if !tags.is_empty() %}<span class="count">{{ tags.len() }}</span>{% endif %}</div>
+{% if tags.is_empty() %}
+<p class="calm">A person adds a tag with <code>ag tags add</code>, and an agent proposes one with <code>ag tags propose</code>.</p>
+{% else %}
+<ul class="list">{% for t in tags %}
+<li id="tag-{{ t.chip.name }}"><div class="row">
+<span class="row-main">
+<span class="row-title">{% call m::tag_links(std::slice::from_ref(t.chip)) %}{% endcall %} <span dir="auto">{{ t.chip.description }}</span></span>
+<span class="row-meta">{% call counts(t.docs, t.tasks) %}{% endcall %}{% if !t.aliases.is_empty() %}<span class="dot-sep">aliases: {% for a in t.aliases %}{% if !loop.first %}, {% endif %}#{{ a }}{% endfor %}</span>{% endif %}<span class="dot-sep" dir="auto">{{ t.created_by }}</span><span class="dot-sep" title="{{ t.when.full }}">{{ t.when.short }}</span></span>
+</span>
+</div></li>
+{% endfor %}</ul>
+{% endif %}
+</section>
+
+<section aria-labelledby="proposed">
+<div class="sec"><h2 id="proposed">Proposed</h2>{% if !proposals.is_empty() %}<span class="count">{{ proposals.len() }}</span>{% endif %}</div>
+{% if proposals.is_empty() %}
+<p class="calm">No tag waits on a person. An agent that needs a tag the list lacks proposes it, and the person who started the agent decides on the approvals page.</p>
+{% else %}
+<ul class="list">{% for p in proposals %}
+<li id="tag-{{ p.chip.name }}"><div class="row">
+<span class="row-main">
+<span class="row-title">{% call m::tag_links(std::slice::from_ref(p.chip)) %}{% endcall %} <span class="calm">waits on a person's approval</span></span>
+<span class="row-meta"><a href="/p/{{ p.project }}">{{ p.project }}</a>{% call counts(p.docs, p.tasks) %}{% endcall %}<a class="dot-sep" href="/approvals#a{{ p.approval }}">Decide on the approvals page</a></span>
+<ul class="tag-reasons">{% for r in p.reasons %}<li><span dir="auto">{{ r.reason }}</span> <span class="calm">· {{ r.by }}, <span title="{{ r.when.full }}">{{ r.when.short }}</span></span></li>{% endfor %}</ul>
+</span>
+</div></li>
+{% endfor %}</ul>
+{% endif %}
+</section>
+
+{% if !retired.is_empty() %}
+<section aria-labelledby="retired">
+<div class="sec"><h2 id="retired">Retired</h2><span class="count">{{ retired.len() }}</span></div>
+<p class="sub">A retired tag stays on the items that carry it and takes no new uses.</p>
+<ul class="list">{% for t in retired %}
+<li id="tag-{{ t.chip.name }}"><div class="row">
+<span class="row-main">
+<span class="row-title">{% call m::tag_links(std::slice::from_ref(t.chip)) %}{% endcall %} <span dir="auto">{{ t.chip.description }}</span></span>
+<span class="row-meta">{% call counts(t.docs, t.tasks) %}{% endcall %}<span class="dot-sep" title="{{ t.when.full }}">{{ t.when.short }}</span></span>
+</span>
+</div></li>
+{% endfor %}</ul>
+</section>
+{% endif %}
+{% endblock %}

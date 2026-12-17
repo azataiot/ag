@@ -67,6 +67,7 @@ struct SearchRow {
     title: String,
     place: String,
     kind: view::Kind,
+    tags: Vec<view::TagChip>,
     status: Option<view::Badge>,
     work: Option<view::Badge>,
     snippet: Vec<search::Segment>,
@@ -82,12 +83,85 @@ struct SearchPage {
     legacy_only: bool,
     // This server mounts old stores, so the page offers to search them.
     has_legacy: bool,
+    // The tags the search names, each with what it is for.
+    named: Vec<NamedTag>,
+    // The tasks that hold the words, or carry the tags.
+    tasks: Vec<super::board::TaskRow>,
 }
 
-fn row(h: search::Hit) -> SearchRow {
+// A `#name` of the search, as the head of the results says it.
+struct NamedTag {
+    name: String,
+    description: String,
+    // How many docs and tasks the viewer may read carry it.
+    docs: usize,
+    tasks: usize,
+    pending: bool,
+    // No tag or alias has this name, so nothing carries it.
+    unknown: bool,
+}
+
+// The `#names` of a search, an alias as its tag, with their descriptions
+// and counts.
+fn named_tags(app: &App, viewer: &Viewer, q: &str) -> Vec<NamedTag> {
+    let (_, names) = search::query_tags(q);
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let tags = super::api::tags::list_tags(app, viewer).unwrap_or_default();
+    let mut out: Vec<NamedTag> = Vec::new();
+    for name in names {
+        let found = tags
+            .iter()
+            .find(|t| t.name == name || t.aliases.contains(&name));
+        let named = match found {
+            Some(t) => NamedTag {
+                name: t.name.clone(),
+                description: t.description.clone(),
+                docs: t.docs,
+                tasks: t.tasks,
+                pending: t.state == TagState::Pending,
+                unknown: false,
+            },
+            None => NamedTag {
+                name,
+                description: String::new(),
+                docs: 0,
+                tasks: 0,
+                pending: false,
+                unknown: true,
+            },
+        };
+        if !out.iter().any(|n| n.name == named.name) {
+            out.push(named);
+        }
+    }
+    out
+}
+
+// The tasks of the projects the viewer reads that the search finds. An
+// unsigned viewer sees none.
+fn task_rows(app: &App, viewer: &Viewer, q: &str) -> Vec<super::board::TaskRow> {
+    let Some(by) = &viewer.0 else {
+        return Vec::new();
+    };
+    let found = {
+        let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.search_tasks(by, q, SEARCH_LIMIT).unwrap_or_default()
+    };
+    let look = app.tag_look();
+    let now = view::now();
+    found
+        .iter()
+        .map(|t| super::board::task_row(now, t, &look))
+        .collect()
+}
+
+fn row(h: search::Hit, look: &view::TagLook) -> SearchRow {
     SearchRow {
         place: h.place(),
         kind: view::kind(&h.kind),
+        tags: look.chips(&h.tags),
         status: view::doc_badge(&h.status),
         work: view::work_badge(&h.work),
         href: h.url,
@@ -103,18 +177,37 @@ pub(super) async fn search_page(
 ) -> Response {
     let q = query.q.trim().to_string();
     let legacy_only = query.within == "legacy";
-    let found = match find(&app, viewer, &q, legacy_only).await {
+    let found = match find(&app, viewer.clone(), &q, legacy_only).await {
         Ok(found) => found,
         Err(e) => return app.fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+    let (named, tasks, look) = {
+        let app = app.clone();
+        let q = q.clone();
+        let searched = !q.is_empty() && !legacy_only;
+        tokio::task::spawn_blocking(move || {
+            if !searched {
+                return (Vec::new(), Vec::new(), view::TagLook::default());
+            }
+            (
+                named_tags(&app, &viewer, &q),
+                task_rows(&app, &viewer, &q),
+                app.tag_look(),
+            )
+        })
+        .await
+        .unwrap_or_default()
     };
     render(SearchPage {
         layout: Layout::new("Search", vec![home_crumb(), Crumb::here("Search")])
             .with_section("search"),
         q,
-        hits: found.hits.into_iter().map(row).collect(),
-        legacy: found.legacy.into_iter().map(row).collect(),
+        hits: found.hits.into_iter().map(|h| row(h, &look)).collect(),
+        legacy: found.legacy.into_iter().map(|h| row(h, &look)).collect(),
         legacy_only,
         has_legacy: !app.legacy.is_empty(),
+        named,
+        tasks,
     })
 }
 
