@@ -559,6 +559,10 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
             }
             | Command::Skills { .. }
             | Command::Rules { .. }
+            | Command::Brief { .. }
+            | Command::Sheets { .. }
+            | Command::Pages { .. }
+            | Command::Data { .. }
     );
     if !serves {
         return Ok(Err(cli));
@@ -621,6 +625,10 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
             lines
         }
         Command::Rules { action } => rules_cmd::remote(&remote, cwd, action)?,
+        Command::Brief { address } => remote_cmd::brief(&remote, &address)?,
+        Command::Sheets { action } => data_cmd::sheets_served(&remote, cwd, action)?,
+        Command::Pages { action } => data_cmd::pages_served(&remote, cwd, action)?,
+        Command::Data { action } => data_cmd::data_served(&remote, cwd, action)?,
         _ => unreachable!("only the served commands reach here"),
     };
     Ok(Ok(lines))

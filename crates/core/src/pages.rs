@@ -72,6 +72,139 @@ pub fn add(home: &Home, project: &str, name: &str, source: &Path) -> Result<()> 
     Ok(())
 }
 
+// One file of a page as it travels to the ag server: its path in the page,
+// with `/` between parts, and its bytes.
+pub struct PageFile {
+    pub path: String,
+    pub bytes: Vec<u8>,
+}
+
+// The most bytes one page may hold when it goes to the ag server, which
+// takes the whole page in one request.
+pub const UPLOAD_LIMIT: u64 = 40 * 1024 * 1024;
+
+// The files of a page source, read with the same checks that `add` makes
+// on a copy: no symlink, names a page can serve, no two names that differ
+// only in case, and a folder must hold an index.html. A file becomes the
+// page's index.html.
+pub fn read_source(source: &Path) -> Result<Vec<PageFile>> {
+    let meta = std::fs::symlink_metadata(source)
+        .map_err(|e| Error::new(format!("{}: {e}", source.display())))?;
+    if meta.file_type().is_symlink() {
+        return Err(Error::new(format!("{} is a symlink", source.display())));
+    }
+    let mut files = Vec::new();
+    if meta.is_dir() {
+        if !source.join("index.html").is_file() {
+            return Err(Error::new(format!(
+                "{} has no index.html",
+                source.display()
+            )));
+        }
+        read_tree(source, "", &mut files)?;
+    } else {
+        let bytes = std::fs::read(source).map_err(|e| Error::io(source, e))?;
+        files.push(PageFile {
+            path: "index.html".to_string(),
+            bytes,
+        });
+    }
+    let total: u64 = files.iter().map(|f| f.bytes.len() as u64).sum();
+    if total > UPLOAD_LIMIT {
+        return Err(Error::new(format!(
+            "{} holds {total} bytes, more than the {} MiB the ag server takes for one page: leave large assets out of it",
+            source.display(),
+            UPLOAD_LIMIT / 1024 / 1024
+        )));
+    }
+    Ok(files)
+}
+
+fn read_tree(from: &Path, prefix: &str, out: &mut Vec<PageFile>) -> Result<()> {
+    let mut seen: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let file = entry.file_name().to_string_lossy().to_string();
+        case_twin(&file, seen.iter().map(String::as_str))
+            .map_err(|e| Error::new(format!("{}: {e}", from.display())))?;
+        seen.push(file.clone());
+        if check_part(&file).is_err() {
+            return Err(Error::new(format!(
+                "{} cannot be served: use letters, digits, `.`, `_` and `-`",
+                entry.path().display()
+            )));
+        }
+        let kind = entry.file_type()?;
+        let path = format!("{prefix}{file}");
+        if kind.is_symlink() {
+            return Err(Error::new(format!(
+                "{} is a symlink, which a page may not hold",
+                entry.path().display()
+            )));
+        } else if kind.is_dir() {
+            read_tree(&entry.path(), &format!("{path}/"), out)?;
+        } else {
+            let bytes = std::fs::read(entry.path()).map_err(|e| Error::io(&entry.path(), e))?;
+            out.push(PageFile { path, bytes });
+        }
+    }
+    Ok(())
+}
+
+// Writes a page from files that a machine sent, as the ag server does for
+// `ag pages add`. The files land in a fresh folder that then replaces the
+// page whole, as `add` does, so no stale asset survives. Each path is
+// checked part by part, so no file lands outside the page.
+pub fn add_files(home: &Home, project: &str, name: &str, files: &[PageFile]) -> Result<PathBuf> {
+    let dest = page_dir(home, project, name)?;
+    if !files.iter().any(|f| f.path == "index.html") {
+        return Err(Error::invalid(format!("page {name} has no index.html")));
+    }
+    if is_link(&dest) {
+        return Err(Error::new(format!("{} is a symlink", dest.display())));
+    }
+    let pages = dest.parent().unwrap_or(&dest).to_path_buf();
+    let existing = entry_names(&pages)?;
+    case_twin(name, existing.iter().map(String::as_str))?;
+    let mut paths: Vec<&str> = Vec::new();
+    for file in files {
+        for part in file.path.split('/') {
+            check_part(part).map_err(|_| {
+                Error::invalid(format!(
+                    "{:?} cannot be served: use letters, digits, `.`, `_` and `-` between `/`",
+                    file.path
+                ))
+            })?;
+        }
+        case_twin(&file.path, paths.iter().copied())?;
+        if paths.contains(&file.path.as_str()) {
+            return Err(Error::invalid(format!("{:?} is sent twice", file.path)));
+        }
+        paths.push(&file.path);
+    }
+    let tag = crate::fs_util::unique_tag();
+    let staging = pages.join(format!(".{name}.new-{tag}"));
+    let old = pages.join(format!(".{name}.old-{tag}"));
+    std::fs::create_dir_all(&staging)?;
+    let written = files.iter().try_for_each(|file| -> Result<()> {
+        let target = staging.join(&file.path);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        // A folder and a file of the same name cannot both be written.
+        std::fs::write(&target, &file.bytes).map_err(|e| Error::io(&target, e))
+    });
+    if let Err(e) = written {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+    if let Err(e) = crate::fs_util::replace_dir_atomic(&staging, &dest, &old) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+    Ok(dest)
+}
+
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     let mut seen: Vec<String> = Vec::new();
     for entry in std::fs::read_dir(from)? {

@@ -501,6 +501,25 @@ pub fn url(
     Ok(vec![remote.doc_url(project.as_deref(), doc)?])
 }
 
+// The brief of a doc or a sheet on the server. The server words it for a
+// machine without its files and leaves out the address, which is the one
+// this machine reaches the server at; it goes second, as in a store's brief.
+pub fn brief(remote: &Remote, address: &str) -> Result<Vec<String>> {
+    let route = ag_core::brief::doc_or_sheet(address)?;
+    let answer = remote.brief(&route)?;
+    for warning in &answer.warnings {
+        eprintln!("ag: {}", ag_core::brief::plain(warning));
+    }
+    let mut lines: Vec<String> = answer
+        .lines
+        .iter()
+        .map(|l| ag_core::brief::plain(l))
+        .collect();
+    let at = ag_core::brief::line("address", format!("{}{}", remote.url, route.path()));
+    lines.insert(lines.len().min(1), at);
+    Ok(lines)
+}
+
 // What a reader learns from a doc or list that came from this machine's
 // copy: that it may be behind, and since when.
 fn offline_note(at: Option<u64>) -> String {

@@ -259,10 +259,12 @@ pub(super) async fn require(
                     Level::Read => "read",
                     Level::Write => "write in",
                 };
-                return fail(
-                    StatusCode::FORBIDDEN,
-                    &format!("{} may not {what} the project {project}", actor.person),
-                );
+                let message = format!("{} may not {what} the project {project}", actor.person);
+                // The API answers in JSON, so `ag` can say why it was refused.
+                if req.uri().path().starts_with(super::api::PREFIX) {
+                    return super::api::problem(StatusCode::FORBIDDEN, message);
+                }
+                return fail(StatusCode::FORBIDDEN, &message);
             }
             _ => {
                 return fail(
