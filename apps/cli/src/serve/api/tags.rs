@@ -346,15 +346,37 @@ pub(in crate::serve) fn tag_task(
     })
 }
 
-pub(in crate::serve) fn list_tags(app: &App) -> ag_core::Result<Vec<Tag>> {
-    with_db(app, |db| db.tags())
+/// Every tag, each with how many docs and tasks carry it in the projects
+/// the viewer reads: docs from the search index, tasks from the server.
+pub(in crate::serve) fn list_tags(app: &App, viewer: &Viewer) -> ag_core::Result<Vec<Tag>> {
+    let reach = app.reach(viewer)?;
+    let docs = ag_core::search::tag_counts(&app.home)?;
+    let (mut tags, items) = with_db(app, |db| Ok((db.tags()?, db.tag_item_counts()?)))?;
+    for tag in &mut tags {
+        tag.docs = docs
+            .iter()
+            .filter(|(project, name, _)| {
+                name == &tag.name && project.as_deref().is_none_or(|p| reach.reads(p))
+            })
+            .map(|(_, _, n)| n)
+            .sum();
+        tag.tasks = items
+            .iter()
+            .filter(|(kind, project, name, _)| {
+                kind == "task" && name == &tag.name && reach.reads(project)
+            })
+            .map(|(_, _, _, n)| n)
+            .sum();
+    }
+    Ok(tags)
 }
 
 async fn list(State(app): Shared, viewer: Viewer) -> Response {
-    if let Err(response) = reader(viewer) {
-        return response;
-    }
-    blocking(move || match list_tags(&app) {
+    let viewer = match reader(viewer) {
+        Ok(actor) => Viewer(Some(actor)),
+        Err(response) => return response,
+    };
+    blocking(move || match list_tags(&app, &viewer) {
         Ok(tags) => Json(tags).into_response(),
         Err(e) => failed(&app, &e),
     })
@@ -362,15 +384,18 @@ async fn list(State(app): Shared, viewer: Viewer) -> Response {
 }
 
 async fn show(State(app): Shared, viewer: Viewer, Path(tag): Path<String>) -> Response {
-    if let Err(response) = reader(viewer) {
-        return response;
-    }
+    let viewer = match reader(viewer) {
+        Ok(actor) => Viewer(Some(actor)),
+        Err(response) => return response,
+    };
     blocking(move || {
-        let found = with_db(&app, |db| {
-            let name = db.resolve_tag(&tag)?.unwrap_or(tag.clone());
-            db.tag(&name)?
-                .ok_or_else(|| ag_core::Error::not_found(format!("#{name} is not a tag")))
-        });
+        let found =
+            with_db(&app, |db| Ok(db.resolve_tag(&tag)?.unwrap_or(tag.clone()))).and_then(|name| {
+                list_tags(&app, &viewer)?
+                    .into_iter()
+                    .find(|t| t.name == name)
+                    .ok_or_else(|| ag_core::Error::not_found(format!("#{name} is not a tag")))
+            });
         match found {
             Ok(tag) => Json(tag).into_response(),
             Err(e) => failed(&app, &e),

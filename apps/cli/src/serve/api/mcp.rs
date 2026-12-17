@@ -680,7 +680,12 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
             app,
             &Viewer(Some(actor.clone())),
             &SearchQuery {
-                q: need(args.query, "query")?,
+                q: match (args.query, &args.tags) {
+                    (Some(q), _) => q,
+                    (None, Some(tags)) if !tags.is_empty() => String::new(),
+                    (None, _) => need(None, "query")?,
+                },
+                tags: args.tags.map(|tags| tags.join(",")),
                 limit: args.limit,
                 kind: args.kind,
                 disposition: None,
@@ -776,7 +781,7 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
             },
         )?),
         "list_tags" => to_value(json!({
-            "tags": super::tags::list_tags(app)?,
+            "tags": super::tags::list_tags(app, &Viewer(Some(actor.clone())))?,
             "proposals": super::tags::proposals(app)?,
         })),
         "propose_tag" => to_value(super::tags::propose(
@@ -1086,14 +1091,14 @@ const TOOLS: [Tool; 45] = [
     ),
     (
         "search",
-        "Search every doc's words. Each hit has its project, name, title and a snippet with matched words in [ and ].",
+        "Search every doc's words. A #name in the query, or a name in tags, keeps only the docs with that tag; several tags must all match. Each hit has its project, name, title, tags and a snippet with matched words in [ and ].",
         true,
-        r#""query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}, "kind": {"type": "string", "description": "Only docs of this kind, such as plan or adr."}, "all": {"type": "boolean", "description": "Finished docs too."}"#,
-        &["query"],
+        r#""query": {"type": "string", "description": "Words to find, and #tags to filter by, such as dock #macos."}, "tags": {"type": "array", "items": {"type": "string"}, "description": "Tags every hit carries, as list_tags gives them."}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}, "kind": {"type": "string", "description": "Only docs of this kind, such as plan or adr."}, "all": {"type": "boolean", "description": "Finished docs too."}"#,
+        &[],
     ),
     (
         "list_docs",
-        "The docs of a project, or the person's own, with their titles, kinds and statuses.",
+        "The docs of a project, or the person's own, with their titles, kinds, statuses and tags.",
         true,
         "PROJECT",
         &[],

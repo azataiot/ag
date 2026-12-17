@@ -458,6 +458,7 @@ impl Remote {
                         status: meta.get("status").cloned(),
                         revision: crate::docs::revision(&text),
                         changed_at: 0,
+                        tags: crate::tags::doc_tags(&text),
                         name,
                     });
                 }
@@ -1472,6 +1473,9 @@ pub struct Hit {
     pub status: String,
     pub url: String,
     pub snippet: String,
+    // Empty from a server older than tags.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1538,6 +1542,8 @@ pub struct DocEntry {
     pub revision: String,
     #[serde(default)]
     pub changed_at: i64,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Default)]

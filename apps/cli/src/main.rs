@@ -82,8 +82,13 @@ enum Command {
     },
     /// Search every doc, in all projects and your own
     Search {
-        #[arg(required = true)]
+        /// Words to find; a `#name` keeps only the docs with that tag
+        #[arg(required_unless_present = "tag")]
         words: Vec<String>,
+        /// Only docs with this tag; give it again, or a comma list, and
+        /// every tag must match
+        #[arg(long, value_name = "TAG", value_delimiter = ',')]
+        tag: Vec<String>,
         #[arg(long, default_value_t = 20)]
         limit: usize,
         /// Only docs with this `type:`
@@ -630,12 +635,19 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
             action,
         } => remote_cmd::comments(&remote, cwd, &doc, user, project, action)?,
         Command::Search {
-            words,
+            mut words,
+            tag,
             limit,
             kind,
             disposition,
             all,
-        } => remote_cmd::search(&remote, words, limit, kind, disposition, all)?,
+        } => {
+            words.extend(
+                tag.iter()
+                    .map(|t| format!("#{}", t.trim_start_matches('#'))),
+            );
+            remote_cmd::search(&remote, words, limit, kind, disposition, all)?
+        }
         Command::Docs { action } => remote_cmd::docs(&remote, cwd, action)?,
         Command::Url { doc, user, project } => remote_cmd::url(&remote, cwd, &doc, user, project)?,
         Command::Memory { action } => remote_cmd::memory(&remote, cwd, action)?,

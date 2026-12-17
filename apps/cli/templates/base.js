@@ -529,6 +529,7 @@
       main.appendChild(title);
       meta.appendChild(el("span", "", h.place));
       if (h.status) meta.appendChild(el("span", "dot-sep", h.status));
+      (h.tags || []).forEach(function (t) { meta.appendChild(el("span", "find-tag", "#" + t)); });
       main.appendChild(meta);
       snip.dir = "auto";
       h.snippet.forEach(function (s) { snip.appendChild(s.matched ? el("mark", "", s.text) : document.createTextNode(s.text)); });
@@ -544,7 +545,10 @@
       a.appendChild(label);
       if (entry.hint) a.appendChild(el("kbd", "find-kbd", entry.hint));
     }
-    a.addEventListener("click", function (e) { if (entry.run) { e.preventDefault(); dlg.close(); entry.run(); } });
+    a.addEventListener("click", function (e) {
+      if (entry.fill) { e.preventDefault(); entry.fill(); return; }
+      if (entry.run) { e.preventDefault(); dlg.close(); entry.run(); }
+    });
     li.appendChild(a); list.appendChild(li);
     li.addEventListener("mousemove", function () { if (active !== i) pick(i); });
     items.push(li); entries.push(entry);
@@ -564,6 +568,29 @@
     var what = NAMES[kind] || "";
     if (found && found.data) {
       var any = false;
+      // A `#name` typed last offers the tags that start so: picking one
+      // puts it in the box, where it keeps only what carries the tag.
+      var tags = found.data.tags || [];
+      if (tags.length) {
+        any = true;
+        group("Tags");
+        tags.forEach(function (t) {
+          var used = [];
+          if (t.docs) used.push(t.docs + (t.docs === 1 ? " doc" : " docs"));
+          if (t.tasks) used.push(t.tasks + (t.tasks === 1 ? " task" : " tasks"));
+          add({
+            label: "#" + t.name, icon: "#",
+            sub: [t.description].concat(used).filter(Boolean).join(" · "),
+            fill: function () {
+              var words = input.value.trim().split(/\s+/);
+              words[words.length - 1] = "#" + t.name;
+              input.value = words.join(" ") + " ";
+              input.focus();
+              run(true);
+            }
+          });
+        });
+      }
       GROUPS.forEach(function (g) {
         var hits = found.data[g[0]] || [];
         if (!hits.length) return;
@@ -621,7 +648,8 @@
     var q = input.value.trim();
     cancel();
     var mine = seq;
-    if (letters(q) < MIN) { draw(q, null); return; }
+    // A lone # asks for the tags, so it searches at one letter.
+    if (letters(q) < MIN && q !== "#") { draw(q, null); return; }
     draw(q, { wait: true });
     if (now) search(q, mine);
     else timer = setTimeout(function () { search(q, mine); }, WAIT);
@@ -645,6 +673,7 @@
   });
   function go(e) {
     var entry = entries[active], q = input.value.trim();
+    if (entry && entry.fill) { entry.fill(); return; }
     if (entry && entry.run) { dlg.close(); entry.run(); return; }
     var url = entry ? entry.href : q ? "/search?q=" + encodeURIComponent(q) : null;
     if (!url) return;

@@ -2536,6 +2536,157 @@ fn a_person_keeps_the_tags_and_agents_use_them() {
 }
 
 #[test]
+fn a_tag_in_any_search_keeps_what_carries_it() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let token_of = |name: &str| {
+        let added = text(&ag(&["person", "add", name]));
+        added.lines().nth(1).unwrap().to_string()
+    };
+    let (ana, sam) = (token_of("Ana"), token_of("Sam"));
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    std::fs::create_dir_all(data_dir.join("projects/secret/docs")).unwrap();
+    text(&ag(&["access", "grant", "Ana", "secret"]));
+    let server = start(&sb, data);
+    let run = |machine: &str, args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut command = sb.command(env!("CARGO_BIN_EXE_ag"), machine, &sb.root, args);
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for (machine, token) in [("home", &ana), ("lab", &sam)] {
+        text(&run(
+            machine,
+            &["remote", "set", &server.base, "--machine", machine],
+            "",
+        ));
+        text(&run(machine, &["remote", "login"], &format!("{token}\n")));
+    }
+    text(&run(
+        "home",
+        &["tags", "add", "macos", "Apple's desktop system"],
+        "",
+    ));
+    text(&run(
+        "home",
+        &["tags", "add", "rust", "The Rust language"],
+        "",
+    ));
+    text(&run("home", &["tags", "alias", "osx", "macos"], ""));
+    for (project, name, tags, body) in [
+        ("demo", "dock", "[macos, rust]", "The dock hides."),
+        ("demo", "menu", "[macos]", "The menu bar fills."),
+        ("demo", "plain", "[]", "Only the word macos."),
+        ("secret", "keys", "[macos]", "The keychain."),
+    ] {
+        text(&run(
+            "home",
+            &["docs", "put", name, "-", "--project", project],
+            &format!("---\ntitle: {name}\ntags: {tags}\n---\n\n{body}\n"),
+        ));
+    }
+    text(&run(
+        "home",
+        &[
+            "tasks",
+            "add",
+            "Fix the dock",
+            "--project",
+            "demo",
+            "--tag",
+            "macos",
+        ],
+        "",
+    ));
+    text(&run(
+        "home",
+        &["tasks", "add", "Fix the menu", "--project", "demo"],
+        "",
+    ));
+
+    // A #tag, or an alias of one, keeps only the docs that carry it.
+    let found = text(&run("lab", &["search", "#osx"], ""));
+    assert!(
+        found.contains("demo/dock") && found.contains("demo/menu"),
+        "{found}"
+    );
+    assert!(!found.contains("demo/plain"), "{found}");
+    assert!(!found.contains("secret/keys"), "{found}");
+    assert!(found.contains("dock  #macos  #rust"), "{found}");
+    // Several tags must all match, and --tag adds one.
+    let found = text(&run(
+        "lab",
+        &["search", "--tag", "macos", "--tag", "rust"],
+        "",
+    ));
+    assert!(
+        found.contains("demo/dock") && !found.contains("demo/menu"),
+        "{found}"
+    );
+    let found = text(&run("lab", &["search", "menu", "--tag", "osx"], ""));
+    assert!(
+        found.contains("demo/menu") && !found.contains("demo/dock"),
+        "{found}"
+    );
+    let found = text(&run("home", &["search", "#macos"], ""));
+    assert!(found.contains("secret/keys"), "{found}");
+
+    // Counts cover only the projects the reader may read.
+    let listed = text(&run("lab", &["tags"], ""));
+    assert!(
+        listed.contains("#macos\tApple's desktop system  [2 docs, 1 task]  (aliases: #osx)"),
+        "{listed}"
+    );
+    let listed = text(&run("home", &["tags"], ""));
+    assert!(listed.contains("[3 docs, 1 task]"), "{listed}");
+
+    // The palette offers tags as # is typed and finds tasks by tag too.
+    let http = client();
+    let search = |query: &str| {
+        let mut got = http
+            .get(format!("{}/search/results?q={query}", server.base))
+            .header("Authorization", format!("Bearer {sam}"))
+            .call()
+            .unwrap();
+        serde_json::from_str::<serde_json::Value>(&got.body_mut().read_to_string().unwrap())
+            .unwrap()
+    };
+    let typing = search("%23ma");
+    assert_eq!(typing["tags"][0]["name"], "macos", "{typing}");
+    assert_eq!(typing["tags"][0]["docs"], 2, "{typing}");
+    let tagged = search("fix%20%23osx");
+    let tasks = tagged["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1, "{tagged}");
+    assert_eq!(tasks[0]["tags"][0], "macos", "{tagged}");
+    let both = search("%23macos%20%23rust");
+    let hits: Vec<&str> = both["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(hits, ["dock"]);
+}
+
+#[test]
 fn an_agent_proposes_a_tag_and_its_person_decides() {
     let sb = Sandbox::new();
     let data_dir = sb.root.join("server-data");

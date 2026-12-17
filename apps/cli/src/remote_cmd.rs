@@ -381,8 +381,9 @@ pub fn search(
         .iter()
         .flat_map(|h| {
             let place = format!("{}/{}", h.project.as_deref().unwrap_or("user"), h.name);
+            let tags: String = h.tags.iter().map(|t| format!("  #{t}")).collect();
             [
-                format!("{place}  {}", h.title),
+                format!("{place}  {}{tags}", h.title),
                 format!("  {}", h.snippet.replace(['[', ']'], "").replace('\n', " ")),
             ]
         })
@@ -459,7 +460,11 @@ pub fn docs(remote: &Remote, cwd: &Path, action: DocsAction) -> Result<Vec<Strin
             };
             let mut shown: Vec<String> = entries
                 .iter()
-                .map(|d| docs_cmd::list_line(&d.name, &d.title, d.status.as_deref()))
+                .map(|d| {
+                    let tags: String = d.tags.iter().map(|t| format!("  #{t}")).collect();
+                    let line = docs_cmd::list_line(&d.name, &d.title, d.status.as_deref());
+                    format!("{line}{tags}")
+                })
                 .collect();
             if shown.is_empty() {
                 shown.push("no docs".to_string());
