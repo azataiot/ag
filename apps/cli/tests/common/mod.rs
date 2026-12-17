@@ -620,3 +620,101 @@ pub fn release(s: &Sandbox, version: &str, prints: &str) -> PathBuf {
 pub fn latest(s: &Sandbox, version: &str) {
     write(&s.root.join("releases/latest"), &format!("v{version}\n"));
 }
+
+// A running `ag server`, killed when dropped.
+pub struct Running {
+    pub child: std::process::Child,
+    pub base: String,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+// Starts the server of a data folder on a free port, as the machine "host".
+pub fn start(sb: &Sandbox, data: &str) -> Running {
+    use std::io::BufRead;
+    let mut child = sb
+        .command(
+            env!("CARGO_BIN_EXE_ag"),
+            "host",
+            &sb.root,
+            &["server", "--data", data, "start", "--listen", "127.0.0.1:0"],
+        )
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let addr = line
+        .trim()
+        .strip_prefix("listening on ")
+        .unwrap()
+        .to_string();
+    Running {
+        child,
+        base: format!("http://{addr}"),
+    }
+}
+
+// A test server: a data folder with one person, Ana, and the server running
+// on it.
+pub struct TestServer {
+    pub running: Running,
+    pub base: String,
+    pub data: PathBuf,
+    // Ana's token.
+    pub token: String,
+}
+
+impl Sandbox {
+    // Runs `ag server --data <dir> ARGS` as the machine "host".
+    pub fn server_cmd(&self, data: &Path, args: &[&str]) -> Output {
+        let data = data.to_str().unwrap();
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        self.az("host", &self.root, &all)
+    }
+
+    // A server in `server-data` with Ana as its first person, started.
+    pub fn server(&self) -> TestServer {
+        let data = self.root.join("server-data");
+        assert_ok(&self.server_cmd(&data, &["init"]));
+        let added = self.server_cmd(&data, &["person", "add", "Ana"]);
+        assert_ok(&added);
+        let token = stdout(&added).lines().nth(1).unwrap().to_string();
+        let running = start(self, data.to_str().unwrap());
+        TestServer {
+            base: running.base.clone(),
+            running,
+            data,
+            token,
+        }
+    }
+
+    // Points a machine at the server and logs it in with a token.
+    pub fn connect_with(&self, server: &TestServer, machine: &str, token: &str) {
+        assert_ok(&self.az(
+            machine,
+            &self.root,
+            &["remote", "set", &server.base, "--machine", machine],
+        ));
+        assert_ok(&self.az_input(
+            machine,
+            &self.root,
+            &["remote", "login"],
+            &format!("{token}\n"),
+        ));
+    }
+
+    // Points a machine at the server as Ana.
+    pub fn connect(&self, server: &TestServer, machine: &str) {
+        self.connect_with(server, machine, &server.token);
+    }
+}

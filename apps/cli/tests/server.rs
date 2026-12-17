@@ -1,6 +1,6 @@
 mod common;
 
-use common::Sandbox;
+use common::{Sandbox, start};
 
 fn text(out: &std::process::Output) -> String {
     assert!(
@@ -283,46 +283,6 @@ fn find_file(root: &std::path::Path, tail: &str) -> Option<std::path::PathBuf> {
         }
     }
     None
-}
-
-struct Running {
-    child: std::process::Child,
-    base: String,
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn start(sb: &Sandbox, data: &str) -> Running {
-    use std::io::BufRead;
-    let mut child = sb
-        .command(
-            env!("CARGO_BIN_EXE_ag"),
-            "host",
-            &sb.root,
-            &["server", "--data", data, "start", "--listen", "127.0.0.1:0"],
-        )
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    std::io::BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let addr = line
-        .trim()
-        .strip_prefix("listening on ")
-        .unwrap()
-        .to_string();
-    Running {
-        child,
-        base: format!("http://{addr}"),
-    }
 }
 
 fn client() -> ureq::Agent {
@@ -4558,22 +4518,16 @@ fn a_person_writes_skills_in_the_web_view() {
 // A machine with a store that also uses an ag server: the store's project
 // rules, a server with the same project, and this machine logged in to it.
 // Returns the running server, the repo and the mirror folder.
-fn store_and_server_client(sb: &Sandbox) -> (Running, std::path::PathBuf, std::path::PathBuf) {
+fn store_and_server_client(
+    sb: &Sandbox,
+) -> (common::TestServer, std::path::PathBuf, std::path::PathBuf) {
     sb.setup("dev");
-    let data_dir = sb.root.join("server-data");
-    let data = data_dir.to_str().unwrap();
-    let ag = |args: &[&str]| {
-        let mut all = vec!["server", "--data", data];
-        all.extend_from_slice(args);
-        sb.az("host", &sb.root, &all)
-    };
-    text(&ag(&["init"]));
-    let added = text(&ag(&["person", "add", "Ana"]));
-    let token = added.lines().nth(1).unwrap().to_string();
     let put = |at: std::path::PathBuf, body: &str| {
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, body).unwrap();
     };
+    let data_dir = sb.root.join("server-data");
+    let server = sb.server();
     put(data_dir.join("projects/demo/AGENTS.md"), "Server rules.\n");
     put(data_dir.join("user/AGENTS.md"), "Server global rules.\n");
     put(
@@ -4584,13 +4538,7 @@ fn store_and_server_client(sb: &Sandbox) -> (Running, std::path::PathBuf, std::p
         sb.a3t_home("dev").join("user/AGENTS.md"),
         "Store global rules.\n",
     );
-    let server = start(sb, data);
-    text(&sb.az(
-        "dev",
-        &sb.root,
-        &["remote", "set", &server.base, "--machine", "dev"],
-    ));
-    text(&sb.az_input("dev", &sb.root, &["remote", "login"], &format!("{token}\n")));
+    sb.connect(&server, "dev");
     let repo = sb.repo("app", "[project]\nname = \"demo\"\nstore = \"a3t\"\n");
     let mirror = sb.root.join("home/ag-dev/mirror");
     (server, repo, mirror)
