@@ -170,6 +170,16 @@ fn configured() -> Result<Remote> {
     Remote::configured()?.ok_or_else(|| Error::new("no ag server is configured"))
 }
 
+// The ag server, for a command that has no work without one. `what` says
+// what lives there, as "secrets live".
+pub fn require(what: &str) -> Result<Remote> {
+    Remote::configured()?.ok_or_else(|| {
+        Error::invalid(format!(
+            "{what} on an ag server: set one with `ag remote set <url>`, or run `ag server init` on this machine"
+        ))
+    })
+}
+
 // The session-start hook of an agent: tell the server this session began,
 // so its writes carry the agent's own token from the first one.
 pub fn register(remote: &Remote) -> Vec<String> {

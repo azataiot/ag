@@ -312,10 +312,17 @@ impl Sandbox {
         (old, repo)
     }
 
-    pub fn machine(&self, machine: &str) -> PathBuf {
-        self.setup(machine);
+    // A machine of Ana's on the server: connected, its keys made and its
+    // device registered by `ag key init`, and a checkout of the project app.
+    pub fn machine(&self, server: &TestServer, machine: &str) -> PathBuf {
+        self.connect(server, machine);
         assert_ok(&self.az(machine, &self.root, &["key", "init"]));
         self.repo(&format!("app-{machine}"), "[project]\nname = \"app\"\n")
+    }
+
+    // A server with Ana and the project app on it.
+    pub fn app_server(&self) -> TestServer {
+        self.server_seeded(|data| std::fs::create_dir_all(data.join("projects/app/docs")).unwrap())
     }
 }
 

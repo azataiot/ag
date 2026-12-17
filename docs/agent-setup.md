@@ -123,29 +123,25 @@ ag setup --owner <name>
 
 ## 5. Create the keys of this machine
 
+Secrets live on the ag server, so this step needs one: skip it on a machine that uses none.
+
 ```bash
 ag key init
-ag sync
 ```
 
-`ag key init` prints the fingerprint of the signing key of this machine. Show it to the user, with the machine name:
-
-```bash
-grep '^machine' ~/.a3t/config.toml
-```
+`ag key init` makes the keys of this machine, registers it as a device on the ag server, and prints its id and the fingerprint of its signing key. Show both to the user.
 
 On the first machine, continue with step 6.
 
 On a machine that joins, the secrets do not open yet. Give the user these steps for a machine that already has the secrets:
 
 ```bash
-ag key approve <machine> --fingerprint <fingerprint>
-ag sync
+ag devices
+ag devices trust <id> --fingerprint <fingerprint>
 ag secrets rotate
-ag sync
 ```
 
-Fill in the machine name and the fingerprint of this machine. `ag key approve` refuses a key whose fingerprint differs. After the user confirms that they ran the steps, run `ag sync` here.
+Fill in the id and the fingerprint of this machine. `ag devices trust` refuses a key whose fingerprint differs. After the user confirms that they ran the steps, run `ag devices` here and trust their other machine the same way, after the user compared its fingerprint.
 
 ## 6. Connect the agents
 

@@ -75,7 +75,7 @@ pub fn report(home: &Home, cwd: &Path, emit: &mut dyn FnMut(String)) {
     lines.extend(memory_lines(home, cwd));
     lines.extend(dataset_lines(home, cwd));
     lines.extend(local_line(home, cwd));
-    lines.extend(secret_name_lines(home, cwd));
+    lines.extend(secret_name_lines(cwd));
     lines.extend(machine_key_line(home));
 }
 
@@ -93,11 +93,12 @@ impl Out<'_> {
     }
 }
 
-// The web server runs with no vault and so with no key, and gets no line.
+// Only a machine that uses an ag server, or an old store's vault, has a
+// machine key. The web server has neither, and gets no line.
 fn machine_key_line(home: &Home) -> Option<String> {
-    home.settings()
-        .is_ok_and(|s| s.remotes.vault.is_some())
-        .then(crate::secrets::keys::identity_line)
+    let server = matches!(crate::remote::Remote::configured(), Ok(Some(_)));
+    let old_vault = home.settings().is_ok_and(|s| s.remotes.vault.is_some());
+    (server || old_vault).then(crate::secrets::keys::identity_line)
 }
 
 // No other machine holds a copy of this folder, so its size is worth a look.
@@ -320,71 +321,74 @@ fn agent_lines() -> Vec<String> {
     lines
 }
 
-// Only a machine with a vault can compare. The web server has none, so it
-// reports nothing here.
-fn secret_name_lines(home: &Home, cwd: &Path) -> Vec<String> {
-    use crate::secrets::key_list;
+// The names of the project's secrets on the ag server, never a value. A
+// machine with no server has no secrets, and gets no line.
+fn secret_name_lines(cwd: &Path) -> Vec<String> {
+    use crate::server::db::{SecretKind, in_use};
+    use std::collections::{BTreeMap, BTreeSet};
     let Ok(project) = Project::find(cwd) else {
         return Vec::new();
     };
-    let has_vault = home.settings().is_ok_and(|s| s.remotes.vault.is_some());
-    if !has_vault || !home.vault().is_dir() {
+    let Some(remote) = crate::remote::Remote::configured().ok().flatten() else {
+        return Vec::new();
+    };
+    let listed = match remote.list_secrets(Some(&project.name), None) {
+        Ok(listed) => listed,
+        Err(e) => return vec![format!("secret names: {e}")],
+    };
+    let mut items: BTreeMap<(String, String), Vec<_>> = BTreeMap::new();
+    for v in listed.versions {
+        items
+            .entry((v.env.clone(), v.name.clone()))
+            .or_default()
+            .push(v);
+    }
+    let names: BTreeSet<&str> = items
+        .iter()
+        .filter(|(_, versions)| {
+            in_use(versions).is_some_and(|v| matches!(v.kind, SecretKind::Value | SecretKind::File))
+        })
+        .map(|((_, name), _)| name.as_str())
+        .collect();
+    if names.is_empty() {
         return Vec::new();
     }
-    let (vault, list) = match (
-        key_list::from_vault(home, &project.name),
-        key_list::read(home, &project.name),
-    ) {
-        (Ok(vault), Ok(list)) => (vault, list),
-        (Err(e), _) | (_, Err(e)) => return vec![format!("secret names: {e}")],
-    };
-    let mut lines = Vec::new();
-    let listed = &list.names;
-    if vault == *listed {
-        if !vault.is_empty() {
-            lines.push(format!(
-                "secret names: {} in the key list, as in the vault",
-                vault.len()
-            ));
-        }
-    } else {
-        let missing: Vec<&str> = vault
-            .iter()
-            .filter(|n| !listed.contains(n))
-            .map(String::as_str)
-            .collect();
-        let extra: Vec<&str> = listed
-            .iter()
-            .filter(|n| !vault.contains(n))
-            .map(String::as_str)
-            .collect();
-        let mut parts = Vec::new();
-        if !missing.is_empty() {
-            parts.push(format!("missing {}", missing.join(", ")));
-        }
-        if !extra.is_empty() {
-            parts.push(format!("extra {}", extra.join(", ")));
-        }
-        lines.push(format!(
-            "secret names: the key list differs from the vault ({}). `ag sync` writes it again",
-            parts.join(" | ")
-        ));
-    }
-    if list.malformed > 0 {
-        let (count, verb) = match list.malformed {
-            1 => ("1 line".to_string(), "is not a secret name"),
-            n => (format!("{n} lines"), "are not secret names"),
-        };
-        lines.push(format!(
-            "secret names: {count} in the key list {verb}, so sync stops. Delete the file, then `ag sync` writes it again"
-        ));
-    }
-    lines
+    vec![format!(
+        "secret names: {} on the ag server for {}",
+        names.len(),
+        project.name
+    )]
 }
 
 fn dataset_lines(home: &Home, cwd: &Path) -> Vec<String> {
-    use crate::datasets::{KeepState, keep_state, list};
-    let (Ok(project), Ok(settings)) = (Project::find(cwd), home.settings()) else {
+    use crate::datasets::{Dataset, list};
+    let Ok(project) = Project::find(cwd) else {
+        return Vec::new();
+    };
+    // With an ag server the pointers are the server's, and the kept copies
+    // that this machine holds are checked here all the same.
+    if let Some(remote) = crate::remote::Remote::configured().ok().flatten() {
+        return match remote.datasets(&project.name) {
+            Ok(listing) => {
+                let found = listing
+                    .datasets
+                    .into_iter()
+                    .map(|e| Dataset {
+                        name: e.name,
+                        ..e.dataset
+                    })
+                    .collect::<Vec<_>>();
+                kept_copy_lines(
+                    &found,
+                    &listing.unreadable,
+                    &remote.machine,
+                    "fix or remove its file on the ag server",
+                )
+            }
+            Err(e) => vec![format!("datasets: {e}")],
+        };
+    }
+    let Ok(settings) = home.settings() else {
         return Vec::new();
     };
     // Before ag init there is no project folder, and doctor already says so.
@@ -393,18 +397,32 @@ fn dataset_lines(home: &Home, cwd: &Path) -> Vec<String> {
     {
         return Vec::new();
     }
-    let listing = match list(home, &project.name) {
-        Ok(listing) => listing,
-        Err(e) => return vec![format!("datasets: {e}")],
-    };
-    let broken = listing
-        .unreadable
+    match list(home, &project.name) {
+        Ok(listing) => kept_copy_lines(
+            &listing.datasets,
+            &listing.unreadable,
+            &settings.machine,
+            "fix or remove its file in the store",
+        ),
+        Err(e) => vec![format!("datasets: {e}")],
+    }
+}
+
+// The datasets whose kept copy is not plainly fine on this machine, and the
+// pointers that do not parse.
+fn kept_copy_lines(
+    datasets: &[crate::datasets::Dataset],
+    unreadable: &[String],
+    machine: &str,
+    fix: &str,
+) -> Vec<String> {
+    use crate::datasets::{KeepState, keep_state};
+    let broken = unreadable
         .iter()
-        .map(|n| format!("dataset {n}: unreadable, fix or remove its file in the store"));
-    listing
-        .datasets
+        .map(|n| format!("dataset {n}: unreadable, {fix}"));
+    datasets
         .iter()
-        .filter_map(|d| match keep_state(d, &settings.machine) {
+        .filter_map(|d| match keep_state(d, machine) {
             state @ (KeepState::Changed
             | KeepState::Missing
             | KeepState::Note

@@ -297,9 +297,10 @@ fn secrets_move_to_the_server_and_run_from_it_on_trusted_devices() {
 }
 
 #[test]
-fn the_git_vault_has_no_place_for_an_expiry_and_says_where_it_lives() {
+fn an_expiry_with_no_server_says_where_secrets_live() {
     let s = Sandbox::new();
-    let east = s.machine("east");
+    s.cache("east");
+    let east = s.repo("app-east", "[project]\nname = \"app\"\n");
     let refused = s.az_input(
         "east",
         &east,
@@ -308,7 +309,7 @@ fn the_git_vault_has_no_place_for_an_expiry_and_says_where_it_lives() {
     );
     assert!(!refused.status.success());
     assert!(
-        stderr(&refused).contains("ag migrate --vault"),
+        stderr(&refused).contains("secrets and machine keys live on an ag server"),
         "{}",
         stderr(&refused)
     );

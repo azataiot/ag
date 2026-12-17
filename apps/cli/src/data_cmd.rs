@@ -183,7 +183,7 @@ pub fn data(home: &Home, cwd: &Path, action: DataAction) -> Result<Vec<String>> 
             "fix or remove its file in the store",
         ));
     }
-    hub_work(home, home, &project, action)
+    hub_work(home, &project, action)
 }
 
 // `ag data` on a machine with an ag server: the pointers are the server's,
@@ -207,9 +207,9 @@ pub fn data_served(remote: &Remote, cwd: &Path, action: DataAction) -> Result<Ve
             "fix or remove its file on the ag server",
         ));
     }
-    // Only the hub token is read through the vault, which the machine keeps
-    // on the server; no store is made or read for it.
-    hub_work(&Home::locate()?, remote, &project, action)
+    // Only the hub token is read through the vault on the server; no store
+    // is made or read for it.
+    hub_work(remote, &project, action)
 }
 
 fn dataset_lines(
@@ -239,16 +239,16 @@ fn dataset_lines(
 
 // The hub and its token. The hub settings are the ag server's when the
 // machine has one; the token is read through the vault.
-fn hub(home: &Home, project: &Project) -> Result<datasets::Hub> {
+fn hub(project: &Project) -> Result<datasets::Hub> {
     let access = crate::data_hub::hub_access()?;
     let token_name = access.token_name.clone();
-    let globals = secrets_cmd::globals(home, project)?;
+    let globals = secrets_cmd::globals(project)?;
     if !globals.contains(&token_name) {
         return Err(ag_core::Error::new(format!(
             "this project does not use the hub token: run `ag secrets allow {token_name}` in it"
         )));
     }
-    let token = crate::vault_cmd::value(home, project, &token_name)?.ok_or_else(|| {
+    let token = crate::vault_cmd::value(project, &token_name)?.ok_or_else(|| {
         ag_core::Error::new(format!(
             "no {token_name} in the vault: set it with `ag secrets set --global {token_name}`"
         ))
@@ -257,12 +257,11 @@ fn hub(home: &Home, project: &Project) -> Result<datasets::Hub> {
 }
 
 fn hub_work(
-    home: &Home,
     store: &dyn datasets::Pointers,
     project: &Project,
     action: DataAction,
 ) -> Result<Vec<String>> {
-    let hub = hub(home, project)?;
+    let hub = hub(project)?;
     let keep_arg = |k: KeepArgs| datasets::KeepArg {
         path: k.keep,
         note: k.keep_note,

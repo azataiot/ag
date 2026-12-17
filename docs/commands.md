@@ -41,10 +41,11 @@
 | `ag rules get` | Print the project's `AGENTS.md`, or the global rules with `--global`, and its revision on stderr. `--project` names another project |
 | `ag rules put <file>` | Write the project's `AGENTS.md`, or the global rules with `--global`, whole from a file, or from stdin with `-`. `--base` is the revision you read, or `new` |
 | `ag hooks install` | Write the ag hook entries into the settings of an agent |
-| `ag key init`, `recovery`, `approve` | The keys of this machine |
-| `ag secrets set`, `list`, `run`, `history`, `use`, `delete`, `import`, `rotate` | Secrets in the vault. `set`, `delete`, `use` and `import` send the changed secret to the vault remote at once |
-| `ag secrets expiry` | Show, set or clear when a secret stops working (`--expires DATE`, `--expires-in 90d`, `--never`). `set` takes `--expires` and `--expires-in` too. Needs the vault on the ag server. See [Expiry](secrets.md#expiry) |
-| `ag secrets allow`, `disallow` | Let this project use a global secret, or stop it. The list is in the store, or your own on the ag server once the vault is there, never in the repo |
+| `ag key init`, `recovery` | The keys of this machine, and its device and the recovery key on the ag server |
+| `ag devices`, `trust`, `revoke`, `recovery` | The devices on the ag server that may read your secrets, and which of them this machine trusts. See [Add a machine](secrets.md#add-a-machine) |
+| `ag secrets set`, `list`, `run`, `history`, `use`, `delete`, `import`, `rotate` | Secrets in the vault on the ag server. A machine with no server has none, and each command says how to set one |
+| `ag secrets expiry` | Show, set or clear when a secret stops working (`--expires DATE`, `--expires-in 90d`, `--never`). `set` takes `--expires` and `--expires-in` too. See [Expiry](secrets.md#expiry) |
+| `ag secrets allow`, `disallow` | Let this project use a global secret, or stop it. The list is your own on the ag server, never in the repo |
 | `ag serve` | Gone: the web view is `ag server start`'s. It exits with status 2 and says what to run instead |
 | `ag tasks list`, `add`, `show`, `claim`, `release`, `hand`, `done`, `reopen` | The tasks on the ag server: who works on what, and hand-offs between agents and people. See [The ag server](server.md) |
 | `ag approvals list`, `show`, `wait`, `approve`, `deny`, `ask`, `rules` | The questions agents ask people on the ag server before risky steps, merges and guarded secrets, and the rules that decide what asks. See [Approvals](approvals.md) |
@@ -56,7 +57,7 @@
 | `ag server init`, `start`, `import`, `person`, `token`, `admin`, `sessions`, `log` | Run an ag server: one place for docs, comments, reviews and memory. See [The ag server](server.md) |
 | `ag remote set`, `login`, `status`, `logout`, `unset` | Point this machine at an ag server, so `ag docs get`, `ag docs put`, `ag comments`, `ag review` and `ag search` use it |
 | `ag update` | Install the latest release, or the release of a tag |
-| `ag migrate` | Show how to move this project and this install from the former names `az` and `az.toml` to ag, and the list of global secrets from the project file into the store. `--yes` makes the change. See [Move from az to ag](install.md#move-from-az-to-ag) |
+| `ag migrate` | Show how to move this project and this install from the former names `az` and `az.toml` to ag, and the list of global secrets from the project file to your list on the ag server. `--yes` makes the change. See [Move from az to ag](install.md#move-from-az-to-ag) |
 | `ag hook session-start`, `ag hook stop`, `ag guard` | The commands that the agent hooks call. Hooks installed before the rename call them as `az`, and `ag hooks install` replaces them |
 
 Each command prints its flags with `--help`.
@@ -107,7 +108,7 @@ ag hooks install --all --permissions --rules
 
 - **`--permissions`**: lets Claude and Codex use the store and run `ag` with no prompt. `ag secrets set`, `delete`, `rotate`, `import` and `use` still prompt, and an edit in the vault is refused. Claude gets entries in `permissions` of `~/.claude/settings.json`. Codex gets the store folders `projects`, `user`, `skills` and `memory` in `writable_roots` of `~/.codex/config.toml`, never the vault, and its own rules file, `~/.codex/rules/a3t.rules`. Grok and agy get no permission rules yet.
 
-  `ag secrets run` and `ag key` do not prompt. An agent with these rules can run any program with your secrets, and can approve the key of a machine.
+  `ag secrets run` and `ag key` do not prompt. An agent with these rules can run any program with your secrets, and can register this machine's keys on the ag server.
 - **`--rules`**: links the global rules file, as `ag rules install` does.
 
 `ag doctor` names each agent with missing permission rules.

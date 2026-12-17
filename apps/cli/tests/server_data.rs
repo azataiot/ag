@@ -180,12 +180,9 @@ fn the_server_refuses_a_page_path_that_leaves_the_page() {
 fn dataset_pointers_live_on_the_server_and_the_hub_work_stays_here() {
     let sb = Sandbox::new();
     let (server, repo) = setup(&sb);
-    // The hub token is a global secret in the vault on the server. The
-    // machine's key still comes from the vault of an old store, which
-    // `ag migrate --vault` registers, so dev has one; the pointers must
-    // still never land in it.
-    OldStore::new(&sb, "dev").with_vault(&sb).commit();
-    ok(&sb.az("dev", &sb.root, &["migrate", "--vault", "--yes"]));
+    // The hub token is a global secret in the vault on the server, and
+    // `ag key init` registers dev as a device there, with no store.
+    ok(&sb.az("dev", &sb.root, &["key", "init"]));
     ok(&sb.az_input(
         "dev",
         &repo,
@@ -284,7 +281,7 @@ fn dataset_pointers_live_on_the_server_and_the_hub_work_stays_here() {
 
     let history = ok(&sb.server_cmd(&server.data, &["log"]));
     assert!(history.contains("dataset.write"), "{history}");
-    assert!(!sb.a3t_home("dev").join("projects/demo").exists());
+    no_store(&sb);
 }
 
 #[test]

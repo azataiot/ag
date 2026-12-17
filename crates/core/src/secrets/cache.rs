@@ -1,8 +1,8 @@
-// The vault of a machine whose secrets live on an ag server.
+// The vault on an ag server, where every machine's secrets live.
 //
-// `ag migrate --vault` turns it on: it registers the machine as a device of
-// its person and copies the git vault's secrets up. From then on every
-// `ag secrets` command works against the server, and nothing reaches the
+// `ag key init` registers a machine as a device of its person, and
+// `ag migrate --vault` also copies an old store's git vault up. Every
+// `ag secrets` command works against the server, and nothing reaches a
 // vault's git repo.
 //
 // What a machine reads keeps the vault's own layout under ~/.ag/vault-cache,
@@ -30,29 +30,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-const MODE: &str = "vault";
-const ON_SERVER: &str = "server";
 const CACHE: &str = "vault-cache";
 const META: &str = "meta.json";
-
-// True when this machine's secrets live on its ag server.
-pub fn on_server() -> bool {
-    crate::remote::dir()
-        .ok()
-        .and_then(|dir| std::fs::read_to_string(dir.join(MODE)).ok())
-        .is_some_and(|t| t.trim() == ON_SERVER)
-}
-
-pub fn set_on_server() -> Result<()> {
-    let dir = crate::remote::dir()?;
-    std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
-    crate::fs_util::write_atomic(
-        &dir.join(MODE),
-        format!("{ON_SERVER}\n").as_bytes(),
-        Some(0o644),
-        true,
-    )
-}
 
 // The copy's root, laid out as a store, so its vault() is the copy.
 pub fn cache_home() -> Result<Home> {
@@ -186,7 +165,7 @@ impl<'a> Vault<'a> {
             .cloned()
             .ok_or_else(|| {
                 Error::new(format!(
-                    "this machine is not a device of {} on the ag server: run `ag migrate --vault`",
+                    "this machine is not a device of {} on the ag server: run `ag key init`",
                     self.me
                 ))
             })
@@ -660,6 +639,17 @@ impl<'a> Vault<'a> {
             let mut items: BTreeMap<&str, Vec<&SecretVersion>> = BTreeMap::new();
             for v in read.versions.iter().filter(|v| v.env == env) {
                 items.entry(&v.name).or_default().push(v);
+            }
+            // An environment the server holds nothing of gets no folder, so
+            // a run with a mistyped --env stops at "no environment" rather
+            // than run on base alone.
+            if items.is_empty() && env != BASE && matches!(layer, Layer::Project { .. }) {
+                match std::fs::remove_dir_all(&dir) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(Error::io(&dir, e)),
+                }
+                continue;
             }
             let tag = crate::fs_util::unique_tag();
             let staging = parent.join(format!(".staging-{tag}"));

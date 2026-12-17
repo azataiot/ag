@@ -1,7 +1,7 @@
 use super::config_dir;
 use super::crypto::{self, Payload};
-use crate::{Error, Home, Result, git};
-use age::pq::{Identity, Recipient};
+use crate::{Error, Result};
+use age::pq::Identity;
 use age::secrecy::ExposeSecret;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -232,7 +232,7 @@ fn migrate_identity(slot: &KeySlot, file: &Path) -> Result<String> {
             ))
         }
         Some(_) => Err(Error::new(format!(
-            "{} and {} hold different keys. Nothing was changed: keep the key whose public key is in vault/recipients, and delete the other",
+            "{} and {} hold different keys. Nothing was changed: keep the key that this machine registered on the ag server, and delete the other",
             slot.describe(),
             file.display()
         ))),
@@ -279,7 +279,7 @@ pub fn identity_line() -> String {
                 )
             } else {
                 format!(
-                    "machine key: in {}, and a different key is a file at {}. Keep the key whose public key is in vault/recipients, and delete the other",
+                    "machine key: in {}, and a different key is a file at {}. Keep the key that this machine registered on the ag server, and delete the other",
                     slot.describe(),
                     file.display()
                 )
@@ -300,31 +300,10 @@ pub fn identity_line() -> String {
     }
 }
 
-// One file per Mac in vault/recipients and vault/signers, so two Macs that
-// join at the same time never edit the same file.
-pub fn recipients(vault: &Path) -> Result<Vec<Recipient>> {
-    let mut text = String::new();
-    for file in files_in(&vault.join("recipients")) {
-        text.push_str(&std::fs::read_to_string(file)?);
-        text.push('\n');
-    }
-    let keys: Vec<Recipient> = text
-        .lines()
-        .filter_map(|l| l.split('#').next().map(str::trim))
-        .filter(|l| !l.is_empty())
-        .map(|l| {
-            Recipient::from_str(l)
-                .map_err(|e| Error::new(format!("bad recipient in vault/recipients: {e}")))
-        })
-        .collect::<Result<_>>()?;
-    if keys.is_empty() {
-        return Err(Error::new("vault/recipients is empty: run `ag key init`"));
-    }
-    Ok(keys)
-}
-
-pub fn init(home: &Home, machine: &str) -> Result<Vec<String>> {
-    let vault = vault_of(home)?;
+// This machine's key and signing key, made where they are missing: the key
+// in the keychain (a 0600 file without one) and the signing key beside the
+// config. Registering the machine on the ag server is the caller's.
+pub fn init(machine: &str) -> Result<Vec<String>> {
     let dir = config_dir()?;
     crate::fs_util::ensure_private_dir(&dir)?;
     let mut report = Vec::new();
@@ -351,11 +330,8 @@ pub fn init(home: &Home, machine: &str) -> Result<Vec<String>> {
         }
         Some(_) => {}
     }
-    let tag = file_tag(machine)?;
-    let public = load_identity()?.to_public().to_string();
-    if put_file(&vault.join("recipients").join(&tag), &format!("{public}\n"))? {
-        report.push(format!("{machine} added to vault/recipients. Run `ag secrets rotate` so old secrets open here too"));
-    }
+    // The key must load before anything is registered with it.
+    load_identity()?;
 
     let signing = signing_key_path()?;
     if !signing.exists() {
@@ -373,69 +349,13 @@ pub fn init(home: &Home, machine: &str) -> Result<Vec<String>> {
         }
         report.push(format!("signing key created at {}", signing.display()));
     }
-    let signer = signer_line(machine, &signing)?;
-    if put_file(&vault.join("signers").join(&tag), &format!("{signer}\n"))? {
-        report.push(format!("{machine} added to vault/signers"));
-    }
-    let fp = signer_fingerprint(&signer)?;
+    let fp = signer_fingerprint(&signer_line(machine, &signing)?)?;
     if report.is_empty() {
         report.push(format!("{machine} already has its keys ({fp})"));
     } else {
         report.push(format!("signing key fingerprint: {fp}"));
     }
     Ok(report)
-}
-
-pub struct PendingSigner {
-    pub line: String,
-    pub fingerprint: String,
-}
-
-// Fetches into FETCH_HEAD without updating tracking refs or tags so an
-// unverified remote tip never enters refs/remotes/origin/* or refs/tags/*.
-pub fn pending_signer(home: &Home, machine: &str) -> Result<PendingSigner> {
-    let vault = vault_of(home)?;
-    let branch = git::branch(&vault)?;
-    git::run(
-        &vault,
-        &[
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--refmap=",
-            "origin",
-            &branch,
-        ],
-    )?;
-    let spec = format!("FETCH_HEAD:signers/{}", file_tag(machine)?);
-    let theirs = git::run(&vault, &["show", &spec])
-        .map_err(|_| Error::new(format!("no signer for {machine} in the remote vault")))?;
-    let prefix = format!("{machine}@a3t ");
-    let raw = theirs
-        .lines()
-        .find(|l| l.starts_with(&prefix))
-        .ok_or_else(|| Error::new(format!("signers/{machine} holds no signer for {machine}")))?;
-    let (kind, blob) = ssh_public_key(raw)?;
-    let fingerprint = key_fingerprint(kind, blob)?;
-    let line = format!("{machine}@a3t namespaces=\"git\" {kind} {blob}");
-    Ok(PendingSigner { line, fingerprint })
-}
-
-pub fn approve(home: &Home, machine: &str, expected_fingerprint: &str) -> Result<String> {
-    let pending = pending_signer(home, machine)?;
-    let expected = expected_fingerprint.trim();
-    if pending.fingerprint != expected {
-        return Err(Error::new(format!(
-            "fingerprint mismatch for {machine}: remote has {}, expected {expected}. Nothing was approved",
-            pending.fingerprint
-        )));
-    }
-    crate::fs_util::ensure_private_dir(&config_dir()?)?;
-    add_line(&approved_signers_path()?, &pending.line, &pending.line)?;
-    Ok(format!(
-        "approved {machine} ({}): its vault commits are now trusted on this machine",
-        pending.fingerprint
-    ))
 }
 
 fn ssh_public_key(line: &str) -> Result<(&str, &str)> {
@@ -487,33 +407,19 @@ pub fn signer_fingerprint(line: &str) -> Result<String> {
     key_fingerprint(kind, blob)
 }
 
-pub fn recovery(home: &Home) -> Result<Vec<String>> {
-    let vault = vault_of(home)?;
-    let slot = vault.join("recipients").join(RECOVERY_TAG);
-    if slot.exists() || find_recovery()?.is_some() {
+// A new offline recovery key, stored in the keychain and proven there by a
+// test decrypt. An existing key is never replaced. Registering its public
+// half on the ag server is the caller's.
+pub fn recovery() -> Result<Vec<String>> {
+    if find_recovery()?.is_some() {
         return Err(Error::new(
-            "a recovery key already exists, in the vault or in the keychain. It is never replaced",
+            "a recovery key already exists in the keychain. It is never replaced: run `ag devices recovery` to register it",
         ));
     }
     let identity = Identity::generate();
-    put_file(&slot, &format!("{}\n", identity.to_public()))?;
-    let cleanup = || {
-        let _ = std::fs::remove_file(&slot);
-    };
     let probe = b"a3t recovery check".to_vec();
-    let sealed = match recipients(&vault)
-        .and_then(|recs| crypto::seal(&recs, &Payload::value(probe.clone())))
-    {
-        Ok(sealed) => sealed,
-        Err(e) => {
-            cleanup();
-            return Err(e);
-        }
-    };
-    if let Err(e) = store_recovery(identity.to_string().expose_secret()) {
-        cleanup();
-        return Err(e);
-    }
+    let sealed = crypto::seal(&[identity.to_public()], &Payload::value(probe.clone()))?;
+    store_recovery(identity.to_string().expose_secret())?;
 
     let stored = Identity::from_str(read_recovery()?.trim())
         .map_err(|e| Error::new(format!("the stored recovery key does not parse: {e}")))?;
@@ -523,19 +429,18 @@ pub fn recovery(home: &Home) -> Result<Vec<String>> {
     }
     Ok(vec![
         "recovery key stored and proven by a test decrypt".to_string(),
-        "run `ag secrets rotate` so every secret also opens with it".to_string(),
     ])
 }
 
-fn vault_of(home: &Home) -> Result<PathBuf> {
-    let vault = home.vault();
-    if !vault.join(".git").exists() {
-        return Err(Error::new(format!(
-            "no vault at {}: run `ag setup`",
-            vault.display()
-        )));
-    }
-    Ok(vault)
+// The public half of the stored recovery key, or None when none is stored.
+pub fn recovery_public() -> Result<Option<String>> {
+    let Some(text) = find_recovery()? else {
+        return Ok(None);
+    };
+    let text = Zeroizing::new(text);
+    let identity = Identity::from_str(text.trim())
+        .map_err(|e| Error::new(format!("the stored recovery key does not parse: {e}")))?;
+    Ok(Some(identity.to_public().to_string()))
 }
 
 pub(crate) fn signer_line(machine: &str, key: &Path) -> Result<String> {
@@ -559,48 +464,6 @@ pub fn files_in(dir: &Path) -> Vec<PathBuf> {
         .unwrap_or_default();
     files.sort();
     files
-}
-
-fn file_tag(machine: &str) -> Result<String> {
-    let tag: String = machine
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-        .collect::<String>()
-        .to_lowercase();
-    if tag.is_empty() || tag == RECOVERY_TAG {
-        return Err(Error::new(format!(
-            "machine name {machine:?} cannot name a key file"
-        )));
-    }
-    Ok(tag)
-}
-
-fn put_file(path: &Path, text: &str) -> Result<bool> {
-    if std::fs::read_to_string(path).is_ok_and(|t| t == text) {
-        return Ok(false);
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, text)?;
-    Ok(true)
-}
-
-fn add_line(path: &Path, needle: &str, line: &str) -> Result<bool> {
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
-    if existing.lines().any(|l| l.contains(needle)) {
-        return Ok(false);
-    }
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)?;
-    if !existing.is_empty() && !existing.ends_with('\n') {
-        file.write_all(b"\n")?;
-    }
-    writeln!(file, "{line}")?;
-    Ok(true)
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {

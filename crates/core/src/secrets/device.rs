@@ -4,7 +4,7 @@
 // sent in a card that the machine signs with that key. The server keeps the
 // cards but its word counts for nothing: a client trusts a device only when
 // a key it already trusts signed the card. The keys it trusts from the start
-// are its own and the ones `ag key approve` put in approved_signers, so the
+// are its own and the ones the former `ag key approve` put in approved_signers, so the
 // machines that the git vault trusted keep that trust. Another device
 // becomes trusted when a trusted device signs its card, with
 // `ag devices trust`. A recovery key has no signing key of its own: the
@@ -104,7 +104,7 @@ pub fn key_of(line: &str) -> Option<String> {
     Some(format!("{} {blob}", tokens[at]))
 }
 
-// The SHA256 fingerprint of a device's signing key, as `ag key approve`
+// The SHA256 fingerprint of a device's signing key, as `ag devices`
 // and `ssh-keygen -l` show it, for a person to compare out of band.
 pub fn fingerprint(signer: &str) -> Result<String> {
     let key = key_of(signer).ok_or_else(|| Error::new("not an SSH public key"))?;

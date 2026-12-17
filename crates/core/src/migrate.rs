@@ -1,10 +1,11 @@
 // `ag migrate` moves a setup from the former names to ag. It adds or
 // renames: the content of `az.toml` stays under its new name, or stays in
 // place beside a copy, and the `az` command stays. The one removal is the
-// list of global secrets, which moves from the project file into the store.
+// list of global secrets, which moves from the project file into the
+// person's own list on the ag server.
 use crate::project::{CONFIG_FILE, LEGACY_CONFIG_FILE};
 use crate::update::{LEGACY_NAME, NAME};
-use crate::{Error, Home, Project, Result};
+use crate::{Error, Project, Result};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,13 +27,25 @@ pub enum Step {
         link: PathBuf,
         target: String,
     },
-    // `[secrets] global` of the project file moves into the store list.
+    // `[secrets] global` of the project file moves into the person's list
+    // on the ag server.
     MoveAllowList {
         file: PathBuf,
-        store: PathBuf,
         project: String,
         names: Vec<String>,
     },
+}
+
+// Where a moved list goes: the person's own lists on the ag server. The
+// names are added, so a list there is never shortened.
+pub trait AllowLists {
+    fn add(&self, project: &str, names: &[String]) -> Result<()>;
+}
+
+impl AllowLists for crate::remote::Remote {
+    fn add(&self, project: &str, names: &[String]) -> Result<()> {
+        self.change_allowed_globals(project, names, &[]).map(|_| ())
+    }
 }
 
 #[derive(Debug, Default)]
@@ -67,7 +80,7 @@ impl Step {
                 names,
                 ..
             } => format!(
-                "move [secrets] global of {} ({}) into the store list of {project}, and remove it from the file",
+                "move [secrets] global of {} ({}) into your list of {project} on the ag server, and remove it from the file",
                 file.display(),
                 names.join(", ")
             ),
@@ -75,9 +88,9 @@ impl Step {
     }
 }
 
-// `exe` is the path that the command runs from, as it was called. `store`
-// is the store home, when this machine has one set up.
-pub fn plan(cwd: &Path, exe: Option<&Path>, keep: bool, store: Option<&Home>) -> Result<Plan> {
+// `exe` is the path that the command runs from, as it was called. `server`
+// says whether this machine uses an ag server, where a list goes.
+pub fn plan(cwd: &Path, exe: Option<&Path>, keep: bool, server: bool) -> Result<Plan> {
     let mut plan = Plan::default();
     match Project::find_optional(cwd)? {
         None => plan.notes.push(format!(
@@ -107,18 +120,18 @@ pub fn plan(cwd: &Path, exe: Option<&Path>, keep: bool, store: Option<&Home>) ->
                 project.file.clone()
             };
             let names = project.listed_globals();
-            match store {
-                _ if names.is_empty() => {}
-                Some(home) => plan.steps.push(Step::MoveAllowList {
+            if names.is_empty() {
+            } else if server {
+                plan.steps.push(Step::MoveAllowList {
                     file,
-                    store: home.root.clone(),
                     project: project.name.clone(),
                     names,
-                }),
-                None => plan.notes.push(format!(
-                    "{} lists global secrets, but this machine has no store set up: run `ag setup`, then `ag migrate` again",
+                });
+            } else {
+                plan.notes.push(format!(
+                    "{} lists global secrets, but this machine uses no ag server: run `ag remote set <url>`, then `ag migrate` again",
                     project.file.display()
-                )),
+                ));
             }
         }
     }
@@ -151,7 +164,8 @@ fn is_tracked(root: &Path, file: &str) -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
-pub fn apply(plan: &Plan) -> Result<Vec<String>> {
+// `lists` is the ag server, which a plan with a list to move needs.
+pub fn apply(plan: &Plan, lists: Option<&dyn AllowLists>) -> Result<Vec<String>> {
     let mut done = Vec::new();
     for step in &plan.steps {
         match step {
@@ -160,12 +174,14 @@ pub fn apply(plan: &Plan) -> Result<Vec<String>> {
             Step::LinkCommand { link, target } => {
                 std::os::unix::fs::symlink(target, link).map_err(|e| Error::io(link, e))?
             }
-            Step::MoveAllowList {
-                file,
-                store,
-                project,
-                ..
-            } => move_allow_list(file, store, project)?,
+            Step::MoveAllowList { file, project, .. } => {
+                let lists = lists.ok_or_else(|| {
+                    Error::new(
+                        "moving a list of global secrets needs an ag server: run `ag remote set <url>`",
+                    )
+                })?;
+                move_allow_list(file, lists, project)?
+            }
         }
         done.push(step.describe());
     }
@@ -173,37 +189,22 @@ pub fn apply(plan: &Plan) -> Result<Vec<String>> {
 }
 
 // The names come from the file as it is now, not as it was at the plan, so
-// a name added in the meantime moves too. The store takes the names first:
+// a name added in the meantime moves too. The server takes the names first:
 // a failure after that leaves them in both places, never in neither.
-fn move_allow_list(file: &Path, store: &Path, project: &str) -> Result<()> {
-    let home = Home {
-        root: store.to_path_buf(),
+fn move_allow_list(file: &Path, lists: &dyn AllowLists, project: &str) -> Result<()> {
+    let (mut doc, names) = read_allow_list(file, project)?;
+    lists.add(project, &names)?;
+    let empty = match doc.get_mut("secrets").and_then(|s| s.as_table_like_mut()) {
+        Some(secrets) => {
+            secrets.remove("global");
+            secrets.is_empty()
+        }
+        None => false,
     };
-    let doc = std::cell::RefCell::new(None);
-    home.add_allowed_globals_then(
-        project,
-        || {
-            let (read, names) = read_allow_list(file, project)?;
-            *doc.borrow_mut() = Some(read);
-            Ok(names)
-        },
-        || {
-            let Some(mut doc) = doc.borrow_mut().take() else {
-                return Ok(());
-            };
-            let empty = match doc.get_mut("secrets").and_then(|s| s.as_table_like_mut()) {
-                Some(secrets) => {
-                    secrets.remove("global");
-                    secrets.is_empty()
-                }
-                None => false,
-            };
-            if empty {
-                doc.remove("secrets");
-            }
-            crate::docs::write_atomic(file, &doc.to_string())
-        },
-    )
+    if empty {
+        doc.remove("secrets");
+    }
+    crate::docs::write_atomic(file, &doc.to_string())
 }
 
 // The project file as it is now, and the names of its list. A project
@@ -327,17 +328,40 @@ mod tests {
 
     const TEXT: &str = "[project]\nname = \"myapp\"\n";
 
+    // The lists on an ag server, kept in memory.
+    #[derive(Default)]
+    struct Lists(std::cell::RefCell<std::collections::BTreeMap<String, Vec<String>>>);
+
+    impl AllowLists for Lists {
+        fn add(&self, project: &str, names: &[String]) -> Result<()> {
+            let mut lists = self.0.borrow_mut();
+            let list = lists.entry(project.to_string()).or_default();
+            for name in names {
+                if !list.contains(name) {
+                    list.push(name.clone());
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl Lists {
+        fn of(&self, project: &str) -> Vec<String> {
+            self.0.borrow().get(project).cloned().unwrap_or_default()
+        }
+    }
+
     #[test]
     fn a_legacy_file_is_renamed_and_keeps_its_bytes() {
         let dir = folder("rename");
         std::fs::write(dir.join(LEGACY_CONFIG_FILE), TEXT).unwrap();
-        let plan = plan(&dir, None, false, None).unwrap();
+        let plan = plan(&dir, None, false, false).unwrap();
         assert_eq!(plan.steps.len(), 1);
         assert!(
             dir.join(LEGACY_CONFIG_FILE).is_file(),
             "a plan changes nothing"
         );
-        apply(&plan).unwrap();
+        apply(&plan, None).unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.join(CONFIG_FILE)).unwrap(),
             TEXT
@@ -350,7 +374,7 @@ mod tests {
     fn keep_copies_and_leaves_the_legacy_file() {
         let dir = folder("keep");
         std::fs::write(dir.join(LEGACY_CONFIG_FILE), TEXT).unwrap();
-        apply(&plan(&dir, None, true, None).unwrap()).unwrap();
+        apply(&plan(&dir, None, true, false).unwrap(), None).unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.join(CONFIG_FILE)).unwrap(),
             TEXT
@@ -368,15 +392,13 @@ mod tests {
     #[test]
     fn keep_moves_the_list_out_of_the_copy_and_leaves_the_legacy_file() {
         let dir = folder("keep-list");
-        let store = Home {
-            root: dir.join("store"),
-        };
+        let lists = Lists::default();
         let listed = "[project]\nname = \"myapp\"\n\n[secrets]\nglobal = [\"SHARED_TOKEN\"]\n";
         std::fs::write(dir.join(LEGACY_CONFIG_FILE), listed).unwrap();
-        let plan = plan(&dir, None, true, Some(&store)).unwrap();
+        let plan = plan(&dir, None, true, true).unwrap();
         assert_eq!(plan.steps.len(), 2);
-        assert!(store.allowed_globals("myapp").unwrap().is_empty());
-        apply(&plan).unwrap();
+        assert!(lists.of("myapp").is_empty());
+        apply(&plan, Some(&lists)).unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.join(CONFIG_FILE)).unwrap(),
             TEXT
@@ -385,30 +407,25 @@ mod tests {
             std::fs::read_to_string(dir.join(LEGACY_CONFIG_FILE)).unwrap(),
             listed
         );
-        assert_eq!(store.allowed_globals("myapp").unwrap(), ["SHARED_TOKEN"]);
+        assert_eq!(lists.of("myapp"), ["SHARED_TOKEN"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_name_added_after_the_plan_moves_too() {
         let dir = folder("late-name");
-        let store = Home {
-            root: dir.join("store"),
-        };
+        let lists = Lists::default();
         let with =
             |names: &str| format!("[project]\nname = \"myapp\"\n\n[secrets]\nglobal = [{names}]\n");
         std::fs::write(dir.join(CONFIG_FILE), with("\"ALPHA_TOKEN\"")).unwrap();
-        let plan = plan(&dir, None, false, Some(&store)).unwrap();
+        let plan = plan(&dir, None, false, true).unwrap();
         std::fs::write(
             dir.join(CONFIG_FILE),
             with("\"ALPHA_TOKEN\", \"BETA_TOKEN\""),
         )
         .unwrap();
-        apply(&plan).unwrap();
-        assert_eq!(
-            store.allowed_globals("myapp").unwrap(),
-            ["ALPHA_TOKEN", "BETA_TOKEN"]
-        );
+        apply(&plan, Some(&lists)).unwrap();
+        assert_eq!(lists.of("myapp"), ["ALPHA_TOKEN", "BETA_TOKEN"]);
         assert_eq!(
             std::fs::read_to_string(dir.join(CONFIG_FILE)).unwrap(),
             TEXT
@@ -419,76 +436,37 @@ mod tests {
     #[test]
     fn a_project_renamed_after_the_plan_stops_the_move() {
         let dir = folder("renamed");
-        let store = Home {
-            root: dir.join("store"),
-        };
+        let lists = Lists::default();
         std::fs::write(
             dir.join(CONFIG_FILE),
             "[project]\nname = \"myapp\"\n\n[secrets]\nglobal = [\"ALPHA_TOKEN\"]\n",
         )
         .unwrap();
-        let plan = plan(&dir, None, false, Some(&store)).unwrap();
+        let plan = plan(&dir, None, false, true).unwrap();
         let other = "[project]\nname = \"other\"\n\n[secrets]\nglobal = [\"BETA_TOKEN\"]\n";
         std::fs::write(dir.join(CONFIG_FILE), other).unwrap();
-        assert!(apply(&plan).is_err());
+        assert!(apply(&plan, Some(&lists)).is_err());
         assert_eq!(
             std::fs::read_to_string(dir.join(CONFIG_FILE)).unwrap(),
             other
         );
-        assert!(store.allowed_globals("myapp").unwrap().is_empty());
-        assert!(store.allowed_globals("other").unwrap().is_empty());
+        assert!(lists.of("myapp").is_empty());
+        assert!(lists.of("other").is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn a_revoke_during_a_move_waits_for_it() {
-        let dir = folder("revoke");
-        let store = Home {
-            root: dir.join("store"),
-        };
-        let file = dir.join(CONFIG_FILE);
-        std::fs::write(
-            &file,
-            "[project]\nname = \"myapp\"\n\n[secrets]\nglobal = [\"ALPHA_TOKEN\"]\n",
-        )
-        .unwrap();
-        let (read, revoke) = std::sync::mpsc::channel();
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                store
-                    .add_allowed_globals_then(
-                        "myapp",
-                        || {
-                            let names = read_allow_list(&file, "myapp")?.1;
-                            read.send(()).unwrap();
-                            std::thread::sleep(std::time::Duration::from_millis(300));
-                            Ok(names)
-                        },
-                        || Ok(()),
-                    )
-                    .unwrap()
-            });
-            revoke.recv().unwrap();
-            store
-                .change_allowed_globals("myapp", &[], &["ALPHA_TOKEN".into()])
-                .unwrap();
-        });
-        assert!(store.allowed_globals("myapp").unwrap().is_empty());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_list_without_a_store_is_a_note() {
+    fn a_list_without_a_server_is_a_note() {
         let dir = folder("no-store");
         std::fs::write(
             dir.join(CONFIG_FILE),
             "[project]\nname = \"myapp\"\n\n[secrets]\nglobal = [\"SHARED_TOKEN\"]\n",
         )
         .unwrap();
-        let plan = plan(&dir, None, false, None).unwrap();
+        let plan = plan(&dir, None, false, false).unwrap();
         assert!(plan.steps.is_empty());
         assert!(
-            plan.notes.iter().any(|n| n.contains("ag setup")),
+            plan.notes.iter().any(|n| n.contains("ag remote set")),
             "{:?}",
             plan.notes
         );
@@ -499,9 +477,9 @@ mod tests {
     fn a_file_that_appears_before_the_rename_is_never_replaced() {
         let dir = folder("race");
         std::fs::write(dir.join(LEGACY_CONFIG_FILE), TEXT).unwrap();
-        let plan = plan(&dir, None, false, None).unwrap();
+        let plan = plan(&dir, None, false, false).unwrap();
         std::fs::write(dir.join(CONFIG_FILE), "[project]\nname = \"other\"\n").unwrap();
-        assert!(apply(&plan).is_err());
+        assert!(apply(&plan, None).is_err());
         assert_eq!(
             std::fs::read_to_string(dir.join(LEGACY_CONFIG_FILE)).unwrap(),
             TEXT
@@ -518,7 +496,7 @@ mod tests {
     fn a_project_on_ag_toml_needs_no_step() {
         let dir = folder("done");
         std::fs::write(dir.join(CONFIG_FILE), TEXT).unwrap();
-        let plan = plan(&dir, None, false, None).unwrap();
+        let plan = plan(&dir, None, false, false).unwrap();
         assert!(plan.steps.is_empty() && plan.notes.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -528,7 +506,7 @@ mod tests {
         let dir = folder("link");
         let az = dir.join(LEGACY_NAME);
         std::fs::write(&az, "").unwrap();
-        let first = plan(&dir, Some(&az), false, None).unwrap();
+        let first = plan(&dir, Some(&az), false, false).unwrap();
         assert_eq!(
             first.steps,
             vec![Step::LinkCommand {
@@ -536,14 +514,19 @@ mod tests {
                 target: LEGACY_NAME.to_string()
             }]
         );
-        apply(&first).unwrap();
+        apply(&first, None).unwrap();
         assert_eq!(
             std::fs::read_link(dir.join(NAME)).unwrap(),
             PathBuf::from(LEGACY_NAME)
         );
-        assert!(plan(&dir, Some(&az), false, None).unwrap().steps.is_empty());
         assert!(
-            plan(&dir, Some(&dir.join(NAME)), false, None)
+            plan(&dir, Some(&az), false, false)
+                .unwrap()
+                .steps
+                .is_empty()
+        );
+        assert!(
+            plan(&dir, Some(&dir.join(NAME)), false, false)
                 .unwrap()
                 .steps
                 .is_empty()
