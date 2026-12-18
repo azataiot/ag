@@ -71,6 +71,13 @@ pub fn open_for<'a>(home: &Home, doc: &docs::Doc, loaded: &'a Loaded) -> Option<
     now.covered_by(round).then_some(round)
 }
 
+// The approval that stands: the latest round, when it approves. A later
+// round that sends the doc back, such as the owner's Reopen, takes the
+// approval back.
+fn standing_approval(loaded: &Loaded) -> Option<&Round> {
+    loaded.rounds.last().filter(|r| r.verdict == "approve")
+}
+
 // Whether the doc's `approved` status is backed by an approval sent on its
 // text now. An agent that writes a new version keeps the old status line,
 // and a status line is text anyone can write, so only a round counts.
@@ -78,12 +85,7 @@ pub fn approval_holds(home: &Home, doc: &docs::Doc, loaded: &Loaded) -> bool {
     let Ok(now) = Now::of(home, doc) else {
         return false;
     };
-    loaded
-        .rounds
-        .iter()
-        .rev()
-        .find(|r| r.verdict == "approve")
-        .is_some_and(|r| now.covered_by(r))
+    standing_approval(loaded).is_some_and(|r| now.covered_by(r))
 }
 
 fn pending_round(home: &Home, doc: &docs::Doc) -> Result<Option<Outcome>> {
@@ -99,7 +101,7 @@ fn pending_round(home: &Home, doc: &docs::Doc) -> Result<Option<Outcome>> {
     // An approval counts only for the text it was sent on. One sent on an
     // earlier version, open or answered, is for another subject: the wait
     // goes on until the owner sends a round on this text.
-    let approval = loaded.rounds.iter().rev().find(|r| r.verdict == "approve");
+    let approval = standing_approval(&loaded);
     if status.is_some_and(|s| s == "approved")
         && let Some(approval) = approval
         && now.covered_by(approval)

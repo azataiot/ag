@@ -755,6 +755,46 @@ pub(super) fn set_doc_state(
     status: Option<&str>,
     work: Option<&str>,
 ) -> ag_core::Result<StateWritten> {
+    write_state(app, viewer, project, name, status, work, "")
+}
+
+// The owner reopens an approved doc: it goes back to `in_discussion`, with a
+// round that takes the approval back, so the doc is approved again only by
+// a new Approve. `note` is what that round tells the agents.
+pub(super) fn reopen_doc(
+    app: &App,
+    viewer: Viewer,
+    project: Option<&str>,
+    name: &str,
+    note: &str,
+) -> ag_core::Result<StateWritten> {
+    let doc =
+        docs::find(&app.home, scope_of(project), name).map_err(|e| docs::rules_not_doc(name, e))?;
+    if doc.meta.get("status").map(String::as_str) != Some("approved") {
+        return Err(ag_core::Error::invalid(format!(
+            "{name} is not approved: only an approved doc is reopened"
+        )));
+    }
+    write_state(
+        app,
+        viewer,
+        project,
+        name,
+        Some("in_discussion"),
+        None,
+        note,
+    )
+}
+
+fn write_state(
+    app: &App,
+    viewer: Viewer,
+    project: Option<&str>,
+    name: &str,
+    status: Option<&str>,
+    work: Option<&str>,
+    note: &str,
+) -> ag_core::Result<StateWritten> {
     let status = status.map(str::trim).filter(|s| !s.is_empty());
     let work = work.map(str::trim).filter(|s| !s.is_empty());
     let scope = scope_of(project);
@@ -775,10 +815,28 @@ pub(super) fn set_doc_state(
             )));
         }
     }
+    let reopened = !by_agent(&viewer)
+        && docs::frontmatter(&text).get("status").map(String::as_str) == Some("approved")
+        && docs::frontmatter(&updated)
+            .get("status")
+            .is_some_and(|now| docs::BEFORE_DECISION.contains(&now.as_str()));
     let revision = docs::revision(&text);
     let put = docs::put(&app.home, scope, name, &updated, Base::Revision(&revision))?;
     if put.changed {
         app.wrote(&viewer, "doc.state", &put.doc.path);
+    }
+    if reopened {
+        // The status line alone is text: the round is what takes the
+        // approval back, so an agent cannot set `approved` again.
+        let blob = docs::blob(&app.home, &put.doc)?;
+        ag_core::comments::send_reopen(
+            &put.doc.comments_dir(),
+            &app.author(&viewer),
+            &blob,
+            &docs::review_subject(&updated),
+            note,
+        )?;
+        app.wrote(&viewer, "review.round", &put.doc.comments_dir());
     }
     let meta = docs::frontmatter(&updated);
     let field = |k: &str| meta.get(k).cloned().unwrap_or_default();

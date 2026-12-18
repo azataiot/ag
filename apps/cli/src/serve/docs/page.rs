@@ -98,6 +98,9 @@ struct DocPage {
     sent: bool,
     doc_url: String,
     send_url: String,
+    // The owner's Reopen: shown on an approved doc, posts to `reopen_url`.
+    reopen: bool,
+    reopen_url: String,
     reply_url: String,
     question_url: String,
     ui_queue: bool,
@@ -161,7 +164,9 @@ pub(in crate::serve) fn doc_page(
     let now = view::now();
     let mut unread = Vec::new();
     let loaded = loaded_of(&found, &mut unread);
-    let sent = ag_core::review::open_for(&app.home, &found, &loaded).is_some();
+    // The owner does not wait on their own Reopen: the page offers the next
+    // round at once.
+    let sent = ag_core::review::open_for(&app.home, &found, &loaded).is_some_and(|r| !r.reopen);
     let subject = docs::review_subject(&text);
     let mut threads = loaded.threads;
     threads.sort_by_key(|t| !t.is_open());
@@ -169,6 +174,7 @@ pub(in crate::serve) fn doc_page(
     let title = found.title();
     let doc_url = format!("{}/{}", scope.web_path(), found.name);
     let send_url = format!("{doc_url}/send");
+    let reopen_url = format!("{doc_url}/reopen");
     let reply_url = format!("{doc_url}/reply");
     let question_url = format!("{doc_url}/question");
     let diff_url = format!("{doc_url}/diff");
@@ -310,6 +316,7 @@ pub(in crate::serve) fn doc_page(
         .collect();
 
     let meta = |key: &str| found.meta.get(key).map(String::as_str).unwrap_or("");
+    let ui_queue = matches!(scope, Scope::User) && ag_core::ui_feedback::is_queue(&found);
     let (stored_project, stored_name) = docs::stored_names(&app.home, &found);
     let prompt = view::doc_prompt(&title, stored_project.as_deref(), &stored_name);
     let page_title = preview
@@ -326,9 +333,11 @@ pub(in crate::serve) fn doc_page(
         sent,
         doc_url,
         send_url,
+        reopen: !ui_queue && docs::same_value(meta("status"), "approved"),
+        reopen_url,
         reply_url,
         question_url,
-        ui_queue: matches!(scope, Scope::User) && ag_core::ui_feedback::is_queue(&found),
+        ui_queue,
         diff_url,
         rev_url,
         blob,
