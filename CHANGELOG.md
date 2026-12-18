@@ -14,6 +14,7 @@
 * Reviewers can write their own answer to a document question and edit it after saving.
 * A mail room's lead manages its crew's tasks for their whole life: it claims or takes over, releases, hands off and finishes them, with `ag tasks`, `ag mail done`, MCP and the API, even after the crew's sessions have stopped. A task is the crew's when it was handed out in a room the agent leads, or its holder sits in that room. A task a person claimed stays theirs. Each step records the lead and "as lead of <room>", and a refusal names who may act. MCP gains `reopen_task`.
 * Setting a doc's status to a state of its work, such as `implementing` from a project's own chain of states, is refused with the `work` value to set instead, from `ag docs status`, the `set_doc_status` tool and the API as well as from a write. The skill and the docs map a chain's states onto `status` and `work`: an approved doc being built stays `approved` with `work: in_progress`.
+* An agent's session can no longer set an approved doc back to `draft`, `in_discussion` or `awaiting_approval`, or drop its status line, through `ag docs status`, the `set_doc_status` tool, the state call or a doc write. The refusal says to keep `approved` and set `work`. `declined` and `superseded` stay open, and the person reopens a doc with their own token.
 
 ## [0.23.0](https://github.com/azataiot/ag/compare/v0.22.0...v0.23.0) (2026-12-17)
 

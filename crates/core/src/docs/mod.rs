@@ -36,9 +36,9 @@ pub use render::{
 };
 pub use route::Route;
 pub use status::{
-    Change as StatusChange, Field, OLD_STATUS, STATUSES, WORK, check as check_status, is_status,
-    is_work, migrate as migrate_status, migrated as migrated_status, plan as plan_status,
-    set as set_state, set_field, with_state,
+    BEFORE_DECISION, Change as StatusChange, Field, OLD_STATUS, STATUSES, WORK,
+    check as check_status, check_reopen, is_status, is_work, migrate as migrate_status,
+    migrated as migrated_status, plan as plan_status, set as set_state, set_field, with_state,
 };
 
 use crate::{Error, Home, Result};

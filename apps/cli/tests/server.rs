@@ -590,6 +590,70 @@ fn an_agent_session_reads_and_writes_docs_through_the_api() {
 }
 
 #[test]
+fn an_agent_does_not_set_an_approved_doc_back_to_draft() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let person = format!("Bearer {}", added.lines().nth(1).unwrap());
+    let doc = data_dir.join("projects/demo/docs/plan/index.md");
+    std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
+    let approved = "---\ntitle: Plan\nstatus: approved\nwork: todo\n---\n\nShip it.\n";
+    std::fs::write(&doc, approved).unwrap();
+    let server = start(&sb, data);
+    let http = client();
+    let send = |method: &str, path: &str, auth: &str, body: &str| {
+        let request = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("{}/api/v1{path}", server.base))
+            .header("Authorization", auth)
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .unwrap();
+        http.run(request).unwrap()
+    };
+    let mut started = send(
+        "POST",
+        "/sessions",
+        &person,
+        r#"{"agent":"claude","machine":"dev"}"#,
+    );
+    let agent = format!("Bearer {}", json(&mut started)["token"].as_str().unwrap());
+    let state = "/p/demo/docs/plan/state";
+
+    // The status, through the state call or a new status line, stays.
+    let mut refused = send("PUT", state, &agent, r#"{"status":"draft"}"#);
+    assert_eq!(refused.status().as_u16(), 403);
+    let said = json(&mut refused).to_string();
+    assert!(said.contains("Keep `status: approved`"), "{said}");
+    let draft = approved.replace("status: approved", "status: in_discussion");
+    let body = serde_json::json!({ "text": draft }).to_string();
+    let mut rewritten = send("PUT", "/p/demo/docs/plan", &agent, &body);
+    assert_eq!(rewritten.status().as_u16(), 403);
+    let said = json(&mut rewritten).to_string();
+    assert!(said.contains("`in_discussion`"), "{said}");
+    assert_eq!(std::fs::read_to_string(&doc).unwrap(), approved);
+
+    // The work moves, and the status stays approved.
+    let mut building = send("PUT", state, &agent, r#"{"work":"in_progress"}"#);
+    assert_eq!(building.status().as_u16(), 200);
+    let building = json(&mut building);
+    assert_eq!(building["status"], "approved", "{building}");
+    assert_eq!(building["work"], "in_progress", "{building}");
+
+    // The person reopens it with their own token.
+    let mut reopened = send("PUT", state, &person, r#"{"status":"in_discussion"}"#);
+    assert_eq!(reopened.status().as_u16(), 200);
+    assert_eq!(json(&mut reopened)["status"], "in_discussion");
+}
+
+#[test]
 fn an_agent_waits_for_a_round_and_answers_it_through_the_api() {
     let sb = Sandbox::new();
     let data_dir = sb.root.join("server-data");

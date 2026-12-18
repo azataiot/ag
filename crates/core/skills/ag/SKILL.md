@@ -80,7 +80,10 @@ agent-token <agent>`, which they run) and `AG_MACHINE` in your environment
   - A project's own chain of states (a rule in its AGENTS.md, such as PRD,
     ADR, implementing, done) maps onto the two fields. Building or finishing
     an approved doc is never a status: the doc stays `approved` and `work`
-    moves. Never set an approved doc back to `draft` to show progress.
+    moves. An approved doc is never set back to `draft`, `in_discussion` or
+    `awaiting_approval`, by `ag docs status` or by a new `status:` line: the
+    server refuses it, and only the owner reopens a doc. `declined` and
+    `superseded` stay open.
 
     | Chain state | `status` | `work` |
     | --- | --- | --- |

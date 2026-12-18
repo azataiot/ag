@@ -643,6 +643,13 @@ fn put_doc(
     }
     let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
     let text = tags::checked_doc_text(app, &viewer, project, name, &input.text)?;
+    if by_agent(&viewer) {
+        match docs::find(&app.home, scope_of(project), name) {
+            Ok(doc) => docs::check_reopen(name, Some(&docs::read(&doc)?), &text)?,
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
     let put = docs::put(
         &app.home,
         scope_of(project),
@@ -729,9 +736,16 @@ async fn state_write(
     .await
 }
 
+// Whether an agent's session writes, rather than a person with their own
+// token. Only a person reopens a doc they approved.
+fn by_agent(viewer: &Viewer) -> bool {
+    viewer.0.as_ref().is_some_and(|actor| actor.agent.is_some())
+}
+
 // Sets one doc's `status:`, its `work:` or both, and nothing else. Only the
 // owner's Approve in the web view makes a doc approved, so `approved` is
-// taken only while an approval of the doc's text now holds. The doc's
+// taken only while an approval of the doc's text now holds. An agent does
+// not set an approved doc back to a status from before the decision. The doc's
 // diagrams are not checked again: the text around them does not change.
 pub(super) fn set_doc_state(
     app: &App,
@@ -748,6 +762,9 @@ pub(super) fn set_doc_state(
     let doc = docs::find(&app.home, scope, name).map_err(|e| docs::rules_not_doc(name, e))?;
     let text = docs::read(&doc)?;
     let updated = docs::with_state(&text, status, work)?;
+    if by_agent(&viewer) {
+        docs::check_reopen(name, Some(&text), &updated)?;
+    }
     if status == Some("approved")
         && docs::frontmatter(&text).get("status").map(String::as_str) != Some("approved")
     {
