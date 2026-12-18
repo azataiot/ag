@@ -1715,3 +1715,97 @@ fn migrate_leaves_a_list_in_place_on_a_machine_with_no_server() {
     assert!(stdout(&out).contains("ag remote set"), "{}", stdout(&out));
     assert_eq!(std::fs::read_to_string(east.join("ag.toml")).unwrap(), toml);
 }
+
+// A value of `len` letters, different for each `seed`.
+fn long_value(seed: usize, len: usize) -> String {
+    let letters = b"abcdefghijklmnopqrstuvwxyz";
+    (0..len)
+        .map(|i| letters[(i * 7 + seed * 13) % letters.len()] as char)
+        .collect()
+}
+
+#[test]
+fn a_rotation_over_two_megabytes_passes() {
+    let s = Sandbox::new();
+    let server = s.app_server();
+    let east = s.machine(&server, "east");
+    // Each set fits one request; the four of them sealed again do not.
+    // They live in an environment of their own, too long for a run's
+    // variables.
+    let names = ["BLOB_A", "BLOB_B", "BLOB_C", "BLOB_D"];
+    for (i, name) in names.iter().enumerate() {
+        let value = long_value(i, 700 * 1024);
+        let args = ["secrets", "set", name, "--env", "bulk"];
+        assert_ok(&s.az_input("east", &east, &args, &value));
+    }
+    assert_ok(&s.az_input("east", &east, &["secrets", "set", "TOKEN"], SECRET));
+    // A new device of Ana's leaves every version to seal again.
+    assert_ok(&s.az("east", &s.root, &["key", "recovery"]));
+    let rotated = s.az("east", &s.root, &["secrets", "rotate"]);
+    assert_ok(&rotated);
+    assert!(
+        stdout(&rotated).contains("re-encrypted 5 version(s)"),
+        "{}",
+        stdout(&rotated)
+    );
+    let again = s.az("east", &s.root, &["secrets", "rotate"]);
+    assert_ok(&again);
+    assert!(
+        stdout(&again).contains("nothing to rotate"),
+        "{}",
+        stdout(&again)
+    );
+    assert_eq!(run_print(&s, "east", &east, &[], "TOKEN"), SECRET);
+}
+
+// One request of 3 MB: the rotate route reads and judges it, where a route
+// with the default limit refuses it as too large before reading it.
+#[test]
+fn the_rotate_route_takes_more_than_two_megabytes() {
+    let s = Sandbox::new();
+    let server = s.app_server();
+    let body = format!(
+        r#"{{"device":999999,"versions":[{{"env":"base","name":"X","version":"v1","signature":"none","device":999999,"ciphertext":"{}"}}]}}"#,
+        "A".repeat(3 * 1024 * 1024)
+    );
+    let send = |method: &str, path: &str| {
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .new_agent();
+        let request = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("{}/api/v1{path}", server.base))
+            .header("Authorization", server.bearer())
+            .header("Content-Type", "application/json")
+            .header("Expect", "100-continue")
+            .body(body.clone())
+            .unwrap();
+        let mut response = agent.run(request).unwrap();
+        let status = response.status().as_u16();
+        (
+            status,
+            response.body_mut().read_to_string().unwrap_or_default(),
+        )
+    };
+    let (status, text) = send("POST", "/u/secrets-rotate");
+    assert_ne!(status, 413, "{text}");
+    assert!((400..500).contains(&status), "{status} {text}");
+    let (status, text) = send("PUT", "/u/secrets/base/X");
+    assert_eq!(status, 413, "{text}");
+    assert!(text.contains("over the 2.0 MB"), "{text}");
+}
+
+#[test]
+fn a_request_too_large_shows_the_servers_answer() {
+    let s = Sandbox::new();
+    let server = s.app_server();
+    let east = s.machine(&server, "east");
+    let value = long_value(0, 2560 * 1024);
+    let out = s.az_input("east", &east, &["secrets", "set", "HUGE"], &value);
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("too large (413)"), "{err}");
+    assert!(err.contains("over the 2.0 MB"), "{err}");
+    assert!(!err.to_lowercase().contains("broken pipe"), "{err}");
+}

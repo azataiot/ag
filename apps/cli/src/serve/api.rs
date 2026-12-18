@@ -42,6 +42,10 @@ mod vault;
 pub(super) const PREFIX: &str = "/api/v1";
 const SEARCH_LIMIT: usize = 50;
 
+// The most a request body may hold where a route sets nothing larger:
+// axum's own default.
+const BODY_LIMIT: usize = 2 * 1024 * 1024;
+
 pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
     let at = |path: &str| format!("{PREFIX}{path}");
     let router = router
@@ -85,7 +89,64 @@ pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
     let router = notify::mount(router, &at);
     let router = mcp::mount(router);
     let router = review::mount(router, &at("/p/{project}/docs/{doc}"));
-    review::mount(router, &at("/u/docs/{doc}"))
+    review::mount(router, &at("/u/docs/{doc}")).layer(axum::middleware::from_fn(limit_body))
+}
+
+// The most an API route takes in one request body.
+fn body_limit_of(route: &str) -> usize {
+    match route.strip_prefix(PREFIX) {
+        Some("/p/{project}/secrets-rotate" | "/u/secrets-rotate") => vault::ROTATE_BODY_LIMIT,
+        Some("/p/{project}/pages/{page}") => data::PAGE_BODY_LIMIT,
+        _ => BODY_LIMIT,
+    }
+}
+
+// Sets each API route's body limit, and refuses a body that its
+// Content-Length already puts over it before reading any of it. A client
+// that sent `Expect: 100-continue` then gets the 413 and its reason, where
+// one still sending would only see the connection close.
+async fn limit_body(
+    matched: Option<axum::extract::MatchedPath>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    use tower::{Layer, ServiceExt};
+    let Some(limit) = matched
+        .as_ref()
+        .filter(|m| m.as_str().starts_with(PREFIX))
+        .map(|m| body_limit_of(m.as_str()))
+    else {
+        return next.run(req).await;
+    };
+    let length = req
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if let Some(length) = length
+        && length > limit as u64
+    {
+        return problem(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "this request is {}, over the {} the server takes for it",
+                megabytes(length),
+                megabytes(limit as u64)
+            ),
+        );
+    }
+    match axum::extract::DefaultBodyLimit::max(limit)
+        .layer(next)
+        .oneshot(req)
+        .await
+    {
+        Ok(response) => response,
+        Err(never) => match never {},
+    }
+}
+
+fn megabytes(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
 }
 
 #[derive(Serialize)]

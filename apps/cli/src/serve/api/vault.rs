@@ -29,6 +29,13 @@ use std::sync::Arc;
 // The read log's length, at most.
 const MAX_READS: usize = 500;
 
+// The most one rotation request may hold. A rotation carries the new
+// ciphertext of a scope's stale versions, each sealed to every device in
+// base64, so a whole fleet scope passes axum's default 2 MB. ag sends a
+// rotation in parts of about a megabyte, so this bounds one large version
+// on its own, and a whole scope from a client that sends it in one piece.
+pub(super) const ROTATE_BODY_LIMIT: usize = 64 * 1024 * 1024;
+
 pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Router<Arc<App>> {
     let mut router = router
         .route(&at("/devices"), get(list_devices).post(add_device))
