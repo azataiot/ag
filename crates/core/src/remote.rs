@@ -873,15 +873,23 @@ impl Remote {
             .uri(&url)
             .header("Authorization", format!("Bearer {token}"))
             .header("Accept", "application/json");
+        let size = body.as_ref().map_or(0, String::len);
         if body.is_some() {
             request = request.header("Content-Type", "application/json");
+        }
+        // A large body waits for the server's go, so a server that refuses
+        // it, as too large or for any other reason, says why before ag
+        // sends it.
+        if size >= EXPECT_FROM {
+            request = request.header("Expect", "100-continue");
         }
         let request = request
             .body(body.unwrap_or_default())
             .map_err(|e| Error::new(e.to_string()))?;
-        let mut response = self.http.run(request).map_err(|e| {
-            Error::unreachable(format!("cannot reach the ag server at {}: {e}", self.url))
-        })?;
+        let mut response = self
+            .http
+            .run(request)
+            .map_err(|e| send_error(&e, size, &self.url))?;
         let status = response.status().as_u16();
         let text = response
             .body_mut()
@@ -1355,14 +1363,48 @@ impl Remote {
     }
 }
 
+// A request body from this size on is sent only once the server says so.
+const EXPECT_FROM: usize = 1024 * 1024;
+
+// Why a request got no answer. A server that refuses a large body can close
+// the connection while ag still sends it, as one without the go of
+// `Expect: 100-continue` does, so ag sees a broken pipe or a reset and
+// never the server's answer: that is named for what it most likely is.
+fn send_error(e: &ureq::Error, size: usize, url: &str) -> Error {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
+    match e {
+        ureq::Error::Io(io)
+            if size >= EXPECT_FROM
+                && matches!(io.kind(), BrokenPipe | ConnectionReset | ConnectionAborted) =>
+        {
+            Error::new(format!(
+                "the ag server at {url} closed the connection while ag sent a request of {}: \
+                 it most likely refused it as too large (413) before it could say so ({e})",
+                megabytes(size)
+            ))
+        }
+        _ => Error::unreachable(format!("cannot reach the ag server at {url}: {e}")),
+    }
+}
+
+fn megabytes(bytes: usize) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+}
+
 fn answer_error(status: u16, text: &str, url: &str) -> Error {
     #[derive(Deserialize)]
     struct Problem {
         error: String,
     }
-    let message = serde_json::from_str::<Problem>(text)
-        .map(|p| p.error)
-        .unwrap_or_else(|_| format!("the ag server at {url} answered {status}"));
+    let problem = serde_json::from_str::<Problem>(text).map(|p| p.error).ok();
+    if status == 413 {
+        let mut message = format!("the ag server at {url} refused the request as too large (413)");
+        if let Some(problem) = problem {
+            message = format!("{message}: {problem}");
+        }
+        return Error::invalid(message);
+    }
+    let message = problem.unwrap_or_else(|| format!("the ag server at {url} answered {status}"));
     match status {
         400 => Error::invalid(message),
         401 => Error::permission(format!(

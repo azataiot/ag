@@ -14,7 +14,7 @@ use ag_core::remote::{
 use ag_core::{brief, datasets, pages, sheets};
 use axum::Json;
 use axum::Router;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
@@ -23,7 +23,8 @@ use std::sync::Arc;
 
 // A page comes whole in one request, its files in base64, which takes a
 // third more room than the bytes; the client refuses a larger page first.
-const PAGE_BODY_LIMIT: usize = (pages::UPLOAD_LIMIT as usize) / 3 * 4 + 1024 * 1024;
+// The API's body limit applies it to the page's route.
+pub(super) const PAGE_BODY_LIMIT: usize = (pages::UPLOAD_LIMIT as usize) / 3 * 4 + 1024 * 1024;
 
 pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Router<Arc<App>> {
     router
@@ -34,10 +35,7 @@ pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Ro
         )
         .route(&at("/p/{project}/sheets/{sheet}/brief"), get(sheet_brief))
         .route(&at("/p/{project}/pages"), get(page_list))
-        .route(
-            &at("/p/{project}/pages/{page}"),
-            put(write_page).layer(DefaultBodyLimit::max(PAGE_BODY_LIMIT)),
-        )
+        .route(&at("/p/{project}/pages/{page}"), put(write_page))
         .route(&at("/p/{project}/datasets"), get(dataset_list))
         .route(
             &at("/p/{project}/datasets/{dataset}"),

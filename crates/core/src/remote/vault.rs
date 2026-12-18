@@ -22,6 +22,35 @@ struct AllowCopy {
     list: AllowList,
 }
 
+// About the most one rotation request holds, well under the 2 MB that an
+// ag server takes by default.
+const ROTATE_PART: usize = 1024 * 1024;
+
+// The versions in order, in parts whose JSON stays within `limit`. A
+// version larger than that goes in a part of its own.
+fn rotation_parts(
+    versions: &[NewSecretVersion],
+    limit: usize,
+) -> Result<Vec<Vec<NewSecretVersion>>> {
+    let mut parts: Vec<Vec<NewSecretVersion>> = Vec::new();
+    let mut size = 0;
+    for version in versions {
+        let len = serde_json::to_string(version)
+            .map_err(|e| crate::Error::new(e.to_string()))?
+            .len()
+            + 1;
+        match parts.last_mut() {
+            Some(part) if size + len <= limit => part.push(version.clone()),
+            _ => {
+                parts.push(vec![version.clone()]);
+                size = 0;
+            }
+        }
+        size += len;
+    }
+    Ok(parts)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Rotated {
     pub rotated: usize,
@@ -122,12 +151,21 @@ impl Remote {
         )
     }
 
+    // A rotation goes in parts of about `ROTATE_PART` each, so a whole
+    // scope fits the body limit of any ag server, old ones too. Each part
+    // stands on its own on the server: when one fails, the parts before it
+    // are rotated, and the next rotation finds only the rest stale.
     pub fn rotate_secrets(&self, project: Option<&str>, rotation: &Rotation) -> Result<Rotated> {
-        self.send(
-            "POST",
-            &format!("{}/secrets-rotate", scope_path(project)?),
-            rotation,
-        )
+        let path = format!("{}/secrets-rotate", scope_path(project)?);
+        let mut rotated = 0;
+        for versions in rotation_parts(&rotation.versions, ROTATE_PART)? {
+            let part = Rotation {
+                device: rotation.device,
+                versions,
+            };
+            rotated += self.send::<Rotated>("POST", &path, &part)?.rotated;
+        }
+        Ok(Rotated { rotated })
     }
 
     pub fn stale_secrets(&self) -> Result<Vec<Stale>> {
@@ -206,5 +244,59 @@ impl Remote {
             .ok()
             .filter(|c| c.url == self.url && c.list.project == project)
             .map(|c| c.list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn version(name: &str, bytes: usize) -> NewSecretVersion {
+        NewSecretVersion {
+            env: "base".to_string(),
+            name: name.to_string(),
+            version: "v1".to_string(),
+            ciphertext: Some("A".repeat(bytes)),
+            ..Default::default()
+        }
+    }
+
+    fn size(part: &[NewSecretVersion]) -> usize {
+        serde_json::to_string(part).unwrap().len()
+    }
+
+    #[test]
+    fn a_rotation_goes_in_parts_within_the_limit_and_in_order() {
+        let versions: Vec<_> = (0..12)
+            .map(|i| version(&format!("S{i}"), 300 * 1024))
+            .collect();
+        let parts = rotation_parts(&versions, ROTATE_PART).unwrap();
+        assert!(parts.len() > 1);
+        assert!(parts.iter().all(|p| size(p) <= ROTATE_PART + 1024));
+        let names: Vec<_> = parts.iter().flatten().map(|v| v.name.clone()).collect();
+        let wanted: Vec<_> = versions.iter().map(|v| v.name.clone()).collect();
+        assert_eq!(names, wanted);
+    }
+
+    #[test]
+    fn a_version_over_the_limit_goes_alone() {
+        let versions = vec![
+            version("SMALL", 10),
+            version("LARGE", 2 * ROTATE_PART),
+            version("TINY", 10),
+        ];
+        let parts = rotation_parts(&versions, ROTATE_PART).unwrap();
+        let names: Vec<Vec<&str>> = parts
+            .iter()
+            .map(|p| p.iter().map(|v| v.name.as_str()).collect())
+            .collect();
+        assert_eq!(names, vec![vec!["SMALL"], vec!["LARGE"], vec!["TINY"]]);
+    }
+
+    #[test]
+    fn a_small_rotation_is_one_part() {
+        let versions = vec![version("A", 10), version("B", 10)];
+        assert_eq!(rotation_parts(&versions, ROTATE_PART).unwrap().len(), 1);
+        assert!(rotation_parts(&[], ROTATE_PART).unwrap().is_empty());
     }
 }
