@@ -370,6 +370,32 @@ pub fn with_state(text: &str, status: Option<&str>, work: Option<&str>) -> Resul
     Ok(text)
 }
 
+/// The statuses a doc has before the owner's decision.
+pub const BEFORE_DECISION: [&str; 3] = ["draft", "in_discussion", "awaiting_approval"];
+
+/// Refuses moving an approved doc back to a status from before the owner's
+/// decision, or dropping its status line, for a write by an agent. Work on
+/// an approved doc is shown by
+/// its `work`, never by setting the doc back to `draft`, and only the owner
+/// reopens a doc they approved. `declined` and `superseded` stay open, and
+/// a write that leaves the status as it was passes. A text edit voids the
+/// approval itself (see `review::approval_holds`), so the line may stay
+/// `approved` until the owner approves the new text.
+pub fn check_reopen(name: &str, before: Option<&str>, after: &str) -> Result<()> {
+    let was = before.and_then(|b| written(b, Field::Status));
+    if was.as_deref() != Some("approved") {
+        return Ok(());
+    }
+    let back = match written(after, Field::Status) {
+        Some(now) if BEFORE_DECISION.contains(&now.as_str()) => format!("set it back to `{now}`"),
+        Some(_) => return Ok(()),
+        None => "drop its status line".to_string(),
+    };
+    Err(Error::permission(format!(
+        "{name} is approved: an agent does not {back}. Keep `status: approved` and set `work` (todo, in_progress, in_review, done or dropped) to show where the work stands; only the owner reopens an approved doc"
+    )))
+}
+
 /// Sets the doc's status, its work or both on disk, in place, and says
 /// whether the text changed.
 pub fn set(doc: &Doc, status: Option<&str>, work: Option<&str>) -> Result<bool> {
@@ -408,6 +434,37 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(work.contains("`done` is the closest"), "{work}");
+    }
+
+    #[test]
+    fn an_approved_doc_is_not_set_back_before_the_decision() {
+        let approved = "---\ntitle: P\nstatus: approved\nwork: todo\n---\nx\n";
+        for back in BEFORE_DECISION {
+            let after = with_state(approved, Some(back), None).unwrap();
+            let err = check_reopen("p", Some(approved), &after).unwrap_err();
+            assert_eq!(err.kind(), crate::ErrorKind::Permission);
+            let said = err.to_string();
+            assert!(said.contains(&format!("`{back}`")), "{said}");
+            assert!(said.contains("Keep `status: approved`"), "{said}");
+        }
+        // Declined and superseded stay open, and so does the work.
+        for to in ["declined", "superseded", "approved"] {
+            let after = with_state(approved, Some(to), None).unwrap();
+            assert!(check_reopen("p", Some(approved), &after).is_ok(), "{to}");
+        }
+        let building = with_state(approved, None, Some("in_progress")).unwrap();
+        assert!(check_reopen("p", Some(approved), &building).is_ok());
+        // A doc that was never approved moves freely, and a new doc has no
+        // status to keep.
+        let draft = "---\nstatus: awaiting_approval\n---\nx\n";
+        let back = with_state(draft, Some("draft"), None).unwrap();
+        assert!(check_reopen("p", Some(draft), &back).is_ok());
+        assert!(check_reopen("p", None, &back).is_ok());
+        // Dropping the status line would hide the decision as well.
+        let said = check_reopen("p", Some(approved), "no frontmatter\n")
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("drop its status line"), "{said}");
     }
 
     #[test]
