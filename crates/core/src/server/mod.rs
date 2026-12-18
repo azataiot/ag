@@ -146,13 +146,25 @@ impl Server {
             .write(true)
             .open(&path)
             .map_err(|e| Error::io(&path, e))?;
-        match file.try_lock() {
-            Ok(()) => Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) => Err(Error::conflict(format!(
-                "an ag server is serving {}: stop it, then run this again",
-                self.home.root.display()
-            ))),
-            Err(std::fs::TryLockError::Error(e)) => Err(Error::io(&path, e)),
+        // A process that another thread spawns can hold a copy of the lock's
+        // descriptor for a moment after the holder lets go, until that child
+        // starts its program. So a lock that is held is tried again for a
+        // short while before the server counts as serving.
+        let deadline = std::time::Instant::now() + LOCK_PATIENCE;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(LOCK_RETRY);
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(Error::conflict(format!(
+                        "an ag server is serving {}: stop it, then run this again",
+                        self.home.root.display()
+                    )));
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(Error::io(&path, e)),
+            }
         }
     }
 
@@ -168,6 +180,8 @@ impl Server {
 }
 
 const LOCK_FILE: &str = "ag-server.lock";
+const LOCK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+const LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(20);
 
 fn restrict_dir(dir: &Path) {
     #[cfg(unix)]
@@ -212,6 +226,31 @@ mod tests {
         .unwrap();
         let server = Server::locate(Some(tmp.path())).unwrap();
         assert!(server.init().is_err());
+    }
+
+    #[test]
+    fn a_lock_let_go_of_a_moment_later_is_taken() {
+        let tmp = tempfile::tempdir().unwrap();
+        let server = Server::locate(Some(&tmp.path().join("data"))).unwrap();
+        server.init().unwrap();
+        let held = server.take_lock().unwrap();
+        let letting_go = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(held);
+        });
+        assert!(server.take_lock().is_ok());
+        letting_go.join().unwrap();
+    }
+
+    #[test]
+    fn a_lock_held_by_a_serving_server_is_a_conflict() {
+        let tmp = tempfile::tempdir().unwrap();
+        let server = Server::locate(Some(&tmp.path().join("data"))).unwrap();
+        server.init().unwrap();
+        let _held = server.take_lock().unwrap();
+        let err = server.take_lock().unwrap_err();
+        assert_eq!(err.kind(), crate::ErrorKind::Conflict);
+        assert!(err.to_string().contains("an ag server is serving"), "{err}");
     }
 }
 
