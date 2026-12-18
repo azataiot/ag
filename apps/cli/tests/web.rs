@@ -2984,6 +2984,99 @@ fn an_approval_holds_only_for_the_text_it_was_sent_on() {
 }
 
 #[test]
+fn the_owner_reopens_an_approved_doc_from_its_page() {
+    let s = Sandbox::new();
+    let data = s.server_data();
+    let home = data.data.clone();
+    doc(
+        &home,
+        "myapp",
+        "plan-open",
+        "plan",
+        "awaiting_approval",
+        "# Plan\n\nFirst version.",
+    );
+    let server = on_server_for(&s, &data, "alpha");
+    let repo = s.repo("work-alpha", "[project]\nname = \"myapp\"\n");
+    let path = home.join("projects/myapp/docs/plan-open/index.md");
+
+    // A doc in review has no Reopen.
+    let (_, page) = get(&server, "/p/myapp/docs/plan-open");
+    assert!(!page.contains("/reopen"), "{page}");
+
+    // The owner approves it, and the agent reads the approval.
+    assert_eq!(
+        post(
+            &server,
+            "/p/myapp/docs/plan-open/send",
+            &[("verdict", "approve")]
+        ),
+        303
+    );
+    let approved = s.az(
+        "alpha",
+        &repo,
+        &["review", "plan-open", "--poll", "1", "--timeout", "10"],
+    );
+    assert_ok(&approved);
+    assert!(stdout(&approved).contains("verdict: approve"));
+
+    // The approved doc's page offers Reopen, and it works only from the
+    // site's own pages.
+    let (_, page) = get(&server, "/p/myapp/docs/plan-open");
+    assert!(page.contains("/p/myapp/docs/plan-open/reopen"), "{page}");
+    assert!(page.contains(">Reopen</button>"), "{page}");
+    assert_eq!(
+        post_from(
+            &server,
+            "https://elsewhere.example",
+            "/p/myapp/docs/plan-open/reopen",
+            &[]
+        ),
+        403
+    );
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("status: approved")
+    );
+
+    assert_eq!(post(&server, "/p/myapp/docs/plan-open/reopen", &[]), 303);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("status: in_discussion"), "{text}");
+
+    // The agent hears that the approval was taken back.
+    let reopened = s.az(
+        "alpha",
+        &repo,
+        &["review", "plan-open", "--poll", "1", "--timeout", "10"],
+    );
+    assert_ok(&reopened);
+    let out = stdout(&reopened);
+    assert!(
+        out.contains("verdict: request_changes") && out.contains("Reopened"),
+        "{out}"
+    );
+
+    // The owner does not wait on it: the page offers Approve again, and no
+    // Reopen.
+    let (_, page) = get(&server, "/p/myapp/docs/plan-open");
+    assert!(!page.contains("Sent to agents</span>"), "{page}");
+    assert!(page.contains(">Approve</button>"), "{page}");
+    assert!(!page.contains(">Reopen</button>"), "{page}");
+    assert_eq!(
+        post(
+            &server,
+            "/p/myapp/docs/plan-open/send",
+            &[("verdict", "approve")]
+        ),
+        303
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("status: approved"), "{text}");
+}
+
+#[test]
 fn round_diff_and_rev_endpoint_work_from_git_blobs() {
     let s = Sandbox::new();
     let data = s.server_data();

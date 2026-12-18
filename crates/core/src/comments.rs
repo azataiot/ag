@@ -131,6 +131,10 @@ pub enum Event {
         verdict: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
+        // The owner's Reopen of an approved doc: it tells the agents, and
+        // the owner's own next round supersedes it with no wait.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reopen: bool,
     },
     Answer {
         round: String,
@@ -215,6 +219,9 @@ pub struct Round {
     pub verdict: String,
     pub note: String,
     pub answered: bool,
+    // Sent by the owner's Reopen: see `send_reopen`.
+    #[serde(default)]
+    pub reopen: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -478,6 +485,7 @@ pub fn load(dir: &Path) -> Result<Loaded> {
                 subject,
                 verdict,
                 note,
+                reopen,
             } => Some(Round {
                 id: id.clone(),
                 at: at.clone(),
@@ -490,6 +498,7 @@ pub fn load(dir: &Path) -> Result<Loaded> {
                     .unwrap_or_else(|| "request_changes".to_string()),
                 note: note.clone().unwrap_or_default(),
                 answered: false,
+                reopen: *reopen,
             }),
             _ => None,
         })
@@ -846,6 +855,7 @@ pub fn send_verdict(
     let _lock = lock_dir(dir)?;
     let loaded = load(dir)?;
     if let Some(round) = open_round(&loaded)
+        && !round.reopen
         && round.covers(subject, blob)
     {
         if round.verdict == verdict {
@@ -878,6 +888,53 @@ pub fn send_verdict(
             subject: (!subject.is_empty()).then(|| subject.to_string()),
             verdict: Some(verdict.to_string()),
             note: (!note.is_empty()).then(|| note.to_string()),
+            reopen: false,
+        },
+    )?;
+    Ok(id)
+}
+
+/// The note a reopen round carries when the owner gives none.
+pub const REOPEN_NOTE: &str = "Reopened: the owner took the approval back. Wait for their comments or next round before you build on it.";
+
+// The owner takes an approval back: a request_changes round on the text now,
+// which supersedes any round still open, so the approval no longer counts
+// (see `review::approval_holds`). It carries the open comments, as any round
+// does, and the owner's note or `REOPEN_NOTE`. The agents hear of it, but the
+// owner does not wait for them: their own next round supersedes it.
+pub fn send_reopen(
+    dir: &Path,
+    author: &str,
+    blob: &str,
+    subject: &str,
+    note: &str,
+) -> Result<String> {
+    let note = match note.trim() {
+        "" => REOPEN_NOTE,
+        note => note,
+    };
+    let _lock = lock_dir(dir)?;
+    let loaded = load(dir)?;
+    let comments: Vec<String> = loaded
+        .threads
+        .into_iter()
+        .filter(|t| t.is_open())
+        .map(|t| t.id)
+        .collect();
+    let id = format!("s-{}", &new_id()[2..]);
+    write_event(
+        dir,
+        &dir.join(format!("{id}.json")),
+        &Event::Round {
+            id: id.clone(),
+            at: stamp::now(),
+            author: author.to_string(),
+            comments,
+            blob: blob.to_string(),
+            subject: (!subject.is_empty()).then(|| subject.to_string()),
+            verdict: Some("request_changes".to_string()),
+            note: Some(note.to_string()),
+            reopen: true,
         },
     )?;
     Ok(id)

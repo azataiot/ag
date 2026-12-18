@@ -654,6 +654,99 @@ fn an_agent_does_not_set_an_approved_doc_back_to_draft() {
 }
 
 #[test]
+fn the_owner_reopens_an_approved_doc_and_the_approval_no_longer_counts() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let person = format!("Bearer {}", added.lines().nth(1).unwrap());
+    let doc = data_dir.join("projects/demo/docs/plan/index.md");
+    std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
+    std::fs::write(
+        &doc,
+        "---\ntitle: Plan\nstatus: awaiting_approval\n---\n\nShip it.\n",
+    )
+    .unwrap();
+    let server = start(&sb, data);
+    let http = client();
+    let api = |method: &str, path: &str, auth: &str, body: &str| {
+        let request = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("{}/api/v1{path}", server.base))
+            .header("Authorization", auth)
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .unwrap();
+        http.run(request).unwrap()
+    };
+    let page = |path: &str, auth: &str, form: &str| {
+        let request = ureq::http::Request::builder()
+            .method("POST")
+            .uri(format!("{}{path}", server.base))
+            .header("Authorization", auth)
+            .header("Origin", server.base.as_str())
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(form.to_string())
+            .unwrap();
+        http.run(request).unwrap().status().as_u16()
+    };
+    let mut started = api(
+        "POST",
+        "/sessions",
+        &person,
+        r#"{"agent":"claude","machine":"dev"}"#,
+    );
+    let agent = format!("Bearer {}", json(&mut started)["token"].as_str().unwrap());
+    let status = || {
+        let text = std::fs::read_to_string(&doc).unwrap();
+        text.lines()
+            .find_map(|l| l.strip_prefix("status: ").map(str::to_string))
+            .unwrap()
+    };
+
+    // Ana approves the plan on its page.
+    assert_eq!(
+        page("/p/demo/docs/plan/send", &person, "verdict=approve"),
+        303
+    );
+    assert_eq!(status(), "approved");
+
+    // An agent's session does not reopen it; Ana does.
+    assert_eq!(page("/p/demo/docs/plan/reopen", &agent, ""), 403);
+    assert_eq!(status(), "approved");
+    assert_eq!(page("/p/demo/docs/plan/reopen", &person, ""), 303);
+    assert_eq!(status(), "in_discussion");
+
+    // The earlier approval no longer counts, so an agent cannot set the
+    // doc approved again: only a new Approve does.
+    let mut refused = api(
+        "PUT",
+        "/p/demo/docs/plan/state",
+        &agent,
+        r#"{"status":"approved"}"#,
+    );
+    assert_eq!(refused.status().as_u16(), 403);
+    let said = json(&mut refused).to_string();
+    assert!(said.contains("no approval of its text now"), "{said}");
+
+    // A doc that is not approved is not reopened.
+    assert_eq!(page("/p/demo/docs/plan/reopen", &person, ""), 400);
+
+    // Ana approves again, and the approval holds.
+    assert_eq!(
+        page("/p/demo/docs/plan/send", &person, "verdict=approve"),
+        303
+    );
+    assert_eq!(status(), "approved");
+}
+
+#[test]
 fn an_agent_waits_for_a_round_and_answers_it_through_the_api() {
     let sb = Sandbox::new();
     let data_dir = sb.root.join("server-data");

@@ -450,6 +450,67 @@ fn parse_send_form(body: &str) -> SendForm {
     form
 }
 
+#[derive(Deserialize)]
+pub(super) struct ReopenForm {
+    #[serde(default)]
+    note: String,
+    // The review subject of the text the page showed, as for a round.
+    #[serde(default)]
+    subject: String,
+}
+
+// The owner's Reopen on an approved doc: back to `in_discussion`, with a
+// round that takes the approval back. Only a person does it, never an
+// agent's session.
+pub(super) async fn reopen(
+    State(app): Shared,
+    viewer: Viewer,
+    Path(path): Path<DocPath>,
+    headers: HeaderMap,
+    Form(input): Form<ReopenForm>,
+) -> Response {
+    let back = path.back();
+    blocking(move || {
+        if !same_origin(&headers, &app.listen) {
+            return fail(
+                StatusCode::FORBIDDEN,
+                "a doc is reopened only from this site's own pages",
+            );
+        }
+        if viewer.0.as_ref().is_none_or(|actor| actor.agent.is_some()) {
+            return fail(
+                StatusCode::FORBIDDEN,
+                "only the doc's owner reopens it, signed in as themselves",
+            );
+        }
+        let found = match docs::find(&app.home, path.scope(), &path.doc) {
+            Ok(found) => found,
+            Err(e) => return app.fail_error(&e),
+        };
+        let subject = match docs::read(&found).map(|text| docs::review_subject(&text)) {
+            Ok(subject) => subject,
+            Err(e) => return app.fail_error(&e),
+        };
+        if !input.subject.is_empty() && input.subject != subject {
+            return app.fail(
+                StatusCode::CONFLICT,
+                "the doc changed since this page was opened: reload it before you reopen it",
+            );
+        }
+        match crate::serve::api::reopen_doc(
+            &app,
+            viewer,
+            path.project.as_deref(),
+            &path.doc,
+            &input.note,
+        ) {
+            Ok(_) => Redirect::to(&format!("{back}#a3t_comments")).into_response(),
+            Err(e) => app.fail_error(&e),
+        }
+    })
+    .await
+}
+
 pub(super) async fn send(
     State(app): Shared,
     viewer: Viewer,

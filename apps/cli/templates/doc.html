@@ -6,8 +6,11 @@
 <div class="hdr-decision hide-mobile" id="a3t_hdr-decision">
 {% if sent %}
 <span class="badge linked hdr-sent" role="status">Sent to agents</span>
+{% if reopen %}<form method="post" action="{{ reopen_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="quiet" title="Take your approval back and move the doc to in_discussion">Reopen</button></form>{% endif %}
 {% else if ui_queue %}
 {% if open > 0 %}<form method="post" action="{{ send_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="dec-primary">Send to agents</button></form>{% endif %}
+{% else if reopen && open == 0 %}
+<form method="post" action="{{ reopen_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="dec-primary" title="Take your approval back and move the doc to in_discussion">Reopen</button></form>
 {% else if !finished || open > 0 %}
 <div class="decision-split" data-decision>
 <form method="post" action="{{ send_url }}"><input type="hidden" name="subject" value="{{ subject }}">
@@ -26,6 +29,7 @@
 <button type="button" class="dec-item" role="menuitem" data-dec-note="request_changes">Send back with note…</button>
 <button type="button" class="dec-item is-ok" role="menuitem" data-dec-note="approve">Approve with note…</button>
 <form method="post" action="{{ send_url }}"><input type="hidden" name="subject" value="{{ subject }}"><input type="hidden" name="verdict" value="approve"><button type="submit" class="dec-item is-ok" role="menuitem">Approve now</button></form>
+{% if reopen %}<form method="post" action="{{ reopen_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="dec-item" role="menuitem">Reopen</button></form>{% endif %}
 {% else %}
 <button type="button" class="dec-item is-ok" role="menuitem" data-dec-note="approve">Approve with note…</button>
 <button type="button" class="dec-item" role="menuitem" data-dec-note="request_changes">Send back with note…</button>
@@ -330,6 +334,8 @@
 <span class="badge linked mb-sent">Sent</span>
 {% else if open > 0 %}
 <form method="post" action="{{ send_url }}" class="mb-form"><input type="hidden" name="subject" value="{{ subject }}"><input type="hidden" name="verdict" value="request_changes"><button type="submit" class="mb-primary">Send ({{ open }})</button></form>
+{% else if reopen %}
+<form method="post" action="{{ reopen_url }}" class="mb-form"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="mb-primary">Reopen</button></form>
 {% else if !ui_queue && !finished %}
 <form method="post" action="{{ send_url }}" class="mb-form"><input type="hidden" name="subject" value="{{ subject }}"><input type="hidden" name="verdict" value="approve"><button type="submit" class="mb-primary is-approve">Approve</button></form>
 {% endif %}

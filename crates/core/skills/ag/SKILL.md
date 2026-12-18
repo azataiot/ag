@@ -82,8 +82,10 @@ agent-token <agent>`, which they run) and `AG_MACHINE` in your environment
     an approved doc is never a status: the doc stays `approved` and `work`
     moves. An approved doc is never set back to `draft`, `in_discussion` or
     `awaiting_approval`, by `ag docs status` or by a new `status:` line: the
-    server refuses it, and only the owner reopens a doc. `declined` and
-    `superseded` stay open.
+    server refuses it, and only the owner reopens a doc. When they do,
+    `ag review` hands you a `request_changes` round that says so: the
+    approval no longer counts, so stop building on it and wait for their
+    next round. `declined` and `superseded` stay open.
 
     | Chain state | `status` | `work` |
     | --- | --- | --- |

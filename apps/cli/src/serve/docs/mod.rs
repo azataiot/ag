@@ -18,6 +18,7 @@ pub(super) fn mount(router: Router<Arc<App>>, prefix: &str) -> Router<Arc<App>> 
     router
         .route(prefix, get(page::doc).post(writes::comment))
         .route(&format!("{prefix}/send"), post(writes::send))
+        .route(&format!("{prefix}/reopen"), post(writes::reopen))
         .route(&format!("{prefix}/reply"), post(writes::reply_comment))
         .route(
             &format!("{prefix}/comment/{{id}}/edit"),
