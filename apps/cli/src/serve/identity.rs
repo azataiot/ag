@@ -5,7 +5,7 @@
 // its own, sets it as a cookie and sends the browser on without the token,
 // so the token does not stay in the address bar or the history.
 
-use super::{fail, sign_in};
+use super::{fail, grants, sign_in};
 use ag_core::server::db::{Level, Reach};
 use ag_core::server::{Actor, Db, Server, db::WEB_TTL, history};
 use axum::extract::FromRequestParts;
@@ -38,6 +38,8 @@ pub(super) struct ServerMode {
     pub(super) db: Mutex<Db>,
     // The newest message id: waiters on mail wake when it moves.
     pub(super) mail: tokio::sync::watch::Sender<i64>,
+    // What sandboxed pages may load without the sign-in cookie.
+    pub(super) grants: Arc<super::grants::Grants>,
     // Moves after every request that may have written: the console's live
     // streams wake on it.
     pub(super) changed: tokio::sync::watch::Sender<u64>,
@@ -51,6 +53,7 @@ impl ServerMode {
             server,
             db: Mutex::new(db),
             mail,
+            grants: Arc::default(),
             changed: tokio::sync::watch::channel(0).0,
         })
     }
@@ -73,17 +76,24 @@ impl ServerMode {
     }
 
     fn actor_of(&self, headers: &HeaderMap) -> Option<Actor> {
+        self.signed_in(headers).map(|(_, actor)| actor)
+    }
+
+    // The token a request signs in with, a bearer header or the cookie,
+    // and the actor behind it.
+    fn signed_in(&self, headers: &HeaderMap) -> Option<(String, Actor)> {
+        let check = |t: &str| self.authenticate(t).map(|a| (t.to_string(), a));
         let bearer = headers
             .get_all(header::AUTHORIZATION)
             .iter()
             .filter_map(|v| v.to_str().ok())
             .filter_map(bearer_token)
-            .find_map(|t| self.authenticate(t));
+            .find_map(check);
         bearer.or_else(|| {
             cookies_named(headers, COOKIE)
                 .collect::<Vec<_>>()
                 .into_iter()
-                .find_map(|c| self.authenticate(c))
+                .find_map(check)
         })
     }
 
@@ -295,6 +305,7 @@ async fn sign_in_page(
 pub(super) async fn require(
     mode: Arc<ServerMode>,
     listen: Arc<str>,
+    pages_host: Arc<Option<String>>,
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
@@ -333,11 +344,20 @@ pub(super) async fn require(
     }
     let work = mode.clone();
     let headers = req.headers().clone();
-    let actor = tokio::task::spawn_blocking(move || work.actor_of(&headers))
-        .await
-        .ok()
-        .flatten();
-    let Some(actor) = actor else {
+    // A page's load through a grant carries the sign-in that opened the
+    // page, when the request has none of its own.
+    let granted = req.extensions().get::<grants::Granted>().cloned();
+    let signed_in = tokio::task::spawn_blocking(move || {
+        let own = work.signed_in(&headers).map(|(c, a)| (Some(c), a));
+        own.or_else(|| {
+            let granted = granted?;
+            work.authenticate(&granted.0).map(|a| (None, a))
+        })
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some((own, actor)) = signed_in else {
         return refused_for(req.method(), req.uri(), req.headers());
     };
     // A page or an API route of one project needs access to it: reading
@@ -375,6 +395,31 @@ pub(super) async fn require(
             }
         }
     }
+    // A browser that opens a sandboxed page goes on to it under a grant,
+    // so the page's images and scripts load without the cookie.
+    if let Some(credential) = own
+        && matches!(*req.method(), Method::GET | Method::HEAD)
+        && grants::navigates(req.headers())
+        && grants::wants_grant(req.uri().path())
+        && !on_host(req.headers(), pages_host.as_deref())
+    {
+        let path = req.uri().path();
+        let current = req
+            .extensions()
+            .get::<grants::Via>()
+            .and_then(|via| mode.grants.credential(&via.0, path))
+            .is_some_and(|c| c == credential);
+        if !current {
+            let scope = grants::scope_of(path).unwrap_or(path);
+            return match mode.grants.grant(&credential, scope) {
+                Some(id) => grants::send_on(&id, req.uri()),
+                None => fail(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "cannot grant the page its files",
+                ),
+            };
+        }
+    }
     req.extensions_mut().insert(Viewer(Some(actor)));
     let writes = !matches!(*req.method(), Method::GET | Method::HEAD);
     let response = next.run(req).await;
@@ -382,6 +427,16 @@ pub(super) async fn require(
         mode.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
     response
+}
+
+// Whether a request came to the given host.
+fn on_host(headers: &HeaderMap, host: Option<&str>) -> bool {
+    host.is_some_and(|wanted| {
+        headers
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|h| h.eq_ignore_ascii_case(wanted))
+    })
 }
 
 // The project a path belongs to: `/p/<project>/…` for a page,

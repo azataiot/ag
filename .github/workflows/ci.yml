@@ -81,6 +81,8 @@ jobs:
           grep -q '1 passed;' "$log"
           cargo test -p ag-cli --test server -- --ignored --exact the_palette_searches_after_a_pause_and_narrows_by_kind_in_a_browser | tee "$log"
           grep -q '1 passed;' "$log"
+          cargo test -p ag-cli --test page_grants -- --ignored --exact a_sandboxed_page_and_a_docs_html_file_show_their_images_in_a_browser | tee "$log"
+          grep -q '1 passed;' "$log"
           mkdir -p "$RUNNER_TEMP/screenshots"
           AG_SCREENSHOTS="$RUNNER_TEMP/screenshots" cargo test -p ag-cli --test server -- --ignored --exact every_page_shares_one_shell_and_a_doc_keeps_its_comments_beside_it_in_a_browser | tee "$log"
           grep -q '1 passed;' "$log"

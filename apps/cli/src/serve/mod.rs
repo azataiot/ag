@@ -5,6 +5,7 @@ mod approvals;
 mod board;
 mod docs;
 mod feedback;
+mod grants;
 mod identity;
 mod inspector;
 mod legacy;
@@ -180,9 +181,12 @@ pub(crate) fn serve(
         }
         let routes = routes.with_state(app.clone());
         let listen: Arc<str> = Arc::from(app.listen.as_str());
+        let grant_mode = server.clone();
+        let require_pages_host = pages_host_mw.clone();
         let routes = routes.layer(axum::middleware::from_fn(move |req, next| {
             let (mode, listen) = (server.clone(), listen.clone());
-            async move { identity::require(mode, listen, req, next).await }
+            let pages_host = require_pages_host.clone();
+            async move { identity::require(mode, listen, pages_host, req, next).await }
         }));
         let app = routes
             .layer(axum::middleware::from_fn(move |req, next| {
@@ -191,7 +195,19 @@ pub(crate) fn serve(
                 async move { known_host(hosts, pages_host, req, next).await }
             }))
             .layer(axum::middleware::from_fn(security_headers));
-        axum::serve(listener, app).await?;
+        // Before the router: a granted address reaches its page's route.
+        let app = tower::Layer::layer(
+            &axum::middleware::from_fn(move |req, next| {
+                let grants = grant_mode.grants.clone();
+                async move { grants::unwrap(grants, req, next).await }
+            }),
+            app,
+        );
+        axum::serve(
+            listener,
+            axum::ServiceExt::<axum::extract::Request>::into_make_service(app),
+        )
+        .await?;
         Ok(())
     })
 }
