@@ -26,7 +26,7 @@ The web view is the ag server's (`ag server start`). It gives these protections:
 
 - **Known hosts only**: a request with another `Host` value gets status 421. This stops a foreign domain that points at the address.
 - **Same-origin writes**: a comment must come from a page of this server. A named host takes comments only from its `https` origin.
-- **Sandboxed files**: each file of a doc folder, and each page on the main host, runs in a browser sandbox. Its scripts cannot act as you on the web view.
+- **Sandboxed files**: each file of a doc folder, and each page on the main host, runs in a browser sandbox. Its scripts cannot act as you on the web view. The files it loads from its own folder carry a grant in the address, which reads only that folder, only while your sign-in works, and never shows the page itself to a browser that is not signed in.
 - **Data folder only**: the server refuses a path that leaves its data folder, and no page shows a path outside it.
 - **Read-only sheets**: the web view cannot change a sheet.
 - **A person's token on every request**: as a bearer header or the cookie that the sign-in form or a login link sets. The form posts the token, so it stays out of the address bar. A sign-in from another site is refused, and the form returns only to a path of the same server. Only the bundled files under `/assets/` answer without a token. See [Signing in](web-view.md#signing-in).

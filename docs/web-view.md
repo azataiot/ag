@@ -16,6 +16,8 @@ Every request needs a person's token, as `ag server person add` or `ag server to
 
 Sign in once on each host name, `--pages-host` too. Any other request gets status 401. A link with an old token still shows the page to a browser that already has the cookie. The bundled styles and scripts under `/assets/` need no token: they hold no data, and the sign-in page needs them.
 
+A page on the main host, and the HTML file of a doc, runs in a browser sandbox, and the browser sends a sandboxed page no cookie for the images, styles and scripts it loads. So a browser that opens such a page goes on to the same address under `/grant/<grant>/`. The images and other files that the page loads with relative links, such as `<img src="map.png">` or `img/map.png`, carry the grant and load. A grant reads only that page's folder, or that doc's files, and only while the sign-in that opened the page still works and may read the project. It does not show the page to a browser that is not signed in, so a copied address shows nothing to another person. Grants end after 12 hours or when the server restarts; reload the page to get a new one. A link that starts with `/` leaves the grant out, so such a file still fails to load: use relative links in pages.
+
 The cookie is `Secure` only when the TLS proxy marks the request with `X-Forwarded-Proto: https` (or `Forwarded: proto=https`), so let the proxy set that header. Caddy does by default; nginx needs `proxy_set_header X-Forwarded-Proto $scheme;`.
 
 `ag url` prints a doc's page on the server that this machine uses:

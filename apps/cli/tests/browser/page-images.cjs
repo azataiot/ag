@@ -20,17 +20,24 @@ async function check() {
 
     for (const path of paths) {
       const refused = [];
-      const seen = (r) => { if (r.status() >= 400) refused.push(r.status() + " " + r.url()); };
+      const loads = [];
+      const seen = (r) => {
+        loads.push(r.status() + " " + r.url());
+        if (r.status() >= 400) refused.push(r.status() + " " + r.url());
+      };
+      const failed = (r) => refused.push("failed " + r.url() + " " + (r.failure() && r.failure().errorText));
       page.on("response", seen);
+      page.on("requestfailed", failed);
       await page.goto(base + path, { waitUntil: "load" });
       page.off("response", seen);
+      page.off("requestfailed", failed);
       const origin = await page.evaluate(() => window.origin);
       assert.equal(origin, "null", path + " runs outside its sandbox");
       const images = await page.evaluate(() =>
         Array.from(document.images).map((img) => ({ src: img.currentSrc, loaded: img.complete && img.naturalWidth > 0 })),
       );
       assert.ok(images.length > 0, path + " has no images");
-      for (const img of images) assert.ok(img.loaded, path + ": " + img.src + " did not load; refused: " + refused.join(", "));
+      for (const img of images) assert.ok(img.loaded, path + ": " + img.src + " did not load; refused: " + refused.join(", ") + "; loads: " + loads.join(", "));
       assert.deepEqual(refused, [], path + " had refused loads");
       console.log("ok " + path + " -> " + new URL(page.url()).pathname + " (" + images.length + " images)");
     }
