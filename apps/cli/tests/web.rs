@@ -3013,6 +3013,25 @@ fn the_owner_reopens_an_approved_doc_from_its_page() {
         ),
         303
     );
+
+    // Until the agent reads it, the header shows the sent status and Reopen
+    // side by side in one row, and the phone bar offers Reopen too.
+    let (_, page) = get(&server, "/p/myapp/docs/plan-open");
+    let header = page
+        .split("id=\"a3t_hdr-decision\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</div>").next())
+        .unwrap();
+    assert!(header.contains("Sent to agents</span>"), "{header}");
+    assert!(
+        header.contains("class=\"hdr-btn\" title=\"Take your approval back"),
+        "{header}"
+    );
+    let bar = page.split("id=\"a3t_mobile-bar\"").nth(1).unwrap();
+    let bar = bar.split("</nav>").next().unwrap();
+    assert!(bar.contains(">Sent</span>"), "{bar}");
+    assert!(bar.contains("/p/myapp/docs/plan-open/reopen"), "{bar}");
+
     let approved = s.az(
         "alpha",
         &repo,
