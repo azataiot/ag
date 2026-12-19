@@ -710,7 +710,10 @@ mark { background: var(--hl); color: inherit; border-radius: 3px; padding: 0 1px
 .rev-pill:hover { background: color-mix(in srgb, var(--accent-soft) 70%, var(--accent-line)); }
 .rev-pill[hidden] { display: none; }
 
-.hdr-sent { padding: 4px 10px; font-size: 12.5px; }
+.hdr-decision { display: flex; align-items: center; gap: 8px; }
+.hdr-decision > form { margin: 0; display: flex; }
+.hdr-decision > form > .dec-primary { border-radius: 8px; }
+.hdr-sent { padding: 4px 10px; font-size: 12.5px; white-space: nowrap; }
 .decision-split { position: relative; display: inline-flex; align-items: stretch; }
 .decision-split > form { margin: 0; display: flex; }
 .dec-primary {
@@ -1168,6 +1171,7 @@ del.diff-del { background: #fad4d2; color: #7e191e; border-radius: 3px; padding:
 }
 .mb-form { margin: 0 0 0 auto; display: flex; }
 .mb-sent { margin-left: auto; }
+.mb-sent + .mb-form { margin-left: 0; }
 .mb-primary {
   min-height: 44px;
   padding: 0 14px;

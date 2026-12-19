@@ -593,4 +593,19 @@ mod tests {
         assert!(css.contains(".mail-answers { container-type: inline-size; }"));
         assert!(css.contains("@container (max-width: 420px)"));
     }
+
+    // The header's review controls stacked: "Sent to agents" sat above the
+    // Reopen form, because their wrapper was a plain block and a form is a
+    // block too. They sit in one row.
+    #[test]
+    fn the_header_review_controls_sit_in_one_row() {
+        let css = include_str!("../templates/style.css");
+        let rule = css
+            .lines()
+            .find(|l| l.starts_with(".hdr-decision {"))
+            .unwrap();
+        assert!(rule.contains("display: flex"), "{rule}");
+        assert!(rule.contains("align-items: center"), "{rule}");
+        assert!(css.contains(".hdr-decision > form { margin: 0; display: flex; }"));
+    }
 }

@@ -6,7 +6,7 @@
 <div class="hdr-decision hide-mobile" id="a3t_hdr-decision">
 {% if sent %}
 <span class="badge linked hdr-sent" role="status">Sent to agents</span>
-{% if reopen %}<form method="post" action="{{ reopen_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="quiet" title="Take your approval back and move the doc to in_discussion">Reopen</button></form>{% endif %}
+{% if reopen %}<form method="post" action="{{ reopen_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="hdr-btn" title="Take your approval back and move the doc to in_discussion">Reopen</button></form>{% endif %}
 {% else if ui_queue %}
 {% if open > 0 %}<form method="post" action="{{ send_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="dec-primary">Send to agents</button></form>{% endif %}
 {% else if reopen && open == 0 %}
@@ -332,6 +332,7 @@
 <nav class="mobile-bar" id="a3t_mobile-bar" aria-label="Review actions">
 {% if sent %}
 <span class="badge linked mb-sent">Sent</span>
+{% if reopen %}<form method="post" action="{{ reopen_url }}" class="mb-form"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="mb-btn">Reopen</button></form>{% endif %}
 {% else if open > 0 %}
 <form method="post" action="{{ send_url }}" class="mb-form"><input type="hidden" name="subject" value="{{ subject }}"><input type="hidden" name="verdict" value="request_changes"><button type="submit" class="mb-primary">Send ({{ open }})</button></form>
 {% else if reopen %}
