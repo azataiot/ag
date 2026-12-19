@@ -21,11 +21,17 @@ async function check() {
     for (const path of paths) {
       const refused = [];
       const loads = [];
+      // Only the page and what it loads count: the page before it closes
+      // its live event stream as the browser leaves.
+      const ours = (url) => /\/(pages|files)\//.test(new URL(url).pathname);
       const seen = (r) => {
+        if (!ours(r.url())) return;
         loads.push(r.status() + " " + r.url());
         if (r.status() >= 400) refused.push(r.status() + " " + r.url());
       };
-      const failed = (r) => refused.push("failed " + r.url() + " " + (r.failure() && r.failure().errorText));
+      const failed = (r) => {
+        if (ours(r.url())) refused.push("failed " + r.url() + " " + (r.failure() && r.failure().errorText));
+      };
       page.on("response", seen);
       page.on("requestfailed", failed);
       await page.goto(base + path, { waitUntil: "load" });
