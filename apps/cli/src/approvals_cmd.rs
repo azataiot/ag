@@ -10,13 +10,9 @@ use ag_core::server::db::{Approval, ApprovalKind, ApprovalState, NewApproval};
 use ag_core::{Error, Result};
 use clap::Subcommand;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::tasks_cmd::here;
-
-// How long one read waits on the server; `wait` reads again until its own
-// timeout runs out.
-const SERVER_WAIT: u64 = 50;
 
 #[derive(Subcommand)]
 pub enum ApprovalsAction {
@@ -409,14 +405,19 @@ fn rules_lines(on_server: &ProjectRules, local: &Rules) -> Vec<String> {
 
 // Reads a question until it is no longer pending or `timeout` runs out.
 fn wait(remote: &Remote, project: &str, id: i64, timeout: u64) -> Result<Approval> {
-    let until = Instant::now() + Duration::from_secs(timeout);
-    loop {
-        let left = until.saturating_duration_since(Instant::now()).as_secs();
-        let approval = remote.approval(project, id, left.min(SERVER_WAIT))?;
-        if approval.state != ApprovalState::Pending || left == 0 {
-            return Ok(approval);
+    let mut pending = None;
+    let answered = crate::long_poll::wait_for(Duration::from_secs(timeout), |window| {
+        let approval = remote.approval(project, id, window)?;
+        if approval.state != ApprovalState::Pending {
+            return Ok(Some(approval));
         }
-    }
+        pending = Some(approval);
+        Ok(None)
+    })?;
+    // With no answer, the last look says the question still waits.
+    answered
+        .or(pending)
+        .ok_or_else(|| Error::new(format!("approval {id} was never read")))
 }
 
 // The answer as lines, or an error when it is not a yes, so a script that

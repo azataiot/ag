@@ -58,6 +58,11 @@ const SESSIONS: &str = "sessions";
 // A session token is renewed this long before it dies, so a long wait does
 // not end with a refused answer.
 const RENEW_BEFORE: i64 = 10 * 60;
+// How long the client asks the server to hold one look of a long wait open,
+// in seconds. Proxies in front of a server often give up on a request after
+// 30 or 60 seconds and answer 502 or 504 themselves, so a look ends well
+// before that and a wait reads again.
+pub const LONG_POLL: u64 = 25;
 // The last approval rules read from the server, per project, and how many
 // seconds such a copy is used before the server is read again.
 const RULES_CACHE: &str = "approval-rules";
@@ -891,10 +896,11 @@ impl Remote {
             .run(request)
             .map_err(|e| send_error(&e, size, &self.url))?;
         let status = response.status().as_u16();
-        let text = response
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| Error::new(format!("cannot read the answer of {}: {e}", self.url)))?;
+        let text = response.body_mut().read_to_string().map_err(|e| {
+            // The connection dropped mid-answer, as when a proxy gives
+            // up on a long poll: asking again may well work.
+            Error::transient(format!("cannot read the answer of {}: {e}", self.url))
+        })?;
         Ok((status, text))
     }
 
@@ -1413,6 +1419,9 @@ fn answer_error(status: u16, text: &str, url: &str) -> Error {
         403 => Error::permission(message),
         404 => Error::not_found(message),
         409 => Error::conflict(message),
+        // A proxy that gave up on the server, or a server that is starting
+        // or busy: the same request may well work a moment later.
+        502..=504 => Error::transient(message),
         _ => Error::new(message),
     }
 }
@@ -1702,6 +1711,25 @@ mod tests {
         }
         let other = client_file_error(path, std::io::Error::other("disk on fire")).to_string();
         assert!(!other.contains(URL_ENV), "{other}");
+    }
+
+    #[test]
+    fn a_proxy_that_gives_up_is_waited_out_and_a_refusal_is_not() {
+        let url = "https://ag.example.org";
+        for status in [502, 503, 504] {
+            let e = answer_error(status, "<html>Bad Gateway</html>", url);
+            assert!(e.is_transient(), "{status}");
+            assert_eq!(e.kind(), crate::ErrorKind::Other);
+            assert_eq!(
+                e.to_string(),
+                format!("the ag server at {url} answered {status}")
+            );
+        }
+        for status in [400, 401, 403, 404, 409, 413, 500] {
+            assert!(!answer_error(status, "", url).is_transient(), "{status}");
+        }
+        assert!(Error::unreachable("down").is_transient());
+        assert!(!Error::new("broken").is_transient());
     }
 
     #[test]
