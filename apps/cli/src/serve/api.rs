@@ -97,6 +97,7 @@ fn body_limit_of(route: &str) -> usize {
     match route.strip_prefix(PREFIX) {
         Some("/p/{project}/secrets-rotate" | "/u/secrets-rotate") => vault::ROTATE_BODY_LIMIT,
         Some("/p/{project}/pages/{page}") => data::PAGE_BODY_LIMIT,
+        Some("/p/{project}/skills/{name}" | "/u/skills/{name}") => hub::SKILL_BODY_LIMIT,
         _ => BODY_LIMIT,
     }
 }
