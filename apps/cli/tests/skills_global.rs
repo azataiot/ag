@@ -277,3 +277,39 @@ fn skills_check_names_each_problem_and_fails_on_an_error() {
     );
     assert_ok(&one);
 }
+
+// A skill of more than 2 MB, as a hub skill with many HTML assets is, goes
+// in one push: the skill routes take any skill the hub keeps.
+#[test]
+fn skills_push_sends_a_skill_over_two_megabytes() {
+    let s = Sandbox::new();
+    let server = serve(&s);
+    let dir = s.root.join("diagram");
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: diagram\ndescription: Draw a diagram. Use to draw one.\n---\n# Diagram\n",
+    )
+    .unwrap();
+    // Quotes and line breaks each take two bytes in JSON, so the request is
+    // larger than the files.
+    let page = "<div class=\"box\">\n  <p class=\"label\">step</p>\n</div>\n";
+    let mut total = 0;
+    for i in 0..6 {
+        let text = page.repeat(420 * 1024 / page.len());
+        total += text.len();
+        std::fs::write(dir.join(format!("assets/page-{i}.html")), text).unwrap();
+    }
+    assert!(total > 2_400_000, "{total}");
+    let pushed = s.az(
+        "east",
+        &s.root,
+        &["skills", "push", dir.to_str().unwrap(), "--global"],
+    );
+    assert_ok(&pushed);
+    let kept = served(&server).join("diagram/assets/page-5.html");
+    assert_eq!(
+        std::fs::read_to_string(kept).unwrap(),
+        std::fs::read_to_string(dir.join("assets/page-5.html")).unwrap()
+    );
+}

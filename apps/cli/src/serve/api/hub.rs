@@ -29,6 +29,13 @@ use std::sync::Arc;
 const MAX_DETAILS: usize = 3_800;
 const HISTORY_LIMIT: usize = 100;
 
+// The most a skill's write takes in one request body: the largest skill
+// that `hub::check_files` lets through, with every byte of it written the
+// longest way JSON may write one (`\u001f`, six bytes), and room for the
+// paths and the fields around them. So any skill the hub would keep fits
+// in one push, and a skill too large is refused by the hub's own words.
+pub(super) const SKILL_BODY_LIMIT: usize = 6 * hub::MAX_SKILL as usize + 1024 * 1024;
+
 pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Router<Arc<App>> {
     router
         .route(
