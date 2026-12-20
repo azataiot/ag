@@ -17,6 +17,23 @@
 * An agent's session can no longer set an approved doc back to `draft`, `in_discussion` or `awaiting_approval`, or drop its status line, through `ag docs status`, the `set_doc_status` tool, the state call or a doc write. The refusal says to keep `approved` and set `work`. `declined` and `superseded` stay open, and the person reopens a doc with their own token.
 * An approved doc's page has a Reopen button for its owner. It moves the doc back to `in_discussion` and sends the agents a round that takes the approval back, so no agent can set the doc `approved` again: only a new Approve does. `ag docs status <doc> in_discussion` run with the owner's own token does the same.
 
+## [0.25.0](https://github.com/azataiot/ag/compare/v0.24.1...v0.25.0) (2026-12-20)
+
+
+### Features
+
+* **docs:** let an agent attach the files its doc links ([#199](https://github.com/azataiot/ag/issues/199)) ([612b723](https://github.com/azataiot/ag/commit/612b723fb76ac5d83a6b8c6ba725ed6c53c77895))
+
+
+### Bug Fixes
+
+* **cli:** let long waits sit out a 502 from a proxy ([#200](https://github.com/azataiot/ag/issues/200)) ([24c66a4](https://github.com/azataiot/ag/commit/24c66a4e99c75966c1a1cad41dadcaf99352f5d4))
+* **hub:** let a skill over 2 MB go in one push ([#197](https://github.com/azataiot/ag/issues/197)) ([2ca1bb8](https://github.com/azataiot/ag/commit/2ca1bb8801630f5b0a04ae7ca23a380373a5e9dd))
+* **mail:** let an agent's next session take back a stale session's name ([#201](https://github.com/azataiot/ag/issues/201)) ([17844bc](https://github.com/azataiot/ag/commit/17844bc085a6a394e53fa42a12cf1eb26bdbb7f3))
+* **serve:** show the images of sandboxed pages and doc HTML files ([#194](https://github.com/azataiot/ag/issues/194)) ([d07c874](https://github.com/azataiot/ag/commit/d07c874b017088e64b392579f3ae1e3bf00e093d))
+* **skills:** replace skill links left pointing into ~/.a3t ([#198](https://github.com/azataiot/ag/issues/198)) ([b924862](https://github.com/azataiot/ag/commit/b924862f6b501150a943c67b4d4cd371014bf4a2))
+* **web:** keep the doc header's sent status and Reopen in one row ([#195](https://github.com/azataiot/ag/issues/195)) ([676a33f](https://github.com/azataiot/ag/commit/676a33fc4ab41141a9e6609996e0aab39be45d97))
+
 ## [0.24.1](https://github.com/azataiot/ag/compare/v0.24.0...v0.24.1) (2026-12-18)
 
 
