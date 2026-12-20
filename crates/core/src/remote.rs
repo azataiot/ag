@@ -32,8 +32,8 @@ mod notify;
 mod tags;
 mod vault;
 pub use data::{
-    BriefLines, DatasetFound, DatasetList, PageEntry, PageList, PageUpload, PageUploadFile,
-    SheetEntry, SheetList, TabText,
+    BriefLines, DatasetFound, DatasetList, DocFileWritten, DocFilesWritten, PageEntry, PageList,
+    PageUpload, PageUploadFile, SheetEntry, SheetList, TabText,
 };
 pub use mail::OpenedMail;
 pub use memory::MemoryWritten;

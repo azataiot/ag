@@ -1,3 +1,4 @@
+mod attach;
 mod fold;
 mod frontmatter;
 mod history;
@@ -10,6 +11,7 @@ mod status;
 #[cfg(test)]
 mod tests;
 
+pub use attach::{ATTACH_LIMIT, AttachFile, Attached, AttachedFile, attach, check_file_path};
 pub use fold::{flat_docs, fold_with};
 pub(crate) use frontmatter::{FINISHED, FINISHED_DISPOSITIONS, FINISHED_WORK};
 pub use frontmatter::{

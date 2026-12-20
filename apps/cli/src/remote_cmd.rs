@@ -390,7 +390,7 @@ pub fn search(
         .collect())
 }
 
-// `ag docs get` and `ag docs put` against the server. The other docs
+// `ag docs get`, `ag docs put` and `ag docs attach` against the server. The other docs
 // actions work on a store only.
 pub fn docs(remote: &Remote, cwd: &Path, action: DocsAction) -> Result<Vec<String>> {
     if let Some(lines) = docs_cmd::legacy(cwd, &action)? {
@@ -488,6 +488,18 @@ pub fn docs(remote: &Remote, cwd: &Path, action: DocsAction) -> Result<Vec<Strin
                 put.changed,
                 &put.revision,
             )])
+        }
+        DocsAction::Attach {
+            doc,
+            files,
+            as_path,
+            user,
+            project,
+        } => {
+            let project = doc_project(cwd, user, project.as_deref())?;
+            let files = docs_cmd::attach_files(&files, as_path.as_deref())?;
+            let written = remote.attach_doc_files(project.as_deref(), &doc, &files)?;
+            Ok(docs_cmd::attached_lines(&doc, &written))
         }
         DocsAction::Status {
             doc,
