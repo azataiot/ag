@@ -46,6 +46,10 @@ const SEARCH_LIMIT: usize = 50;
 // axum's own default.
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
 
+// An attach carries its files in base64, a third larger than their bytes,
+// with room for the JSON around them.
+const DOC_FILES_BODY_LIMIT: usize = (docs::ATTACH_LIMIT as usize) / 3 * 4 + 1024 * 1024;
+
 pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
     let at = |path: &str| format!("{PREFIX}{path}");
     let router = router
@@ -70,6 +74,14 @@ pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
         .route(
             &at("/u/docs/{doc}/state"),
             axum::routing::put(user_doc_state),
+        )
+        .route(
+            &at("/p/{project}/docs/{doc}/files"),
+            axum::routing::put(project_doc_files),
+        )
+        .route(
+            &at("/u/docs/{doc}/files"),
+            axum::routing::put(user_doc_files),
         )
         .route(&at("/search"), get(find));
     let router = memory::mount(router, &at);
@@ -98,6 +110,7 @@ fn body_limit_of(route: &str) -> usize {
         Some("/p/{project}/secrets-rotate" | "/u/secrets-rotate") => vault::ROTATE_BODY_LIMIT,
         Some("/p/{project}/pages/{page}") => data::PAGE_BODY_LIMIT,
         Some("/p/{project}/skills/{name}" | "/u/skills/{name}") => hub::SKILL_BODY_LIMIT,
+        Some("/p/{project}/docs/{doc}/files" | "/u/docs/{doc}/files") => DOC_FILES_BODY_LIMIT,
         _ => BODY_LIMIT,
     }
 }
@@ -731,6 +744,81 @@ fn put_doc(
         revision: put.revision,
         created: put.created,
         changed: put.changed,
+    })
+}
+
+async fn project_doc_files(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(path): Path<DocPath>,
+    Json(input): Json<ag_core::remote::PageUpload>,
+) -> Response {
+    attach(app, viewer, headers, Some(path.project), path.doc, input).await
+}
+
+async fn user_doc_files(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(doc): Path<String>,
+    Json(input): Json<ag_core::remote::PageUpload>,
+) -> Response {
+    attach(app, viewer, headers, None, doc, input).await
+}
+
+async fn attach(
+    app: Arc<App>,
+    viewer: Viewer,
+    headers: HeaderMap,
+    project: Option<String>,
+    name: String,
+    input: ag_core::remote::PageUpload,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        let attached = input.files().and_then(|files| {
+            attach_doc_files(&app, Viewer(Some(actor)), project.as_deref(), &name, &files)
+        });
+        match attached {
+            Ok(written) => Json(written).into_response(),
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
+}
+
+// Puts files into a doc's folder beside its text, such as the images that
+// its text links, for an agent whose files are on another machine. The
+// answer gives each file's address on the server.
+pub(super) fn attach_doc_files(
+    app: &App,
+    viewer: Viewer,
+    project: Option<&str>,
+    name: &str,
+    files: &[docs::AttachFile],
+) -> ag_core::Result<ag_core::remote::DocFilesWritten> {
+    let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let scope = scope_of(project);
+    let attached = docs::attach(&app.home, scope, name, files)?;
+    if attached.files.iter().any(|f| f.changed) {
+        app.wrote(&viewer, "doc.attach", attached.doc.dir());
+    }
+    let page = format!("{}/{}", scope.web_path(), attached.doc.name);
+    Ok(ag_core::remote::DocFilesWritten {
+        files: attached
+            .files
+            .into_iter()
+            .map(|f| ag_core::remote::DocFileWritten {
+                url: format!("{page}/{}/{}", docs::FILES, super::docs::href_path(&f.path)),
+                path: f.path,
+                bytes: f.bytes,
+                changed: f.changed,
+            })
+            .collect(),
     })
 }
 

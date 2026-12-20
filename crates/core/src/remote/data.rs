@@ -3,9 +3,9 @@
 // writes them on the ag server. The wire types are shared with the server,
 // which answers with them.
 
-use super::{Remote, scope_path};
+use super::{Remote, doc_path, scope_path};
 use crate::datasets::{Dataset, Entry, Pointers};
-use crate::docs::{Route, check_part};
+use crate::docs::{AttachFile, Route, check_part};
 use crate::pages::PageFile;
 use crate::{Error, Result};
 use base64::Engine;
@@ -95,6 +95,21 @@ impl PageUpload {
     }
 }
 
+// What the server wrote of an attach: each file's path in the doc's
+// folder, its size, whether it changed, and its address on the server.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct DocFilesWritten {
+    pub files: Vec<DocFileWritten>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocFileWritten {
+    pub path: String,
+    pub bytes: u64,
+    pub changed: bool,
+    pub url: String,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct DatasetList {
     pub datasets: Vec<Entry>,
@@ -171,6 +186,21 @@ impl Remote {
         self.send(
             "PUT",
             &kind_path(project, "pages", Some(name))?,
+            &PageUpload::of(files),
+        )
+    }
+
+    // Puts files into a doc's folder beside its text, such as the images
+    // its text links. A file of the same path is replaced.
+    pub fn attach_doc_files(
+        &self,
+        project: Option<&str>,
+        doc: &str,
+        files: &[AttachFile],
+    ) -> Result<DocFilesWritten> {
+        self.send(
+            "PUT",
+            &format!("{}/files", doc_path(project, doc)?),
             &PageUpload::of(files),
         )
     }

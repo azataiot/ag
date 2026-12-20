@@ -25,7 +25,8 @@ use super::review::{self, NewComment, NewReply, Target};
 use super::runs;
 use super::tasks::{self, NewTask, TaskAction};
 use super::{
-    DocWrite, SearchQuery, doc_list, doc_text, found, put_doc, scope_of, set_doc_state, writer,
+    DocWrite, SearchQuery, attach_doc_files, doc_list, doc_text, found, put_doc, scope_of,
+    set_doc_state, writer,
 };
 use crate::serve::{App, Shared, Viewer};
 use ag_core::memory::files;
@@ -487,6 +488,9 @@ struct Args {
     all: bool,
     #[serde(default)]
     text: Option<String>,
+    // A file's bytes in standard base64.
+    #[serde(default)]
+    content: Option<String>,
     #[serde(default)]
     base: Option<String>,
     #[serde(default)]
@@ -723,6 +727,22 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
                 base: args.base,
             },
         )?),
+        "attach_doc_file" => {
+            use base64::Engine;
+            let path = need(args.path, "path")?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(need(args.content, "content")?.trim().as_bytes())
+                .map_err(|e| {
+                    ag_core::Error::invalid(format!("`content` is not standard base64: {e}"))
+                })?;
+            to_value(attach_doc_files(
+                app,
+                Viewer(Some(actor)),
+                project,
+                &need(args.doc, "doc")?,
+                &[ag_core::docs::AttachFile { path, bytes }],
+            )?)
+        }
         "set_doc_status" => to_value(set_doc_state(
             app,
             Viewer(Some(actor)),
@@ -1137,7 +1157,7 @@ const TAG_FILTER: &str = r#""tags": {"type": "array", "items": {"type": "string"
 const PROJECT: &str = r#""project": {"type": "string", "description": "The project's name. Leave it out for the person's own docs or memory."}"#;
 const DOC: &str = r#""doc": {"type": "string", "description": "The doc's name, as list_docs or search gives it."}"#;
 
-const TOOLS: [Tool; 47] = [
+const TOOLS: [Tool; 48] = [
     (
         "whoami",
         "Who this connection acts as: the person, and the agent and machine when it is an agent session.",
@@ -1179,6 +1199,13 @@ const TOOLS: [Tool; 47] = [
         false,
         r#"PROJECT, DOC, "text": {"type": "string"}, "base": {"type": "string"}"#,
         &["doc", "text"],
+    ),
+    (
+        "attach_doc_file",
+        "Put one file into a doc's folder beside its text, such as an image the text links: `![map](maps/o1.png)` in the doc shows the file attached at path `maps/o1.png`. Write the doc first. `content` is the file's bytes in standard base64; one call takes about 1.4 MB of file, and `ag docs attach` takes larger files and whole folders. A file at the same path is replaced. The answer gives the file's address on the server.",
+        false,
+        r#"PROJECT, DOC, "path": {"type": "string", "description": "The file's path in the doc's folder, such as maps/o1.png: letters, digits, `.`, `_` and `-` between `/`. Not index.md, comments/ or provenance/."}, "content": {"type": "string", "description": "The file's bytes in standard base64."}"#,
+        &["doc", "path", "content"],
     ),
     (
         "set_doc_status",

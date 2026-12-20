@@ -1118,6 +1118,165 @@ fn two_machines_and_two_agents_share_a_doc_through_ag_remote() {
 }
 
 #[test]
+fn an_agent_on_another_machine_attaches_the_files_its_doc_links() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let added = text(&ag(&["person", "add", "Ana"]));
+    let token = added.lines().nth(1).unwrap().to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+    let run = |args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut child = sb
+            .command(env!("CARGO_BIN_EXE_ag"), "dev", &sb.root, args)
+            .env("CLAUDE_CODE_SESSION_ID", "c-1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let failed = |out: std::process::Output| {
+        assert!(!out.status.success(), "{}", text(&out));
+        String::from_utf8_lossy(&out.stderr).to_string()
+    };
+    text(&run(
+        &["remote", "set", &server.base, "--machine", "dev"],
+        "",
+    ));
+    text(&run(&["remote", "login"], &format!("{token}\n")));
+
+    // The agent's doc folder on its own machine: the text and the maps it links.
+    let local = sb.root.join("work/gazetteer");
+    std::fs::create_dir_all(local.join("maps")).unwrap();
+    std::fs::create_dir_all(local.join("comments")).unwrap();
+    let body = "# Gazetteer\n\n![first](maps/o1-003.png)\n\n![legend](legend.svg)\n";
+    std::fs::write(local.join("index.md"), body).unwrap();
+    std::fs::write(local.join("maps/o1-003.png"), b"PNG-ONE").unwrap();
+    std::fs::write(
+        local.join("legend.svg"),
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+    )
+    .unwrap();
+    std::fs::write(local.join(".DS_Store"), b"junk").unwrap();
+    std::fs::write(local.join("comments/c-1.json"), b"{}").unwrap();
+    let local = local.to_str().unwrap();
+    let attach = |args: &[&str]| {
+        let mut all = vec!["docs", "attach", "gazetteer"];
+        all.extend_from_slice(args);
+        all.extend(["--project", "demo"]);
+        run(&all, "")
+    };
+
+    // No doc yet: the agent is told to write its text first.
+    let missing = failed(attach(&[&format!("{local}/legend.svg")]));
+    assert!(missing.contains("ag docs put"), "{missing}");
+    let index = format!("{local}/index.md");
+    text(&run(
+        &[
+            "docs",
+            "put",
+            "gazetteer",
+            &index,
+            "--project",
+            "demo",
+            "--base",
+            "new",
+        ],
+        "",
+    ));
+
+    // The doc's own folder goes in whole, but for its text and ag's names.
+    let sent = text(&attach(&[local]));
+    assert!(
+        sent.contains("attached legend.svg to gazetteer")
+            && sent.contains("attached maps/o1-003.png to gazetteer"),
+        "{sent}"
+    );
+    assert!(sent.contains("/p/demo/docs/gazetteer/files/"), "{sent}");
+    let folder = data_dir.join("projects/demo/docs/gazetteer");
+    assert_eq!(
+        std::fs::read(folder.join("maps/o1-003.png")).unwrap(),
+        b"PNG-ONE"
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("index.md")).unwrap(),
+        body
+    );
+    assert!(!folder.join(".DS_Store").exists());
+    assert!(!folder.join("comments").exists());
+    let again = text(&attach(&[local]));
+    assert!(again.contains("no change to maps/o1-003.png"), "{again}");
+
+    // A plain folder keeps its name; --as gives one file another path.
+    let extra = sb.root.join("work/extra");
+    std::fs::create_dir_all(&extra).unwrap();
+    std::fs::write(extra.join("o2.png"), b"PNG-TWO").unwrap();
+    text(&attach(&[extra.to_str().unwrap()]));
+    assert_eq!(
+        std::fs::read(folder.join("extra/o2.png")).unwrap(),
+        b"PNG-TWO"
+    );
+    let one = format!("{}/o2.png", extra.display());
+    text(&attach(&[&one, "--as", "maps/o1-003.png"]));
+    assert_eq!(
+        std::fs::read(folder.join("maps/o1-003.png")).unwrap(),
+        b"PNG-TWO"
+    );
+    // An attach may carry more than the 2 MB that most API routes take.
+    let big = sb.root.join("work/big.bin");
+    std::fs::write(&big, vec![7u8; 3 * 1024 * 1024]).unwrap();
+    text(&attach(&[big.to_str().unwrap()]));
+    assert_eq!(
+        std::fs::metadata(folder.join("big.bin")).unwrap().len(),
+        3 * 1024 * 1024
+    );
+    let refused = failed(attach(&[&one, "--as", "index.md"]));
+    assert!(refused.contains("ag's own"), "{refused}");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("index.md")).unwrap(),
+        body
+    );
+
+    // The doc's page shows the images, and serves them to its reader.
+    let http = client();
+    let page = |path: &str| {
+        let mut response = http
+            .get(&format!("{}{path}", server.base))
+            .header("Authorization", &format!("Bearer {token}"))
+            .call()
+            .unwrap();
+        let status = response.status().as_u16();
+        (status, response.body_mut().read_to_vec().unwrap())
+    };
+    let (status, shown) = page("/p/demo/docs/gazetteer");
+    assert_eq!(status, 200);
+    let shown = String::from_utf8_lossy(&shown).to_string();
+    assert!(
+        shown.contains("src=\"/p/demo/docs/gazetteer/files/maps/o1-003.png\""),
+        "{shown}"
+    );
+    assert_eq!(
+        page("/p/demo/docs/gazetteer/files/maps/o1-003.png"),
+        (200, b"PNG-TWO".to_vec())
+    );
+}
+
+#[test]
 fn an_agent_uses_the_server_through_mcp() {
     let sb = Sandbox::new();
     let data_dir = sb.root.join("server-data");
@@ -1278,6 +1437,37 @@ fn an_agent_uses_the_server_through_mcp() {
     assert_eq!(odd["result"]["isError"], true, "{odd}");
     let said = odd["result"]["content"][0]["text"].as_str().unwrap();
     assert!(said.contains("`work: done`"), "{said}");
+
+    // An agent attaches the image its doc links, as base64; ag's own names
+    // and bytes that are not base64 are refused.
+    let attached = call(
+        Some(&session),
+        &person,
+        "attach_doc_file",
+        serde_json::json!({"project": "demo", "doc": "plan", "path": "maps/o1.png", "content": "UE5HREFUQQ=="}),
+    );
+    assert_eq!(attached["result"]["isError"], false, "{attached}");
+    let file = &attached["result"]["structuredContent"]["files"][0];
+    assert_eq!(file["url"], "/p/demo/docs/plan/files/maps/o1.png", "{file}");
+    assert_eq!(file["changed"], true, "{file}");
+    assert_eq!(
+        std::fs::read(data_dir.join("projects/demo/docs/plan/maps/o1.png")).unwrap(),
+        b"PNGDATA"
+    );
+    for (path, content, says) in [
+        ("index.md", "eA==", "ag's own"),
+        ("x.png", "not base64!", "base64"),
+    ] {
+        let refused = call(
+            Some(&session),
+            &person,
+            "attach_doc_file",
+            serde_json::json!({"project": "demo", "doc": "plan", "path": path, "content": content}),
+        );
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        let said = refused["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(said.contains(says), "{said}");
+    }
     let started = call(
         Some(&session),
         &person,

@@ -18,6 +18,7 @@
 | `ag comments <doc>` | Read the comments on a doc, add one with `add`, or answer one with `reply` |
 | `ag docs list` | List a scope's docs on the ag server, kept on this machine to read when it cannot be reached. `--legacy` lists the docs of this machine's old stores instead |
 | `ag docs get`, `ag docs put` | Print a doc's text, or write it whole. `--base` refuses a write over a newer edit. `ag docs get --legacy` reads an old store's copy |
+| `ag docs attach <doc> <file or folder>...` | Put files into a doc's folder beside its text, such as the images it links |
 | `ag review <doc>` | Wait for the next round of comments, or answer the round with `--done` |
 | `ag brief <address>` | Print what an agent needs to join the work on a doc or a sheet |
 | `ag docs tag <doc> +T -T` | Put tags on a doc and take some off |

@@ -1,4 +1,4 @@
-use ag_core::docs::{Field, Scope};
+use ag_core::docs::{ATTACH_LIMIT, AttachFile, Field, INDEX, Scope, TOOL_FOLDERS, is_reserved};
 use ag_core::{Project, Result};
 use clap::Subcommand;
 use std::path::Path;
@@ -99,6 +99,28 @@ pub enum DocsAction {
         /// +name puts a tag on, -name takes one off; a bare name puts it on
         #[arg(required = true, allow_hyphen_values = true)]
         tags: Vec<String>,
+        #[arg(long, conflicts_with = "project")]
+        user: bool,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Put files into a doc's folder beside its text, such as the images it links
+    ///
+    /// A file keeps its name: `ag docs attach plan map.png` serves it as
+    /// map.png, which the doc shows with `![map](map.png)`. A folder keeps
+    /// its name and what is under it: `ag docs attach plan maps` serves
+    /// maps/o1.png. A folder that holds an index.md is the doc's own: its
+    /// other files go in at the top, and its index.md, comments/ and
+    /// provenance/ stay out. Hidden files are left out. A file of the same
+    /// path is replaced. Write the doc's text first with `ag docs put`.
+    Attach {
+        doc: String,
+        /// Files and folders to attach
+        #[arg(required = true)]
+        files: Vec<std::path::PathBuf>,
+        /// The path in the doc's folder for the one file given, such as maps/o1.png
+        #[arg(long = "as", value_name = "PATH")]
+        as_path: Option<String>,
         #[arg(long, conflicts_with = "project")]
         user: bool,
         #[arg(long)]
@@ -424,6 +446,136 @@ fn thread_text(t: &ag_core::comments::Thread) -> String {
         "{} [{}]{intent} {}\n{context}\n  {}{replies}{notes}",
         t.id, t.status, t.author, t.body
     )
+}
+
+// The files that `ag docs attach` sends, read with the checks the server
+// makes, so a wrong path or too many bytes fails before anything is sent.
+pub(crate) fn attach_files(
+    paths: &[std::path::PathBuf],
+    as_path: Option<&str>,
+) -> Result<Vec<AttachFile>> {
+    let mut files = Vec::new();
+    for path in paths {
+        let meta = std::fs::symlink_metadata(path).map_err(|e| ag_core::Error::io(path, e))?;
+        let named = |p: &Path| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    ag_core::Error::invalid(format!("{} has no name to serve", p.display()))
+                })
+        };
+        if meta.file_type().is_symlink() {
+            return Err(ag_core::Error::invalid(format!(
+                "{} is a symlink: attach the file it points to",
+                path.display()
+            )));
+        } else if meta.is_dir() {
+            if path.join(INDEX).is_file() {
+                read_folder(path, "", true, &mut files)?;
+            } else {
+                let name = named(&path.canonicalize().unwrap_or_else(|_| path.clone()))?;
+                read_folder(path, &format!("{name}/"), false, &mut files)?;
+            }
+        } else {
+            let bytes = std::fs::read(path).map_err(|e| ag_core::Error::io(path, e))?;
+            files.push(AttachFile {
+                path: named(path)?,
+                bytes,
+            });
+        }
+    }
+    if let Some(as_path) = as_path {
+        let single = paths.len() == 1 && files.len() == 1 && !paths[0].is_dir();
+        if !single {
+            return Err(ag_core::Error::invalid(
+                "--as names the path of one file: give exactly one file, not a folder",
+            ));
+        }
+        files[0].path = as_path.trim_matches('/').to_string();
+    }
+    if files.is_empty() {
+        return Err(ag_core::Error::invalid("no file to attach"));
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for file in &files {
+        ag_core::docs::check_file_path(&file.path)?;
+        if seen.contains(&file.path.as_str()) {
+            return Err(ag_core::Error::invalid(format!(
+                "{} is given twice",
+                file.path
+            )));
+        }
+        seen.push(&file.path);
+    }
+    let total: u64 = files.iter().map(|f| f.bytes.len() as u64).sum();
+    if total > ATTACH_LIMIT {
+        return Err(ag_core::Error::invalid(format!(
+            "these files hold {total} bytes, more than the {} MiB one attach takes: attach them in several",
+            ATTACH_LIMIT / 1024 / 1024
+        )));
+    }
+    Ok(files)
+}
+
+// The files under `dir`, each path starting with `prefix`. Hidden entries
+// and tool folders are left out; in a doc's own folder, so are the names
+// that ag owns.
+fn read_folder(dir: &Path, prefix: &str, own: bool, out: &mut Vec<AttachFile>) -> Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .map_err(|e| ag_core::Error::io(dir, e))?
+        .collect::<std::io::Result<_>>()
+        .map_err(|e| ag_core::Error::io(dir, e))?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || TOOL_FOLDERS.contains(&name.as_str()) {
+            continue;
+        }
+        if own && is_reserved(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let kind = entry
+            .file_type()
+            .map_err(|e| ag_core::Error::io(&path, e))?;
+        let rel = format!("{prefix}{name}");
+        if kind.is_symlink() {
+            return Err(ag_core::Error::invalid(format!(
+                "{} is a symlink, which a doc may not hold",
+                path.display()
+            )));
+        } else if kind.is_dir() {
+            read_folder(&path, &format!("{rel}/"), false, out)?;
+        } else {
+            let bytes = std::fs::read(&path).map_err(|e| ag_core::Error::io(&path, e))?;
+            out.push(AttachFile { path: rel, bytes });
+        }
+    }
+    Ok(())
+}
+
+// What `ag docs attach` prints: a line for each file, then how the doc's
+// text shows the first.
+pub(crate) fn attached_lines(doc: &str, written: &ag_core::remote::DocFilesWritten) -> Vec<String> {
+    let mut lines: Vec<String> = written
+        .files
+        .iter()
+        .map(|f| {
+            if f.changed {
+                format!("attached {} to {doc} ({} bytes)", f.path, f.bytes)
+            } else {
+                format!("no change to {} of {doc}", f.path)
+            }
+        })
+        .collect();
+    if let Some(first) = written.files.first() {
+        lines.push(format!(
+            "the doc shows it with ![...]({}), served at {}",
+            first.path, first.url
+        ));
+    }
+    lines
 }
 
 // A file's text, or stdin's with `-`.

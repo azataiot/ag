@@ -48,6 +48,9 @@ agent-token <agent>`, which they run) and `AG_MACHINE` in your environment
 
 - Find: `search` / `ag search <words>`; list: `list_docs`.
 - Read and write whole markdown: `read_doc`, `write_doc` / `ag docs get`, `ag docs put --base <rev>`.
+- Images and other files a doc links (`![map](maps/o1.png)`) go beside its
+  text: `ag docs attach <doc> <file or folder>`, or `attach_doc_file` with
+  base64. Write the text first. A `data:` URL shows nothing.
 - Create a doc with `write_doc` and base `new`, or `ag docs put --base new`.
   Never write a doc as a file under `./.ag`: the server never sees such a
   doc, and reviews and comments on it fail.

@@ -8,6 +8,8 @@ The benefit: a doc that an agent writes on one machine is on every other machine
 
 Each other file in the folder belongs to the doc: an image, an HTML view, a script or small data. The names `index.md`, `comments/` and `provenance/` belong to ag. A `<name>.md` file directly in `docs/` is no doc. `ag server fold` makes each one a folder, with its comments and hand-off records.
 
+Put those files on the server with `ag docs attach <doc> <file or folder>...` or the `attach_doc_file` tool, once the doc's text is there. A file keeps its name and a folder keeps its own, so `ag docs attach plan maps` serves `maps/o1.png`, which the text shows with `![map](maps/o1.png)`. A folder that holds an `index.md` is the doc's own: its other files go in at the top, and its `index.md`, `comments/` and `provenance/` stay out, so `ag docs put plan plan/index.md` and `ag docs attach plan plan` copy a doc folder from an agent's machine. `--as <path>` gives one file another path. A file of the same path is replaced, hidden files are left out, and one attach takes up to 25 MiB.
+
 The doc page lists the other files of the folder. An HTML file opens in a sandbox: its scripts run, but cannot act as the owner. An image shows as in the text. Every other file is a download. The `data: [<dataset>]` field names the datasets of the doc, and the page links each one to the project page.
 
 Push a large file with `ag data push <name> <file>`.
