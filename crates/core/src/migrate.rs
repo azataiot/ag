@@ -1,8 +1,8 @@
 // `ag migrate` moves a setup from the former names to ag. It moves this
 // machine's cache from `~/.a3t` to `~/.ag/store`, renames a repo's link
 // `./a3t` to `./.ag`, points the agents' memory links that led into the
-// former cache at the new one, and adds an `ag` link beside an `az`
-// command. The one removal is the list of global secrets, which moves from
+// former cache at the new one, relinks the repo's skill links that led
+// into the former cache, and adds an `ag` link beside an `az` command. The one removal is the list of global secrets, which moves from
 // the project file into the person's own list on the ag server.
 use crate::home::{FOLDER, LEGACY_FOLDER};
 use crate::init::{LEGACY_LINK_NAME, LINK_NAME};
@@ -32,6 +32,13 @@ pub enum Step {
         from: PathBuf,
         to: PathBuf,
     },
+    // The repo's skill links that lead nowhere or into the former cache
+    // are made again from the ag server's skills of the project.
+    RelinkSkills {
+        repo: PathBuf,
+        project: String,
+        links: Vec<PathBuf>,
+    },
     // A link named `ag` beside the `az` that runs.
     LinkCommand {
         link: PathBuf,
@@ -55,6 +62,20 @@ pub trait AllowLists {
 impl AllowLists for crate::remote::Remote {
     fn add(&self, project: &str, names: &[String]) -> Result<()> {
         self.change_allowed_globals(project, names, &[]).map(|_| ())
+    }
+}
+
+// Where the skills of a project come from: the ag server, through this
+// machine's copy of them. The lines say what changed.
+pub trait SkillLinks {
+    fn link(&self, project: &str, repo: &Path) -> Result<Vec<String>>;
+}
+
+impl SkillLinks for crate::remote::Remote {
+    fn link(&self, project: &str, repo: &Path) -> Result<Vec<String>> {
+        let mut lines = self.fetch_kit(Some(project))?;
+        lines.extend(crate::skills::link(&self.mirror(), project, repo)?);
+        Ok(lines)
     }
 }
 
@@ -117,6 +138,21 @@ impl Step {
             ),
             Step::Relink { link, to, .. } => {
                 format!("point the link {} to {}", link.display(), to.display())
+            }
+            Step::RelinkSkills {
+                repo,
+                project,
+                links,
+            } => {
+                let names: Vec<String> = links
+                    .iter()
+                    .map(|l| l.strip_prefix(repo).unwrap_or(l).display().to_string())
+                    .collect();
+                format!(
+                    "link the skills of {project} again in {}, in place of the links that lead nowhere or into ~/{LEGACY_FOLDER}: {}",
+                    repo.display(),
+                    names.join(", ")
+                )
             }
             Step::LinkCommand { link, target } => {
                 format!("link {} to {target}", link.display())
@@ -197,6 +233,31 @@ pub fn plan(cwd: &Path, exe: Option<&Path>, machine: &Machine, server: bool) -> 
             });
         }
     }
+    if let Some(project) = &project {
+        let links: Vec<PathBuf> = crate::skills::AGENT_DIRS
+            .iter()
+            .flat_map(|base| {
+                let dir = project.root.join(base);
+                crate::skills::stale_links(&dir, Some(&former))
+                    .into_iter()
+                    .map(move |(name, _)| dir.join(name))
+            })
+            .collect();
+        if links.is_empty() {
+        } else if server {
+            plan.steps.push(Step::RelinkSkills {
+                repo: project.root.clone(),
+                project: project.name.clone(),
+                links,
+            });
+        } else {
+            plan.notes.push(format!(
+                "{} skill links in {} lead nowhere or into ~/{LEGACY_FOLDER}, but this machine uses no ag server, where skills come from: run `ag remote set <url>`, then `ag skills link`",
+                links.len(),
+                project.root.display()
+            ));
+        }
+    }
     if machine.named_cache.is_none() {
         for link in memory_links(&machine.user_home) {
             if let Ok(target) = std::fs::read_link(&link)
@@ -236,7 +297,7 @@ pub fn plan(cwd: &Path, exe: Option<&Path>, machine: &Machine, server: bool) -> 
         .any(|step| matches!(step, Step::MoveCache { .. }))
     {
         plan.notes.push(format!(
-            "other repos keep their link ./{LEGACY_LINK_NAME} until `ag init`, the next session start or `ag migrate` in that repo replaces it with ./{LINK_NAME}"
+            "other repos keep their link ./{LEGACY_LINK_NAME}, and their skill links into ~/{LEGACY_FOLDER}, until `ag init`, the next session start or `ag migrate` in that repo replaces them"
         ));
         plan.notes.push(
             "if you ran `ag hooks install --permissions`, run it again so that the agents may use the new place of the cache".to_string(),
@@ -287,10 +348,30 @@ fn link_step(exe: &Path) -> Option<Step> {
         })
 }
 
-// `lists` is the ag server, which a plan with a list to move needs.
-pub fn apply(plan: &Plan, lists: Option<&dyn AllowLists>) -> Result<Vec<String>> {
+// `lists` and `skills` are the ag server, which a plan with a list to move
+// or skills to link needs.
+pub fn apply(
+    plan: &Plan,
+    lists: Option<&dyn AllowLists>,
+    skills: Option<&dyn SkillLinks>,
+) -> Result<Vec<String>> {
     let mut done = Vec::new();
     for step in &plan.steps {
+        if let Step::RelinkSkills { repo, project, .. } = step {
+            let skills = skills.ok_or_else(|| {
+                Error::new(
+                    "linking a project's skills needs an ag server: run `ag remote set <url>`",
+                )
+            })?;
+            let lines = skills.link(project, repo)?;
+            done.push(step.describe());
+            done.extend(
+                lines
+                    .into_iter()
+                    .filter(|l| l != "skills: nothing to change"),
+            );
+            continue;
+        }
         match step {
             Step::MoveCache { from, to } => move_cache(from, to)?,
             Step::RenameRepoLink { repo, target } => rename_repo_link(repo, target)?,
@@ -298,6 +379,7 @@ pub fn apply(plan: &Plan, lists: Option<&dyn AllowLists>) -> Result<Vec<String>>
                 crate::init::drop_legacy_link(repo)?;
             }
             Step::Relink { link, from, to } => relink(link, from, to)?,
+            Step::RelinkSkills { .. } => unreachable!("linked above"),
             Step::LinkCommand { link, target } => {
                 std::os::unix::fs::symlink(target, link).map_err(|e| Error::io(link, e))?
             }
@@ -529,7 +611,7 @@ mod tests {
             ]
         );
         assert!(f.former().is_dir(), "a plan changes nothing");
-        apply(&plan, None).unwrap();
+        apply(&plan, None, None).unwrap();
         assert!(!exists(&f.former()));
         assert_eq!(
             std::fs::read_to_string(f.current().join("projects/myapp/memory/note.md")).unwrap(),
@@ -570,7 +652,7 @@ mod tests {
             repo: f.repo.clone(),
             target: f.current().join("projects/myapp")
         }));
-        apply(&plan, None).unwrap();
+        apply(&plan, None, None).unwrap();
         assert!(f.former().join("projects/myapp/memory/note.md").is_file());
     }
 
@@ -580,7 +662,7 @@ mod tests {
         f.old_setup();
         let plan = f.plan();
         std::fs::create_dir_all(f.current()).unwrap();
-        let error = apply(&plan, None).unwrap_err();
+        let error = apply(&plan, None, None).unwrap_err();
         assert!(error.to_string().contains("exists"), "{error}");
         assert!(f.former().join("projects/myapp/memory/note.md").is_file());
     }
@@ -598,7 +680,7 @@ mod tests {
                 repo: f.repo.clone()
             }]
         );
-        apply(&plan, None).unwrap();
+        apply(&plan, None, None).unwrap();
         assert!(!exists(&f.repo.join(LEGACY_LINK_NAME)));
         assert!(is_link(&f.repo.join(LINK_NAME)));
         assert!(f.former().is_dir());
@@ -622,7 +704,7 @@ mod tests {
             }),
             "{plan:?}"
         );
-        apply(&plan, None).unwrap();
+        apply(&plan, None, None).unwrap();
         assert_eq!(
             std::fs::read_link(&codex).unwrap(),
             f.current().join("memory/codex/east")
@@ -655,7 +737,7 @@ mod tests {
         std::fs::write(&file, with("\"ALPHA_TOKEN\"")).unwrap();
         let plan = plan(&f.repo, None, &f.machine, true).unwrap();
         std::fs::write(&file, with("\"ALPHA_TOKEN\", \"BETA_TOKEN\"")).unwrap();
-        apply(&plan, Some(&lists)).unwrap();
+        apply(&plan, Some(&lists), None).unwrap();
         assert_eq!(lists.of("myapp"), ["ALPHA_TOKEN", "BETA_TOKEN"]);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), TEXT);
     }
@@ -673,7 +755,7 @@ mod tests {
         let plan = plan(&f.repo, None, &f.machine, true).unwrap();
         let other = "[project]\nname = \"other\"\n\n[secrets]\nglobal = [\"BETA_TOKEN\"]\n";
         std::fs::write(&file, other).unwrap();
-        assert!(apply(&plan, Some(&lists)).is_err());
+        assert!(apply(&plan, Some(&lists), None).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), other);
         assert!(lists.of("myapp").is_empty());
         assert!(lists.of("other").is_empty());
@@ -691,6 +773,72 @@ mod tests {
         assert!(plan.steps.is_empty());
         assert!(
             plan.notes.iter().any(|n| n.contains("ag remote set")),
+            "{:?}",
+            plan.notes
+        );
+    }
+
+    // The ag server's skills, kept in memory: it notes each repo it links.
+    #[derive(Default)]
+    struct Skills(std::cell::RefCell<Vec<(String, PathBuf)>>);
+
+    impl SkillLinks for Skills {
+        fn link(&self, project: &str, repo: &Path) -> Result<Vec<String>> {
+            self.0
+                .borrow_mut()
+                .push((project.to_string(), repo.to_path_buf()));
+            Ok(vec!["skills: nothing to change".to_string()])
+        }
+    }
+
+    // A repo whose skill links lead into the former cache, which is gone.
+    fn old_skill_links(f: &Fixture) -> Vec<PathBuf> {
+        let mut links = Vec::new();
+        for base in crate::skills::AGENT_DIRS {
+            let dir = f.repo.join(base);
+            std::fs::create_dir_all(&dir).unwrap();
+            let link = dir.join("myapp-deploy");
+            std::os::unix::fs::symlink(
+                f.former().join("projects/myapp/skills/myapp-deploy"),
+                &link,
+            )
+            .unwrap();
+            links.push(link);
+        }
+        links
+    }
+
+    #[test]
+    fn skill_links_into_the_former_cache_are_linked_again() {
+        let f = fixture();
+        let links = old_skill_links(&f);
+        let plan = plan(&f.repo, None, &f.machine, true).unwrap();
+        assert_eq!(
+            plan.steps,
+            vec![Step::RelinkSkills {
+                repo: f.repo.clone(),
+                project: "myapp".to_string(),
+                links,
+            }]
+        );
+        assert!(apply(&plan, None, None).is_err(), "it needs the server");
+        let skills = Skills::default();
+        let done = apply(&plan, None, Some(&skills)).unwrap();
+        assert_eq!(done.len(), 1, "{done:?}");
+        assert_eq!(
+            *skills.0.borrow(),
+            vec![("myapp".to_string(), f.repo.clone())]
+        );
+    }
+
+    #[test]
+    fn skill_links_without_a_server_are_a_note() {
+        let f = fixture();
+        old_skill_links(&f);
+        let plan = f.plan();
+        assert!(plan.steps.is_empty(), "{plan:?}");
+        assert!(
+            plan.notes.iter().any(|n| n.contains("ag skills link")),
             "{:?}",
             plan.notes
         );
@@ -718,7 +866,7 @@ mod tests {
                 target: LEGACY_NAME.to_string()
             }]
         );
-        apply(&first, None).unwrap();
+        apply(&first, None, None).unwrap();
         assert_eq!(
             std::fs::read_link(dir.join(NAME)).unwrap(),
             PathBuf::from(LEGACY_NAME)

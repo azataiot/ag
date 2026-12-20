@@ -144,6 +144,7 @@ ag migrate --yes    # move ~/.a3t to ~/.ag/store and ./a3t to ./.ag
 - It moves this machine's cache from `~/.a3t` to `~/.ag/store`. When both exist, it moves neither and says so: keep the one you need, move the other away, and run it again. With `AG_HOME` set, the cache stays where that names.
 - It renames the current repo's link `./a3t` to `./.ag`, or removes it when `./.ag` is already there. Other repos get `./.ag` from `ag init`, the session-start hook or `ag migrate` run there.
 - It points the agents' memory links that led into `~/.a3t` to the new place.
+- It links the current repo's skills again from the ag server, in place of links in `.claude/skills` and `.agents/skills` that lead into `~/.a3t` or nowhere. In other repos, `ag skills link` or the session-start hook replaces such links, and `ag doctor` lists them.
 - Run as `az`, it adds a link named `ag` beside that `az`, unless something named `ag` is already there.
 - It never writes over a file or folder, and a second run finds nothing to do.
 - It moves the names of `[secrets] global` into your list of the project on the ag server, and then removes that list from `ag.toml`. It keeps the other keys and the comments of the file. See [Layers](secrets.md#layers).

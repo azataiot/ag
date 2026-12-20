@@ -3,7 +3,7 @@ use crate::ignore::{add_repo_exclude, remove_repo_exclude};
 use crate::{Home, Result};
 use std::path::{Path, PathBuf};
 
-const AGENT_DIRS: [&str; 2] = [".claude/skills", ".agents/skills"];
+pub const AGENT_DIRS: [&str; 2] = [".claude/skills", ".agents/skills"];
 
 // The skills of a folder: each folder in it that holds a SKILL.md.
 pub fn names(dir: &Path) -> Vec<String> {
@@ -36,7 +36,7 @@ pub fn list(home: &Home, project: &str) -> Vec<String> {
     lines
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum State {
     Linked,
     Present,
@@ -44,6 +44,7 @@ enum State {
     Real,
     Absent,
     Removed,
+    Replaced,
 }
 
 impl State {
@@ -55,6 +56,7 @@ impl State {
             State::Real => "a real folder",
             State::Absent => "absent",
             State::Removed => "removed, its skill is gone",
+            State::Replaced => "relinked, its link led to a missing or former place",
         }
     }
 }
@@ -68,16 +70,70 @@ fn state(path: &Path, target: &Path) -> State {
     }
 }
 
+// The former place of the cache, ~/.a3t, which ag no longer reads. A link
+// into it was made by ag before the move.
+fn former_cache() -> Option<PathBuf> {
+    crate::home::user_home()
+        .ok()
+        .map(|home| home.join(crate::home::LEGACY_FOLDER))
+}
+
+// A link that no longer leads anywhere, or that leads into the former
+// cache: ag may replace it, as no one can be using it. A target that cannot
+// be checked, as in a folder that may not be read, does not count.
+fn stale(path: &Path, former: Option<&Path>) -> bool {
+    let Ok(target) = std::fs::read_link(path) else {
+        return false;
+    };
+    matches!(path.try_exists(), Ok(false)) || former.is_some_and(|f| target.starts_with(f))
+}
+
+// The links in `dir` that lead nowhere or into the former cache, with
+// where each leads.
+pub fn stale_links(dir: &Path, former: Option<&Path>) -> Vec<(String, PathBuf)> {
+    let mut out: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| stale(&e.path(), former))
+        .filter_map(|e| {
+            let target = std::fs::read_link(e.path()).ok()?;
+            Some((e.file_name().to_string_lossy().into_owned(), target))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 // Links each wanted skill of `source` into `dir`. An entry that is not a
-// link to the skill stays as it is. A link into `source` whose skill is gone,
-// or is no longer wanted, goes away.
-fn link_into(source: &Path, wanted: &[String], dir: &Path) -> Result<Vec<(String, State)>> {
+// link to the skill stays as it is, unless it is a stale link: one that leads
+// nowhere or into `former`, the cache's former place. A link into `source`
+// whose skill is gone, or is no longer wanted, goes away, and so does a stale
+// link into `former` that no wanted skill takes over.
+fn link_into(
+    source: &Path,
+    wanted: &[String],
+    dir: &Path,
+    former: Option<&Path>,
+) -> Result<Vec<(String, State)>> {
     let mut out = Vec::new();
     for skill in wanted {
         let skill = skill.clone();
         let path = dir.join(&skill);
         let target = source.join(&skill);
         let mut found = state(&path, &target);
+        if found == State::Foreign && stale(&path, former) {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            found = match std::os::unix::fs::symlink(&target, &path) {
+                Ok(()) => State::Replaced,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => state(&path, &target),
+                Err(e) => return Err(e.into()),
+            };
+        }
         if found == State::Absent {
             std::fs::create_dir_all(dir)?;
             // Another session can make the same link first.
@@ -97,7 +153,8 @@ fn link_into(source: &Path, wanted: &[String], dir: &Path) -> Result<Vec<(String
         let name = entry.file_name().to_string_lossy().to_string();
         let gone = matches!(t.try_exists(), Ok(false));
         let unwanted = t.parent() == Some(source) && !wanted.contains(&name);
-        if t.starts_with(source) && (gone || unwanted) {
+        let old = former.is_some_and(|f| t.starts_with(f)) && !wanted.contains(&name);
+        if (t.starts_with(source) && (gone || unwanted)) || (old && gone) {
             match std::fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -115,7 +172,9 @@ fn report_line(base: &str, skill: &str, state: State) -> Option<String> {
         State::Foreign | State::Real => {
             Some(format!("{base}/{skill}: {}, left as it is", state.text()))
         }
-        State::Linked | State::Removed => Some(format!("{base}/{skill}: {}", state.text())),
+        State::Linked | State::Removed | State::Replaced => {
+            Some(format!("{base}/{skill}: {}", state.text()))
+        }
     }
 }
 
@@ -125,8 +184,14 @@ fn is_link(path: &Path) -> bool {
 
 // Links each project skill into the repo for every agent, keeps the links out
 // of git through info/exclude, and removes only links that point into this
-// project's skills folder after their skill is gone.
+// project's skills folder after their skill is gone. A link that leads
+// nowhere, or into the cache's former place ~/.a3t, is ag's own left behind,
+// so a skill of the same name takes its place.
 pub fn link(home: &Home, project: &str, repo: &Path) -> Result<Vec<String>> {
+    link_in(home, project, repo, former_cache().as_deref())
+}
+
+fn link_in(home: &Home, project: &str, repo: &Path, former: Option<&Path>) -> Result<Vec<String>> {
     let source = home.project(project).join("skills");
     let mut report = Vec::new();
     for base in AGENT_DIRS {
@@ -141,18 +206,18 @@ pub fn link(home: &Home, project: &str, repo: &Path) -> Result<Vec<String>> {
             continue;
         }
         let own = skill_names(&source);
-        let mut states = link_into(&source, &own, &dir)?;
+        let mut states = link_into(&source, &own, &dir, former)?;
         // Hub skills the project installs, unless it has its own by the
         // same name.
         let installed: Vec<String> = installed_hub(home, project)?
             .into_iter()
             .filter(|n| !own.contains(n))
             .collect();
-        states.extend(link_into(&hub(home), &installed, &dir)?);
+        states.extend(link_into(&hub(home), &installed, &dir, former)?);
         for (skill, state) in states {
             let entry = format!("{base}/{skill}");
             match state {
-                State::Linked | State::Present => add_repo_exclude(repo, &entry)?,
+                State::Linked | State::Present | State::Replaced => add_repo_exclude(repo, &entry)?,
                 State::Removed => remove_repo_exclude(repo, &entry)?,
                 _ => {}
             }
@@ -163,6 +228,31 @@ pub fn link(home: &Home, project: &str, repo: &Path) -> Result<Vec<String>> {
         report.push("skills: nothing to change".to_string());
     }
     Ok(report)
+}
+
+// One line for each skill link of a repo that leads nowhere or into the
+// cache's former place: `ag skills link`, or the next session start, puts
+// the skill in its place.
+pub fn stale_lines(repo: &Path) -> Vec<String> {
+    stale_lines_in(repo, former_cache().as_deref())
+}
+
+fn stale_lines_in(repo: &Path, former: Option<&Path>) -> Vec<String> {
+    let mut lines = Vec::new();
+    for base in AGENT_DIRS {
+        for (name, target) in stale_links(&repo.join(base), former) {
+            let why = if former.is_some_and(|f| target.starts_with(f)) {
+                "leads into the former cache"
+            } else {
+                "leads nowhere"
+            };
+            lines.push(format!(
+                "skills: ./{base}/{name} {why}, to {}. Run `ag skills link`",
+                target.display()
+            ));
+        }
+    }
+    lines
 }
 
 // Claude reads only its own folder. Codex, agy, Grok and pi all read
@@ -195,6 +285,7 @@ fn installed_hub(home: &Home, project: &str) -> Result<Vec<String>> {
 // that is installed. A folder that two agents share is linked once. A folder
 // that fails does not stop the others, and the error names each one.
 pub fn install_global(home: &Home, agents: &[Agent], user_home: &Path) -> Result<Vec<String>> {
+    let former = user_home.join(crate::home::LEGACY_FOLDER);
     let source = hub(home);
     let wanted = crate::hub::global_names(home)?;
     let mut report = Vec::new();
@@ -218,7 +309,7 @@ pub fn install_global(home: &Home, agents: &[Agent], user_home: &Path) -> Result
             report.push(format!("{base}: a symlink, so no skill is linked there"));
             continue;
         }
-        match link_into(&source, &wanted, &dir) {
+        match link_into(&source, &wanted, &dir, Some(&former)) {
             Ok(states) => {
                 for (skill, state) in states {
                     report.extend(report_line(&base, &skill, state));
@@ -239,6 +330,7 @@ pub fn install_global(home: &Home, agents: &[Agent], user_home: &Path) -> Result
 
 // One line per agent. A store with no hub skill gives no line.
 pub fn global_status(home: &Home, user_home: &Path) -> Vec<String> {
+    let former = user_home.join(crate::home::LEGACY_FOLDER);
     let source = hub(home);
     let skills = crate::hub::global_names(home).unwrap_or_else(|_| skill_names(&source));
     if skills.is_empty() {
@@ -259,8 +351,15 @@ pub fn global_status(home: &Home, user_home: &Path) -> Vec<String> {
             let mut missing = Vec::new();
             let mut absent = false;
             for skill in &skills {
-                match state(&dir.join(skill), &source.join(skill)) {
+                let path = dir.join(skill);
+                match state(&path, &source.join(skill)) {
                     State::Present => linked += 1,
+                    State::Foreign if stale(&path, Some(&former)) => {
+                        absent = true;
+                        missing.push(format!(
+                            "{skill} not linked (a link to a missing or former place)"
+                        ));
+                    }
                     other => {
                         absent |= other == State::Absent;
                         missing.push(format!("{skill} not linked ({})", other.text()));
@@ -351,8 +450,137 @@ pub fn check_all(home: &Home, project: Option<&str>) -> (Vec<String>, bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::link_into;
+    use super::{State, link_in, link_into, stale_lines_in};
+    use crate::Home;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    fn skill(dir: &Path, name: &str) -> std::path::PathBuf {
+        let path = dir.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("SKILL.md"), format!("---\nname: {name}\n---\n")).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_link_that_leads_nowhere_is_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("source");
+        let target = skill(&source, "demo");
+        let dir = tmp.path().join("repo/.claude/skills");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("gone/demo"), dir.join("demo")).unwrap();
+        let states = link_into(&source, &["demo".to_string()], &dir, None).unwrap();
+        assert!(states == [("demo".to_string(), State::Replaced)]);
+        assert_eq!(std::fs::read_link(dir.join("demo")).unwrap(), target);
+    }
+
+    #[test]
+    fn a_link_into_the_former_cache_is_replaced_even_while_it_resolves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let former = tmp.path().join(".a3t");
+        let old = skill(&former.join("projects/p/skills"), "demo");
+        let source = tmp.path().join("mirror/projects/p/skills");
+        let target = skill(&source, "demo");
+        let dir = tmp.path().join("repo/.agents/skills");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(&old, dir.join("demo")).unwrap();
+        let states = link_into(&source, &["demo".to_string()], &dir, Some(&former)).unwrap();
+        assert!(states == [("demo".to_string(), State::Replaced)]);
+        assert_eq!(std::fs::read_link(dir.join("demo")).unwrap(), target);
+    }
+
+    #[test]
+    fn a_working_link_to_elsewhere_stays() {
+        let tmp = tempfile::tempdir().unwrap();
+        let former = tmp.path().join(".a3t");
+        let source = tmp.path().join("source");
+        skill(&source, "demo");
+        let mine = skill(&tmp.path().join("mine"), "demo");
+        let dir = tmp.path().join("skills");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(&mine, dir.join("demo")).unwrap();
+        let states = link_into(&source, &["demo".to_string()], &dir, Some(&former)).unwrap();
+        assert!(states == [("demo".to_string(), State::Foreign)]);
+        assert_eq!(std::fs::read_link(dir.join("demo")).unwrap(), mine);
+    }
+
+    #[test]
+    fn a_dead_link_into_the_former_cache_with_no_skill_goes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let former = tmp.path().join(".a3t");
+        let source = tmp.path().join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        let dir = tmp.path().join("skills");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(former.join("projects/p/skills/old"), dir.join("old")).unwrap();
+        // A dead link of the person's own, out of the former cache, stays.
+        std::os::unix::fs::symlink(tmp.path().join("theirs"), dir.join("theirs")).unwrap();
+        let states = link_into(&source, &[], &dir, Some(&former)).unwrap();
+        assert!(states == [("old".to_string(), State::Removed)]);
+        assert!(std::fs::symlink_metadata(dir.join("old")).is_err());
+        assert!(std::fs::symlink_metadata(dir.join("theirs")).is_ok());
+    }
+
+    #[test]
+    fn link_relinks_a_repo_after_the_cache_moved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let former = tmp.path().join(".a3t");
+        let home = Home {
+            root: tmp.path().join("mirror"),
+        };
+        let source = home.project("sanduq").join("skills");
+        let one = skill(&source, "sanduq-one");
+        let two = skill(&source, "sanduq-two");
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        crate::git::run(&repo, &["init", "--quiet"]).unwrap();
+        for base in super::AGENT_DIRS {
+            let dir = repo.join(base);
+            std::fs::create_dir_all(&dir).unwrap();
+            for name in ["sanduq-one", "sanduq-two"] {
+                std::os::unix::fs::symlink(
+                    former.join("projects/sanduq/skills").join(name),
+                    dir.join(name),
+                )
+                .unwrap();
+            }
+        }
+        let stale = stale_lines_in(&repo, Some(&former));
+        assert_eq!(stale.len(), 4, "{stale:?}");
+        assert!(stale[0].contains("former cache"), "{stale:?}");
+        let report = link_in(&home, "sanduq", &repo, Some(&former)).unwrap();
+        assert_eq!(report.len(), 4, "{report:?}");
+        assert!(report.iter().all(|l| l.contains("relinked")), "{report:?}");
+        for base in super::AGENT_DIRS {
+            assert_eq!(
+                std::fs::read_link(repo.join(base).join("sanduq-one")).unwrap(),
+                one
+            );
+            assert_eq!(
+                std::fs::read_link(repo.join(base).join("sanduq-two")).unwrap(),
+                two
+            );
+        }
+        assert!(stale_lines_in(&repo, Some(&former)).is_empty());
+        let again = link_in(&home, "sanduq", &repo, Some(&former)).unwrap();
+        assert_eq!(again, ["skills: nothing to change"]);
+    }
+
+    #[test]
+    fn a_link_that_leads_nowhere_is_a_doctor_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".claude/skills");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("gone"), dir.join("demo")).unwrap();
+        std::os::unix::fs::symlink(tmp.path(), dir.join("fine")).unwrap();
+        let lines = stale_lines_in(tmp.path(), None);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains(".claude/skills/demo leads nowhere"),
+            "{lines:?}"
+        );
+    }
 
     #[test]
     fn link_into_keeps_link_when_source_is_unreadable() {
@@ -368,7 +596,7 @@ mod tests {
 
         // Remove execute permission on source so try_exists(&skill) returns EACCES.
         std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let _ = link_into(&source, &["demo".to_string()], &target_dir);
+        let _ = link_into(&source, &["demo".to_string()], &target_dir, None);
         let _ = std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755));
 
         assert!(

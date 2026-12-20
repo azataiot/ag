@@ -872,6 +872,7 @@ fn migrate_cmd(yes: bool) -> ag_core::Result<Outcome> {
             migrate::apply(
                 &plan,
                 server.as_ref().map(|r| r as &dyn migrate::AllowLists),
+                server.as_ref().map(|r| r as &dyn migrate::SkillLinks),
             )?
             .into_iter()
             .map(|done| format!("done: {done}")),
