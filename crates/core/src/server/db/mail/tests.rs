@@ -90,6 +90,80 @@ fn agents_take_names_and_a_later_session_takes_one_over() {
     assert_eq!(db.mail_self(&ana, "demo").unwrap(), "Ana");
 }
 
+fn harness_agent(db: &Db, by: &Actor, machine: &str, harness: &str) -> Actor {
+    let new = NewSession {
+        agent: "claude".into(),
+        machine: machine.into(),
+        harness_session: Some(harness.into()),
+        ..Default::default()
+    };
+    let (_, token) = db.start_session(by, &new).unwrap();
+    db.authenticate(&token).unwrap().unwrap()
+}
+
+#[test]
+fn a_stale_holder_gives_its_name_up_to_its_persons_next_session() {
+    let db = Db::in_memory();
+    let ana = person(&db, "Ana");
+    let bo = person(&db, "Bo");
+    let first = agent(&db, &ana, "claude");
+    db.name_agent(&first, "demo", "captain").unwrap();
+
+    // A holder that may still run keeps the name, and the refusal says how
+    // its person ends it.
+    let second = agent(&db, &ana, "claude");
+    let held = db.name_agent(&second, "demo", "captain").unwrap_err();
+    assert_eq!(held.kind(), crate::ErrorKind::Conflict);
+    let id = first.session_id().unwrap();
+    assert!(
+        held.to_string().contains(&format!("ag sessions end {id}")),
+        "{held}"
+    );
+    assert!(held.to_string().contains("claude on dev, seen "), "{held}");
+
+    // Its own end hook said it is gone: the next session takes the name,
+    // but another person's agent still cannot.
+    db.set_agent_state(&first, "gone", None, None).unwrap();
+    let theirs = agent(&db, &bo, "claude");
+    assert!(db.name_agent(&theirs, "demo", "captain").is_err());
+    let taken = db.name_agent(&second, "demo", "captain").unwrap();
+    assert_eq!(taken.session.as_deref(), second.session_id());
+    assert_eq!(taken.state.as_deref(), Some("working"));
+
+    // A holder whose tokens all died can no longer act.
+    let third = agent(&db, &ana, "claude");
+    assert!(db.name_agent(&third, "demo", "captain").is_err());
+    db.conn
+        .execute(
+            "UPDATE tokens SET expires_at = 1 WHERE session_id = ?1",
+            [second.session_id().unwrap()],
+        )
+        .unwrap();
+    let taken = db.name_agent(&third, "demo", "captain").unwrap();
+    assert_eq!(taken.session.as_deref(), third.session_id());
+}
+
+#[test]
+fn the_same_harness_session_takes_its_name_back() {
+    let db = Db::in_memory();
+    let ana = person(&db, "Ana");
+    let before = harness_agent(&db, &ana, "max", "h-1");
+    db.name_agent(&before, "demo", "captain").unwrap();
+
+    // Another harness session on the same machine, or the same harness id
+    // on another machine, is another agent: it does not take the name.
+    let other = harness_agent(&db, &ana, "max", "h-2");
+    assert!(db.name_agent(&other, "demo", "captain").is_err());
+    let elsewhere = harness_agent(&db, &ana, "studio", "h-1");
+    assert!(db.name_agent(&elsewhere, "demo", "captain").is_err());
+
+    // The same harness session, resumed or with a renewed token, does.
+    let after = harness_agent(&db, &ana, "max", "h-1");
+    let taken = db.name_agent(&after, "demo", "captain").unwrap();
+    assert_eq!(taken.session.as_deref(), after.session_id());
+    assert_eq!(db.mail_self(&after, "demo").unwrap(), "@captain");
+}
+
 fn room(name: &str, purpose: &str) -> NewRoom {
     NewRoom {
         name: name.into(),

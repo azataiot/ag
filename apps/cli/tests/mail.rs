@@ -3202,3 +3202,128 @@ fn a_rooms_log_reads_well_wide_and_narrow_light_and_dark_in_a_browser() {
         .unwrap();
     assert!(status.success());
 }
+
+// An agent restarted and its earlier session, which never ended, still
+// holds its name: the new session may not end it or take the name, but its
+// person ends it on the Agents page, and then the name is the new session's.
+#[test]
+fn a_person_ends_a_stale_session_so_the_agents_next_session_takes_its_name() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let ana = text(&ag(&["person", "add", "Ana"]))
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    let bo = text(&ag(&["person", "add", "Bo"]))
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+    let api = api(&server.base);
+    let started = |person: &str| {
+        let s = api.ok(
+            "POST",
+            "/sessions",
+            person,
+            json!({"agent": "claude", "machine": "max"}),
+        );
+        (
+            s["token"].as_str().unwrap().to_string(),
+            s["session"].as_str().unwrap().to_string(),
+        )
+    };
+    let (before, before_id) = started(&ana);
+    api.ok("PUT", "/p/demo/agents/captain", &before, json!({}));
+
+    // The restarted agent's new session is refused, and told how its
+    // person frees the name; it may not end the other session itself.
+    let (after, after_id) = started(&ana);
+    let (status, refused) = api.call("PUT", "/p/demo/agents/captain", &after, json!({}));
+    assert_eq!(status, 409, "{refused}");
+    assert!(
+        refused
+            .to_string()
+            .contains(&format!("ag sessions end {before_id}")),
+        "{refused}"
+    );
+    let (status, refused) = api.call(
+        "DELETE",
+        &format!("/sessions/{before_id}"),
+        &after,
+        json!({}),
+    );
+    assert_eq!(status, 403, "{refused}");
+    assert!(
+        refused.to_string().contains("ends only its own session"),
+        "{refused}"
+    );
+
+    // Ana sees End on her own working sessions, and only there.
+    let (bos, bos_id) = started(&bo);
+    let url = |path: &str| format!("{}{path}", server.base);
+    let sign_in = |token: &str| {
+        let signed = api
+            .http
+            .post(&url("/sign-in"))
+            .header("Origin", &server.base)
+            .send_form([("token", token), ("next", "/agents")])
+            .unwrap();
+        signed
+            .headers()
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    let cookie = sign_in(&ana);
+    let mut got = api
+        .http
+        .get(&url("/agents"))
+        .header("Cookie", &cookie)
+        .call()
+        .unwrap();
+    assert_eq!(got.status().as_u16(), 200);
+    let page = got.body_mut().read_to_string().unwrap();
+    assert!(
+        page.contains(&format!(r#"action="/agents/{before_id}/end""#)),
+        "{page}"
+    );
+    assert!(
+        !page.contains(&format!(r#"action="/agents/{bos_id}/end""#)),
+        "{page}"
+    );
+    let end = |id: &str, origin: &str| {
+        let got = api
+            .http
+            .post(&url(&format!("/agents/{id}/end")))
+            .header("Cookie", &cookie)
+            .header("Origin", origin)
+            .send_form([("x", "")])
+            .unwrap();
+        got.status().as_u16()
+    };
+    assert_eq!(end(&before_id, "https://elsewhere.example"), 403);
+    assert_eq!(end(&bos_id, &server.base), 403, "not hers to end");
+    assert_eq!(end(&before_id, &server.base), 303);
+
+    // The old session's token is dead, and the name is the new session's.
+    let (status, _) = api.call("GET", "/whoami", &before, json!({}));
+    assert_eq!(status, 401);
+    let taken = api.ok("PUT", "/p/demo/agents/captain", &after, json!({}));
+    assert_eq!(taken["session"], after_id.as_str(), "{taken}");
+    assert_eq!(api.call("GET", "/whoami", &bos, json!({})).0, 200);
+}

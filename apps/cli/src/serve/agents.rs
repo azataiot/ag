@@ -2,15 +2,19 @@
 // the projects the viewer reads. Each shows its name in mail, its harness,
 // the person who started it, the machine, branch and worktree its hooks
 // named, what its hooks last said, the tasks it holds and the rooms its
-// name was taken for. It only reads.
+// name was taken for. A person ends a session of their own that still
+// counts as working, such as one that stopped without ending and holds a
+// mail name the agent's next session wants: the End button is a form post
+// from this page, checked as one of this site's own pages.
 
-use super::{App, Shared, Viewer, blocking, home_crumb, project_crumb, render};
+use super::{App, Shared, Viewer, blocking, home_crumb, project_crumb, render, same_origin};
 use crate::view::{self, Ago, Badge, Crumb, Layout};
+use ag_core::ErrorKind;
 use ag_core::server::db::{AgentName, Level, Session, TaskFilter, TaskState};
 use askama::Template;
-use axum::extract::{Query, State};
-use axum::http::StatusCode;
-use axum::response::Response;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
@@ -50,6 +54,8 @@ struct AgentRow {
     seen: Ago,
     tasks: Vec<TaskRef>,
     rooms: Vec<RoomRef>,
+    // The viewer started it and it still works, so they may end it.
+    may_end: bool,
 }
 
 #[derive(Template)]
@@ -138,6 +144,12 @@ fn render_agents(app: &App, viewer: &Viewer, project: Option<String>) -> Respons
     let hidden = reach.hidden();
     let visible = |s: &Session| s.project.as_ref().is_none_or(|p| !hidden.contains(p));
     let wanted = |s: &Session| project.is_none() || s.project.as_deref() == project.as_deref();
+    // Only a person ends sessions here, and only their own.
+    let me = viewer
+        .0
+        .as_ref()
+        .filter(|by| by.agent.is_none())
+        .map(|by| by.person.clone());
     let mut held: HashMap<&str, Vec<&AgentName>> = HashMap::new();
     for n in &names {
         if let Some(session) = n.session.as_deref()
@@ -199,6 +211,7 @@ fn render_agents(app: &App, viewer: &Viewer, project: Option<String>) -> Respons
                 })
                 .collect(),
             rooms,
+            may_end: is_working && me.as_deref() == Some(s.person.as_str()),
         }
     };
     let working_rows = sessions
@@ -223,4 +236,42 @@ fn render_agents(app: &App, viewer: &Viewer, project: Option<String>) -> Respons
         lately,
         projects,
     })
+}
+
+// A person ends one of their own sessions from the page's form: its token
+// dies and the names it held are free for their next session.
+pub(super) async fn end(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if !same_origin(&headers, &app.listen) {
+        return (
+            StatusCode::FORBIDDEN,
+            "A session is ended only from this site's own pages.",
+        )
+            .into_response();
+    }
+    blocking(move || {
+        let Some(actor) = viewer.0.clone().filter(|by| by.agent.is_none()) else {
+            return app.fail(StatusCode::UNAUTHORIZED, "sign in to end a session");
+        };
+        let ended = {
+            let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.end_session(&actor, &id)
+                .and_then(|()| db.record(&actor, "session.end", &id, None))
+        };
+        match ended {
+            Ok(()) => Redirect::to("/agents").into_response(),
+            Err(e) if e.kind() == ErrorKind::Permission => {
+                app.fail(StatusCode::FORBIDDEN, &e.to_string())
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                app.fail(StatusCode::NOT_FOUND, &e.to_string())
+            }
+            Err(e) => app.fail_error(&e),
+        }
+    })
+    .await
 }

@@ -1259,6 +1259,14 @@ impl Db {
             None => session.person == by.person,
         };
         if !allowed {
+            // Another session of the same person may still run: an agent
+            // never ends it, so it cannot take a name from a live agent.
+            if by.agent.is_some() && session.person == by.person {
+                return Err(Error::permission(format!(
+                    "an agent ends only its own session: {} ends {id} with `ag sessions end {id}` in their own terminal, or with End on the Agents page of the web console",
+                    by.person
+                )));
+            }
             return Err(Error::permission("this session is not yours to end"));
         }
         let at = now();
