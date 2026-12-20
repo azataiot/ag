@@ -135,14 +135,24 @@ impl Db {
         if let Some(held) = self.agent_name_in(project, room_id, name)?
             && held.live
             && held.session.as_deref() != Some(session)
+            && !self.may_take_over(by, &held)?
         {
-            let other = held.session.unwrap_or_default();
+            let other = held.session.clone().unwrap_or_default();
+            let seen = self.session_seen(&other)?;
+            let holder = format!(
+                "{other}: {} on {}, seen {seen}",
+                held.harness.as_deref().unwrap_or("an agent"),
+                held.machine.as_deref().unwrap_or("a machine"),
+            );
+            let end = format!(
+                "If that is an earlier session of this agent that stopped without ending, as after a restart, its person ends it with `ag sessions end {other}` in their own terminal, or with End on the Agents page of the web console, and then you take the name again"
+            );
             return Err(Error::conflict(match &room {
                 None => format!(
-                    "@{name} is held by a session that still runs ({other}). If you work in another room than that session, take the name in your room: `ag mail name {name} --room <room>`. Otherwise end that session, or pick another name"
+                    "@{name} is held by a session that still runs ({holder}). {end}. If you work in another room than that session, take the name in your room: `ag mail name {name} --room <room>`. Otherwise pick another name"
                 ),
                 Some(room) => format!(
-                    "@{name} is held in room {} by a session that still runs ({other}): end it, or pick another name",
+                    "@{name} is held in room {} by a session that still runs ({holder}). {end}. Otherwise pick another name",
                     room.name
                 ),
             }));
@@ -244,6 +254,57 @@ impl Db {
             .query_map(params![project, name], agent_row)
             .map_err(sql)?;
         rows.collect::<std::result::Result<_, _>>().map_err(sql)
+    }
+
+    // Whether another session of the same person may take a name from the
+    // session that holds it, though that session has not ended: the holder
+    // can no longer act, as its tokens died; its own hook said it ended
+    // (`gone`); or it is the same harness session on the same machine, as
+    // after a resume or a renewed token. A holder that may still run stays
+    // its own: only its person ends it.
+    fn may_take_over(&self, by: &Actor, held: &AgentName) -> Result<bool> {
+        let (Some(seat), Some(holder)) = (by.agent.as_ref(), held.session.as_deref()) else {
+            return Ok(false);
+        };
+        if held.person != by.person {
+            return Ok(false);
+        }
+        if held.state.as_deref() == Some("gone") {
+            return Ok(true);
+        }
+        let same_harness = seat
+            .harness_session
+            .as_deref()
+            .is_some_and(|h| !h.is_empty() && held.harness_session.as_deref() == Some(h))
+            && held.machine.as_deref() == Some(seat.machine.as_str())
+            && held.harness.as_deref() == Some(seat.name.as_str());
+        if same_harness {
+            return Ok(true);
+        }
+        let acts: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM tokens WHERE session_id = ?1 AND revoked_at IS NULL
+                 AND (expires_at IS NULL OR expires_at > ?2))",
+                params![holder, now()],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
+        Ok(!acts)
+    }
+
+    // When a session last reached the server, for an error that names it.
+    fn session_seen(&self, session: &str) -> Result<String> {
+        let seen: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT last_seen_at FROM sessions WHERE id = ?1",
+                [session],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        Ok(seen.map_or_else(|| "never".to_string(), crate::server::utc))
     }
 
     // Which holding of a name answers in a room: the one taken for that

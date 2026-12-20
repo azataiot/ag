@@ -2289,6 +2289,41 @@ fn an_agent_session_says_where_it_works() {
     let found = json(&mut found);
     assert_eq!(found[0]["branch"], "lexer");
     assert_eq!(found[0]["project"], "demo");
+
+    // `ag sessions` names each session, and its person ends one in their
+    // own terminal. Another agent's shell may not; an agent ends its own.
+    let first = found[0]["id"].as_str().unwrap().to_string();
+    assert!(listed.starts_with(&format!("{first}\t")), "{listed}");
+    let as_agent = |harness: &str, args: &[&str]| {
+        sb.command(env!("CARGO_BIN_EXE_ag"), "dev", &repo, args)
+            .env("CLAUDE_CODE_SESSION_ID", harness)
+            .output()
+            .unwrap()
+    };
+    let as_person = |args: &[&str]| {
+        sb.command(env!("CARGO_BIN_EXE_ag"), "dev", &sb.root, args)
+            .output()
+            .unwrap()
+    };
+    let refused = as_agent("c-2", &["sessions", "end", &first]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("ends only its own session"),
+        "{refused:?}"
+    );
+    let bad = as_person(&["sessions", "end", "../x"]);
+    assert!(!bad.status.success());
+    assert!(!as_person(&["sessions", "end"]).status.success());
+    let ended = text(&as_person(&["sessions", "end", &first]));
+    assert!(
+        ended.starts_with(&format!("ended {first} (claude")),
+        "{ended}"
+    );
+    assert!(!text(&as_person(&["sessions"])).contains(&first));
+    // The agent of c-2 ends its own session with no id.
+    let own = text(&as_agent("c-2", &["sessions", "end"]));
+    assert!(own.starts_with("ended "), "{own}");
+    assert!(text(&as_person(&["sessions"])).contains("no agent sessions"));
 }
 
 #[test]

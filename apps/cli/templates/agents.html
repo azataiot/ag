@@ -42,5 +42,10 @@
 <span class="snippet" dir="auto">{% for t in a.tasks %}{% if !loop.first %} · {% endif %}#{{ t.id }} {{ t.title }}{% endfor %}{% if let Some(n) = a.note %}{% if !a.tasks.is_empty() %} · {% endif %}{{ n }}{% endif %}</span>
 {%- endif %}
 </span>
+{%- if a.may_end %}
+<form method="post" action="/agents/{{ a.id }}/end" class="row-side">
+<button type="submit" class="quiet" title="End {{ a.id }}: its token stops working, and its mail names are free for your next session">End</button>
+</form>
+{%- endif %}
 </div></li>
 {% endmacro %}

@@ -143,6 +143,7 @@ pub(crate) fn serve(
             .route("/notes/{name}", get(notes_page::note).post(notes_page::save))
             .route("/suggest/notes", get(notes_page::suggest))
             .route("/agents", get(agents::page))
+            .route("/agents/{id}/end", post(agents::end))
             .route("/secrets", get(vault_pages::secrets))
             .route("/admin", get(vault_pages::admin))
             .route("/skills", get(skills::page))

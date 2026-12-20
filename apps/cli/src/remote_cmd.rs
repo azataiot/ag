@@ -204,13 +204,38 @@ pub fn place(remote: &Remote, dir: &Path) -> Vec<String> {
     }
 }
 
+#[derive(Subcommand)]
+pub enum SessionsAction {
+    /// The sessions that work now, and where (the default)
+    List,
+    /// End an agent session, which frees the mail names it holds
+    ///
+    /// Run it in your own terminal, outside any agent's session, to end a
+    /// session of yours that stopped without ending, such as one that held
+    /// its name when the agent restarted: the agent's next session then takes
+    /// the name with `ag mail name <name>`. An agent ends only its own
+    /// session, with no id. The Agents page of the web console has the same
+    /// End button.
+    End {
+        /// The session, as `ag sessions` lists it, such as s-622e4ab4160a6ae8
+        session: Option<String>,
+    },
+}
+
 // `ag sessions`: who works now, and where. Only a server knows.
-pub fn sessions() -> Result<Vec<String>> {
+pub fn sessions(action: Option<SessionsAction>) -> Result<Vec<String>> {
     let Some(remote) = Remote::configured()? else {
         return Err(Error::invalid(
             "only an ag server knows the agent sessions: set one with `ag remote set <url>`",
         ));
     };
+    if let Some(SessionsAction::End { session }) = action {
+        let ended = remote.end_session(session.as_deref())?;
+        return Ok(vec![format!(
+            "ended {} ({}): its names are free for the next session",
+            ended.id, ended.actor
+        )]);
+    }
     let sessions = remote.sessions()?;
     if sessions.is_empty() {
         return Ok(vec!["no agent sessions".to_string()]);
@@ -227,7 +252,8 @@ pub(crate) fn session_line(s: &ag_core::remote::SessionInfo) -> String {
         (None, None) => "-".to_string(),
     };
     format!(
-        "{}\t{}\t{}\t{}\tseen {}",
+        "{}\t{}\t{}\t{}\t{}\tseen {}",
+        s.id,
         s.actor,
         dash(&s.project),
         branch,

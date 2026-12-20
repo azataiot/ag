@@ -1252,6 +1252,44 @@ impl Remote {
         self.get("/sessions")
     }
 
+    // Ends an agent session, which frees the names it holds for the next
+    // session of the same person. A person ends any of their own sessions
+    // with their own token; an agent ends only its own, named or as None.
+    pub fn end_session(&self, id: Option<&str>) -> Result<SessionInfo> {
+        if let Some(id) = id
+            && (id.is_empty()
+                || !id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+        {
+            return Err(Error::invalid(format!(
+                "{id:?} is not a session id: `ag sessions` lists them, such as s-622e4ab4160a6ae8"
+            )));
+        }
+        let own = self.cached_session_id();
+        if id.is_none() && own.is_none() && !self.has_session_token() {
+            return Err(Error::invalid(
+                "this shell has no agent session to end: name the session, as `ag sessions` lists it",
+            ));
+        }
+        let path = format!("/sessions/{}", id.unwrap_or("current"));
+        let ended: SessionInfo = self.call("DELETE", &path, None)?;
+        // Its token died with it: the next call starts a new session.
+        if own.as_deref() == Some(ended.id.as_str()) {
+            self.drop_session();
+        }
+        Ok(ended)
+    }
+
+    // The session this shell's agent keeps a token for, if any.
+    fn cached_session_id(&self) -> Option<String> {
+        let (agent, harness) = self.agent_session()?;
+        let text = std::fs::read_to_string(self.session_file(&agent, &harness)).ok()?;
+        serde_json::from_str::<CachedSession>(&text)
+            .ok()
+            .map(|cached| cached.session)
+    }
+
     // This shell's agent session says where it works. A shell with no agent
     // has no session to place, and says nothing.
     pub fn place(&self, place: &Place) -> Result<bool> {

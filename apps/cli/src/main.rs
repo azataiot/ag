@@ -211,7 +211,10 @@ enum Command {
         _ignored: Vec<std::ffi::OsString>,
     },
     /// The agent sessions that work now, and where: their project, worktree and branch
-    Sessions,
+    Sessions {
+        #[command(subcommand)]
+        action: Option<remote_cmd::SessionsAction>,
+    },
     /// Tags, such as #macos, that docs and tasks carry across projects
     Tags {
         #[command(subcommand)]
@@ -721,8 +724,8 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
     if let Command::Remote { action } = cli.command {
         return Ok(remote_cmd::run(action)?.into());
     }
-    if let Command::Sessions = cli.command {
-        return Ok(remote_cmd::sessions()?.into());
+    if let Command::Sessions { action } = cli.command {
+        return Ok(remote_cmd::sessions(action)?.into());
     }
     if let Command::Tags { action } = cli.command {
         return Ok(tags_cmd::run(&std::env::current_dir()?, action)?.into());
@@ -807,7 +810,7 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         | Command::Migrate { .. }
         | Command::Server { .. }
         | Command::Remote { .. }
-        | Command::Sessions
+        | Command::Sessions { .. }
         | Command::Tags { .. }
         | Command::Tasks { .. }
         | Command::Approvals { .. }
