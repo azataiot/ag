@@ -17,7 +17,7 @@ use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const WAIT: u64 = 50;
+const WAIT: u64 = ag_core::remote::LONG_POLL;
 // After a failed call, the bridge waits this long before the next one.
 const BACK_OFF: Duration = Duration::from_secs(5);
 // How long a relayed permission prompt waits for a person.
@@ -210,8 +210,15 @@ fn relay(remote: &Remote, out: &Out, project: &str, params: &Value) {
 fn answer(remote: &Remote, project: &str, ask: &NewApproval) -> Result<Option<bool>> {
     let asked = remote.ask_approval(project, ask)?;
     let mut state = asked.state;
-    while state == ApprovalState::Pending {
-        state = remote.approval(project, asked.id, WAIT)?.state;
+    if state == ApprovalState::Pending {
+        // The question lapses on the server after PROMPT_TTL, which ends the
+        // wait; the minute more is for the server to say so.
+        let ttl = Duration::from_secs(PROMPT_TTL.unsigned_abs() + 60);
+        let answered = crate::long_poll::wait_for(ttl, |window| {
+            let state = remote.approval(project, asked.id, window)?.state;
+            Ok((state != ApprovalState::Pending).then_some(state))
+        })?;
+        state = answered.unwrap_or(state);
     }
     Ok(match state {
         ApprovalState::Approved => {

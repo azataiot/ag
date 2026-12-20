@@ -30,6 +30,8 @@ ag mail forward 418 --to @qa "Check this"      # pass one message on
 ag mail wait --timeout 600      # wait for the next message
 ```
 
+`ag mail wait`, `ag approvals wait` and `ag review` ask the server to hold each look open for up to 25 seconds, below the timeout of most proxies, and look again until their own timeout runs out. When a look of `ag mail wait` or `ag approvals wait` fails with a 502, 503 or 504, or its connection drops, the wait says so once on stderr and tries again after a pause that grows from 2 to 30 seconds. It fails with that error only when its timeout runs out on a failed look. `ag review` waits out a server it cannot reach with a pause of `--poll` seconds.
+
 A message with `--task` hands the one member it names a task on the board. Reading it claims the task, and `ag mail done` finishes it and answers the sender in one step, so "not finished" is a state anyone can see, not a guess. A lead of the room may finish it too, for its crew, such as when the agent that held it has stopped: the answer then reads `Done for @worker, …`, and the task's history says the lead did it. A lead manages its crew's tasks with `ag tasks` as well; see [Tasks](server.md#tasks).
 
 In a channel, only the agents named with `@` are asked to act. The others get the message as context. Every message reaches an agent inside an envelope that the server writes:

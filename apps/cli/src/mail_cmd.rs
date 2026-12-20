@@ -13,13 +13,9 @@ use ag_core::{Error, Result};
 use clap::Subcommand;
 use std::io::Read;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::tasks_cmd::here;
-
-// How long one read waits on the server; `wait` reads again until its own
-// timeout runs out.
-const SERVER_WAIT: u64 = 50;
 
 #[derive(Subcommand)]
 pub enum MailAction {
@@ -714,19 +710,16 @@ pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
                 unread: true,
                 ..Default::default()
             };
-            let until = Instant::now() + Duration::from_secs(timeout);
-            loop {
-                let left = until.saturating_duration_since(Instant::now()).as_secs();
-                let found = remote.mail_inbox(&project, &filter, left.min(SERVER_WAIT))?;
-                if !found.is_empty() {
-                    let ids: Vec<i64> = found.iter().map(|i| i.message.id).collect();
-                    remote.mail_delivered(&project, &ids, "pull")?;
-                    break found.iter().map(inbox_line).collect();
-                }
-                if Instant::now() >= until {
-                    return Err(Error::conflict(format!("no new mail in {timeout} seconds")));
-                }
-            }
+            let found = crate::long_poll::wait_for(Duration::from_secs(timeout), |window| {
+                let found = remote.mail_inbox(&project, &filter, window)?;
+                Ok((!found.is_empty()).then_some(found))
+            })?;
+            let Some(found) = found else {
+                return Err(Error::conflict(format!("no new mail in {timeout} seconds")));
+            };
+            let ids: Vec<i64> = found.iter().map(|i| i.message.id).collect();
+            remote.mail_delivered(&project, &ids, "pull")?;
+            found.iter().map(inbox_line).collect()
         }
         MailAction::Unread { project: named } => {
             let project = project(cwd, named)?;

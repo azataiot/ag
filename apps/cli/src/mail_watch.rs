@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) const COMMAND_ENV: &str = "AG_NOTIFY_COMMAND";
 // How long one read of the feed waits on the server.
-const SERVER_WAIT: u64 = 50;
+const SERVER_WAIT: u64 = ag_core::remote::LONG_POLL;
 // How long to wait before reading again after the server could not be
 // reached, at first and at most.
 const RETRY_FIRST: Duration = Duration::from_secs(5);

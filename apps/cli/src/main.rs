@@ -6,6 +6,7 @@ mod data_hub;
 mod docs_cmd;
 mod feedback_cmd;
 mod hub_cmd;
+mod long_poll;
 mod mail_bridge;
 mod mail_cmd;
 mod mail_import;

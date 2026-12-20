@@ -265,9 +265,11 @@ pub fn review(remote: &Remote, cwd: &Path, req: ReviewRequest) -> Result<Vec<Str
     // says whether the doc is there and what state it is in.
     loop {
         let left = timeout.saturating_sub(start.elapsed());
-        // The server holds each look open for up to a minute, so a wait
-        // costs one request a minute rather than one a poll.
-        match remote.review(project.as_deref(), &doc, left.min(Duration::from_secs(60))) {
+        // The server holds each look open for a while, so a wait costs one
+        // request every LONG_POLL seconds rather than one a poll; a look
+        // ends before a proxy in front of the server would give up on it.
+        let window = Duration::from_secs(ag_core::remote::LONG_POLL);
+        match remote.review(project.as_deref(), &doc, left.min(window)) {
             Ok(Review::Round {
                 round,
                 threads,
