@@ -82,6 +82,9 @@ pub fn report(home: &Home, cwd: &Path, emit: &mut dyn FnMut(String)) {
     // server's, so that copy is what these lines check.
     let mirror = remote.as_ref().map(Remote::mirror);
     lines.extend(root_link_lines(home, mirror.as_ref(), cwd));
+    if let Ok(project) = Project::find(cwd) {
+        lines.extend(crate::skills::stale_lines(&project.root));
+    }
     if let Some(mirror) = &mirror {
         lines.extend(rules_line(mirror, cwd));
         lines.extend(global_rules_lines(mirror));

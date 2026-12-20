@@ -46,7 +46,7 @@ ag skills link             # link this project's skills into .claude/skills and 
 
 Claude gets the links in `~/.claude/skills`. Codex, agy, Grok and pi all read `~/.agents/skills`, so one link there reaches the four of them. pi gets no second link in `~/.pi/agent/skills`, where the same skill would clash with the first.
 
-The benefit: you write a skill one time, and no repo holds a copy that can drift. On each machine, the session-start hook fetches and then links the skills for every agent. `ag skills install --all` and `ag skills link` do the same links by hand. When a skill leaves the server, ag removes its link.
+The benefit: you write a skill one time, and no repo holds a copy that can drift. On each machine, the session-start hook fetches and then links the skills for every agent. `ag skills install --all` and `ag skills link` do the same links by hand. When a skill leaves the server, ag removes its link. A link that leads nowhere, or into the former cache `~/.a3t`, gives way to the skill of the same name, and `ag doctor` lists such links. Any other link or folder by a skill's name stays as it is.
 
 ag keeps the project links out of git through the `info/exclude` file of the repo. An entry that is a real folder, or a link to another place, stays as it is.
 
