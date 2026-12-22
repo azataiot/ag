@@ -5541,10 +5541,19 @@ fn a_person_writes_skills_in_the_web_view() {
 // server that cannot see every doc says so and lists none.
 #[test]
 fn docs_that_the_server_cannot_read_keep_their_copies_on_every_machine() {
+    copies_stay("projects/demo", &["--project", "demo"], "/p/demo");
+}
+
+#[test]
+fn user_docs_that_the_server_cannot_read_keep_their_copies_on_every_machine() {
+    copies_stay("user", &["--user"], "/");
+}
+
+fn copies_stay(scope: &str, flags: &[&str], shown: &str) {
     use std::os::unix::fs::PermissionsExt;
     let sb = Sandbox::new();
     let data = sb.server_data();
-    let docs = data.data.join("projects/demo/docs");
+    let docs = data.data.join(scope).join("docs");
     for name in ["plan", "notes"] {
         std::fs::create_dir_all(docs.join(name)).unwrap();
         let body = format!("---\ntitle: {name}\nstatus: draft\n---\n\nThe word {name}flower.\n");
@@ -5552,9 +5561,9 @@ fn docs_that_the_server_cannot_read_keep_their_copies_on_every_machine() {
     }
     let server = data.start(&sb);
     sb.connect(&server, "dev");
-    let list = || sb.az("dev", &sb.root, &["docs", "list", "--project", "demo"]);
+    let list = || sb.az("dev", &sb.root, &[&["docs", "list"], flags].concat());
     assert!(text(&list()).contains("plan"));
-    let copy = find_file(&sb.root, "mirror/docs/projects/demo/docs/plan/index.md").unwrap();
+    let copy = find_file(&sb.root, &format!("mirror/docs/{scope}/docs/plan/index.md")).unwrap();
     let copies = copy.parent().unwrap().parent().unwrap().to_path_buf();
     let fetched = || std::fs::read_to_string(copies.join(".fetched")).unwrap();
     let held = |name: &str| copies.join(name).join("index.md").is_file();
@@ -5563,10 +5572,15 @@ fn docs_that_the_server_cannot_read_keep_their_copies_on_every_machine() {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
     };
 
-    // The whole folder, one doc's folder and one doc's text, with an index
+    // The docs folder and its parent, one doc's folder and its text, with an index
     // that knew the docs and with one that never did.
     std::fs::write(copies.join(".fetched"), "1").ok();
-    for path in [docs.clone(), docs.join("plan"), docs.join("plan/index.md")] {
+    for path in [
+        docs.parent().unwrap().to_path_buf(),
+        docs.clone(),
+        docs.join("plan"),
+        docs.join("plan/index.md"),
+    ] {
         for known in [true, false] {
             if !known {
                 rusqlite::Connection::open(server.data.join("index.sqlite"))
@@ -5579,7 +5593,7 @@ fn docs_that_the_server_cannot_read_keep_their_copies_on_every_machine() {
             mode(&path, 0o000);
             let said = reindex();
             let listed = list();
-            let (_, page) = server.get("/p/demo");
+            let (_, page) = server.get(shown);
             let found = text(&sb.az("dev", &sb.root, &["search", "planflower"]));
             mode(&path, if path.is_file() { 0o644 } else { 0o755 });
             let case = format!("{} known: {known}", path.display());
@@ -5587,13 +5601,16 @@ fn docs_that_the_server_cannot_read_keep_their_copies_on_every_machine() {
             assert!(held("plan") && held("notes"), "{case}: a copy is gone");
             assert!(page.contains("could not be read"), "{case}: {page}");
             if known {
-                assert!(page.contains("/p/demo/docs/plan"), "{case}: {page}");
+                assert!(page.contains("docs/plan"), "{case}: {page}");
                 assert!(found.contains("plan"), "{case}: {found}");
             }
             // Only a list with every name in it dates the copies.
             let complete = listed.status.success() && !text(&listed).contains("was not updated");
             assert_eq!(fetched() != before, complete, "{case}");
-            assert!(!complete || known && path != docs, "{case}");
+            assert!(
+                !complete || known && path.starts_with(docs.join("plan")),
+                "{case}"
+            );
             reindex();
             assert!(text(&list()).contains("plan"), "{case}");
         }
@@ -5610,7 +5627,7 @@ fn docs_that_the_server_cannot_read_keep_their_copies_on_every_machine() {
     assert!(held("plan") && held("notes"), "a copy is gone");
     assert!(!listed.status.success());
     assert_eq!(fetched(), before);
-    for path in ["/", "/p/demo"] {
+    for path in ["/", shown] {
         let (_, page) = server.get(path);
         assert!(page.contains("could not be read"), "{path}: {page}");
     }
