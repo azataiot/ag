@@ -411,7 +411,11 @@ pub fn docs_dir_of(home: &Home, project: &str) -> Result<PathBuf> {
 
 pub fn docs(home: &Home, scope: Scope) -> Result<Listed<Doc>> {
     let files = doc_files(home, scope)?;
-    let mut unreadable = files.unreadable;
+    let mut unreadable: Vec<String> = files
+        .unreadable
+        .iter()
+        .map(|(path, why)| format!("{}: {why}", path.display()))
+        .collect();
     let mut out = Vec::new();
     for DocFile { name, path } in files.items {
         let meta = match std::fs::read_to_string(&path) {
@@ -435,11 +439,19 @@ pub(crate) struct DocFile {
     pub path: PathBuf,
 }
 
+// The docs of a folder, and the doc folders in it that could not be looked
+// into, with why.
+#[derive(Default)]
+pub(crate) struct DocFiles {
+    pub items: Vec<DocFile>,
+    pub unreadable: Vec<(PathBuf, String)>,
+}
+
 // The docs of a scope by name and file, without reading any of them.
-pub(crate) fn doc_files(home: &Home, scope: Scope) -> Result<Listed<DocFile>> {
+pub(crate) fn doc_files(home: &Home, scope: Scope) -> Result<DocFiles> {
     let dir = docs_dir(home, scope)?;
     if !real_dir(&dir)? {
-        return Ok(Listed::default());
+        return Ok(DocFiles::default());
     }
     let mut out = Vec::new();
     let mut unreadable = Vec::new();
@@ -461,7 +473,7 @@ pub(crate) fn doc_files(home: &Home, scope: Scope) -> Result<Listed<DocFile>> {
             Ok(_) => continue,
             Err(e) if absent(&e) => continue,
             Err(e) => {
-                unreadable.push(format!("{}: {e}", path.display()));
+                unreadable.push((path, e.to_string()));
                 continue;
             }
         }
@@ -472,7 +484,7 @@ pub(crate) fn doc_files(home: &Home, scope: Scope) -> Result<Listed<DocFile>> {
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     unreadable.sort();
-    Ok(Listed {
+    Ok(DocFiles {
         items: out,
         unreadable,
     })

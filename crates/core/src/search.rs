@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, UNIX_EPOCH};
 
 mod list;
-pub use list::{Catalog, Count, Cursor, ListFilter, Listing, Page, Status, Values, place};
+pub use list::{Catalog, Count, Cursor, ListFilter, Listing, Page, Status, Unread, Values, place};
 
 // The index is derived from the doc files and never enters git, so a schema
 // change only drops it and builds it again.
@@ -93,7 +93,7 @@ pub fn search(home: &Home, text: &str, limit: usize, filter: &Filter) -> Result<
         return Ok(Vec::new());
     }
     let mut db = open(home)?;
-    refresh(home, &mut db)?;
+    refresh(home, &mut db, None)?;
     query(&db, text, limit, filter)
 }
 
@@ -131,7 +131,7 @@ pub fn search_outside(
             .ok_or_else(|| Error::new(format!("{} has no file name", index.display())))?,
     );
     let mut db = open_file(&file)?;
-    refresh(home, &mut db)?;
+    refresh(home, &mut db, None)?;
     query(&db, text, limit, filter)
 }
 
@@ -368,6 +368,7 @@ fn open_file(path: &std::path::Path) -> Result<Connection> {
                  DROP TABLE IF EXISTS doc_rows;
                  DROP TABLE IF EXISTS catalog_state;
                  DROP TABLE IF EXISTS doc_tags;
+                 DROP TABLE IF EXISTS doc_unread;
                  CREATE VIRTUAL TABLE docs USING fts5(
                      path UNINDEXED, project UNINDEXED, name, title, kind, status, body,
                      projects, disposition UNINDEXED, work UNINDEXED, tags,
@@ -406,6 +407,11 @@ fn open_file(path: &std::path::Path) -> Result<Connection> {
                      tag TEXT NOT NULL,
                      PRIMARY KEY (folder, tag)
                  );
+                 CREATE TABLE doc_unread (
+                     folder TEXT PRIMARY KEY,
+                     project TEXT,
+                     why TEXT NOT NULL
+                 );
                  CREATE INDEX doc_tags_tag ON doc_tags(tag, project);
                  CREATE INDEX doc_rows_newest ON doc_rows(changed_at DESC, place);
                  CREATE INDEX doc_rows_project ON doc_rows(project, changed_at DESC, place);
@@ -422,6 +428,42 @@ fn open_file(path: &std::path::Path) -> Result<Connection> {
 }
 
 type FileStamp = (i64, i64, i64);
+
+// A doc folder, or a whole docs folder, that could not be read in full.
+struct Lost {
+    folder: String,
+    project: Option<String>,
+    why: String,
+}
+
+impl Lost {
+    fn of(
+        home: &Home,
+        project: Option<String>,
+        folder: &std::path::Path,
+        why: &dyn std::fmt::Display,
+    ) -> Lost {
+        Lost {
+            folder: under_root(home, folder),
+            project,
+            why: format!("{}: {why}", folder.display()),
+        }
+    }
+}
+
+fn scope_dir(home: &Home, scope: Scope) -> std::path::PathBuf {
+    match scope {
+        Scope::Project(p) => home.project(p).join("docs"),
+        Scope::User => home.user().join("docs"),
+    }
+}
+
+fn under_root(home: &Home, path: &std::path::Path) -> String {
+    path.strip_prefix(&home.root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .to_string()
+}
 
 struct Current {
     project: Option<String>,
@@ -450,7 +492,9 @@ fn file_stamp(meta: &std::fs::Metadata) -> FileStamp {
     (mtime, ctime, meta.len() as i64)
 }
 
-fn scan_current(home: &Home) -> Result<HashMap<String, Current>> {
+// `lost` takes the docs folders that cannot be listed, whose docs are then
+// left out. Without it such a folder is an error.
+fn scan_current(home: &Home, mut lost: Option<&mut Vec<Lost>>) -> Result<HashMap<String, Current>> {
     let mut current: HashMap<String, Current> = HashMap::new();
     let mut scopes: Vec<Option<String>> = vec![None];
     scopes.extend(docs::projects(home)?.into_iter().map(Some));
@@ -459,7 +503,15 @@ fn scan_current(home: &Home) -> Result<HashMap<String, Current>> {
             Some(p) => Scope::Project(p),
             None => Scope::User,
         };
-        for file in docs::doc_files(home, scope)?.items {
+        let files = match (docs::doc_files(home, scope), &mut lost) {
+            (Ok(files), _) => files.items,
+            (Err(e), None) => return Err(e),
+            (Err(e), Some(lost)) => {
+                lost.push(Lost::of(home, project.clone(), &scope_dir(home, scope), &e));
+                continue;
+            }
+        };
+        for file in files {
             let Ok(meta) = std::fs::metadata(&file.path) else {
                 continue;
             };
@@ -512,8 +564,8 @@ fn up_to_date(current: &HashMap<String, Current>, indexed: &HashMap<String, Inde
 // index, so a search after a pull sees every changed doc and reads no other.
 // A clean check skips the write lock altogether; when anything differs, the
 // scan runs again under the write lock so a concurrent writer is never lost.
-fn refresh(home: &Home, db: &mut Connection) -> Result<()> {
-    let quick_current = scan_current(home)?;
+fn refresh(home: &Home, db: &mut Connection, mut lost: Option<&mut Vec<Lost>>) -> Result<()> {
+    let quick_current = scan_current(home, lost.as_deref_mut())?;
     let quick_indexed = read_indexed(db)?;
     if up_to_date(&quick_current, &quick_indexed) {
         return Ok(());
@@ -521,7 +573,10 @@ fn refresh(home: &Home, db: &mut Connection) -> Result<()> {
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error)?;
-    let current = scan_current(home)?;
+    if let Some(lost) = &mut lost {
+        lost.clear();
+    }
+    let current = scan_current(home, lost)?;
     let indexed = read_indexed(&tx)?;
     let mut unchanged = std::collections::HashSet::with_capacity(indexed.len());
     for (path, entry) in &indexed {
@@ -690,10 +745,16 @@ const READY: &str = "ready";
 
 /// Walks every doc once: brings the search index up to date and writes
 /// every catalog row again. An ag server runs it at its start and on
-/// `ag server reindex`, for files changed by hand.
+/// `ag server reindex`, for files changed by hand. What it cannot read it
+/// keeps in the catalog, so a list can say that it may be incomplete.
 pub fn rebuild(home: &Home) -> Result<Rebuilt> {
+    let started = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
     let mut db = open(home)?;
-    refresh(home, &mut db)?;
+    let mut lost = Vec::new();
+    refresh(home, &mut db, Some(&mut lost))?;
     let mut out = Rebuilt::default();
     let times = match docs::commit_times(home) {
         Ok(times) => times,
@@ -712,33 +773,59 @@ pub fn rebuild(home: &Home) -> Result<Rebuilt> {
             Some(p) => Scope::Project(p),
             None => Scope::User,
         };
-        let listing = match docs::docs(home, scope) {
-            Ok(listing) => listing,
+        let files = match docs::doc_files(home, scope) {
+            Ok(files) => files,
             Err(e) => {
-                out.unreadable.push(format!("{}: {e}", scope.web_path()));
+                let found = Lost::of(home, project.clone(), &scope_dir(home, scope), &e);
+                if lost.iter().all(|l| l.folder != found.folder) {
+                    lost.push(found);
+                }
                 continue;
             }
         };
-        out.unreadable.extend(listing.unreadable);
-        for doc in listing.items {
+        for (path, why) in &files.unreadable {
+            lost.push(Lost::of(home, project.clone(), path, why));
+        }
+        for file in files.items {
+            let text = std::fs::read_to_string(&file.path).unwrap_or_default();
+            let doc = Doc {
+                name: file.name,
+                path: file.path,
+                meta: docs::frontmatter(&text),
+            };
             let at = docs::changed_at(home, &doc, &times);
+            let folder = folder_of(home, &doc);
+            let mut unread = Vec::new();
             rows.push((
-                folder_of(home, &doc),
-                row_of(project.clone(), &doc, at, &mut out.unreadable),
+                folder.clone(),
+                row_of(project.clone(), &doc, at, &mut unread),
             ));
+            if !unread.is_empty() {
+                lost.push(Lost {
+                    folder,
+                    project: project.clone(),
+                    why: unread.join("; "),
+                });
+            }
         }
     }
+    out.unreadable.extend(lost.iter().map(|l| l.why.clone()));
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error)?;
     tx.execute("DELETE FROM doc_rows", []).map_err(db_error)?;
     tx.execute("DELETE FROM doc_tags", []).map_err(db_error)?;
+    tx.execute("DELETE FROM doc_unread", []).map_err(db_error)?;
     for (folder, row) in &rows {
         put_row(&tx, folder, row)?;
     }
+    for lost in &lost {
+        put_unread(&tx, lost)?;
+    }
     tx.execute(
-        "INSERT OR REPLACE INTO catalog_state (key, value) VALUES ('catalog', ?1)",
-        [READY],
+        "INSERT OR REPLACE INTO catalog_state (key, value) VALUES ('catalog', ?1), \
+         ('built_at', ?2)",
+        [READY, &started.to_string()],
     )
     .map_err(db_error)?;
     tx.commit().map_err(db_error)?;
@@ -749,14 +836,11 @@ pub fn rebuild(home: &Home) -> Result<Rebuilt> {
 /// After a write under the data folder: when `path` is inside a doc's
 /// folder (its text, comments or files), that doc's search row and catalog
 /// row are made again, with the change time of now. A doc that is gone
-/// loses both. Returns false for a path that is in no doc.
+/// loses both. One that cannot be read in full is kept in the catalog as
+/// such until a later write or a rebuild reads it. Returns false for a path
+/// that is in no doc.
 pub fn index_written(home: &Home, path: &std::path::Path) -> Result<bool> {
-    let rel = path.strip_prefix(&home.root).unwrap_or(path);
-    let rel = rel.to_string_lossy();
-    let Some(folder) = docs::doc_folder_key(&rel).map(str::to_string) else {
-        return Ok(false);
-    };
-    let Some((project, name)) = split_folder(&folder) else {
+    let Some((folder, project, name)) = written_doc(home, path) else {
         return Ok(false);
     };
     let now = std::time::SystemTime::now()
@@ -767,20 +851,41 @@ pub fn index_written(home: &Home, path: &std::path::Path) -> Result<bool> {
     Ok(true)
 }
 
+/// The doc whose folder holds `path`: its folder under the root, its
+/// project and its name.
+pub fn written_doc(
+    home: &Home,
+    path: &std::path::Path,
+) -> Option<(String, Option<String>, String)> {
+    let folder = docs::doc_folder_key(&under_root(home, path))?.to_string();
+    let (project, name) = split_folder(&folder)?;
+    Some((folder, project, name))
+}
+
 fn index_doc(home: &Home, project: Option<&str>, name: &str, folder: &str, at: i64) -> Result<()> {
     let scope = match project {
         Some(p) => Scope::Project(p),
         None => Scope::User,
     };
-    let found = match docs::find(home, scope, name) {
-        Ok(doc) => Some(doc),
-        Err(e) if e.kind() == crate::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
-    };
+    let found = docs::find(home, scope, name);
     let mut db = open(home)?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error)?;
+    let found = match found {
+        Ok(doc) => Some(doc),
+        Err(e) if e.kind() == crate::ErrorKind::NotFound => None,
+        // Its row stays as it was, which may no longer be so.
+        Err(e) => {
+            let lost = Lost {
+                folder: folder.to_string(),
+                project: project.map(str::to_string),
+                why: e.to_string(),
+            };
+            put_unread(&tx, &lost)?;
+            return tx.commit().map_err(db_error);
+        }
+    };
     let mut folders = vec![folder.to_string()];
     if let Some(doc) = &found {
         let stored = folder_of(home, doc);
@@ -804,6 +909,8 @@ fn index_doc(home: &Home, project: Option<&str>, name: &str, folder: &str, at: i
         tx.execute("DELETE FROM doc_rows WHERE folder = ?1", [folder])
             .map_err(db_error)?;
         tx.execute("DELETE FROM doc_tags WHERE folder = ?1", [folder])
+            .map_err(db_error)?;
+        tx.execute("DELETE FROM doc_unread WHERE folder = ?1", [folder])
             .map_err(db_error)?;
     }
     if let Some(doc) = found {
@@ -833,6 +940,14 @@ fn index_doc(home: &Home, project: Option<&str>, name: &str, folder: &str, at: i
         let mut unread = Vec::new();
         let row = row_of(project, &doc, at, &mut unread);
         put_row(&tx, &folder, &row)?;
+        if !unread.is_empty() {
+            let lost = Lost {
+                folder,
+                project: row.project,
+                why: unread.join("; "),
+            };
+            put_unread(&tx, &lost)?;
+        }
     }
     tx.commit().map_err(db_error)
 }
@@ -933,6 +1048,15 @@ fn doc_row(row: &rusqlite::Row) -> rusqlite::Result<DocRow> {
             .map(str::to_string)
             .collect(),
     })
+}
+
+fn put_unread(tx: &rusqlite::Transaction, lost: &Lost) -> Result<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO doc_unread (folder, project, why) VALUES (?1, ?2, ?3)",
+        params![lost.folder, lost.project, lost.why],
+    )
+    .map_err(db_error)?;
+    Ok(())
 }
 
 fn put_row(tx: &rusqlite::Transaction, folder: &str, row: &DocRow) -> Result<()> {
@@ -1043,11 +1167,7 @@ fn row_of(project: Option<String>, doc: &Doc, at: i64, unread: &mut Vec<String>)
 }
 
 fn folder_of(home: &Home, doc: &Doc) -> String {
-    doc.dir()
-        .strip_prefix(&home.root)
-        .unwrap_or(doc.dir())
-        .to_string_lossy()
-        .to_string()
+    under_root(home, doc.dir())
 }
 
 // "projects/<p>/docs/<name>" or "user/docs/<name>".
@@ -1113,7 +1233,7 @@ mod tests {
             .unwrap();
         assert_eq!(journal.to_ascii_lowercase(), "wal");
 
-        let current = scan_current(&home).unwrap();
+        let current = scan_current(&home, None).unwrap();
         let indexed = read_indexed(&db).unwrap();
         assert!(
             up_to_date(&current, &indexed),
@@ -1265,6 +1385,121 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // An index of the version before the question counts, filled, as a
+    // server that updates has it.
+    #[test]
+    fn a_filled_index_of_version_10_gains_the_counts_and_keeps_no_old_row() {
+        let root = std::env::temp_dir().join(format!(
+            "a3t-search-upgrade-{}",
+            crate::fs_util::unique_tag()
+        ));
+        let docs = root.join("projects/alpha/docs");
+        let ask = |key: &str| {
+            format!(":::question mode=single key={key}\nWhich one?\n- [ ] A\n- [ ] B\n:::\n\n")
+        };
+        std::fs::create_dir_all(docs.join("plan")).unwrap();
+        let text = format!("# Plan\n\n{}{}", ask("one"), ask("two"));
+        std::fs::write(docs.join("plan/index.md"), &text).unwrap();
+        crate::comments::answer_question(
+            &docs.join("plan/comments"),
+            "one",
+            "Ana",
+            vec!["A".into()],
+            "",
+        )
+        .unwrap();
+        let old = Connection::open(root.join(INDEX)).unwrap();
+        old.execute_batch(
+            "CREATE VIRTUAL TABLE docs USING fts5(
+                 path UNINDEXED, project UNINDEXED, name, title, kind, status, body,
+                 projects, disposition UNINDEXED, work UNINDEXED, tags,
+                 tokenize = 'unicode61 remove_diacritics 2', prefix = '1 2 3'
+             );
+             CREATE TABLE files (path TEXT PRIMARY KEY, mtime INTEGER, ctime INTEGER,
+                 size INTEGER, doc_rowid INTEGER);
+             CREATE TABLE doc_rows (folder TEXT PRIMARY KEY, project TEXT, name TEXT NOT NULL,
+                 title TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL,
+                 disposition TEXT NOT NULL, work TEXT NOT NULL, projects TEXT NOT NULL,
+                 open INTEGER NOT NULL, waiting INTEGER NOT NULL, changed_at INTEGER NOT NULL,
+                 revision TEXT NOT NULL, place TEXT NOT NULL, tags TEXT NOT NULL);
+             CREATE TABLE doc_tags (folder TEXT NOT NULL, project TEXT, tag TEXT NOT NULL,
+                 PRIMARY KEY (folder, tag));
+             CREATE INDEX doc_rows_needs ON doc_rows(changed_at)
+                 WHERE status = 'awaiting_approval' OR waiting > 0;
+             CREATE TABLE catalog_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO doc_rows VALUES
+                 ('projects/alpha/docs/plan', 'alpha', 'plan', 'Plan', 'plan', 'draft', '', '',
+                  '', 0, 0, 1, 'r1', 'alpha/plan', ''),
+                 ('projects/alpha/docs/gone', 'alpha', 'gone', 'Gone', 'plan',
+                  'awaiting_approval', '', '', '', 0, 1, 1, 'r2', 'alpha/gone', '');
+             INSERT INTO files VALUES ('projects/alpha/docs/gone/index.md', 1, 1, 1, NULL);
+             INSERT INTO catalog_state VALUES ('catalog', 'ready');
+             PRAGMA user_version = 10;",
+        )
+        .unwrap();
+        drop(old);
+
+        let home = Home { root: root.clone() };
+        assert!(!is_built(&home).unwrap(), "an old index is filled again");
+        rebuild(&home).unwrap();
+        let rows = || -> Vec<(String, usize, usize)> {
+            let mut rows: Vec<_> = all_rows(&home)
+                .unwrap()
+                .into_iter()
+                .map(|r| (r.name, r.asked, r.unanswered))
+                .collect();
+            rows.sort();
+            rows
+        };
+        assert_eq!(rows(), [("plan".to_string(), 2, 1)]);
+
+        // A folder renamed by hand, then both of its paths indexed.
+        std::fs::rename(docs.join("plan"), docs.join("renamed")).unwrap();
+        assert!(index_written(&home, &docs.join("plan/index.md")).unwrap());
+        assert!(index_written(&home, &docs.join("renamed/index.md")).unwrap());
+        assert_eq!(rows(), [("renamed".to_string(), 2, 1)]);
+        // And one that only a rebuild finds.
+        std::fs::rename(docs.join("renamed"), docs.join("again")).unwrap();
+        rebuild(&home).unwrap();
+        assert_eq!(rows(), [("again".to_string(), 2, 1)]);
+
+        std::fs::remove_dir_all(docs.join("again")).unwrap();
+        assert!(index_written(&home, &docs.join("again/index.md")).unwrap());
+        assert!(rows().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // A page puts together what it reads from one catalog, so a write in
+    // between must not show in half of it.
+    #[test]
+    fn one_catalog_shows_one_state_of_the_docs() {
+        let root = std::env::temp_dir().join(format!(
+            "a3t-search-snapshot-{}",
+            crate::fs_util::unique_tag()
+        ));
+        let plan = root.join("projects/alpha/docs/plan/index.md");
+        std::fs::create_dir_all(plan.parent().unwrap()).unwrap();
+        std::fs::write(
+            &plan,
+            "# Plan\n\n:::question mode=single key=one\nWhich one?\n- [ ] A\n- [ ] B\n:::\n",
+        )
+        .unwrap();
+        let home = Home { root: root.clone() };
+        rebuild(&home).unwrap();
+        let projects = ["alpha".to_string()];
+        let needs = |c: &Catalog| c.needs(Listing::Inbox(&projects)).unwrap().len();
+        let asked = |c: &Catalog| c.doc("alpha", "plan").unwrap().unwrap().unanswered;
+
+        let before = Catalog::open(&home).unwrap();
+        assert_eq!(needs(&before), 0);
+        std::fs::write(&plan, "---\nstatus: awaiting_approval\n---\n\nText.\n").unwrap();
+        assert!(index_written(&home, &plan).unwrap());
+        assert_eq!(asked(&before), 1, "the write is not in this state yet");
+        let after = Catalog::open(&home).unwrap();
+        assert_eq!((needs(&after), asked(&after)), (1, 0));
         let _ = std::fs::remove_dir_all(&root);
     }
 

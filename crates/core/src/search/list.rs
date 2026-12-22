@@ -8,7 +8,7 @@ use super::{DocRow, ROW_COLUMNS, db_error, doc_row, open};
 use crate::docs::{FINISHED, FINISHED_DISPOSITIONS, FINISHED_WORK};
 use crate::{Home, Result};
 use rusqlite::types::Value;
-use rusqlite::{Connection, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, params_from_iter};
 use std::collections::HashMap;
 
 /// A doc's place in a list: `project/name`, or `/name` for a user doc.
@@ -101,6 +101,13 @@ pub enum Status {
 pub struct Page {
     pub rows: Vec<DocRow>,
     pub older: Option<Cursor>,
+}
+
+/// A doc folder, or a whole docs folder, that could not be read in full.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unread {
+    pub folder: String,
+    pub why: String,
 }
 
 /// How many docs a list holds, their open threads and the newest change.
@@ -268,8 +275,48 @@ fn up_to(w: &mut Where, cursor: &Cursor) {
 }
 
 impl Catalog {
+    /// Every read of one catalog sees the docs in one state, that of its
+    /// first read.
     pub fn open(home: &Home) -> Result<Catalog> {
-        Ok(Catalog { db: open(home)? })
+        let db = open(home)?;
+        db.execute_batch("BEGIN").map_err(db_error)?;
+        Ok(Catalog { db })
+    }
+
+    /// The docs of a list that could not be read in full, or a whole docs
+    /// folder of it: its rows may be old or missing.
+    pub fn unread(&self, listing: Listing) -> Result<Vec<Unread>> {
+        let mut w = Where::default();
+        listing.whole(&mut w);
+        let sql = format!(
+            "SELECT folder, why FROM doc_unread {} ORDER BY folder",
+            w.sql()
+        );
+        let mut statement = self.db.prepare(&sql).map_err(db_error)?;
+        let rows = statement
+            .query_map(params_from_iter(w.args.iter()), |row| {
+                Ok(Unread {
+                    folder: row.get(0)?,
+                    why: row.get(1)?,
+                })
+            })
+            .map_err(db_error)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_error)
+    }
+
+    /// When a rebuild last filled the catalog, in milliseconds since the
+    /// epoch.
+    pub fn built_at(&self) -> Result<i64> {
+        let value: Option<String> = self
+            .db
+            .query_row(
+                "SELECT value FROM catalog_state WHERE key = 'built_at'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_error)?;
+        Ok(value.and_then(|v| v.parse().ok()).unwrap_or(0))
     }
 
     fn rows(&self, w: &Where, tail: &str) -> Result<Vec<DocRow>> {
@@ -345,6 +392,13 @@ impl Catalog {
             [text(&format!("projects/{project}/docs/{name}"))],
         );
         Ok(self.rows(&w, "")?.into_iter().next())
+    }
+
+    /// The docs that belong to the user and to no project, newest first.
+    pub fn user_docs(&self) -> Result<Vec<DocRow>> {
+        let mut w = Where::default();
+        w.and("project IS NULL", []);
+        self.rows(&w, "ORDER BY changed_at DESC, name")
     }
 
     /// How many docs a list holds, as a filter chooses them.
