@@ -77,7 +77,15 @@ pub(super) struct SessionRow {
     pub(super) may_end: bool,
 }
 
+const UNKNOWN: &str = "state not known";
+
 impl SessionRow {
+    // Hooks tell the state of the names that a session holds, so ag knows
+    // none of a session without a name.
+    pub(super) fn is_unknown(&self) -> bool {
+        self.badge.label == UNKNOWN
+    }
+
     pub(super) fn is_blocked(&self) -> bool {
         self.badge.label == "blocked"
     }
@@ -135,7 +143,7 @@ fn mail_href(project: &str, room: Option<&str>) -> String {
     href
 }
 
-// What a session's hooks last said, or, without that, whether it works.
+// What a session's hooks last said, or, without that, whether it ended.
 fn badge(working: bool, session: &Session, name: Option<&AgentName>) -> Badge {
     let said = name.and_then(|n| n.state.as_deref()).filter(|_| working);
     let (label, class) = match (said, working, session.ended_at) {
@@ -144,7 +152,7 @@ fn badge(working: bool, session: &Session, name: Option<&AgentName>) -> Badge {
         (Some("blocked"), _, _) => ("blocked", "attn"),
         (Some("gone"), _, _) => ("gone", "no"),
         (Some(other), _, _) => (other, "draft"),
-        (None, true, _) => ("working", "ok"),
+        (None, true, _) => (UNKNOWN, "draft"),
         (None, false, Some(_)) => ("ended", "draft"),
         (None, false, None) => ("quiet", "draft"),
     };
@@ -167,27 +175,23 @@ pub(super) struct Parts<'a> {
 
 impl Parts<'_> {
     fn reason(&self, session: &Session, note: Option<&str>) -> Reason {
-        if let Some(note) = note {
+        let asks = self
+            .approvals
+            .and_then(|all| all.iter().find(|a| a.session == session.id));
+        if let Some(a) = asks {
             return Reason {
-                text: note.to_string(),
-                href: None,
-            };
-        }
-        let Some(approvals) = self.approvals else {
-            return Reason {
-                text: "the reason could not be read".to_string(),
-                href: None,
-            };
-        };
-        match approvals.iter().find(|a| a.session == session.id) {
-            Some(a) => Reason {
                 text: format!("waits for a yes: {}", a.subject),
                 href: Some(format!("/approvals#a{}", a.id)),
-            },
-            None => Reason {
-                text: "no reason given".to_string(),
-                href: None,
-            },
+            };
+        }
+        let text = match (note, self.approvals) {
+            (Some(note), _) => note,
+            (None, Some(_)) => "no reason given",
+            (None, None) => "the reason could not be read",
+        };
+        Reason {
+            text: text.to_string(),
+            href: None,
         }
     }
 

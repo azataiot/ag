@@ -11,7 +11,9 @@ use super::sessions::{self, SessionRow};
 use super::{App, Shared, Viewer, blocking, home_crumb, project_crumb, query_value, render};
 use crate::view::{self, Ago, Badge, Crumb, Layout};
 use ag_core::hooks_install::{Agent, mail::tells_blocked};
-use ag_core::server::db::{Level, MOST_RUNS, Reach, Run, RunState, Runner, Task, TaskState};
+use ag_core::server::db::{
+    Level, MOST_RUNS, Reach, Run, RunFilter, RunState, Runner, Task, TaskState,
+};
 use askama::Template;
 use axum::extract::{Query, RawQuery, State};
 use axum::http::StatusCode;
@@ -118,15 +120,18 @@ pub(super) struct Head {
 
 pub(super) struct Runs {
     pub(super) going: Vec<Run>,
-    pub(super) all: Vec<Run>,
+    // The ones that ended last, and whether there are more.
+    pub(super) ended: Vec<Run>,
+    pub(super) cut: bool,
+    // Those that the viewer may know of.
     pub(super) runners: Vec<Runner>,
+    // How many queued runs no runner that is online may take.
+    alone: usize,
 }
 
 // Runs that wait while no runner that is online may take them.
 pub(super) struct Stuck {
     runs: usize,
-    // The list was full, so there may be more.
-    more: bool,
     online: bool,
 }
 
@@ -134,7 +139,6 @@ impl Stuck {
     pub(super) fn text(&self) -> String {
         let (runs, them) = match self.runs {
             1 => ("1 run is".to_string(), "it"),
-            n if self.more => (format!("At least {n} runs are"), "them"),
             n => (format!("{n} runs are"), "them"),
         };
         if self.online {
@@ -146,17 +150,42 @@ impl Stuck {
 }
 
 impl Runs {
-    pub(super) fn stuck(&self, now: i64) -> Option<Stuck> {
-        let online: Vec<&Runner> = self.runners.iter().filter(|r| r.is_online(now)).collect();
-        let runs = self
-            .going
+    fn read(
+        app: &App,
+        viewer: &Viewer,
+        reach: &Reach,
+        only: Option<&str>,
+    ) -> ag_core::Result<Runs> {
+        let now = view::now();
+        let wanted = |p: &str| only.is_none_or(|want| want == p) && reach.reads(p);
+        let (going, mut ended, all) = super::api::runs::with_db(app, |db| {
+            Ok((
+                db.runs_where(RunFilter::Active, usize::MAX, wanted)?,
+                db.runs_where(RunFilter::Ended, MOST_RUNS + 1, wanted)?,
+                db.runners()?,
+            ))
+        })?;
+        let cut = ended.len() > MOST_RUNS;
+        ended.truncate(MOST_RUNS);
+        // A runner that the viewer may not know of still takes their runs.
+        let alone = going
             .iter()
-            .filter(|r| r.state == RunState::Queued && !online.iter().any(|o| o.takes(r)))
+            .filter(|r| r.state == RunState::Queued)
+            .filter(|r| !all.iter().any(|o| o.is_online(now) && o.takes(r)))
             .count();
-        (runs > 0).then_some(Stuck {
-            runs,
-            more: self.going.len() == MOST_RUNS,
-            online: !online.is_empty(),
+        Ok(Runs {
+            going,
+            ended,
+            cut,
+            runners: super::api::runs::known(viewer, reach, all),
+            alone,
+        })
+    }
+
+    pub(super) fn stuck(&self, now: i64) -> Option<Stuck> {
+        (self.alone > 0).then(|| Stuck {
+            runs: self.alone,
+            online: self.runners.iter().any(|r| r.is_online(now)),
         })
     }
 }
@@ -164,7 +193,6 @@ impl Runs {
 // The parts of Work, each none when it could not be read.
 pub(super) struct Work {
     pub(super) now: i64,
-    pub(super) reach: Reach,
     pub(super) project: Option<String>,
     projects: Vec<String>,
     pub(super) sessions: Option<sessions::Found>,
@@ -217,14 +245,7 @@ impl Work {
             sessions::read(app, viewer, &reach, tasks.as_deref(), approvals.as_deref())
                 .map_err(|e| lost(SESSIONS, e))
                 .ok();
-        let runs = super::api::runs::list(app, viewer, only, Some("active"))
-            .and_then(|going| {
-                Ok(Runs {
-                    going,
-                    all: super::api::runs::list(app, viewer, only, Some("all"))?,
-                    runners: super::api::runs::with_db(app, |db| db.runners())?,
-                })
-            })
+        let runs = Runs::read(app, viewer, &reach, only)
             .map_err(|e| lost(RUNS, e))
             .ok();
         if let Some(p) = only {
@@ -242,7 +263,6 @@ impl Work {
         }
         Ok(Work {
             now: view::now(),
-            reach,
             project,
             projects,
             sessions,
@@ -376,6 +396,8 @@ struct Overview {
     groups: Vec<ProjectGroup>,
     // The sessions that hold no task, folded under one line.
     idle: Vec<SessionRow>,
+    // How many sessions have not told their state.
+    unknown: usize,
     // The harnesses of these sessions that never say they are blocked.
     silent: Vec<String>,
 }
@@ -388,12 +410,14 @@ impl Overview {
             .filter(|s| !Agent::parse(&s.harness).is_ok_and(tells_blocked))
             .map(|s| s.harness.clone())
             .collect();
+        let unknown = rows.iter().filter(|s| s.is_unknown()).count();
         let (blocked, rest): (Vec<_>, Vec<_>) = rows.into_iter().partition(SessionRow::is_blocked);
         let (idle, busy): (Vec<_>, Vec<_>) = rest.into_iter().partition(SessionRow::has_no_task);
         Overview {
             groups: grouped(busy, &blocked),
             blocked,
             idle,
+            unknown,
             silent: silent.into_iter().collect(),
         }
     }

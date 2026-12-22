@@ -26,7 +26,7 @@
 <li><div class="row" data-ui-key="work-runner" data-ui-item="{{ r.person }}/{{ r.name }}">
 <span class="row-main">
 <span class="row-title" dir="auto">{{ r.name }}</span>
-<span class="row-meta"><span>{% if r.online %}online{% else %}away{% endif %}</span><span class="dot-sep" dir="auto">{{ r.person }}</span><span class="dot-sep">{{ r.harnesses }}</span><span class="dot-sep" dir="auto">{{ r.projects }}</span><span class="dot-sep" title="{{ r.seen.full }}">seen {{ r.seen.short }}</span></span>
+<span class="row-meta"><span>{% if r.online %}online{% else %}away{% endif %}</span><span class="dot-sep" dir="auto">{{ r.person }}</span><span class="dot-sep">{{ r.harnesses }}</span>{% if !r.projects.is_empty() %}<span class="dot-sep" dir="auto">{{ r.projects }}</span>{% endif %}<span class="dot-sep" title="{{ r.seen.full }}">seen {{ r.seen.short }}</span></span>
 </span>
 </div></li>
 {%- endfor %}

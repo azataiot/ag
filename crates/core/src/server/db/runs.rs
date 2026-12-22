@@ -71,6 +71,8 @@ pub enum RunFilter {
     #[default]
     Active,
     Only(RunState),
+    // The runs that are over.
+    Ended,
     All,
 }
 
@@ -94,6 +96,7 @@ impl RunFilter {
         match self {
             RunFilter::Active => !state.ended(),
             RunFilter::Only(want) => state == want,
+            RunFilter::Ended => state.ended(),
             RunFilter::All => true,
         }
     }
@@ -497,6 +500,17 @@ impl Db {
             })
     }
 
+    // How many runners are online now.
+    pub fn runners_online(&self) -> Result<i64> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM runners WHERE last_seen_at >= ?1",
+                [now() - ONLINE],
+                |row| row.get(0),
+            )
+            .map_err(sql)
+    }
+
     // Every runner of the server, the most recently seen first.
     pub fn runners(&self) -> Result<Vec<Runner>> {
         let mut stmt = self
@@ -576,6 +590,19 @@ impl Db {
     // The runs of some projects, or of all when `projects` is None, the
     // newest first, at most fifty.
     pub fn runs(&self, projects: Option<&[String]>, filter: RunFilter) -> Result<Vec<Run>> {
+        self.runs_where(filter, MOST_RUNS, |project| {
+            projects.is_none_or(|all| all.iter().any(|p| p == project))
+        })
+    }
+
+    // The newest runs of the projects that `wanted` takes, at most `most` of
+    // them. What it leaves out does not count toward that.
+    pub fn runs_where(
+        &self,
+        filter: RunFilter,
+        most: usize,
+        wanted: impl Fn(&str) -> bool,
+    ) -> Result<Vec<Run>> {
         let mut stmt = self
             .conn
             .prepare(&format!("{RUN_SELECT} ORDER BY r.id DESC"))
@@ -584,12 +611,11 @@ impl Db {
         let mut found = Vec::new();
         for run in rows {
             let run = run.map_err(sql)?;
-            let wanted = projects.is_none_or(|p| p.contains(&run.project));
-            if wanted && filter.admits(run.state) {
-                found.push(run);
-                if found.len() == MOST_RUNS {
+            if filter.admits(run.state) && wanted(&run.project) {
+                if found.len() == most {
                     break;
                 }
+                found.push(run);
             }
         }
         Ok(found)

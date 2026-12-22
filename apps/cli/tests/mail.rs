@@ -780,46 +780,40 @@ fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
         .unwrap();
     assert_eq!(hooked["state"], "working", "{agents}");
 
-    // A notification blocks the agent only when it asks its person, and its
-    // message is the reason. Others say nothing of the agent's state.
-    let long = "x".repeat(1_500);
-    let kept = "x".repeat(1_000);
-    let asks = "Claude needs your permission";
+    // A notification blocks the agent only when it asks its person. The type
+    // gives the reason. The message may hold a secret, so it goes nowhere.
     let cases = [
-        (Some("permission_prompt"), asks, "blocked", Some(asks)),
+        (
+            Some("permission_prompt"),
+            "blocked",
+            Some("waits for a permission"),
+        ),
         (
             Some("elicitation_dialog"),
-            "A\u{7} form",
             "blocked",
-            Some("A form"),
+            Some("asks a question"),
         ),
         (
             Some("elicitation_url_dialog"),
-            &long,
             "blocked",
-            Some(kept.as_str()),
+            Some("asks you to open a link"),
         ),
-        (Some("permission_prompt"), "", "blocked", None),
-        (
-            Some("idle_prompt"),
-            "Claude is waiting for your input",
-            "idle",
-            None,
-        ),
-        (Some("auth_success"), "Signed in", "working", None),
-        (Some("elicitation_complete"), "Done", "working", None),
-        (Some("agent_completed"), "Done", "working", None),
-        (Some("a_later_type"), "Something", "working", None),
-        (None, "Something", "working", None),
+        (Some("idle_prompt"), "idle", None),
+        (Some("auth_success"), "working", None),
+        (Some("elicitation_complete"), "working", None),
+        (Some("agent_completed"), "working", None),
+        (Some("a_later_type"), "working", None),
+        (None, "working", None),
     ];
-    for (kind, message, state, note) in cases {
+    const MARK: &str = "marker-in-a-message";
+    for (kind, state, note) in cases {
         text(&hook("prompt"));
         let mut input = json!({
             "session_id": "c-9",
             "transcript_path": "/tmp/c-9.jsonl",
             "cwd": folder.to_str().unwrap(),
             "hook_event_name": "Notification",
-            "message": message,
+            "message": format!("Open https://example.test/?key={MARK}"),
         });
         if let Some(kind) = kind {
             input["notification_type"] = json!(kind);
@@ -834,7 +828,27 @@ fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
             .unwrap();
         assert_eq!(agent["state"], state, "{kind:?}: {agent}");
         assert_eq!(agent["state_note"].as_str(), note, "{kind:?}: {agent}");
+        let mut page = ureq::get(&format!("{}/work", server.base))
+            .header("Authorization", &format!("Bearer {ana}"))
+            .call()
+            .unwrap();
+        let html = page.body_mut().read_to_string().unwrap();
+        assert!(!html.contains(MARK), "{kind:?}: {html}");
+        if let Some(note) = note {
+            assert!(html.contains(note), "{kind:?}: {html}");
+        }
     }
+    let mut looked = 0;
+    for file in std::fs::read_dir(&data_dir).unwrap() {
+        let path = file.unwrap().path();
+        if path.is_file() {
+            let held = std::fs::read(&path).unwrap();
+            let found = held.windows(MARK.len()).any(|w| w == MARK.as_bytes());
+            assert!(!found, "{}", path.display());
+            looked += usize::from(path.to_str().unwrap().contains("server.sqlite"));
+        }
+    }
+    assert!(looked > 0);
 
     // A session that starts, or compacts, reads the captain's log of the
     // rooms it leads, even with no mail.

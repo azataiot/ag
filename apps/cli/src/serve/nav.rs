@@ -97,10 +97,8 @@ fn find(app: &App, viewer: &Viewer) -> ag_core::Result<Nav> {
         }
     }
     counts.runs = db
-        .runs(None, RunFilter::Active)?
-        .iter()
-        .filter(|r| reach.can(&r.project, Level::Read))
-        .count();
+        .runs_where(RunFilter::Active, usize::MAX, |p| reach.can(p, Level::Read))?
+        .len();
     Ok(Nav {
         waits: inbox.by_project(),
         unsure: inbox.unsure,

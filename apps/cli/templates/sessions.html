@@ -5,9 +5,9 @@
 {% include "work-tabs.html" %}
 {% if let Some(f) = found %}
 <section aria-labelledby="working">
-<div class="sec"><h2 id="working">Working now</h2>{% if !f.working.is_empty() %}<span class="count">{{ f.working.len() }}</span>{% endif %}</div>
+<div class="sec"><h2 id="working">Live now</h2>{% if !f.working.is_empty() %}<span class="count">{{ f.working.len() }}</span>{% endif %}</div>
 {% if f.working.is_empty() %}
-<p class="calm">No agent session works now. Sessions show here once their hooks start them.</p>
+<p class="calm">No agent session is live now. Sessions show here once their hooks start them.</p>
 {% else %}
 <ul class="list">{% for s in f.working %}{% call w::session_row(s) %}{% endcall %}{% endfor %}</ul>
 {% endif %}

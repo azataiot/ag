@@ -110,12 +110,20 @@ impl Store {
     }
 
     fn runner(&self, person: &str, name: &str) {
-        let body = json!({"name": name, "harnesses": ["claude"], "projects": ["alpha"]});
+        self.runner_for(person, name, &["alpha"]);
+    }
+
+    fn runner_for(&self, person: &str, name: &str, projects: &[&str]) {
+        let body = json!({"name": name, "harnesses": ["claude"], "projects": projects});
         self.call("POST", "/runners", person, body);
     }
 
     fn run(&self, prompt: &str) -> i64 {
-        let body = json!({"project": "alpha", "prompt": prompt});
+        self.run_in("alpha", prompt, None)
+    }
+
+    fn run_in(&self, project: &str, prompt: &str, machine: Option<&str>) -> i64 {
+        let body = json!({"project": project, "prompt": prompt, "machine": machine});
         self.call("POST", "/runs", &self.ana, body)["id"]
             .as_i64()
             .unwrap()
@@ -228,7 +236,7 @@ fn blocked_sessions_come_first_with_their_reason() {
     let silent = store.named(&store.ana, "beta", "scout", None);
     store.says(&silent, "blocked", None);
     let asks = store.named(&store.ana, "beta", "asker", None);
-    store.says(&asks, "blocked", None);
+    store.says(&asks, "blocked", Some("waits for a permission"));
     let body = json!({"kind": "step", "subject": "publish the notes"});
     store.call("POST", "/p/beta/approvals", &asks.token, body);
 
@@ -409,6 +417,8 @@ fn a_session_ends_only_with_a_confirmation_that_names_it() {
         "Its token stops working",
         "Ship the fix",
         &format!("/tasks/{task}"),
+        "except those about notes and tags",
+        "come back as a new session without this name",
     ] {
         assert!(html.contains(said), "{said}: {html}");
     }
@@ -512,18 +522,145 @@ fn runs_that_no_runner_can_take_are_a_fault() {
     faults(true, "the runner stopped during its run");
 }
 
-// The list of runs stops at 50, so the count then says that it may be low.
+// A runner may serve projects that a reader may not know of.
 #[test]
-fn more_queued_runs_than_a_list_holds_are_not_counted_as_exact() {
+fn a_runner_names_no_project_that_the_reader_may_not_read() {
     let store = Store::new();
+    store.runner_for(&store.ana, "laptop", &["alpha", "closed"]);
+    assert!(store.page("/work/runs").contains("alpha, closed"));
+    for path in ["/work", "/work/runs"] {
+        let html = store.page_as(path, &store.sam);
+        assert!(!html.contains("closed"), "{path}: {html}");
+    }
+    assert!(store.page_as("/work/runs", &store.sam).contains(">laptop<"));
+    let known = store.call("GET", "/runners", &store.sam, json!({}));
+    assert!(!known.to_string().contains("closed"), "{known}");
+
+    // One that serves only such projects changes nothing for them.
+    let store = Store::new();
+    store.run("Fix the export");
+    let seen = |path: &str| store.page_as(path, &store.sam);
+    let before = [seen("/work"), seen("/work/runs")];
+    assert!(before[0].contains("no runner is online"), "{}", before[0]);
+    store.runner_for(&store.ana, "vault", &["closed"]);
+    assert_eq!(before, [seen("/work"), seen("/work/runs")]);
+    let known = store.call("GET", "/runners", &store.sam, json!({}));
+    assert_eq!(known, json!([]));
+}
+
+// More runs than a list shows, in projects that a reader knows and does not
+// know, some for a runner that is online and one for none.
+#[test]
+fn every_run_that_waits_counts_whatever_a_list_leaves_out() {
+    let store = Store::new();
+    let over = store.run("Ship the export");
+    store.call("POST", &format!("/runs/{over}/stop"), &store.ana, json!({}));
+    store.runner(&store.ana, "laptop");
+    let alone = store.run_in("alpha", "Test the export", Some("tower"));
     for _ in 0..51 {
+        store.run_in("closed", "Keep the plan", Some("tower"));
+    }
+    const ONE: &str = "1 run is queued and none of the runners online can take it";
+    let mark = |id: i64| format!(r#"href="/p/alpha/runs/{id}""#);
+    let check = |why: &str| {
+        for path in ["/work", "/work/runs"] {
+            let html = store.page_as(path, &store.sam);
+            assert!(html.contains(ONE), "{why}, {path}: {html}");
+            assert!(!html.contains("Keep the plan"), "{why}, {path}: {html}");
+        }
+        let html = store.page_as("/work/runs", &store.sam);
+        assert!(html.contains(&mark(alone)), "{why}: {html}");
+        let ended = &html[at(&html, r#"id="ended""#)..];
+        assert!(ended.contains(&mark(over)), "{why}: {html}");
+        let html = store.page("/work");
+        assert!(html.contains("52 runs are queued"), "{why}: {html}");
+    };
+    check("behind runs of a closed project");
+    let listed = store.call("GET", "/runs", &store.sam, json!({}));
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+
+    let first = store.run("Fix the export");
+    for _ in 0..50 {
         store.run("Fix the export");
+    }
+    check("behind runs that a runner takes");
+    assert!(
+        store
+            .page_as("/work/runs", &store.sam)
+            .contains(&mark(first))
+    );
+}
+
+// A runner that stops writes nothing, so the time alone tells an open page.
+#[test]
+fn a_runner_that_goes_away_moves_the_state_of_an_open_page() {
+    let state = |store: &Store| {
+        let (_, nav, _) = store.get("/nav", &store.ana);
+        serde_json::from_str::<Value>(&nav).unwrap()["state"].clone()
+    };
+    let store = Store::new();
+    let calm = state(&store);
+    store.runner(&store.ana, "laptop");
+    store.sql("UPDATE runners SET last_seen_at = strftime('%s','now') - 117");
+    let online = state(&store);
+    assert_ne!(calm, online);
+    assert_eq!(online, state(&store));
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    let away = state(&store);
+    assert_ne!(online, away);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(away, state(&store));
+}
+
+// Hooks tell the state of the names that a session holds, so without one
+// there is no state to show.
+#[test]
+fn a_session_of_unknown_state_never_passes_for_a_working_one() {
+    let store = Store::new();
+    let nameless = store.session(&store.ana, "laptop", "alpha");
+    let other = store.session(&store.ana, "tower", "beta");
+    let busy = store.named(&store.ana, "alpha", "busy", None);
+    for path in ["/work", "/work/sessions"] {
+        let html = store.page(path);
+        for agent in [&nameless, &other] {
+            let row = row(&html, &agent.id);
+            assert!(row.contains(">state not known</span>"), "{path}: {row}");
+            assert!(!row.contains(">working</span>"), "{path}: {row}");
+        }
+        let busy = row(&html, &busy.id);
+        assert!(busy.contains(">working</span>"), "{path}: {busy}");
     }
     let html = store.page("/work");
     assert!(
-        html.contains("At least 50 runs are queued and no runner is online"),
+        html.contains("No session is known to be blocked."),
         "{html}"
     );
+    assert!(
+        html.contains("The state of 2 sessions is not known."),
+        "{html}"
+    );
+    let html = store.page("/work?project=alpha");
+    assert!(
+        html.contains("The state of 1 session is not known."),
+        "{html}"
+    );
+}
+
+// The question that blocks a session shows only to those who may read it.
+#[test]
+fn a_question_of_a_closed_project_is_no_reason_for_others() {
+    let store = Store::new();
+    let asks = store.named(&store.ana, "alpha", "asker", None);
+    store.says(&asks, "blocked", Some("waits for a permission"));
+    let body = json!({"kind": "step", "subject": "publish the plan"});
+    store.call("POST", "/p/closed/approvals", &asks.token, body);
+    let path = format!("/work/sessions/{}", asks.id);
+    for path in ["/work", "/work/sessions", &path] {
+        assert!(store.page(path).contains("publish the plan"), "{path}");
+        let html = store.page_as(path, &store.sam);
+        assert!(!html.contains("publish the plan"), "{path}: {html}");
+        assert!(html.contains("waits for a permission"), "{path}: {html}");
+    }
 }
 
 #[test]
@@ -583,6 +720,9 @@ fn a_folded_project_stays_so_and_its_blocked_session_shows_in_a_browser() {
         let other = store.named(&store.ana, project, name, None);
         store.task(project, &format!("Work of {name}"), Some(&other));
     }
+    store.runner(&store.ana, "laptop");
+    store.run("Fix the export");
+    store.sql("UPDATE runners SET last_seen_at = strftime('%s','now') - 100");
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/work.cjs");
     let status = std::process::Command::new("node")
         .arg(script)

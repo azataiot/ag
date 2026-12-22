@@ -9,7 +9,7 @@ use super::work::{self, Head, RunRow, View, ViewQuery, Work, run_badge, run_row}
 use super::{App, Shared, Viewer, blocking, home_crumb, project_crumb, render, same_origin};
 use crate::view::{self, Ago, Badge, Crumb, Layout};
 use ag_core::ErrorKind;
-use ag_core::server::db::{MOST_RUNS, Run, RunState};
+use ag_core::server::db::{Run, RunState};
 use askama::Template;
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -113,23 +113,13 @@ pub(super) async fn list(
 fn lists(runs: &work::Runs, work: &Work) -> Lists {
     let now = work.now;
     let mut going: Vec<RunRow> = runs.going.iter().map(|r| run_row(now, r)).collect();
-    let mut ended: Vec<RunRow> = runs
-        .all
-        .iter()
-        .filter(|r| r.state.ended())
-        .map(|r| run_row(now, r))
-        .collect();
+    let mut ended: Vec<RunRow> = runs.ended.iter().map(|r| run_row(now, r)).collect();
     view::tell_apart(going.iter_mut().chain(&mut ended).map(|r| &mut r.who));
     let project = work.project.as_ref();
-    // A runner shows when it may work in a project the viewer reads.
     let runners = runs
         .runners
         .iter()
-        .filter(|r| {
-            r.projects
-                .iter()
-                .any(|p| work.reach.reads(p) && project.is_none_or(|want| want == p))
-        })
+        .filter(|r| project.is_none_or(|want| r.projects.contains(want)))
         .map(|r| RunnerRow {
             name: r.name.clone(),
             person: r.person.clone(),
@@ -142,7 +132,7 @@ fn lists(runs: &work::Runs, work: &Work) -> Lists {
     Lists {
         going,
         ended,
-        cut: runs.all.len() >= MOST_RUNS,
+        cut: runs.cut,
         runners,
         stuck: runs.stuck(now),
     }

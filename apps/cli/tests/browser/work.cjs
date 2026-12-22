@@ -3,7 +3,8 @@ const assert = require("node:assert/strict");
 
 // Overview while its sessions change: a project that the person folded stays
 // folded, one they opened again stays open, and a session that gets blocked
-// goes from its folded project to the top.
+// goes from its folded project to the top. A runner that stops brings the
+// red line, though it writes nothing.
 async function check() {
   const [base, token, agent] = process.argv.slice(2);
   const launchOpts = process.env.CHROME_CHANNEL === "bundled"
@@ -46,6 +47,11 @@ async function check() {
     await blocked.waitFor({ state: "detached", timeout: 10000 });
     await inAlpha.waitFor({ state: "visible", timeout: 10000 });
     assert.equal(await open("alpha"), true, "the update folded an opened project");
+
+    // The runner goes silent while the page is open. Nothing writes then, so
+    // only the time brings the line.
+    assert.equal(await page.locator(".alert").count(), 0);
+    await page.locator(".alert", { hasText: "1 run is queued and no runner is online" }).waitFor({ timeout: 40000 });
 
     assert.equal(await page.evaluate(() => window.__sameLoad), true, "the page reloaded");
     assert.deepEqual(failures, []);

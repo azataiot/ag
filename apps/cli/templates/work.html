@@ -13,16 +13,19 @@
 <section class="work-blocked" aria-labelledby="blocked">
 <div class="sec"><h2 id="blocked">Blocked</h2>{% if !o.blocked.is_empty() %}<span class="count hot">{{ o.blocked.len() }}</span>{% endif %}</div>
 {% if o.blocked.is_empty() %}
-<p class="calm">No session is blocked.</p>
+<p class="calm">{% if o.unknown == 0 %}No session is blocked.{% else %}No session is known to be blocked.{% endif %}</p>
 {% else %}
 <ul class="list">{% for s in o.blocked %}{% call w::overview_row(s, false) %}{% endcall %}{% endfor %}</ul>
+{% endif %}
+{% if o.unknown > 0 %}
+<p class="calm">The state of {% if o.unknown == 1 %}1 session{% else %}{{ o.unknown }} sessions{% endif %} is not known.</p>
 {% endif %}
 {% if !o.silent.is_empty() %}
 <p class="calm">{% for h in o.silent %}{% if !loop.first %}{% if loop.last %} and {% else %}, {% endif %}{% endif %}{{ h }}{% endfor %} {% if o.silent.len() == 1 %}does{% else %}do{% endif %} not tell ag when a session is blocked.</p>
 {% endif %}
 </section>
 {% if o.is_empty() %}
-<p class="calm">No agent session works now. Sessions show here once their hooks start them.</p>
+<p class="calm">No agent session is live now. Sessions show here once their hooks start them.</p>
 {% endif %}
 {% for g in o.groups %}
 <details class="work-group" id="project-{{ g.project.as_deref().unwrap_or_default() }}" open>

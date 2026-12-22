@@ -7,7 +7,10 @@
 use super::{blocking, failed, reader, writer};
 use crate::serve::{App, Shared, Viewer};
 use ag_core::server::Actor;
-use ag_core::server::db::{BROWSER, Claimed, Db, Level, NewRun, NewRunner, Run, RunEnd, RunFilter};
+use ag_core::server::db::{
+    BROWSER, Claimed, Db, Level, MOST_RUNS, NewRun, NewRunner, Reach, Run, RunEnd, RunFilter,
+    Runner,
+};
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
@@ -84,14 +87,26 @@ pub(in crate::serve) fn list(
 ) -> ag_core::Result<Vec<Run>> {
     let filter = RunFilter::parse(state.unwrap_or_default())?;
     let reach = app.reach(viewer)?;
-    let found = with_db(app, |db| match project {
-        Some(project) => db.runs(Some(&[project.to_string()]), filter),
-        None => db.runs(None, filter),
-    })?;
-    Ok(found
-        .into_iter()
-        .filter(|r| reach.can(&r.project, Level::Read))
-        .collect())
+    with_db(app, |db| {
+        db.runs_where(filter, MOST_RUNS, |p| {
+            project.is_none_or(|want| want == p) && reach.can(p, Level::Read)
+        })
+    })
+}
+
+// The runners as the viewer may know them: their own, and those that serve a
+// project they read. None names a project that they may not read.
+pub(in crate::serve) fn known(viewer: &Viewer, reach: &Reach, all: Vec<Runner>) -> Vec<Runner> {
+    all.into_iter()
+        .filter_map(|mut runner| {
+            runner.projects.retain(|p| reach.can(p, Level::Read));
+            let own = viewer
+                .0
+                .as_ref()
+                .is_some_and(|by| by.person == runner.person);
+            (own || !runner.projects.is_empty()).then_some(runner)
+        })
+        .collect()
 }
 
 // One run, for someone who reads its project.
@@ -104,10 +119,15 @@ pub(super) fn one(app: &App, actor: &Actor, id: i64) -> ag_core::Result<Run> {
 }
 
 async fn runners(State(app): Shared, viewer: Viewer) -> Response {
-    if let Err(response) = reader(viewer) {
+    if let Err(response) = reader(viewer.clone()) {
         return response;
     }
-    blocking(move || match with_db(&app, |db| db.runners()) {
+    let found = move |app: &App| {
+        let reach = app.reach(&viewer)?;
+        let all = with_db(app, |db| db.runners())?;
+        Ok(known(&viewer, &reach, all))
+    };
+    blocking(move || match found(&app) {
         Ok(found) => Json(found).into_response(),
         Err(e) => failed(&app, &e),
     })
