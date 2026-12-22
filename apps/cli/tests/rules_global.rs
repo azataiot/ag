@@ -1,7 +1,8 @@
 mod common;
 
 use common::*;
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 
 const RULES: &str = "# Rules\n\nRun the tests.\n";
 
@@ -130,6 +131,174 @@ fn rules_install_never_overwrites_an_older_backup() {
         std::fs::read_to_string(home.join(".claude/CLAUDE.md.before-a3t")).unwrap(),
         "first\n"
     );
+}
+
+#[test]
+fn an_install_during_another_install_is_refused_before_anything_moves() {
+    let s = Sandbox::new();
+    let _server = serve(&s, Some(RULES));
+    let home = user_home(&s);
+    write(&home.join(".claude/CLAUDE.md"), "my rules\n");
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    let other = std::fs::File::open(home.join(".claude")).unwrap();
+    other.try_lock().unwrap();
+
+    for args in [
+        &["rules", "install", "--all"][..],
+        &["rules", "install", "claude"],
+        &["hooks", "install", "--all", "--rules"],
+    ] {
+        let out = s.az("east", &s.root, args);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(
+            stderr(&out).contains("another install"),
+            "{args:?}: {}",
+            stderr(&out)
+        );
+        assert_eq!(names(&home.join(".claude")), ["CLAUDE.md"], "{args:?}");
+        assert!(names(&home.join(".codex")).is_empty(), "{args:?}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap(),
+        "my rules\n"
+    );
+
+    drop(other);
+    assert_ok(&s.az("east", &s.root, &["rules", "install", "--all"]));
+    assert_eq!(
+        std::fs::read_to_string(home.join(".claude/CLAUDE.md.before-a3t")).unwrap(),
+        "my rules\n"
+    );
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn set_mode(dir: &Path, mode: u32) {
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+const INSTALLS: [&[&str]; 2] = [
+    &["rules", "install", "--all"],
+    &["hooks", "install", "--all", "--rules"],
+];
+
+#[test]
+fn a_refusal_for_one_agent_changes_no_other_agent() {
+    let s = Sandbox::new();
+    let _server = serve(&s, Some(RULES));
+    let home = user_home(&s);
+    write(&home.join(".claude/CLAUDE.md"), "my rules\n");
+    write(&home.join(".codex/AGENTS.md"), "second\n");
+    write(&home.join(".codex/AGENTS.md.before-a3t"), "first\n");
+
+    for args in INSTALLS {
+        let out = s.az("east", &s.root, args);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(stderr(&out).contains(".codex/AGENTS.md"), "{args:?}");
+        assert_eq!(names(&home.join(".claude")), ["CLAUDE.md"], "{args:?}");
+        assert_eq!(
+            names(&home.join(".codex")),
+            ["AGENTS.md", "AGENTS.md.before-a3t"],
+            "{args:?}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap(),
+        "my rules\n"
+    );
+}
+
+#[test]
+fn a_failure_after_the_first_link_still_names_the_first_backup() {
+    for args in INSTALLS {
+        let s = Sandbox::new();
+        let _server = serve(&s, Some(RULES));
+        let home = user_home(&s);
+        write(&home.join(".claude/CLAUDE.md"), "my rules\n");
+        // The hooks of agy go into the inner folder, so only its link fails.
+        std::fs::create_dir_all(home.join(".gemini/config")).unwrap();
+        set_mode(&home.join(".gemini"), 0o555);
+
+        let out = s.az("east", &s.root, args);
+        set_mode(&home.join(".gemini"), 0o755);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(
+            stderr(&out).contains(".gemini/AGENTS.md"),
+            "{args:?}: {}",
+            stderr(&out)
+        );
+        let backup = home.join(".claude/CLAUDE.md.before-a3t");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "my rules\n");
+        assert!(
+            stdout(&out).contains(&format!("the old file is {}", backup.display())),
+            "{args:?}: {}",
+            stdout(&out)
+        );
+    }
+}
+
+#[test]
+fn an_agent_folder_that_cannot_be_judged_is_an_error_and_not_skipped() {
+    let s = Sandbox::new();
+    let _server = serve(&s, Some(RULES));
+    let home = user_home(&s);
+    write(&home.join(".claude/CLAUDE.md"), "my rules\n");
+    let codex = home.join(".codex");
+    let refused = |what: &str| {
+        let out = s.az("east", &s.root, INSTALLS[0]);
+        assert!(!out.status.success(), "{what}: {}", stdout(&out));
+        assert!(stderr(&out).contains(".codex"), "{what}: {}", stderr(&out));
+        assert_eq!(names(&home.join(".claude")), ["CLAUDE.md"], "{what}");
+    };
+
+    std::os::unix::fs::symlink(s.root.join("unmounted/codex"), &codex).unwrap();
+    refused("a link that leads nowhere");
+    std::fs::remove_file(&codex).unwrap();
+
+    write(&codex, "");
+    refused("a file");
+    std::fs::remove_file(&codex).unwrap();
+
+    std::fs::create_dir(&codex).unwrap();
+    set_mode(&codex, 0o600);
+    refused("a folder that cannot be entered");
+    set_mode(&codex, 0o000);
+    refused("a folder that cannot be read");
+    set_mode(&codex, 0o755);
+}
+
+#[test]
+fn two_agents_that_share_a_folder_do_not_wait_for_each_other() {
+    let s = Sandbox::new();
+    let _server = serve(&s, Some(RULES));
+    let shared = user_home(&s).join(".claude");
+    std::fs::create_dir_all(&shared).unwrap();
+
+    let out = s
+        .command(
+            env!("CARGO_BIN_EXE_ag"),
+            "east",
+            &s.root,
+            &["rules", "install", "--all"],
+        )
+        .env("CODEX_HOME", &shared)
+        .output()
+        .unwrap();
+    assert_ok(&out);
+    for name in ["CLAUDE.md", "AGENTS.md"] {
+        assert_eq!(
+            std::fs::read_link(shared.join(name)).unwrap(),
+            source(&s, "east"),
+            "{name}"
+        );
+    }
 }
 
 #[test]

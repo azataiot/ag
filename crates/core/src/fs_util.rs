@@ -108,12 +108,29 @@ impl Drop for Staged {
 /// Puts each of two files in the other's place in one step. An error means that
 /// neither moved, such as on a filesystem that cannot do it.
 pub(crate) fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let flag = libc::RENAME_SWAP;
+    #[cfg(target_os = "linux")]
+    let flag = libc::RENAME_EXCHANGE;
+    rename_with(a, b, flag)
+}
+
+/// Renames a file or link, and fails when anything has the new name already.
+pub(crate) fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let flag = libc::RENAME_EXCL;
+    #[cfg(target_os = "linux")]
+    let flag = libc::RENAME_NOREPLACE;
+    rename_with(from, to, flag)
+}
+
+fn rename_with(a: &Path, b: &Path, flag: libc::c_uint) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let [a, b] = [a, b].map(|p| std::ffi::CString::new(p.as_os_str().as_bytes()));
     let (a, b) = (a?, b?);
     // SAFETY: both paths are NUL-terminated strings that outlive the call.
     #[cfg(target_os = "macos")]
-    let rc = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) };
+    let rc = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), flag) };
     // SAFETY: as above; AT_FDCWD resolves them as any other path.
     #[cfg(target_os = "linux")]
     let rc = unsafe {
@@ -123,7 +140,7 @@ pub(crate) fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
             a.as_ptr(),
             libc::AT_FDCWD,
             b.as_ptr(),
-            libc::RENAME_EXCHANGE,
+            flag,
         )
     };
     if rc == 0 {
