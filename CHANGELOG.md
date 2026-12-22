@@ -17,6 +17,15 @@
 * An agent's session can no longer set an approved doc back to `draft`, `in_discussion` or `awaiting_approval`, or drop its status line, through `ag docs status`, the `set_doc_status` tool, the state call or a doc write. The refusal says to keep `approved` and set `work`. `declined` and `superseded` stay open, and the person reopens a doc with their own token.
 * An approved doc's page has a Reopen button for its owner. It moves the doc back to `in_discussion` and sends the agents a round that takes the approval back, so no agent can set the doc `approved` again: only a new Approve does. `ag docs status <doc> in_discussion` run with the owner's own token does the same.
 
+## [0.26.1](https://github.com/azataiot/ag/compare/v0.26.0...v0.26.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **mail:** always print the mail that a wait found ([#206](https://github.com/azataiot/ag/issues/206)) ([5f7f098](https://github.com/azataiot/ag/commit/5f7f098c45ea41b590b0d0f6c1e23002b4dff48b))
+* **mail:** answer a wake with the name whose route it set ([#207](https://github.com/azataiot/ag/issues/207)) ([593d146](https://github.com/azataiot/ag/commit/593d146d370fe26c00a86ccf742a5573e5117700))
+* **memory:** sync the two large per-machine files ([#209](https://github.com/azataiot/ag/issues/209)) ([9b03774](https://github.com/azataiot/ag/commit/9b03774b3e53c5bd65b95f56fbf01c795757954c))
+
 ## [0.26.0](https://github.com/azataiot/ag/compare/v0.25.0...v0.26.0) (2026-12-22)
 
 

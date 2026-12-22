@@ -20,7 +20,7 @@ dependencies = [
 
 [[package]]
 name = "ag-cli"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = [
  "ag-core",
  "age",
@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "ag-core"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = [
  "ag-skillcheck",
  "age",
@@ -87,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "ag-skillcheck"
-version = "0.26.0"
+version = "0.26.1"
 
 [[package]]
 name = "age"
