@@ -290,7 +290,7 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
                         staged.grants
                     ),
                     format!(
-                        "copy the secrets of {old} into {new} from a machine, delete them in {old}, then stop the server and run `ag server project rename {old} {new}`"
+                        "{old} now takes no new secret value, only a delete. Copy the secrets of {old} into {new} from a machine once `ag secrets copy-check {old}` in a checkout of {new} says yes, delete them in {old}, then stop the server and run `ag server project rename {old} {new}`"
                     ),
                 ]
             }

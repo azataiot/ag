@@ -495,3 +495,45 @@ fn a_machine_may_copy_secrets_to_a_new_name_only_once_the_server_staged_it() {
         }
     }
 }
+
+#[test]
+fn the_old_name_takes_only_deletes_once_a_rename_is_staged() {
+    let s = Sandbox::new();
+    let data = s.server_data();
+    std::fs::create_dir_all(data.data.join("projects/app/docs")).unwrap();
+    let server = data.start(&s);
+    let app = s.machine(&server, "east");
+    let gamma = s.repo("gamma-east", "[project]\nname = \"gamma\"\n");
+    assert_ok(&s.az_input(
+        "east",
+        &app,
+        &["secrets", "set", "FIXTURE_TOKEN"],
+        "fixture-before",
+    ));
+    drop(server);
+    assert_ok(&s.server_cmd(&data.data, &["project", "stage", "app", "gamma"]));
+    let server = data.start(&s);
+    s.connect(&server, "east");
+
+    let changed = s.az_input(
+        "east",
+        &app,
+        &["secrets", "set", "FIXTURE_TOKEN"],
+        "fixture-after",
+    );
+    assert!(!changed.status.success());
+    assert!(
+        stderr(&changed).contains("app is being renamed to gamma"),
+        "{}",
+        stderr(&changed)
+    );
+    assert_ok(&s.az_input(
+        "east",
+        &gamma,
+        &["secrets", "set", "FIXTURE_TOKEN"],
+        "fixture-before",
+    ));
+    assert_ok(&s.az("east", &app, &["secrets", "delete", "FIXTURE_TOKEN"]));
+    let listed = ok(&s.az("east", &app, &["secrets", "list", "FIXTURE_TOKEN"]));
+    assert_eq!(listed, "FIXTURE_TOKEN  base  Deleted  2 version(s)");
+}

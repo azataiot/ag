@@ -209,17 +209,47 @@ pub fn project_state(server: &Server, from: &str, to: &str) -> Result<State> {
 }
 
 // What stops a machine of `by` from copying the secrets of `from` into `to`,
-// read over the API. It needs write access to both names, as a read and a
-// write of their secrets do.
+// read over the API. Only the pair that the server staged, asked by a
+// person who may write to both names, gets its problems: any other ask gets
+// one refusal that names nothing the asker did not give, and a project that
+// differs only in case stays unnamed.
 pub fn copy_check(home: &Home, db: &Db, by: &Actor, from: &str, to: &str) -> Result<CopyCheck> {
     check_pair(from, to)?;
-    db.check_access(by, from, Level::Write)?;
-    db.check_access(by, to, Level::Write)?;
+    let staged =
+        pending_in(db)?.is_some_and(|p| p.from == from && p.to == to && p.phase == Phase::Staged);
+    let allowed = staged
+        && db.check_access(by, from, Level::Write).is_ok()
+        && db.check_access(by, to, Level::Write).is_ok();
+    let problems = if allowed {
+        let state = state_of(home, db, from, to)?;
+        let mut problems: Vec<String> = state
+            .copy_problems()
+            .into_iter()
+            .filter(|p| !state.twins.contains(p))
+            .collect();
+        if !state.twins.is_empty() {
+            problems.push(format!(
+                "another project name differs from {from} or {to} only in case"
+            ));
+        }
+        problems
+    } else {
+        vec![format!(
+            "{to} is not staged for {from}, or you may not write to both"
+        )]
+    };
     Ok(CopyCheck {
         from: from.to_string(),
         to: to.to_string(),
-        problems: state_of(home, db, from, to)?.copy_problems(),
+        problems,
     })
+}
+
+// The new name of a project that a rename stages or moves: the old name
+// then takes no new secret value, so that what a machine copied stays the
+// value in use until it deletes it.
+pub fn renamed_to(db: &Db, project: &str) -> Result<Option<String>> {
+    Ok(pending_in(db)?.filter(|p| p.from == project).map(|p| p.to))
 }
 
 pub fn rename_project(server: &Server, from: &str, to: &str) -> Result<Renamed> {
@@ -484,7 +514,7 @@ fn folders(projects: &Path) -> Result<BTreeSet<String>> {
 mod tests {
     use super::*;
     use crate::server::Actor;
-    use crate::server::db::Level;
+    use crate::server::db::{Level, NewSecretVersion, SecretKind};
     use std::os::unix::fs::PermissionsExt;
 
     fn actor(db: &Db, name: &str) -> Actor {
@@ -899,7 +929,63 @@ mod tests {
         let db = server.open().unwrap();
         let staged = copy_check(&server.home, &db, &ana, "alpha", "gamma").unwrap();
         assert!(staged.problems.is_empty(), "{:?}", staged.problems);
-        assert!(copy_check(&server.home, &db, &bo, "alpha", "gamma").is_err());
+        let outside = copy_check(&server.home, &db, &bo, "alpha", "gamma").unwrap();
+        assert_eq!(outside.problems, unstaged.problems);
+    }
+
+    #[test]
+    fn a_copy_check_names_nothing_beyond_the_staged_pair() {
+        let (_tmp, server) = server_with_alpha();
+        let db = server.open().unwrap();
+        let ana = actor(&db, "Ana");
+        let bo = actor(&db, "Bo");
+        db.grant("Ana", "hidden", Level::Write).unwrap();
+        let probe = copy_check(&server.home, &db, &bo, "HIDDEN", "zeta").unwrap();
+        assert_eq!(probe.problems.len(), 1, "{:?}", probe.problems);
+        assert!(
+            !probe.problems[0].contains("hidden"),
+            "{:?}",
+            probe.problems
+        );
+        drop(db);
+        stage_project(&server, "alpha", "gamma").unwrap();
+        let db = server.open().unwrap();
+        db.grant("Ana", "Gamma2", Level::Write).unwrap();
+        db.grant("Ana", "ALPHA", Level::Write).unwrap();
+        let staged = copy_check(&server.home, &db, &ana, "alpha", "gamma").unwrap();
+        assert!(
+            staged.problems.iter().any(|p| p.contains("only in case")),
+            "{:?}",
+            staged.problems
+        );
+        assert!(
+            staged.problems.iter().all(|p| !p.contains("ALPHA")),
+            "{:?}",
+            staged.problems
+        );
+    }
+
+    #[test]
+    fn the_old_name_takes_no_new_value_once_staged() {
+        let (_tmp, server) = server_with_alpha();
+        stage_project(&server, "alpha", "gamma").unwrap();
+        let db = server.open().unwrap();
+        let ana = actor(&db, "Ana");
+        let scope = SecretScope::project("alpha").unwrap();
+        for kind in [SecretKind::Value, SecretKind::File, SecretKind::Pin] {
+            let new = NewSecretVersion {
+                env: "base".to_string(),
+                name: "DEPLOY_KEY".to_string(),
+                version: "v9".to_string(),
+                kind: Some(kind),
+                ..Default::default()
+            };
+            let err = db.put_secret(&ana, &scope, &new).unwrap_err();
+            assert!(
+                err.to_string().contains("write it to gamma"),
+                "{kind:?}: {err}"
+            );
+        }
     }
 
     #[test]

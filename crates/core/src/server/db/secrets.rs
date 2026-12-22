@@ -440,6 +440,14 @@ impl Db {
         new: &NewSecretVersion,
     ) -> Result<SecretVersion> {
         self.check_scope(by, scope)?;
+        if let SecretScope::Project(project) = scope
+            && new.kind != Some(SecretKind::Deleted)
+            && let Some(to) = crate::server::rename::renamed_to(self, project)?
+        {
+            return Err(Error::conflict(format!(
+                "{project} is being renamed to {to}, so it takes no new value or pin, only a delete: write it to {to}"
+            )));
+        }
         let kind = self.check_new(scope, new)?;
         self.writing_device(by, new.device)?;
         let ciphertext = new
