@@ -21,7 +21,7 @@ use crate::{Error, Home, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod data;
 mod hub_settings;
@@ -248,6 +248,7 @@ struct CachedSession {
 // A client of one ag server. An agent with its own session id writes with
 // that session's token, which the client starts with the person's token
 // the first time; anything else writes as the person.
+#[derive(Clone)]
 pub struct Remote {
     pub url: String,
     pub machine: String,
@@ -255,6 +256,8 @@ pub struct Remote {
     person_token: String,
     agent: Option<Detected>,
     http: ureq::Agent,
+    // When set, no request of this client runs past it.
+    deadline: Option<Instant>,
 }
 
 impl Remote {
@@ -294,6 +297,7 @@ impl Remote {
                 .user_agent(format!("ag/{}", env!("CARGO_PKG_VERSION")))
                 .build()
                 .new_agent(),
+            deadline: None,
         }))
     }
 
@@ -888,9 +892,16 @@ impl Remote {
         if size >= EXPECT_FROM {
             request = request.header("Expect", "100-continue");
         }
-        let request = request
+        let mut request = request
             .body(body.unwrap_or_default())
             .map_err(|e| Error::new(e.to_string()))?;
+        if let Some(deadline) = self.deadline {
+            request = self
+                .http
+                .configure_request(request)
+                .timeout_global(Some(deadline.saturating_duration_since(Instant::now())))
+                .build();
+        }
         let mut response = self
             .http
             .run(request)
@@ -1245,6 +1256,14 @@ impl Remote {
             .build()
             .new_agent();
         self
+    }
+
+    // The same client, for requests that must all end by `deadline`.
+    pub fn until(&self, deadline: Instant) -> Remote {
+        Remote {
+            deadline: Some(deadline),
+            ..self.clone()
+        }
     }
 
     // The agent sessions that still work, and where.
