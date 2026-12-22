@@ -852,8 +852,7 @@ async fn set_wake(
     let actor = actor!(write viewer, headers);
     write(app, actor, StatusCode::OK, move |db, by| {
         let name = name.trim_start_matches('@');
-        db.set_agent_wake(by, &project, name, &input.wake, input.block.as_deref())?;
-        db.agent_name(&project, name)
+        db.set_agent_wake(by, &project, name, &input.wake, input.block.as_deref())
     })
     .await
 }
