@@ -63,7 +63,7 @@ With `--task`, the run's agent claims the task when it starts, and the task's ti
 
 Every reader of a project sees its runs, but only the run's person and their agents read its output. The server keeps the last 256 KiB of each run's output.
 
-In the web view, `/runs` lists the runs, and a run's page, `/p/<project>/runs/<n>`, shows it with its output, which grows while the run goes, and a button to stop it.
+In the web view, `/work/runs` lists the runs and the runners, and a run's page, `/p/<project>/runs/<n>`, shows it with its output, which grows while the run goes, and a button to stop it.
 
 ## What a run gets
 

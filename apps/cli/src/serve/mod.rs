@@ -1,8 +1,6 @@
 mod agent_feedback;
-mod agents;
 mod api;
 mod approvals;
-mod board;
 mod docs;
 mod feedback;
 mod grants;
@@ -20,6 +18,7 @@ mod pages;
 mod push;
 mod runs;
 mod search;
+mod sessions;
 mod settings;
 pub(crate) mod side;
 mod sign_in;
@@ -27,12 +26,13 @@ mod skills;
 mod tags_page;
 mod tasks;
 pub(crate) mod vault_pages;
+mod work;
 
 use crate::view::{Crumb, Layout};
 use ag_core::{ErrorKind, Home};
 use askama::Template;
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -102,11 +102,18 @@ pub(crate) fn serve(
             .route("/assets/react-grab-0.2.0.mjs", get(async |headers: HeaderMap| {
                 pages::javascript_asset(headers, include_bytes!("../../assets/react-grab-0.2.0.mjs.gz")).await
             }))
-            .route("/board", get(board::board))
-            .route("/tasks", get(tasks::list))
+            .route("/work", get(work::overview))
+            .route("/work/tasks", get(tasks::list))
+            .route("/work/sessions", get(sessions::list))
+            .route("/work/sessions/{id}", get(sessions::page))
+            .route("/work/sessions/{id}/end", get(sessions::ask_end).post(sessions::end))
+            .route("/work/runs", get(runs::list))
+            .route("/board", get(async |q: RawQuery| work::moved(work::View::Overview, q)))
+            .route("/tasks", get(async |q: RawQuery| work::moved(work::View::Tasks, q)))
+            .route("/agents", get(async |q: RawQuery| work::moved(work::View::Sessions, q)))
+            .route("/runs", get(async |q: RawQuery| work::moved(work::View::Runs, q)))
             .route("/p/{project}/tasks/{id}", get(tasks::page))
             .route("/p/{project}/tasks/{id}/{action}", post(tasks::on_task))
-            .route("/runs", get(runs::list))
             .route("/p/{project}/runs/{id}", get(runs::page))
             .route("/p/{project}/runs/{id}/log", get(runs::log))
             .route("/p/{project}/runs/{id}/stop", post(runs::stop))
@@ -146,8 +153,7 @@ pub(crate) fn serve(
             .route("/notes", get(notes_page::index).post(notes_page::create))
             .route("/notes/{name}", get(notes_page::note).post(notes_page::save))
             .route("/suggest/notes", get(notes_page::suggest))
-            .route("/agents", get(agents::page))
-            .route("/agents/{id}/end", post(agents::end))
+            .route("/agents/{id}/end", post(sessions::end))
             .route("/secrets", get(vault_pages::secrets))
             .route("/admin", get(vault_pages::admin))
             .route("/settings", get(settings::page))

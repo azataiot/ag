@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% import "work-rows.html" as w %}
+{% block main_class %} class="console" data-live{% endblock %}
+{% block content %}
+{% include "work-tabs.html" %}
+{% if let Some(s) = stuck %}
+<div class="alert is-line" role="alert"><p>{{ s.text() }}.</p><a href="{{ runs_href }}">Open runs</a></div>
+{% endif %}
+{% if asked > 0 %}
+<p class="sub work-asked">{% if asked == 1 %}1 question waits{% else %}{{ asked }} questions wait{% endif %} for a yes. <a href="/approvals">Open Approvals</a></p>
+{% endif %}
+{% if let Some(o) = sessions %}
+<section class="work-blocked" aria-labelledby="blocked">
+<div class="sec"><h2 id="blocked">Blocked</h2>{% if !o.blocked.is_empty() %}<span class="count hot">{{ o.blocked.len() }}</span>{% endif %}</div>
+{% if o.blocked.is_empty() %}
+<p class="calm">No session is blocked.</p>
+{% else %}
+<ul class="list">{% for s in o.blocked %}{% call w::overview_row(s, false) %}{% endcall %}{% endfor %}</ul>
+{% endif %}
+{% if !o.silent.is_empty() %}
+<p class="calm">{% for h in o.silent %}{% if !loop.first %}{% if loop.last %} and {% else %}, {% endif %}{% endif %}{{ h }}{% endfor %} {% if o.silent.len() == 1 %}does{% else %}do{% endif %} not tell ag when a session is blocked.</p>
+{% endif %}
+</section>
+{% if o.is_empty() %}
+<p class="calm">No agent session works now. Sessions show here once their hooks start them.</p>
+{% endif %}
+{% for g in o.groups %}
+<details class="work-group" id="project-{{ g.project.as_deref().unwrap_or_default() }}" open>
+<summary><h2>{{ g.project.as_deref().unwrap_or("No project") }}</h2> <span dir="auto">{{ g.about() }}</span></summary>
+{% for r in g.rooms %}
+{% if g.rooms.len() > 1 %}
+<h3 class="work-room">{% if let Some((name, href)) = r.room %}Room <a href="{{ href }}">{{ name }}</a>{% else %}In no room{% endif %}</h3>
+{% endif %}
+<ul class="list">{% for s in r.rows %}{% call w::overview_row(s, true) %}{% endcall %}{% endfor %}</ul>
+{% endfor %}
+</details>
+{% endfor %}
+{% if !o.idle.is_empty() %}
+<details class="needs-still" id="no-task">
+<summary><b>{% if o.idle.len() == 1 %}1 session{% else %}{{ o.idle.len() }} sessions{% endif %} without a task</b></summary>
+<ul class="list">{% for s in o.idle %}{% call w::overview_row(s, false) %}{% endcall %}{% endfor %}</ul>
+</details>
+{% endif %}
+{% endif %}
+{% endblock %}

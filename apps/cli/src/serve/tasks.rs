@@ -6,7 +6,7 @@
 // API's.
 
 use super::api::tasks::{TaskAction, act};
-use super::board::{RunRow, TaskRow, run_row, task_badge, task_row};
+use super::work::{Head, RunRow, TaskRow, View, ViewQuery, Work, run_row, task_badge, task_row};
 use super::{App, Shared, Viewer, blocking, home_crumb, project_crumb, render, same_origin};
 use crate::view::{self, Ago, Badge, Crumb, Layout};
 use ag_core::ErrorKind;
@@ -20,23 +20,21 @@ use serde::Deserialize;
 
 const DONE_SHOWN: usize = 50;
 
-#[derive(Deserialize)]
-pub(super) struct ListQuery {
-    #[serde(default)]
-    project: Option<String>,
+struct Lists {
+    claimed: Vec<TaskRow>,
+    open: Vec<TaskRow>,
+    done: Vec<TaskRow>,
+    // How many tasks are done in all, when the page shows fewer.
+    done_total: usize,
 }
 
 #[derive(Template)]
 #[template(path = "tasks.html")]
 struct TasksPage {
     layout: Layout,
-    project: Option<String>,
-    projects: Vec<String>,
-    claimed: Vec<TaskRow>,
-    open: Vec<TaskRow>,
-    done: Vec<TaskRow>,
-    // How many tasks are done in all, when the page shows fewer.
-    done_total: usize,
+    head: Head,
+    // None when they could not be read.
+    lists: Option<Lists>,
 }
 
 struct StepRow {
@@ -94,62 +92,39 @@ pub(super) struct ActForm {
 pub(super) async fn list(
     State(app): Shared,
     viewer: Viewer,
-    Query(query): Query<ListQuery>,
+    Query(query): Query<ViewQuery>,
 ) -> Response {
-    blocking(move || render_list(&app, &viewer, query.project)).await
+    blocking(move || {
+        let work = match Work::read(&app, &viewer, query.project) {
+            Ok(work) => work,
+            Err(response) => return response,
+        };
+        let look = app.tag_look();
+        let lists = work.tasks.as_deref().map(|all| lists(all, work.now, &look));
+        let (layout, head) = work.head(View::Tasks);
+        render(TasksPage {
+            layout,
+            head,
+            lists,
+        })
+    })
+    .await
 }
 
-fn render_list(app: &App, viewer: &Viewer, project: Option<String>) -> Response {
-    let reach = match app.reach(viewer) {
-        Ok(reach) => reach,
-        Err(e) => return app.fail_error(&e),
+fn lists(tasks: &[Task], now: i64, look: &view::TagLook) -> Lists {
+    let of = |state: TaskState, most: usize| -> Vec<TaskRow> {
+        let found = tasks.iter().filter(|t| t.state == state).take(most);
+        found.map(|t| task_row(now, t, look)).collect()
     };
-    if let Some(p) = &project
-        && !reach.can(p, Level::Read)
-    {
-        return app.fail(
-            StatusCode::FORBIDDEN,
-            &format!("you may not read the project {p}"),
-        );
-    }
-    let projects = match ag_core::docs::projects(&app.home) {
-        Ok(all) => reach.readable(all),
-        Err(e) => return app.fail_error(&e),
+    let mut lists = Lists {
+        claimed: of(TaskState::Claimed, usize::MAX),
+        open: of(TaskState::Open, usize::MAX),
+        done: of(TaskState::Done, DONE_SHOWN),
+        done_total: tasks.iter().filter(|t| t.state == TaskState::Done).count(),
     };
-    let tasks = match super::api::tasks::list(app, viewer, project.as_deref(), Some("all")) {
-        Ok(found) => found,
-        Err(e) => return app.fail_error(&e),
-    };
-    let now = view::now();
-    let look = app.tag_look();
-    let of = |state: TaskState| tasks.iter().filter(move |t| t.state == state);
-    let mut claimed: Vec<TaskRow> = of(TaskState::Claimed)
-        .map(|t| task_row(now, t, &look))
-        .collect();
-    let mut open: Vec<TaskRow> = of(TaskState::Open)
-        .map(|t| task_row(now, t, &look))
-        .collect();
-    let done_total = of(TaskState::Done).count();
-    let mut done: Vec<TaskRow> = of(TaskState::Done)
-        .take(DONE_SHOWN)
-        .map(|t| task_row(now, t, &look))
-        .collect();
-    let all = [&mut claimed, &mut open, &mut done].into_iter().flatten();
-    view::tell_apart(all.map(|t| &mut t.who));
-    let mut crumbs = vec![home_crumb()];
-    if let Some(p) = &project {
-        crumbs.push(project_crumb(p));
-    }
-    crumbs.push(Crumb::here("Tasks"));
-    render(TasksPage {
-        layout: Layout::new("Tasks", crumbs).headed().with_section("tasks"),
-        project,
-        projects,
-        claimed,
-        open,
-        done,
-        done_total,
-    })
+    let all = [&mut lists.claimed, &mut lists.open, &mut lists.done];
+    view::tell_apart(all.into_iter().flatten().map(|t| &mut t.who));
+    lists
 }
 
 pub(super) async fn page(
@@ -265,10 +240,7 @@ fn render_task(
     let crumbs = vec![
         home_crumb(),
         project_crumb(project),
-        Crumb::link(
-            "Tasks",
-            format!("/tasks?project={}", super::query_value(project)),
-        ),
+        Crumb::link("Tasks", View::Tasks.href(Some(project))),
         Crumb::here(&format!("#{id}")),
     ];
     let (status, error) = match error {

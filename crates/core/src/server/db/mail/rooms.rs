@@ -145,7 +145,7 @@ impl Db {
                 held.machine.as_deref().unwrap_or("a machine"),
             );
             let end = format!(
-                "If that is an earlier session of this agent that stopped without ending, as after a restart, its person ends it with `ag sessions end {other}` in their own terminal, or with End on the Agents page of the web console, and then you take the name again"
+                "If that is an earlier session of this agent that stopped without ending, as after a restart, its person ends it with `ag sessions end {other}` in their own terminal, or with End on the session's page under Work, Sessions of the web console, and then you take the name again"
             );
             return Err(Error::conflict(match &room {
                 None => format!(

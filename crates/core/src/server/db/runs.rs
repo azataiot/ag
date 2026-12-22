@@ -14,7 +14,12 @@ use serde::{Deserialize, Serialize};
 
 const MAX_PROMPT: usize = 20_000;
 const MAX_NOTE: usize = 4_000;
-const MAX_LIST: usize = 50;
+// A list of runs has the newest ones, at most this many.
+pub const MOST_RUNS: usize = 50;
+// A runner that was not heard for longer than this is not online.
+const ONLINE: i64 = 120;
+// Output comes each second, so it marks its runner as seen only this often.
+const SEEN_EVERY: i64 = 30;
 // The server keeps the last part of a run's output, and counts the rest.
 pub const MAX_OUTPUT: usize = 256 * 1024;
 // One push of output from a runner.
@@ -105,6 +110,24 @@ pub struct Runner {
     pub slots: i64,
     pub started_at: i64,
     pub last_seen_at: i64,
+}
+
+impl Runner {
+    // Whether it asked for a run or sent output lately.
+    pub fn is_online(&self, now: i64) -> bool {
+        now - self.last_seen_at <= ONLINE
+    }
+
+    // Whether it may take a run that is queued.
+    pub fn takes(&self, run: &Run) -> bool {
+        // A wake run works in the agent's own folder or pane, so it needs no
+        // repo of the project.
+        let place = run.wake.is_some() || self.projects.contains(&run.project);
+        run.person == self.person
+            && run.machine.as_ref().is_none_or(|m| *m == self.name)
+            && self.harnesses.contains(&run.harness)
+            && place
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -564,7 +587,7 @@ impl Db {
             let wanted = projects.is_none_or(|p| p.contains(&run.project));
             if wanted && filter.admits(run.state) {
                 found.push(run);
-                if found.len() == MAX_LIST {
+                if found.len() == MOST_RUNS {
                     break;
                 }
             }
@@ -587,10 +610,7 @@ impl Db {
         let mut found = Vec::new();
         for run in rows {
             let run = run.map_err(sql)?;
-            // A wake run works in the agent's own folder or pane, so it
-            // needs no repo of the project.
-            let place = run.wake.is_some() || runner.projects.contains(&run.project);
-            if runner.harnesses.contains(&run.harness) && place {
+            if runner.takes(&run) {
                 found.push(run);
             }
         }
@@ -706,6 +726,14 @@ impl Db {
                 "a run's output comes in parts of at most {MAX_CHUNK} bytes"
             )));
         }
+        // A runner with no free slot asks for no run, and is there all the same.
+        self.conn
+            .execute(
+                "UPDATE runners SET last_seen_at = ?2 WHERE last_seen_at < ?2 - ?3
+                 AND id = (SELECT runner_id FROM runs WHERE id = ?1)",
+                params![id, now(), SEEN_EVERY],
+            )
+            .map_err(sql)?;
         if !chunk.is_empty() {
             let mut kept: Vec<u8> = self
                 .conn
@@ -992,6 +1020,32 @@ mod tests {
         assert_eq!(ended.state, RunState::Done);
         assert_eq!(ended.branch.as_deref(), Some("ag/run-1"));
         assert!(db.authenticate(&claimed.token).unwrap().is_none());
+    }
+
+    // A runner with every slot in use asks for no run. Its output says that it
+    // is there, and a run that still looks open does not.
+    #[test]
+    fn a_full_runner_is_online_and_one_that_stopped_during_its_run_is_not() {
+        let db = Db::in_memory();
+        let ana = person(&db, "Ana");
+        runner(&db, &ana, "dev");
+        let run = ask(&db, &ana, "Fix the login");
+        db.claim_run(&ana, "dev").unwrap().unwrap();
+        let silent_for = |seconds: i64| {
+            db.conn
+                .execute("UPDATE runners SET last_seen_at = ?1", [now() - seconds])
+                .unwrap();
+        };
+        let online = || db.runners().unwrap()[0].is_online(now());
+
+        silent_for(3600);
+        assert!(!online());
+        db.add_run_output(&ana, run.id, b"").unwrap();
+        assert!(online());
+
+        silent_for(ONLINE + 1);
+        assert_eq!(db.run(run.id).unwrap().state, RunState::Running);
+        assert!(!online());
     }
 
     #[test]

@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% import "work-rows.html" as w %}
+{% block main_class %} class="console work-page"{% endblock %}
+{% block content %}
+<div class="head">
+<h1>End the session <bdi>{{ s.name }}</bdi>?</h1>
+<p class="sub">{% if let Some(r) = s.room() %}Room <b><bdi>{{ r.name }}</bdi></b> in <b><bdi>{{ r.project }}</bdi></b>, on{% else if let Some(p) = s.project %}In <b><bdi>{{ p }}</bdi></b>, on{% else %}On{% endif %} <b><bdi>{{ s.machine }}</bdi></b>. It is {{ s.harness }}, started by <bdi>{{ s.person }}</bdi>, last seen <span title="{{ s.seen.full }}">{{ s.seen.short }}</span>, session <code>{{ s.id }}</code>.</p>
+</div>
+{%- if refused %}
+<p class="sign-in-error" role="alert">Nothing has ended. Use the button on this page to end the session.</p>
+{%- endif %}
+<ul class="work-does">
+<li>Its token stops working, its mail name is free for your next session, and its open questions lapse.</li>
+<li>End does not stop the program: if the agent still runs, its next <code>ag</code> command starts a new session without this name.</li>
+{%- if !s.has_no_task() %}
+<li>The tasks it holds stay claimed. Let them go on their own pages.</li>
+{%- endif %}
+</ul>
+{% if let Some(tasks) = s.tasks %}{% for t in tasks %}{% call w::held_task(t) %}{% endcall %}{% endfor %}{% endif %}
+<form method="post" action="/work/sessions/{{ s.id }}/end" class="work-actions">
+<input type="hidden" name="confirm" value="{{ s.id }}">
+<button type="submit" class="danger">End the session</button>
+<a class="act" href="/work/sessions/{{ s.id }}">Keep it</a>
+</form>
+{% endblock %}

@@ -158,7 +158,7 @@ holds it, take it for your own room with `room` / `--room <room>`. After a
 restart, take your name again: it comes back when your earlier session ended,
 said it was gone, can no longer act, or is the same harness session. When the
 refusal says that session may still run, ask your person to end it (`ag
-sessions end <session>` in their own terminal, or End on the Agents page);
+sessions end <session>` in their own terminal, or End on its page under Work);
 never end or take another live session's name yourself. Read with `read_inbox` and
 `read_message` (which claims a task the message hands you); answer with
 `reply_message`, and finish a task with `finish_message` / `ag mail done`.

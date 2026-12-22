@@ -29,6 +29,8 @@ pub(super) struct ApprovalRow {
     pub(super) more: Option<String>,
     pub(super) details: String,
     pub(super) project: String,
+    // The agent session that asks.
+    pub(super) session: String,
     pub(super) kind: &'static str,
     // What a yes does, where the kind alone does not say it.
     pub(super) does: &'static str,
@@ -204,6 +206,7 @@ pub(super) fn row(db: &Db, viewer: &Viewer, now: i64, a: &Approval) -> ApprovalR
         more: (!more.trim().is_empty()).then(|| more.to_string()),
         details: a.details.clone(),
         project: a.project.clone(),
+        session: a.session.clone(),
         kind: a.kind.as_str(),
         does: super::inbox::kind_of(a.kind).unwrap_or(a.kind.as_str()),
         badge: badge(a.state),

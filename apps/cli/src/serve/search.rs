@@ -88,7 +88,7 @@ struct SearchPage {
     // The tags the search names, each with what it is for.
     named: Vec<NamedTag>,
     // The tasks that hold the words, or carry the tags.
-    tasks: Vec<super::board::TaskRow>,
+    tasks: Vec<super::work::TaskRow>,
     // The sheets and pages that carry the tags, for a search of tags alone.
     items: Vec<SearchRow>,
     // What the page lists before a search.
@@ -144,7 +144,7 @@ fn named_tags(app: &App, viewer: &Viewer, q: &str) -> Vec<NamedTag> {
 
 // The tasks of the projects the viewer reads that the search finds. An
 // unsigned viewer sees none.
-fn task_rows(app: &App, viewer: &Viewer, q: &str) -> Vec<super::board::TaskRow> {
+fn task_rows(app: &App, viewer: &Viewer, q: &str) -> Vec<super::work::TaskRow> {
     let Some(by) = &viewer.0 else {
         return Vec::new();
     };
@@ -156,7 +156,7 @@ fn task_rows(app: &App, viewer: &Viewer, q: &str) -> Vec<super::board::TaskRow> 
     let now = view::now();
     found
         .iter()
-        .map(|t| super::board::task_row(now, t, &look))
+        .map(|t| super::work::task_row(now, t, &look))
         .collect()
 }
 

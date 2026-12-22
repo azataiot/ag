@@ -431,10 +431,10 @@ fn requesters_of_one_agent_name_are_told_apart_and_a_subject_stands_as_it_was_se
         json!({"kind": "step", "subject": "deploy the site\n\n"}),
     );
     let sam = "claude, started by Sam, on lab";
-    let (html, approvals, board) = (
+    let (html, approvals, sessions) = (
         store.inbox(),
         store.page("/approvals"),
-        store.page("/board"),
+        store.page("/work/sessions"),
     );
     assert!(
         !row(&html, "deploy the site").contains("more line"),
@@ -443,7 +443,8 @@ fn requesters_of_one_agent_name_are_told_apart_and_a_subject_stands_as_it_was_se
     for who in [ana, sam] {
         assert!(html.contains(&format!(">asked by {who}</span>")), "{html}");
         assert!(approvals.contains(&format!(">{who}</span>")), "{approvals}");
-        assert!(board.contains(&format!(">{who}</span>")), "{board}");
+        let about = who.split_once(", ").unwrap().1;
+        assert!(sessions.contains(&format!(">{about}</span>")), "{sessions}");
     }
 }
 
@@ -1119,9 +1120,9 @@ fn a_line_counts_the_blocked_sessions_and_links_to_them() {
     let html = store.inbox();
     let line = &needs(&html)[needs(&html).find("class=\"blocked\"").expect("the line")..];
     assert!(line.contains("1 blocked"), "{line}");
-    assert!(line.contains(r#"<a href="/agents#working">"#), "{line}");
-    let agents = store.page("/agents");
-    assert!(agents.contains(r#"id="working""#), "{agents}");
+    assert!(line.contains(r#"<a href="/work#blocked">"#), "{line}");
+    let work = store.page("/work");
+    assert!(work.contains(r#"id="blocked""#), "{work}");
 }
 
 // The server's own markup holds the projects, the count and a menu link, so
@@ -1140,9 +1141,9 @@ fn the_sidebar_lists_the_projects_without_scripts() {
     assert_ok(&granted);
     for path in [
         "/",
-        "/board",
-        "/tasks",
-        "/runs",
+        "/work",
+        "/work/tasks",
+        "/work/runs",
         "/approvals",
         "/mail",
         "/feedback",
@@ -1150,7 +1151,7 @@ fn the_sidebar_lists_the_projects_without_scripts() {
         "/notes",
         "/memory",
         "/tags",
-        "/agents",
+        "/work/sessions",
         "/secrets",
         "/notifications",
         "/admin",
@@ -1182,7 +1183,7 @@ fn the_sidebar_lists_the_projects_without_scripts() {
         );
         assert!(html.contains(r##"href="#ag_side""##), "{path}");
     }
-    let (_, board) = page_as(&store.server, "/board?project=alpha", &store.sam);
+    let (_, board) = page_as(&store.server, "/work?project=alpha", &store.sam);
     let list = board.split(r#"id="ag_side-projects""#).nth(1).unwrap();
     let alpha = &list[list.find(r#"href="/p/alpha""#).unwrap()..];
     assert!(

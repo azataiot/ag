@@ -92,7 +92,7 @@ pub(super) fn of(home: &Home, mode: &ServerMode, actor: &Actor, uri: &Uri) -> Si
     }
 }
 
-// The project whose page this is: its own pages, and the board of one.
+// The project whose page this is: its own pages, and its work.
 fn here(uri: &Uri) -> Option<String> {
     let decoded = |raw: &str| {
         percent_encoding::percent_decode_str(raw)
@@ -102,7 +102,7 @@ fn here(uri: &Uri) -> Option<String> {
     if let Some(rest) = uri.path().strip_prefix("/p/") {
         return rest.split('/').next().map(decoded);
     }
-    if uri.path() != "/board" {
+    if uri.path() != "/work" && !uri.path().starts_with("/work/") {
         return None;
     }
     uri.query()?

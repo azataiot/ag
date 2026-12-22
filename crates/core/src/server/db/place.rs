@@ -1,6 +1,6 @@
 // Where an agent session works: the project, worktree, branch and commit
 // that its hooks report when the session starts and when each turn ends.
-// The sessions list and the board show these, so a person sees who works
+// The web view's Work page shows these, so a person sees who works
 // on what, and where.
 
 use super::{Db, SESSION_SELECT, Session, now, session_row, sql};

@@ -76,7 +76,7 @@
   function here(name) {
     var path = location.pathname, base = "/p/" + encodeURIComponent(name);
     if (path === base || path.indexOf(base + "/") === 0) return true;
-    return path === "/board" && new URLSearchParams(location.search).get("project") === name;
+    return (path === "/work" || path.indexOf("/work/") === 0) && new URLSearchParams(location.search).get("project") === name;
   }
   function projectNames() {
     return Array.prototype.map.call(projectList.querySelectorAll(".side-text"), function (el) { return el.textContent; });
@@ -348,11 +348,11 @@
   }
 
   // What the person did to a live page goes into the fetched one before the
-  // two are compared: a fold they opened stays open.
+  // two are compared: a fold they opened or closed stays so.
   ag.carry.push(function (main, next) {
-    main.querySelectorAll("details[id][open]").forEach(function (d) {
+    main.querySelectorAll("details[id]").forEach(function (d) {
       var same = next.querySelector("#" + CSS.escape(d.id));
-      if (same) same.open = true;
+      if (same) same.open = d.open;
     });
   });
 
@@ -443,7 +443,7 @@
   }
   function layerOpen() { return !!document.querySelector("dialog[open], [popover]:popover-open"); }
   var chord = 0, chordTimer = 0;
-  var go = { i: "/", b: "/board", t: "/tasks", r: "/runs", a: "/approvals", m: "/mail", f: "/feedback", k: "/skills", n: "/notes", y: "/memory", s: "/search", l: "/legacy" };
+  var go = { i: "/", b: "/work", t: "/work/tasks", r: "/work/runs", a: "/approvals", m: "/mail", f: "/feedback", k: "/skills", n: "/notes", y: "/memory", s: "/search", l: "/legacy" };
   document.addEventListener("keydown", function (e) {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
     if (editable(e.target)) {
@@ -577,9 +577,9 @@
     var nav = ag.nav || {};
     var out = [
       { label: "Inbox", hint: "G I", href: "/", words: "home needs" },
-      { label: "Work", hint: "G B", href: "/board", words: "board sessions tasks runs runners agents" },
-      { label: "Tasks", hint: "G T", href: "/tasks", words: "tasks claim hand off finish work" },
-      { label: "Runs", hint: "G R", href: "/runs", words: "runs runners output log agents" },
+      { label: "Work", hint: "G B", href: "/work", words: "board overview blocked sessions tasks runs runners agents" },
+      { label: "Tasks", hint: "G T", href: "/work/tasks", words: "tasks claim hand off finish work" },
+      { label: "Runs", hint: "G R", href: "/work/runs", words: "runs runners output log agents" },
       { label: "Approvals", hint: "G A", href: "/approvals", words: "questions yes deny approve" },
       { label: "Mail", hint: "G M", href: "/mail", words: "mail rooms channels messages inbox agents" },
       { label: "Feedback", hint: "G F", href: "/feedback", words: "feedback reports bugs missing docs agents ag" },
@@ -588,7 +588,7 @@
       { label: "New note", sub: "Save a prompt or a passage", href: "/notes#new", words: "note add capture save snippet prompt quote" },
       { label: "Memory", hint: "G Y", href: "/memory", words: "memory files agents history edit" },
       { label: "Tags", href: "/tags", words: "tags labels hashtag proposals aliases" },
-      { label: "Agents", href: "/agents", words: "agents sessions working machines harness" },
+      { label: "Sessions", href: "/work/sessions", words: "agents sessions working machines harness" },
       { label: "Docs", hint: "G S", href: "/search", words: "all docs search find" },
       { label: "Settings", href: "/settings", words: "settings options" },
       { label: "Secrets", href: "/secrets", words: "secrets keys names" },
@@ -600,7 +600,7 @@
     }
     (nav.projects || []).forEach(function (p, i) {
       out.push({ label: p, sub: "Project", hint: i < 9 ? "G " + (i + 1) : "", href: "/p/" + encodeURIComponent(p), words: "project open" });
-      out.push({ label: p + " on the board", sub: "Board", href: "/board?project=" + encodeURIComponent(p), words: "project board tasks" });
+      out.push({ label: "Work in " + p, sub: "Work", href: "/work?project=" + encodeURIComponent(p), words: "project board tasks" });
     });
     out.push(
       { label: "Show or hide the sidebar", hint: "\\", run: function () { ag.toggleSide && ag.toggleSide(); }, words: "collapse expand navigation" },

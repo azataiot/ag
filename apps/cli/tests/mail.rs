@@ -3308,7 +3308,7 @@ fn a_rooms_log_reads_well_wide_and_narrow_in_a_browser() {
 
 // An agent restarted and its earlier session, which never ended, still
 // holds its name: the new session may not end it or take the name, but its
-// person ends it on the Agents page, and then the name is the new session's.
+// person ends it on its own page in Work, and then the name is the new session's.
 #[test]
 fn a_person_ends_a_stale_session_so_the_agents_next_session_takes_its_name() {
     let sb = Sandbox::new();
@@ -3379,7 +3379,7 @@ fn a_person_ends_a_stale_session_so_the_agents_next_session_takes_its_name() {
             .http
             .post(&url("/sign-in"))
             .header("Origin", &server.base)
-            .send_form([("token", token), ("next", "/agents")])
+            .send_form([("token", token), ("next", "/work")])
             .unwrap();
         signed
             .headers()
@@ -3393,29 +3393,26 @@ fn a_person_ends_a_stale_session_so_the_agents_next_session_takes_its_name() {
             .to_string()
     };
     let cookie = sign_in(&ana);
-    let mut got = api
-        .http
-        .get(&url("/agents"))
-        .header("Cookie", &cookie)
-        .call()
-        .unwrap();
-    assert_eq!(got.status().as_u16(), 200);
-    let page = got.body_mut().read_to_string().unwrap();
-    assert!(
-        page.contains(&format!(r#"action="/agents/{before_id}/end""#)),
-        "{page}"
-    );
-    assert!(
-        !page.contains(&format!(r#"action="/agents/{bos_id}/end""#)),
-        "{page}"
-    );
+    let has_end = |id: &str| {
+        let mut got = api
+            .http
+            .get(&url(&format!("/work/sessions/{id}")))
+            .header("Cookie", &cookie)
+            .call()
+            .unwrap();
+        assert_eq!(got.status().as_u16(), 200);
+        let page = got.body_mut().read_to_string().unwrap();
+        page.contains(&format!(r#"href="/work/sessions/{id}/end""#))
+    };
+    assert!(has_end(&before_id));
+    assert!(!has_end(&bos_id));
     let end = |id: &str, origin: &str| {
         let got = api
             .http
-            .post(&url(&format!("/agents/{id}/end")))
+            .post(&url(&format!("/work/sessions/{id}/end")))
             .header("Cookie", &cookie)
             .header("Origin", origin)
-            .send_form([("x", "")])
+            .send_form([("confirm", id)])
             .unwrap();
         got.status().as_u16()
     };

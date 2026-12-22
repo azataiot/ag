@@ -109,6 +109,12 @@ pub fn file(agent: Agent, user_home: &Path) -> std::path::PathBuf {
     }
 }
 
+/// Whether an agent's hooks tell ag that it waits on its person. Only Claude
+/// Code has an event for it.
+pub fn tells_blocked(agent: Agent) -> bool {
+    agent == Agent::Claude
+}
+
 /// Whether an agent takes the mail hooks: Claude Code, Codex and pi do.
 pub fn takes(agent: Agent) -> bool {
     matches!(agent, Agent::Claude | Agent::Codex | Agent::Pi)

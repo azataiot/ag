@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% import "work-rows.html" as w %}
+{% block main_class %} class="console work-page" data-live{% endblock %}
+{% block content %}
+<div class="head">
+<h1 dir="auto">{{ s.name }}</h1>
+<p class="sub"><span class="badge {{ s.badge.class }}">{{ s.badge.label }}</span> <span dir="auto">{{ s.harness }}, started by {{ s.person }}, on {{ s.machine }}</span></p>
+</div>
+{%- if let Some(r) = s.reason %}
+<p class="work-note"><b>Blocked{% if let Some(a) = s.blocked_for %} {{ a }}{% endif %}:</b> {% call w::why(r) %}{% endcall %}</p>
+{%- endif %}
+{%- if let Some(n) = s.note %}
+<p class="work-note" dir="auto">{{ n }}</p>
+{%- endif %}
+
+<section aria-labelledby="tasks">
+<div class="sec"><h2 id="tasks">Tasks it holds</h2></div>
+{% if s.has_no_task() %}
+<p class="calm">It holds no task.</p>
+{% endif %}
+{% if let Some(tasks) = s.tasks %}{% for t in tasks %}{% call w::held_task(t) %}{% endcall %}{% endfor %}{% endif %}
+</section>
+
+<section aria-labelledby="details">
+<div class="sec"><h2 id="details">Details</h2></div>
+<dl class="work-facts">
+{%- if let Some(p) = s.project %}
+<dt>Project</dt><dd><a href="/p/{{ p }}">{{ p }}</a></dd>
+{%- endif %}
+{%- for r in s.rooms %}
+<dt>Room</dt><dd><a href="{{ r.href }}">{{ r.name }}</a> in {{ r.project }}</dd>
+{%- endfor %}
+{%- if let Some(m) = s.mail %}
+<dt>Mail</dt><dd><a href="{{ m }}">Open its mail</a></dd>
+{%- endif %}
+{%- if let Some(b) = s.branch %}
+<dt>Branch</dt><dd><code>{{ b }}</code></dd>
+{%- endif %}
+{%- if let Some(t) = s.worktree %}
+<dt>Worktree</dt><dd dir="auto">{{ t }}</dd>
+{%- endif %}
+<dt>Started</dt><dd title="{{ s.started.full }}">{{ s.started.short }}</dd>
+<dt>Last seen</dt><dd title="{{ s.seen.full }}">{{ s.seen.short }}</dd>
+{%- if let Some(e) = s.ended %}
+<dt>Ended</dt><dd title="{{ e.full }}">{{ e.short }}</dd>
+{%- endif %}
+<dt>Session</dt><dd><code>{{ s.id }}</code></dd>
+</dl>
+</section>
+{% if s.may_end %}
+<p class="work-actions"><a class="act" href="/work/sessions/{{ s.id }}/end">End this session</a></p>
+{% endif %}
+{% endblock %}
