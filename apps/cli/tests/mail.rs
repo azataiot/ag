@@ -798,6 +798,7 @@ fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
             "blocked",
             Some("asks you to open a link"),
         ),
+        (Some("ui_prompt"), "blocked", Some("asks a question")),
         (Some("idle_prompt"), "idle", None),
         (Some("auth_success"), "working", None),
         (Some("elicitation_complete"), "working", None),

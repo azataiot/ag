@@ -4,7 +4,8 @@
 // Everything lives under ~/.ag (or AG_CLIENT_HOME): `client.toml` names the
 // server and this machine, `token` holds the person's token, and
 // `sessions/` keeps one file per agent session. The token files are 0600
-// and never enter a store. AG_SERVER_URL and AG_TOKEN override the files,
+// and never enter a store. `waits/` says who waits on the person in each
+// Claude Code session. AG_SERVER_URL and AG_TOKEN override the files,
 // for a machine that keeps no token on disk, and AG_MACHINE names the
 // machine. An agent in a sandbox that keeps it out of ~/.ag reaches the
 // server with those three alone: with AG_SERVER_URL set, an unreadable
@@ -316,6 +317,20 @@ impl Remote {
             agent.session = Some(id.to_string());
         }
         self
+    }
+
+    // Who waits on the person in this Claude Code session. Another harness
+    // names no process, so there it holds nothing.
+    pub fn waits(&self) -> crate::waits::Waits {
+        let pid = std::env::var("CLAUDE_PID")
+            .ok()
+            .and_then(|p| p.parse().ok());
+        match (self.agent_session(), pid) {
+            (Some((agent, session)), Some(pid)) if agent == "claude" => {
+                crate::waits::Waits::of(&self.dir, &session, pid)
+            }
+            _ => crate::waits::Waits::nowhere(),
+        }
     }
 
     // Who the server takes this client for.

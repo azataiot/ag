@@ -9,6 +9,7 @@ use ag_core::server::db::{
     channel_label, log_envelope,
 };
 use ag_core::server::db::{mail_number as mail_number_of, parse_mail_number};
+use ag_core::waits::Waits;
 use ag_core::{Error, Result};
 use clap::Subcommand;
 use std::io::Read;
@@ -321,6 +322,10 @@ pub enum HookEvent {
     Prompt,
     /// The agent waits on its person
     Notify,
+    /// An agent of the session asks for a permission
+    Asks,
+    /// An agent that may have asked goes on, or ended
+    Answered,
     /// The session ended
     End,
 }
@@ -1255,35 +1260,132 @@ fn hook(cwd: &Path, event: HookEvent) -> Vec<String> {
     }
 }
 
-// What a notification of Claude Code says of its agent: blocked, and why,
+const PERMISSION: &str = "waits for a permission";
+
+// What a notification says of its agent: blocked, and why,
 // when it asks its person, and idle when it only waits for the next prompt.
 // Any other says nothing, such as a sign-in that worked. The message can hold
 // a secret, so it never leaves this machine.
 fn notified(input: &[u8]) -> Option<(&'static str, Option<&'static str>)> {
     let input: serde_json::Value = serde_json::from_slice(input).ok()?;
     match input.get("notification_type")?.as_str()? {
-        "permission_prompt" => Some(("blocked", Some("waits for a permission"))),
-        "elicitation_dialog" => Some(("blocked", Some("asks a question"))),
+        "permission_prompt" => Some(("blocked", Some(PERMISSION))),
+        // The second is of the pi extension, for a prompt of any other.
+        "elicitation_dialog" | "ui_prompt" => Some(("blocked", Some("asks a question"))),
         "elicitation_url_dialog" => Some(("blocked", Some("asks you to open a link"))),
         "idle_prompt" => Some(("idle", None)),
         _ => None,
     }
 }
 
+// The agent that an event is of: a subagent by its id, or the main agent.
+// Input that is cut short names nobody, so that it ends no block.
+fn agent_of(input: &[u8]) -> Option<Option<String>> {
+    let input: serde_json::Value = serde_json::from_slice(input).ok()?;
+    let id = input
+        .as_object()?
+        .get("agent_id")
+        .and_then(|id| id.as_str());
+    Some(id.map(str::to_string))
+}
+
+// The prompt by which Claude Code tells the main agent that background work
+// ended names each of them. It is the only event for an agent that its
+// person stopped.
+fn ended_agents(input: &[u8]) -> Option<Vec<String>> {
+    let input: serde_json::Value = serde_json::from_slice(input).ok()?;
+    let prompt = input.get("prompt")?.as_str()?.trim_start();
+    if !prompt.starts_with("<task-notification>") {
+        return None;
+    }
+    Some(
+        prompt
+            .split("<task-id>")
+            .skip(1)
+            .filter_map(|rest| Some(rest.split_once("</task-id>")?.0.trim().to_string()))
+            .collect(),
+    )
+}
+
+// Tells the server a state that is not blocked, unless an agent of the
+// session still waits on its person.
+fn unblocked(remote: &Remote, waits: &Waits, state: &str, at: Option<&str>) -> Result<()> {
+    if waits.told() && waits.anyone() {
+        return Ok(());
+    }
+    remote.set_agent_state(state, None, at)?;
+    waits.untell();
+    Ok(())
+}
+
+// Only a notification says that the session is blocked: a request that a
+// rule or a hook answers has none, and its tool can run for long.
+fn blocked(remote: &Remote, waits: &Waits, note: Option<&str>, at: Option<&str>) -> Result<()> {
+    let known = waits.anyone();
+    waits.tell();
+    remote.set_agent_state("blocked", note, at)?;
+    // The answer can come while the server hears of the block.
+    if known && !waits.anyone() {
+        unblocked(remote, waits, "working", at)?;
+    }
+    Ok(())
+}
+
 fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Result<Vec<String>> {
     let at = folder.to_str();
-    let said = match event {
-        HookEvent::Prompt => Some(("working", None)),
-        HookEvent::End => Some(("gone", None)),
-        HookEvent::Notify => match notified(input) {
-            Some(said) => Some(said),
-            None => return Ok(Vec::new()),
-        },
-        HookEvent::SessionStart | HookEvent::Stop => None,
-    };
-    if let Some((state, note)) = said {
-        remote.set_agent_state(state, note, at)?;
-        return Ok(Vec::new());
+    let waits = remote.waits();
+    match event {
+        HookEvent::Asks => {
+            waits.asks(agent_of(input).flatten().as_deref());
+            return Ok(Vec::new());
+        }
+        // This runs after each step of an agent, so it asks the server only
+        // when the step ends a block.
+        HookEvent::Answered => {
+            if agent_of(input).is_some_and(|agent| waits.answered(agent.as_deref())) && waits.told()
+            {
+                unblocked(remote, &waits, "working", at)?;
+            }
+            return Ok(Vec::new());
+        }
+        HookEvent::Prompt => {
+            waits.answered(None);
+            match ended_agents(input) {
+                Some(ended) => ended.iter().for_each(|agent| {
+                    waits.answered(Some(agent));
+                }),
+                None => waits.dialog_closed(),
+            }
+            unblocked(remote, &waits, "working", at)?;
+            return Ok(Vec::new());
+        }
+        HookEvent::Notify => {
+            match notified(input) {
+                Some(("blocked", note)) => {
+                    if note != Some(PERMISSION) {
+                        waits.dialog();
+                    }
+                    blocked(remote, &waits, note, at)?;
+                }
+                Some((state, _)) => {
+                    waits.answered(None);
+                    waits.dialog_closed();
+                    unblocked(remote, &waits, state, at)?;
+                }
+                None => {}
+            }
+            return Ok(Vec::new());
+        }
+        HookEvent::End => {
+            waits.leave();
+            remote.set_agent_state("gone", None, at)?;
+            return Ok(Vec::new());
+        }
+        HookEvent::Stop => {
+            waits.answered(None);
+            waits.dialog_closed();
+        }
+        HookEvent::SessionStart => waits.sweep(),
     }
     let lines = match here(folder) {
         Some(project) => handed(remote, &project, event)?,
@@ -1295,7 +1397,7 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
         _ => starts(input),
     };
     if idle {
-        remote.set_agent_state("idle", None, at)?;
+        unblocked(remote, &waits, "idle", at)?;
     }
     Ok(lines)
 }
