@@ -12,7 +12,7 @@
 
 use super::{Db, Level, now, sql};
 use crate::server::Actor;
-use crate::{Error, Result};
+use crate::{Error, ErrorKind, Result};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +21,9 @@ pub const DEFAULT_ASK_TTL: i64 = 60 * 60;
 pub const MAX_ASK_TTL: i64 = 24 * 60 * 60;
 // How long a yes stays good for the agent to use it.
 pub const APPROVED_TTL: i64 = 30 * 60;
+
+// How many approvals a list with answered ones goes back.
+const LISTED: i64 = 500;
 
 const MAX_SUBJECT: usize = 2_000;
 const MAX_DETAILS: usize = 4_000;
@@ -401,15 +404,31 @@ impl Db {
     }
 
     // The approvals of some projects, or of all when `projects` is None,
-    // the newest first.
+    // the newest first. A list that holds answered ones stops at the newest
+    // LISTED; the open ones all come, since one left out waits unseen.
     pub fn approvals(
         &self,
         projects: Option<&[String]>,
         filter: ApprovalFilter,
     ) -> Result<Vec<Approval>> {
+        let open = match filter {
+            ApprovalFilter::Open => true,
+            ApprovalFilter::Only(state) => !state.is_final(),
+            ApprovalFilter::All => false,
+        };
+        // As `state_at` finds the state: a lapsed one is stored as open.
+        let which = if open {
+            format!(
+                "WHERE a.state IN ('pending', 'approved') AND (a.kind IN ('tag', 'note')
+                 OR (s.ended_at IS NULL AND a.expires_at > {})) ORDER BY a.id DESC",
+                now()
+            )
+        } else {
+            format!("ORDER BY a.id DESC LIMIT {LISTED}")
+        };
         let mut stmt = self
             .conn
-            .prepare(&format!("{APPROVAL_SELECT} ORDER BY a.id DESC LIMIT 500"))
+            .prepare(&format!("{APPROVAL_SELECT} {which}"))
             .map_err(sql)?;
         let rows = stmt.query_map([], approval_row).map_err(sql)?;
         let mut found = Vec::new();
@@ -556,9 +575,19 @@ impl Db {
     // Whether this actor may decide this question, for pages that show a
     // button only to those who may press it.
     pub fn may_decide_approval(&self, by: &Actor, approval: &Approval) -> bool {
-        by.agent.is_none()
-            && approval.state == ApprovalState::Pending
-            && self.check_may_decide(by, approval).is_ok()
+        self.decides_approval(by, approval).unwrap_or(false)
+    }
+
+    // The same, with a database that cannot answer told apart from a no.
+    pub fn decides_approval(&self, by: &Actor, approval: &Approval) -> Result<bool> {
+        if by.agent.is_some() || approval.state != ApprovalState::Pending {
+            return Ok(false);
+        }
+        match self.check_may_decide(by, approval) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::Permission => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     // Whether this actor sees this question at all. A note question shows
@@ -830,6 +859,48 @@ mod tests {
         assert_eq!(db.approval(fresh.id).unwrap().state, ApprovalState::Expired);
         assert!(db.approvals(None, ApprovalFilter::Open).unwrap().is_empty());
         assert_eq!(db.approvals(None, ApprovalFilter::All).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_open_question_is_listed_however_many_came_after_it() {
+        let db = Db::in_memory();
+        let ana = person(&db, "Ana");
+        let claude = agent(&db, &ana);
+        let first = db
+            .ask_approval(&claude, "demo", &merge("git push origin main"))
+            .unwrap();
+        for i in 0..=LISTED {
+            let next = db
+                .ask_approval(&claude, "demo", &merge(&format!("gh pr merge {i}")))
+                .unwrap();
+            db.decide_approval(&ana, next.id, false, None).unwrap();
+        }
+        for filter in [
+            ApprovalFilter::Open,
+            ApprovalFilter::Only(ApprovalState::Pending),
+        ] {
+            let open = db.approvals(None, filter).unwrap();
+            assert_eq!(open.iter().map(|a| a.id).collect::<Vec<_>>(), [first.id]);
+        }
+    }
+
+    #[test]
+    fn a_question_nobody_can_check_is_an_error_and_not_a_no() {
+        let db = Db::in_memory();
+        let ana = person(&db, "Ana");
+        let sam = person(&db, "Sam");
+        let claude = agent(&db, &ana);
+        let ask = NewApproval {
+            kind: Some(ApprovalKind::Secret),
+            ..merge("production")
+        };
+        let asked = db.ask_approval(&claude, "demo", &ask).unwrap();
+        assert!(db.decides_approval(&ana, &asked).unwrap());
+        assert!(!db.decides_approval(&sam, &asked).unwrap());
+        db.conn
+            .execute_batch("ALTER TABLE approvals RENAME TO gone")
+            .unwrap();
+        assert!(db.decides_approval(&ana, &asked).is_err());
     }
 
     #[test]
