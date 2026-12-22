@@ -55,6 +55,20 @@ fn made_by_ag(link: &Path) -> Option<PathBuf> {
         .filter(|t| t.ends_with(Path::new("user").join(FILE)))
 }
 
+// The config folder of one agent with every link followed, or None when it is
+// confirmed missing, which means that the agent is not installed.
+fn agent_folder(agent: Agent, user_home: &Path) -> Result<Option<PathBuf>> {
+    let folder = agent.config_dir(user_home);
+    match std::fs::canonicalize(&folder) {
+        Ok(real) if real.is_dir() => Ok(Some(real)),
+        Ok(_) => Err(Error::new(format!("{} is not a folder", folder.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !fs_util::leads_nowhere(&folder) => {
+            Ok(None)
+        }
+        Err(e) => Err(Error::io(&folder, e)),
+    }
+}
+
 // What linking the global rules for one agent does, with every refusal known
 // before anything moves.
 fn global_step(home: &Home, agent: Agent, user_home: &Path) -> Result<GlobalStep> {
@@ -78,12 +92,13 @@ fn global_step(home: &Home, agent: Agent, user_home: &Path) -> Result<GlobalStep
     if global_linked(home, agent, user_home) {
         return Ok(GlobalStep::Linked);
     }
-    let folder = link.parent().unwrap_or(user_home);
-    if !folder.is_dir() {
-        return Ok(GlobalStep::Skipped(folder.to_path_buf()));
+    if agent_folder(agent, user_home)?.is_none() {
+        return Ok(GlobalStep::Skipped(agent.config_dir(user_home)));
     }
-    if std::fs::symlink_metadata(&link).is_err() {
-        return Ok(GlobalStep::Link(None));
+    match std::fs::symlink_metadata(&link) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(GlobalStep::Link(None)),
+        Err(e) => return Err(Error::io(&link, e)),
     }
     if let Some(old) = made_by_ag(&link) {
         return Ok(GlobalStep::Replace(old));
@@ -110,13 +125,13 @@ pub struct GlobalInstall<'a> {
 }
 
 impl<'a> GlobalInstall<'a> {
-    /// Refuses, with no change, when another install works in one of the folders.
+    /// Refuses, with no change, when another install works in one of the folders
+    /// or when the link of any of the agents cannot be made.
     pub fn begin(home: &'a Home, agents: &[Agent], user_home: &'a Path) -> Result<Self> {
-        let folders: std::collections::BTreeSet<PathBuf> = agents
-            .iter()
-            .filter_map(|&agent| std::fs::canonicalize(agent.config_dir(user_home)).ok())
-            .filter(|folder| folder.is_dir())
-            .collect();
+        let mut folders = std::collections::BTreeSet::new();
+        for &agent in agents {
+            folders.extend(agent_folder(agent, user_home)?);
+        }
         let mut locks = Vec::new();
         for folder in folders {
             let lock = std::fs::File::open(&folder).map_err(|e| Error::io(&folder, e))?;
@@ -129,16 +144,14 @@ impl<'a> GlobalInstall<'a> {
             })?;
             locks.push(lock);
         }
+        for &agent in agents {
+            global_step(home, agent, user_home)?;
+        }
         Ok(GlobalInstall {
             home,
             user_home,
             _locks: locks,
         })
-    }
-
-    /// Refuses, with no change, a link that cannot be made.
-    pub fn check(&self, agent: Agent) -> Result<()> {
-        global_step(self.home, agent, self.user_home).map(|_| ())
     }
 
     // Links the global rules to the place one agent reads. A link that ag made

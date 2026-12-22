@@ -671,9 +671,8 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
         Command::Rules {
             action: RulesAction::Install { agent, all },
         } => {
-            let mut lines = remote.fetch_kit(None)?;
-            lines.extend(agents_cmd::install_rules(&remote.mirror(), agent, all)?);
-            lines
+            let lines = remote.fetch_kit(None)?;
+            agents_cmd::install_rules(&remote.mirror(), agent, all, lines)?
         }
         Command::Rules { action } => rules_cmd::remote(&remote, cwd, action)?,
         Command::Brief { address } => remote_cmd::brief(&remote, &address)?,

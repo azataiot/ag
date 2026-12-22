@@ -29,7 +29,7 @@ ag rules install --all   # or one of: claude, codex, agy, grok, pi
 
 The benefit: you change one file. After the next fetch, each agent that you linked, on each machine, reads the new text through its link. `ag rules get --global` and `ag rules put --global` read and write it.
 
-A file that is in the way moves to `<name>.before-a3t` beside it. An older backup is never replaced, and a second install at the same time is refused. An agent with no config folder is skipped. `ag doctor` shows each link.
+A file that is in the way moves to `<name>.before-a3t` beside it. An older backup is never replaced, and a second install at the same time is refused. Each agent is checked before the first change, so a refusal changes nothing. An agent with no config folder is skipped. `ag doctor` shows each link.
 
 ## Skills
 

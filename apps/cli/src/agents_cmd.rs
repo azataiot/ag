@@ -289,23 +289,23 @@ pub fn hooks(home: &Home, action: HooksAction) -> Result<Vec<String>> {
         agent,
         all,
         permissions,
-        rules: link_rules,
+        rules: with_rules,
     } = action;
     let user_home = ag_core::home::user_home()?;
     let agents = chosen_agents(agent, all)?;
-    let mirror = if link_rules {
+    let mirror = if with_rules {
         let remote = crate::remote_cmd::require("the global rules live")?;
         remote.fetch_kit(None)?;
         Some(remote.mirror())
     } else {
         None
     };
+    // Every change is judged before the first write, so a refusal
+    // leaves each agent as it was.
     let install = mirror
         .as_ref()
         .map(|mirror| rules::GlobalInstall::begin(mirror, &agents, &user_home))
         .transpose()?;
-    // Every change is judged before the first write, so a refusal
-    // leaves each agent as it was.
     let mut edits = hooks_install::Edits::default();
     let mut lines = Vec::new();
     // The hooks go into the plan first, so they are written before
@@ -316,9 +316,6 @@ pub fn hooks(home: &Home, action: HooksAction) -> Result<Vec<String>> {
             lines.push(permissions_install::plan(
                 &mut edits, home, agent, &user_home,
             )?);
-        }
-        if let Some(install) = &install {
-            install.check(agent)?;
         }
     }
     for &agent in agents.iter().filter(|_| mirror.is_some()) {
@@ -331,24 +328,45 @@ pub fn hooks(home: &Home, action: HooksAction) -> Result<Vec<String>> {
         }
     }
     edits.write()?;
-    if let Some(install) = &install {
-        for &agent in &agents {
-            lines.push(install.link(agent)?);
+    match &install {
+        Some(install) => link_rules(install, &agents, lines),
+        None => Ok(lines),
+    }
+}
+
+// Links the rules of each agent and adds its line to `lines`. When one fails,
+// the lines so far are printed first: they name the backups already made.
+fn link_rules(
+    install: &rules::GlobalInstall,
+    agents: &[hooks_install::Agent],
+    mut lines: Vec<String>,
+) -> Result<Vec<String>> {
+    for &agent in agents {
+        match install.link(agent) {
+            Ok(line) => lines.push(line),
+            Err(e) => {
+                for line in lines {
+                    println!("{line}");
+                }
+                return Err(e);
+            }
         }
     }
     Ok(lines)
 }
 
 // `ag rules install`: links the global rules from `mirror`, this machine's
-// copy of the server's.
-pub fn install_rules(mirror: &Home, agent: Option<String>, all: bool) -> Result<Vec<String>> {
+// copy of the server's. `lines` is what the fetch of that copy said.
+pub fn install_rules(
+    mirror: &Home,
+    agent: Option<String>,
+    all: bool,
+    lines: Vec<String>,
+) -> Result<Vec<String>> {
     let user_home = ag_core::home::user_home()?;
     let agents = chosen_agents(agent, all)?;
     let install = rules::GlobalInstall::begin(mirror, &agents, &user_home)?;
-    agents
-        .into_iter()
-        .map(|agent| install.link(agent))
-        .collect()
+    link_rules(&install, &agents, lines)
 }
 
 pub fn skills(home: &Home, cwd: &Path, action: SkillsAction) -> Result<Vec<String>> {
