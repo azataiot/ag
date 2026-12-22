@@ -177,6 +177,7 @@ fn what(subject: &str) -> String {
     match subject.split(' ').next().unwrap_or_default() {
         "memory.create" => "created".to_string(),
         "memory.write" => "changed".to_string(),
+        "memory.delete" => "deleted".to_string(),
         other => other.to_string(),
     }
 }

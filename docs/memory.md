@@ -6,6 +6,7 @@ ag memory link grok        # the same for Grok
 ag memory link codex       # send Codex's memory files to the server at each session start and stop
 ag memory list             # the memory files of the person and of this project
 ag memory read decisions.md   # print one file of this project's memory (--user for your own)
+ag memory rm claude/old.md    # delete one file on the server; its history keeps the text
 ag memory restore codex --machine east   # copy the memory files of a machine into an empty Codex folder
 ```
 

@@ -105,6 +105,34 @@ impl Drop for Staged {
     }
 }
 
+/// Puts each of two files in the other's place in one step. An error means that
+/// neither moved, such as on a filesystem that cannot do it.
+pub(crate) fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let [a, b] = [a, b].map(|p| std::ffi::CString::new(p.as_os_str().as_bytes()));
+    let (a, b) = (a?, b?);
+    // SAFETY: both paths are NUL-terminated strings that outlive the call.
+    #[cfg(target_os = "macos")]
+    let rc = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) };
+    // SAFETY: as above; AT_FDCWD resolves them as any other path.
+    #[cfg(target_os = "linux")]
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 pub(crate) fn ensure_private_dir(dir: &Path) -> Result<()> {
     let normalized: PathBuf = dir.components().collect();
     if std::fs::symlink_metadata(&normalized).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -180,7 +208,7 @@ pub(crate) fn create_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ensure_private_dir, replace_dir_atomic, unique_tag, write_atomic};
+    use super::{ensure_private_dir, replace_dir_atomic, swap, unique_tag, write_atomic};
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -211,6 +239,21 @@ mod tests {
         assert!(write_atomic(&not_a_dir_child, b"x", None, true).is_err());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn swap_moves_both_files_or_neither() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [a, b, none] = ["a", "b", "none"].map(|n| tmp.path().join(n));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        swap(&a, &b).unwrap();
+        assert_eq!(std::fs::read(&a).unwrap(), b"b");
+        assert_eq!(std::fs::read(&b).unwrap(), b"a");
+        let missing = swap(&a, &none).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(std::fs::read(&a).unwrap(), b"b");
+        assert!(!none.exists());
     }
 
     #[test]

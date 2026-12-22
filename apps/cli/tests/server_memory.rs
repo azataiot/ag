@@ -155,68 +155,607 @@ fn memory_files_go_from_one_machine_to_another_through_the_server() {
     no_store(&sb, "lab");
 }
 
+// The names of the files in a folder, sorted; none when it is not there.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+// Where a machine keeps Claude's texts that wait to be settled.
+fn waiting_dir(sb: &Sandbox, machine: &str) -> PathBuf {
+    sb.cache_home(machine)
+        .join("projects/app/memory/.claude.conflicts")
+}
+
+// The texts there that wait, without the files that just left the cache.
+fn waiting(dir: &Path) -> Vec<String> {
+    let mut names = names(dir);
+    names.retain(|n| !n.contains(".moved-"));
+    names
+}
+
+// Both machines link Claude's memory and hold the same plan.md.
+fn share_plan(sb: &Sandbox, dev: &Path, lab: &Path, text: &str) {
+    write(&claude_dir(sb, dev).join("plan.md"), text);
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    ok(&sb.az("lab", lab, &["memory", "link", "claude"]));
+    assert_eq!(read(&claude_dir(sb, lab).join("plan.md")), text);
+}
+
+const PLAN: &str = "Ship Friday.\n\nUse sqlite.\n\nAsk Ana.\n";
+
 #[test]
-fn a_memory_file_changed_on_two_machines_keeps_both() {
+fn a_memory_file_changed_in_two_places_is_merged() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev", "lab"]);
+    let (dev, lab) = (&repos[0], &repos[1]);
+    let stored = server.data.join("projects/app/memory/claude");
+    share_plan(&sb, dev, lab, PLAN);
+
+    let on_lab = PLAN.replace("Friday", "Monday");
+    write(&claude_dir(&sb, lab).join("plan.md"), &on_lab);
+    hook(&sb, "lab", lab, "stop");
+    let on_dev = PLAN.replace("Ana", "Ben");
+    write(&claude_dir(&sb, dev).join("plan.md"), &on_dev);
+    let said = hook(&sb, "dev", dev, "stop");
+    assert!(
+        said.contains("ag: claude memory file plan.md changed on the server too; merged both"),
+        "{said}"
+    );
+
+    let merged = on_lab.replace("Ana", "Ben");
+    assert_eq!(read(&claude_dir(&sb, dev).join("plan.md")), merged);
+    assert_eq!(read(&stored.join("plan.md")), merged);
+    assert_eq!(names(&claude_dir(&sb, dev)), ["plan.md"]);
+    assert_eq!(names(&stored), ["plan.md"]);
+    assert_eq!(waiting(&waiting_dir(&sb, "dev")), [""; 0]);
+    hook(&sb, "lab", lab, "session-start");
+    assert_eq!(read(&claude_dir(&sb, lab).join("plan.md")), merged);
+}
+
+#[test]
+fn a_machine_from_before_the_merge_learns_the_servers_texts() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev", "lab"]);
+    let (dev, lab) = (&repos[0], &repos[1]);
+    share_plan(&sb, dev, lab, PLAN);
+    let memory = sb.cache_home("dev").join("projects/app/memory");
+    let _ = std::fs::remove_dir_all(memory.join(".claude.seen"));
+    hook(&sb, "dev", dev, "session-start");
+
+    write(
+        &claude_dir(&sb, lab).join("plan.md"),
+        &PLAN.replace("Friday", "Monday"),
+    );
+    hook(&sb, "lab", lab, "stop");
+    write(
+        &claude_dir(&sb, dev).join("plan.md"),
+        &PLAN.replace("Ana", "Ben"),
+    );
+    hook(&sb, "dev", dev, "session-start");
+    assert_eq!(
+        read(&server.data.join("projects/app/memory/claude/plan.md")),
+        PLAN.replace("Friday", "Monday").replace("Ana", "Ben")
+    );
+}
+
+#[test]
+fn a_memory_file_changed_in_one_place_twice_waits_on_this_machine() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev", "lab"]);
+    let (dev, lab) = (&repos[0], &repos[1]);
+    let stored = server.data.join("projects/app/memory/claude");
+    share_plan(&sb, dev, lab, "Ship Friday.\n");
+
+    write(&claude_dir(&sb, lab).join("plan.md"), "Ship Monday.\n");
+    hook(&sb, "lab", lab, "stop");
+    write(&claude_dir(&sb, dev).join("plan.md"), "Ship Tuesday.\n");
+    let said = hook(&sb, "dev", dev, "stop");
+
+    // The server's text is in place; dev's waits outside the folder that
+    // the agent sees, and never goes to the server.
+    assert_eq!(
+        read(&claude_dir(&sb, dev).join("plan.md")),
+        "Ship Monday.\n"
+    );
+    assert_eq!(names(&claude_dir(&sb, dev)), ["plan.md"]);
+    let dir = waiting_dir(&sb, "dev");
+    let kept = waiting(&dir);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0].starts_with("plan."), "{kept:?}");
+    assert_eq!(read(&dir.join(&kept[0])), "Ship Tuesday.\n");
+    assert!(said.contains(&kept[0]), "{said}");
+    assert!(said.contains(&dir.display().to_string()), "{said}");
+
+    // Each session start names it until it is settled, once per start.
+    for _ in 0..2 {
+        let said = hook(&sb, "dev", dev, "session-start");
+        assert_eq!(said.matches(&kept[0]).count(), 1, "{said}");
+        assert_eq!(names(&stored), ["plan.md"]);
+        assert_eq!(read(&stored.join("plan.md")), "Ship Monday.\n");
+    }
+    std::fs::remove_file(dir.join(&kept[0])).unwrap();
+    let said = hook(&sb, "dev", dev, "session-start");
+    assert!(!said.contains("claude memory"), "{said}");
+}
+
+#[test]
+fn a_machine_that_joins_with_other_texts_makes_no_new_memory_files() {
     let sb = Sandbox::new();
     let (server, repos) = setup(&sb, &["dev", "lab"]);
     let (dev, lab) = (&repos[0], &repos[1]);
     let stored = server.data.join("projects/app/memory/claude");
     write(&claude_dir(&sb, dev).join("plan.md"), "Ship Friday.\n");
     ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
-    ok(&sb.az("lab", lab, &["memory", "link", "claude"]));
+
+    write(&claude_dir(&sb, lab).join("plan.md"), "Ship in May.\n");
+    let said = ok(&sb.az("lab", lab, &["memory", "link", "claude"]));
+    let kept = waiting(&waiting_dir(&sb, "lab"));
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(said.contains(&kept[0]), "{said}");
     assert_eq!(
-        read(&claude_dir(&sb, lab).join("plan.md")),
+        read(&waiting_dir(&sb, "lab").join(&kept[0])),
+        "Ship in May.\n"
+    );
+    assert_eq!(names(&stored), ["plan.md"]);
+    assert_eq!(names(&claude_dir(&sb, lab)), ["plan.md"]);
+    assert_eq!(read(&stored.join("plan.md")), "Ship Friday.\n");
+}
+
+#[test]
+fn a_change_the_server_did_not_take_stays_in_place() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    let plan = claude_dir(&sb, dev).join("plan.md");
+    write(&plan, "Ship Friday.\n");
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+
+    let held = "Ship Friday.\ntoken = abcdefgh12345678\n";
+    write(&plan, held);
+    let said = hook(&sb, "dev", dev, "session-start");
+    assert!(said.contains("credential-shaped text on line 2"), "{said}");
+    assert_eq!(read(&plan), held);
+    assert_eq!(names(&claude_dir(&sb, dev)), ["plan.md"]);
+    assert_eq!(waiting(&waiting_dir(&sb, "dev")), [""; 0]);
+    assert_eq!(
+        read(&server.data.join("projects/app/memory/claude/plan.md")),
         "Ship Friday.\n"
     );
+}
 
+// Reads one HTTP request: its head and its body.
+fn request(from: &mut std::net::TcpStream) -> Option<(String, Vec<u8>)> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 4096];
+    let end = loop {
+        if let Some(at) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+        match from.read(&mut chunk) {
+            Ok(n) if n > 0 => bytes.extend_from_slice(&chunk[..n]),
+            _ => return None,
+        }
+    };
+    let head = String::from_utf8_lossy(&bytes[..end]).to_string();
+    let length = head
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, n)| n.trim().parse().ok())
+        .unwrap_or(0);
+    let mut body = bytes.split_off(end);
+    while body.len() < length {
+        match from.read(&mut chunk) {
+            Ok(n) if n > 0 => body.extend_from_slice(&chunk[..n]),
+            _ => return None,
+        }
+    }
+    Some((head, body))
+}
+
+// Stands between dev and the server. `on` sees each request's first line
+// before the server does, and may answer in its place.
+fn between(
+    sb: &Sandbox,
+    server: &TestServer,
+    on: impl Fn(&str) -> Option<&'static str> + Send + 'static,
+) {
+    use std::io::{Read, Write};
+    let upstream = server.base.strip_prefix("http://").unwrap().to_string();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            let Some((head, body)) = request(&mut client) else {
+                continue;
+            };
+            let (first, rest) = head.split_once("\r\n").unwrap();
+            if let Some(answer) = on(first) {
+                let _ = client.write_all(answer.as_bytes());
+                continue;
+            }
+            // The server answers only to its own address.
+            let rest: String = rest
+                .split_inclusive("\r\n")
+                .filter(|l| !l.to_ascii_lowercase().starts_with("host:"))
+                .collect();
+            let head = format!("{first}\r\nHost: {upstream}\r\nConnection: close\r\n{rest}");
+            let mut to = std::net::TcpStream::connect(&upstream).unwrap();
+            to.write_all(head.as_bytes()).unwrap();
+            to.write_all(&body).unwrap();
+            let mut answer = Vec::new();
+            to.read_to_end(&mut answer).unwrap();
+            let _ = client.write_all(&answer);
+        }
+    });
+    ok(&sb.az(
+        "dev",
+        &sb.root,
+        &["remote", "set", &base, "--machine", "dev"],
+    ));
+    ok(&sb.az_input(
+        "dev",
+        &sb.root,
+        &["remote", "login"],
+        &format!("{}\n", server.token),
+    ));
+}
+
+// While dev's hook waits for the server's text of plan.md, another session on
+// dev saves `text` there, once.
+fn save_during_the_answer(sb: &Sandbox, server: &TestServer, dev: &Path, text: &str) {
+    let (plan, text) = (claude_dir(sb, dev).join("plan.md"), text.to_string());
+    let saved = std::sync::atomic::AtomicBool::new(false);
+    between(sb, server, move |first| {
+        if first.starts_with("GET ")
+            && first.contains("/memory/claude/plan.md")
+            && !saved.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            write(&plan, &text);
+        }
+        None
+    });
+}
+
+#[test]
+fn a_change_saved_during_a_merge_is_merged_too() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev", "lab"]);
+    let (dev, lab) = (&repos[0], &repos[1]);
+    share_plan(&sb, dev, lab, PLAN);
+    let on_lab = PLAN.replace("Friday", "Monday");
+    write(&claude_dir(&sb, lab).join("plan.md"), &on_lab);
+    hook(&sb, "lab", lab, "stop");
+
+    let first = PLAN.replace("Ana", "Ben");
+    let second = first.replace("sqlite", "postgres");
+    write(&claude_dir(&sb, dev).join("plan.md"), &first);
+    save_during_the_answer(&sb, &server, dev, &second);
+    hook(&sb, "dev", dev, "session-start");
+
+    let all = second.replace("Friday", "Monday");
+    assert_eq!(read(&claude_dir(&sb, dev).join("plan.md")), all);
+    let stored = server.data.join("projects/app/memory/claude");
+    assert_eq!(read(&stored.join("plan.md")), all);
+    assert_eq!(names(&stored), ["plan.md"]);
+}
+
+#[test]
+fn a_change_saved_while_the_servers_text_comes_waits_with_the_rest() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev", "lab"]);
+    let (dev, lab) = (&repos[0], &repos[1]);
+    share_plan(&sb, dev, lab, "Ship Friday.\n");
     write(&claude_dir(&sb, lab).join("plan.md"), "Ship Monday.\n");
     hook(&sb, "lab", lab, "stop");
-    assert_eq!(read(&stored.join("plan.md")), "Ship Monday.\n");
 
     write(&claude_dir(&sb, dev).join("plan.md"), "Ship Tuesday.\n");
-    let said = hook(&sb, "dev", dev, "stop");
-    assert!(
-        said.contains("ag: claude memory file plan.md changed on the server too"),
-        "{said}"
-    );
-    // dev now holds the server's text, and its own beside it, which went
-    // to the server as a memory file of its own.
+    let second = "Ship Tuesday.\nTell Ana.\n";
+    save_during_the_answer(&sb, &server, dev, second);
+    hook(&sb, "dev", dev, "session-start");
+
     assert_eq!(
         read(&claude_dir(&sb, dev).join("plan.md")),
         "Ship Monday.\n"
     );
-    let kept: Vec<String> = std::fs::read_dir(claude_dir(&sb, dev))
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().to_string())
-        .filter(|n| n.starts_with("plan.conflict-dev-"))
-        .collect();
-    assert_eq!(kept.len(), 1, "{kept:?}");
-    assert_eq!(
-        read(&claude_dir(&sb, dev).join(&kept[0])),
-        "Ship Tuesday.\n"
-    );
-    assert!(said.contains(&kept[0]), "{said}");
-    assert_eq!(read(&stored.join(&kept[0])), "Ship Tuesday.\n");
-    assert_eq!(read(&stored.join("plan.md")), "Ship Monday.\n");
+    let dir = waiting_dir(&sb, "dev");
+    let kept: Vec<String> = waiting(&dir).iter().map(|n| read(&dir.join(n))).collect();
+    assert_eq!(kept, [second]);
+}
 
-    // The same happens when a session start finds both sides changed.
-    unstamp(&sb, "lab");
-    write(&claude_dir(&sb, lab).join("plan.md"), "Ship in May.\n");
-    hook(&sb, "lab", lab, "stop");
-    write(&claude_dir(&sb, dev).join("plan.md"), "Ship in June.\n");
+#[test]
+fn a_change_the_server_refuses_stays_in_place() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    let plan = claude_dir(&sb, dev).join("plan.md");
+    write(&plan, "Ship Friday.\n");
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+
+    write(&plan, "Ship Monday.\n");
+    between(&sb, &server, |first| {
+        (first.starts_with("PUT ") && first.contains("/memory/claude/plan.md")).then_some(
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"error\":\"no\"}",
+        )
+    });
     let said = hook(&sb, "dev", dev, "session-start");
-    assert!(said.contains("changed on the server too"), "{said}");
+    assert!(said.contains("the server refused it"), "{said}");
+    assert_eq!(read(&plan), "Ship Monday.\n");
+    assert_eq!(names(&claude_dir(&sb, dev)), ["plan.md"]);
+    assert_eq!(waiting(&waiting_dir(&sb, "dev")), [""; 0]);
+    assert_eq!(
+        read(&server.data.join("projects/app/memory/claude/plan.md")),
+        "Ship Friday.\n"
+    );
+}
+
+#[test]
+fn conflict_copies_from_before_the_merge_are_not_sent() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    let stored = server.data.join("projects/app/memory/claude");
+    // As many copies as the server keeps files, all before the real one.
+    let folder = claude_dir(&sb, dev);
+    for i in 0..500 {
+        write(
+            &folder.join(format!("plan.conflict-dev-20261221T120000{i:03}Z.md")),
+            "Ship Tuesday.\n",
+        );
+    }
+    write(&folder.join("ship.md"), "Ship Friday.\n");
+    write(&folder.join("plan.conflict-notes.md"), "A plain name.\n");
+    let real = ["plan.conflict-notes.md", "ship.md"];
+
+    let said = ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    assert_eq!(names(&stored), real);
+    assert!(said.contains("500 old conflict copies"), "{said}");
+    let said = hook(&sb, "dev", dev, "session-start");
+    assert_eq!(names(&stored), real);
+    assert!(said.contains("500 old conflict copies"), "{said}");
+    assert!(!said.contains("keeps at most"), "{said}");
+    assert_eq!(names(&folder).len(), 502);
+}
+
+#[test]
+fn codex_text_from_the_server_waits_on_this_machine() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    let codex = sb.root.join("home/.codex/memories");
+    write(&codex.join("MEMORY.md"), "# Codex\n");
+    ok(&sb.az("dev", dev, &["memory", "link", "codex"]));
+
+    // The record of what the server holds is lost, and the file changes.
+    let memory = sb.cache_home("dev").join("memory/codex");
+    std::fs::remove_file(memory.join(".dev.revisions.json")).unwrap();
+    write(&codex.join("MEMORY.md"), "# Codex, again\n");
+    hook(&sb, "dev", dev, "session-start");
+
+    let stored = server.data.join("memory/codex/dev");
+    assert_eq!(names(&stored), ["MEMORY.md"]);
+    assert_eq!(read(&stored.join("MEMORY.md")), "# Codex, again\n");
+    assert_eq!(names(&codex), ["MEMORY.md"]);
+    let waiting = memory.join(".dev.conflicts");
+    let kept = names(&waiting);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(read(&waiting.join(&kept[0])), "# Codex\n");
+}
+
+fn rm(sb: &Sandbox, repo: &Path, args: &[&str]) -> std::process::Output {
+    sb.az("dev", repo, &[&["memory", "rm"], args].concat())
+}
+
+#[test]
+fn a_memory_file_deleted_on_the_server_leaves_every_machine() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev", "lab"]);
+    let (dev, lab) = (&repos[0], &repos[1]);
+    let stored = server.data.join("projects/app/memory/claude");
+    write(&claude_dir(&sb, dev).join("old.md"), "Old.\n");
+    write(&claude_dir(&sb, dev).join("edited.md"), "Before.\n");
+    share_plan(&sb, dev, lab, "Ship Friday.\n");
+    write(&claude_dir(&sb, lab).join("edited.md"), "After.\n");
+
+    for path in ["claude/old.md", "claude/edited.md"] {
+        let said = ok(&rm(&sb, dev, &[path]));
+        assert!(said.contains(&format!("deleted {path} of app")), "{said}");
+    }
+    assert_eq!(names(&stored), ["plan.md"]);
+
+    // The unchanged file goes, and its last text stays on the machine. The
+    // file that lab changed meanwhile is lab's to keep, and goes back.
+    let said = hook(&sb, "lab", lab, "session-start");
+    assert!(
+        said.contains("1 memory file(s) deleted on the server") && said.contains("old.md"),
+        "{said}"
+    );
+    assert_eq!(names(&claude_dir(&sb, lab)), ["edited.md", "plan.md"]);
+    let seen = sb
+        .cache_home("lab")
+        .join("projects/app/memory/.claude.seen/old.md");
+    assert_eq!(read(&seen), "Old.\n");
+    assert_eq!(read(&stored.join("edited.md")), "After.\n");
+    let said = hook(&sb, "lab", lab, "session-start");
+    assert!(!said.contains("claude memory"), "{said}");
+
+    // dev, which deleted them, drops its own copy and fetches lab's.
+    hook(&sb, "dev", dev, "session-start");
+    assert_eq!(names(&claude_dir(&sb, dev)), ["edited.md", "plan.md"]);
+    assert_eq!(read(&claude_dir(&sb, dev).join("edited.md")), "After.\n");
+
+    // The history keeps the delete and the text.
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&server.data)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    let path = "projects/app/memory/claude/old.md";
+    let log = git(&["log", "--format=%an|%s"]);
+    assert!(log.contains(&format!("Ana|memory.delete {path}")), "{log}");
+    let commit = git(&["log", "--format=%H", "--diff-filter=D", "--", path]);
+    assert_eq!(
+        git(&["show", &format!("{}^:{path}", commit.trim())]),
+        "Old.\n"
+    );
+}
+
+#[test]
+fn an_old_conflict_copy_the_server_holds_can_be_deleted() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev", "lab"]);
+    let (dev, lab) = (&repos[0], &repos[1]);
+    let stored = server.data.join("projects/app/memory/claude");
+    let copy = "plan.conflict-dev-20261221T120000000Z.md";
+    write(&stored.join(copy), "Ship Tuesday.\n");
+    share_plan(&sb, dev, lab, "Ship Friday.\n");
+    let said = hook(&sb, "lab", lab, "session-start");
+    assert_eq!(names(&claude_dir(&sb, lab)), [copy, "plan.md"]);
+    assert!(!said.contains("old conflict copies"), "{said}");
+
+    ok(&rm(&sb, dev, &[&format!("claude/{copy}")]));
+    for (machine, repo) in [("dev", dev), ("lab", lab)] {
+        hook(&sb, machine, repo, "session-start");
+        assert_eq!(names(&claude_dir(&sb, repo)), ["plan.md"]);
+    }
+    assert_eq!(names(&stored), ["plan.md"]);
+}
+
+#[test]
+fn a_memory_file_is_deleted_only_at_the_revision_that_was_read() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev", "lab"]);
+    let (dev, lab) = (&repos[0], &repos[1]);
+    let stored = server.data.join("projects/app/memory/claude/plan.md");
+    share_plan(&sb, dev, lab, "Ship Friday.\n");
+    let read_then = sha256_hex(b"Ship Friday.\n");
+    write(&claude_dir(&sb, lab).join("plan.md"), "Ship Monday.\n");
+    hook(&sb, "lab", lab, "stop");
+
+    let out = rm(&sb, dev, &["claude/plan.md", "--base", &read_then]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("changed since"), "{}", stderr(&out));
+    assert_eq!(read(&stored), "Ship Monday.\n");
+    let out = rm(&sb, dev, &["claude/none.md"]);
+    assert!(!out.status.success());
+
+    let now = sha256_hex(b"Ship Monday.\n");
+    ok(&rm(&sb, dev, &["claude/plan.md", "--base", &now]));
+    assert!(!stored.exists());
+}
+
+#[test]
+fn a_memory_file_the_server_only_leaves_out_stays() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    let stored = server.data.join("projects/app/memory/claude");
+    write(&claude_dir(&sb, dev).join("plan.md"), "Ship Friday.\n");
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    for i in 0..500 {
+        write(&stored.join(format!("a{i:03}.md")), "A.\n");
+    }
+    let said = hook(&sb, "dev", dev, "session-start");
+    assert!(
+        said.contains("left out the memory file claude/plan.md"),
+        "{said}"
+    );
+    assert!(!said.contains("deleted on the server"), "{said}");
     assert_eq!(
         read(&claude_dir(&sb, dev).join("plan.md")),
-        "Ship in May.\n"
+        "Ship Friday.\n"
     );
-    let texts: Vec<String> = std::fs::read_dir(&stored)
-        .unwrap()
-        .flatten()
-        .map(|e| read(&e.path()))
-        .collect();
-    assert!(texts.contains(&"Ship in June.\n".to_string()), "{texts:?}");
+}
+
+#[test]
+fn a_memory_file_the_history_does_not_hold_is_not_deleted() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    let folder = claude_dir(&sb, dev);
+    let stored = server.data.join("projects/app/memory/claude");
+    let refused = |path: &str| {
+        let out = rm(&sb, dev, &[path]);
+        assert!(!out.status.success(), "{path}");
+        assert!(stderr(&out).contains("history"), "{}", stderr(&out));
+    };
+    write(&folder.join("plan.md"), "Ship Friday.\n");
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+
+    // Git ignores the file, so no commit ever took it. The server's own
+    // rules take in every memory file, so only a nearer rule can hide one.
+    write(&stored.join(".gitignore"), "hidden.md\n");
+    write(&folder.join("hidden.md"), "Hidden.\n");
+    hook(&sb, "dev", dev, "session-start");
+    refused("claude/hidden.md");
+    assert_eq!(read(&stored.join("hidden.md")), "Hidden.\n");
+
+    // The commit of the last write failed.
+    let lock = server.data.join(".git/index.lock");
+    write(&lock, "");
+    write(&folder.join("plan.md"), "Ship Monday.\n");
+    hook(&sb, "dev", dev, "session-start");
+    std::fs::remove_file(&lock).unwrap();
+    refused("claude/plan.md");
+    assert_eq!(read(&stored.join("plan.md")), "Ship Monday.\n");
+
+    // The next write commits both, and then it can go.
+    write(&folder.join("other.md"), "Other.\n");
+    hook(&sb, "dev", dev, "session-start");
+    ok(&rm(&sb, dev, &["claude/plan.md"]));
+    assert!(!stored.join("plan.md").exists());
+}
+
+#[test]
+fn a_server_that_only_names_files_takes_no_memory_away() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    let stored = server.data.join("projects/app/memory/claude");
+    write(&claude_dir(&sb, dev).join("plan.md"), "Ship Friday.\n");
+    write(&claude_dir(&sb, dev).join("old.md"), "Old.\n");
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    std::fs::remove_file(stored.join("old.md")).unwrap();
+    write(&stored.join("plan.md"), &"A".repeat(300 * 1024));
+
+    let said = hook(&sb, "dev", dev, "session-start");
+    assert!(
+        said.contains("left out the memory file claude/plan.md"),
+        "{said}"
+    );
+    assert_eq!(names(&claude_dir(&sb, dev)), ["old.md", "plan.md"]);
+    assert!(
+        said.contains("sent none of this project's or machine's memory files"),
+        "{said}"
+    );
+}
+
+#[test]
+fn an_empty_server_takes_no_memory_away() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    write(&claude_dir(&sb, dev).join("plan.md"), "Ship Friday.\n");
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    std::fs::remove_dir_all(server.data.join("projects/app/memory")).unwrap();
+    let said = hook(&sb, "dev", dev, "session-start");
+    assert!(
+        said.contains("sent none of this project's or machine's memory files"),
+        "{said}"
+    );
+    assert_eq!(names(&claude_dir(&sb, dev)), ["plan.md"]);
 }
 
 #[test]

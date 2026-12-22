@@ -19,20 +19,27 @@
 //
 // Each write names the revision the memory file had when this machine last saw it
 // on the server, so a memory file another machine changed meanwhile is never
-// overwritten. When both sides changed a memory file, both are kept: the server's
-// text takes the memory file's place, and this machine's goes next to it as a
-// conflict file, which is written to the server too. The revisions live in
-// a small file beside the cache folder, outside the folder the agent sees.
+// overwritten. When both sides changed a memory file, the two are merged against
+// the text the server last held, which this machine keeps for that. When both
+// changed the same place, or that text is not known, the server's text takes the
+// memory file's place and this machine's waits in a folder that is never sent;
+// each session start names it until someone settles it and removes it. The
+// revisions, the texts last seen and the waiting files live beside the cache
+// folder, outside the folder the agent sees.
 //
-// The API has no delete, so a memory file removed on this machine stays on the
-// server, and is not fetched again until it changes there.
+// A memory file removed on this machine stays on the server, and is not fetched
+// again until it changes there. One deleted on the server (`ag memory rm`)
+// leaves this machine's cache at the next session start, unless it changed here.
 
 use super::{Agent, COPY_SKIP, LinkState, is_link, link_state, native, store_dir};
 use crate::docs::revision;
-use crate::memory::files::{MAX_FILE, MAX_FILES, MemoryFile, file_path};
+use crate::memory::files::{
+    MAX_FILE, MAX_FILES, MemoryFile, MemoryFiles, file_path, is_conflict_copy,
+};
 use crate::remote::Remote;
 use crate::{Error, ErrorKind, Home, Project, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -105,9 +112,12 @@ struct Target {
     dir: PathBuf,
     // The revisions the server last held, beside the cache folder.
     revisions: PathBuf,
+    // The texts of those revisions, to merge against.
+    seen: PathBuf,
+    // Texts that lost their place to the other side's, for someone to settle.
+    conflicts: PathBuf,
     // True for Codex, whose folder is copied one way.
     one_way: bool,
-    machine: String,
 }
 
 impl Target {
@@ -118,10 +128,7 @@ impl Target {
             .and_then(|n| n.to_str())
             .unwrap_or("memory")
             .to_string();
-        let revisions = cache
-            .parent()
-            .unwrap_or(&home.root)
-            .join(format!(".{name}.revisions.json"));
+        let beside = cache.parent().unwrap_or(&home.root).to_path_buf();
         let (prefix, dir, one_way) = match agent {
             Agent::Claude => ("claude".to_string(), cache, false),
             Agent::Codex => (format!("codex/{machine}"), native(agent, None)?, true),
@@ -134,9 +141,10 @@ impl Target {
                 .map(str::to_string),
             prefix,
             dir,
-            revisions,
+            revisions: beside.join(format!(".{name}.revisions.json")),
+            seen: beside.join(format!(".{name}.seen")),
+            conflicts: beside.join(format!(".{name}.conflicts")),
             one_way,
-            machine: machine.to_string(),
         })
     }
 
@@ -172,6 +180,23 @@ impl Target {
             std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
         }
         crate::fs_util::write_atomic(&self.revisions, text.as_bytes(), None, true)
+    }
+
+    // The server holds this text of a memory file: its revision is the next
+    // write's base, and the text is what a later merge starts from.
+    fn saw(&self, revisions: &mut Revisions, rel: &str, text: &str) -> Result<()> {
+        let held = revision(text);
+        if self.last_seen(rel, &held).is_none() {
+            write_file(&inside(&self.seen, rel)?, text)?;
+        }
+        revisions.insert(rel.to_string(), held);
+        Ok(())
+    }
+
+    // The text the server held at a revision, if this machine still has it.
+    fn last_seen(&self, rel: &str, known: &str) -> Option<String> {
+        let text = std::fs::read_to_string(inside(&self.seen, rel).ok()?).ok()?;
+        (revision(&text) == known).then_some(text)
     }
 }
 
@@ -408,17 +433,19 @@ pub fn restore(remote: &Remote, agent: Agent, machine: &str) -> Result<String> {
 }
 
 // One round for one agent: changed memory files are written back, then, with
-// `fetch`, the server's memory files come into the cache. A conflict file made
-// on the way is written back in the same round. The count is the memory files
-// written to the server.
+// `fetch`, the server's memory files come into the cache. A merge made on the
+// way is written back in the same round. The count is the memory files written
+// to the server.
 fn round(remote: &Remote, target: &Target, fetch: bool, lines: &mut Vec<String>) -> Result<usize> {
     let mut revisions = target.load();
+    sweep_left(target, now());
     let result = (|| -> Result<usize> {
+        learn(target, &mut revisions)?;
         let mut written = push(remote, target, &mut revisions, lines)?;
         if fetch && !target.one_way {
             pull(remote, target, &mut revisions, lines)?;
         }
-        // Conflict memory files from the rounds above, screened as any memory file.
+        // Merges from the steps above, screened as any memory file.
         if pending(target, &revisions) {
             written += push(remote, target, &mut revisions, lines)?;
         }
@@ -426,9 +453,54 @@ fn round(remote: &Remote, target: &Target, fetch: bool, lines: &mut Vec<String>)
     })();
     // What was done before a failure is kept, so it is not sent twice.
     let saved = target.save(&revisions);
+    lines.extend(waiting(target));
+    lines.extend(old_copies(target, &revisions));
     let written = result?;
     saved?;
     Ok(written)
+}
+
+// A memory file that still is as the server last held it gives the text to
+// merge against, for revisions written before this machine kept the texts.
+fn learn(target: &Target, revisions: &mut Revisions) -> Result<()> {
+    for rel in local_files(target)? {
+        let Some(known) = revisions.get(&rel).cloned() else {
+            continue;
+        };
+        if let Ok(text) = std::fs::read_to_string(target.dir.join(&rel))
+            && revision(&text) == known
+        {
+            target.saw(revisions, &rel, &text)?;
+        }
+    }
+    Ok(())
+}
+
+// The texts that wait to be settled: all but the files that left the cache and
+// still are as they were then.
+fn waiting_files(target: &Target) -> Vec<PathBuf> {
+    let mut files = super::walk(&target.conflicts, &[]).unwrap_or_default();
+    files.retain(|f| {
+        let file = target.conflicts.join(f);
+        !left_cache(&file).is_some_and(|left| left.unchanged(&file))
+    });
+    files
+}
+
+// The line that names the texts waiting to be settled, the first few by name.
+fn waiting(target: &Target) -> Option<String> {
+    let files = waiting_files(target);
+    if files.is_empty() {
+        return None;
+    }
+    let named: Vec<&str> = files.iter().filter_map(|f| f.to_str()).collect();
+    Some(format!(
+        "ag: {} memory: {} text(s) that both sides changed wait in {}: {}. Bring what still holds into the memory file, then move the waiting file to the trash",
+        target.name(),
+        files.len(),
+        target.conflicts.display(),
+        first_few(&named)
+    ))
 }
 
 // The markdown memory files of the agent's folder, as paths inside it: hidden
@@ -468,9 +540,36 @@ fn local_files(target: &Target) -> Result<Vec<String>> {
     Ok(out)
 }
 
+// The memory files that go to the server: all but the conflict copies that ag
+// up to 0.25 left in the folder.
+fn sent_files(target: &Target) -> Result<Vec<String>> {
+    let mut files = local_files(target)?;
+    files.retain(|rel| !is_conflict_copy(rel));
+    Ok(files)
+}
+
+// The line that counts the old conflict copies whose text only this machine
+// has.
+fn old_copies(target: &Target, revisions: &Revisions) -> Option<String> {
+    let mut files = local_files(target).unwrap_or_default();
+    files.retain(|rel| {
+        is_conflict_copy(rel)
+            && std::fs::read_to_string(target.dir.join(rel))
+                .is_ok_and(|text| revisions.get(rel) != Some(&revision(&text)))
+    });
+    (!files.is_empty()).then(|| {
+        format!(
+            "ag: {} memory: {} old conflict copies in {} are not sent. Bring what still holds into the memory file, then move the copy to the trash",
+            target.name(),
+            files.len(),
+            target.dir.display()
+        )
+    })
+}
+
 // Whether any memory file differs from what the server last held.
 fn pending(target: &Target, revisions: &Revisions) -> bool {
-    local_files(target).is_ok_and(|files| {
+    sent_files(target).is_ok_and(|files| {
         files.iter().take(MAX_FILES).any(|rel| {
             std::fs::read_to_string(target.dir.join(rel))
                 .is_ok_and(|text| revisions.get(rel) != Some(&revision(&text)))
@@ -502,7 +601,7 @@ fn push(
     revisions: &mut Revisions,
     lines: &mut Vec<String>,
 ) -> Result<usize> {
-    let files = local_files(target)?;
+    let files = sent_files(target)?;
     if files.len() > MAX_FILES {
         lines.push(format!(
             "ag: {} memory holds {} memory files and the server keeps at most {MAX_FILES}, so {} were not sent",
@@ -540,8 +639,8 @@ fn push(
         let full = target.full(rel);
         let base = base.as_deref().unwrap_or("new");
         match remote.put_memory_file(target.project(), &full, &text, Some(base)) {
-            Ok(done) => {
-                revisions.insert(rel.clone(), done.revision);
+            Ok(_) => {
+                target.saw(revisions, rel, &text)?;
                 written += 1;
             }
             Err(e) if e.kind() == ErrorKind::Conflict => {
@@ -573,8 +672,8 @@ fn settle(
         // Gone from the server, so this machine's text is new there.
         Err(e) if e.kind() == ErrorKind::NotFound => {
             return match remote.put_memory_file(target.project(), &full, ours, Some("new")) {
-                Ok(done) => {
-                    revisions.insert(rel.to_string(), done.revision);
+                Ok(_) => {
+                    target.saw(revisions, rel, ours)?;
                     Ok(1)
                 }
                 // Written again meanwhile: the next round settles it.
@@ -585,38 +684,25 @@ fn settle(
         Err(e) => return Err(e),
     };
     if theirs.text == ours {
-        revisions.insert(rel.to_string(), theirs.revision);
+        target.saw(revisions, rel, ours)?;
         return Ok(0);
     }
     if target.one_way {
         // Codex's folder is the source of this machine's copy, so its text
-        // stays; the server's is kept there beside it.
-        let kept = conflict_name(rel, "server");
-        let kept_full = target.full(&kept);
-        if file_path(&kept_full).is_err() {
-            lines.push(format!(
-                "ag: {} memory file {rel} changed on the server too, and its path is too long to keep both: it was not sent",
-                target.name()
-            ));
-            return Ok(0);
-        }
-        remote.put_memory_file(target.project(), &kept_full, &theirs.text, Some("new"))?;
-        let done = remote.put_memory_file(target.project(), &full, ours, Some(&theirs.revision))?;
-        revisions.insert(rel.to_string(), done.revision);
-        lines.push(format!(
-            "ag: {} memory file {rel} changed on the server too; kept the server's there as {kept_full} and wrote this machine's",
-            target.name()
-        ));
+        // goes to the server, and the server's waits here.
+        set_aside(target, rel, &theirs.text)?;
+        remote.put_memory_file(target.project(), &full, ours, Some(&theirs.revision))?;
+        target.saw(revisions, rel, ours)?;
         return Ok(1);
     }
-    keep_both(target, rel, ours, &theirs, revisions, lines)?;
+    combine(target, rel, ours, &theirs, revisions, lines)?;
     Ok(0)
 }
 
-// Both sides changed a memory file in the cache: the server's text takes its
-// place and this machine's goes next to it, to be written back as a new
-// memory file.
-fn keep_both(
+// Both sides changed a memory file in the cache. Changes in different places
+// are merged, and the merge goes to the server as this machine's next change.
+// Otherwise the server's text takes its place and this machine's waits.
+fn combine(
     target: &Target,
     rel: &str,
     ours: &str,
@@ -624,24 +710,62 @@ fn keep_both(
     revisions: &mut Revisions,
     lines: &mut Vec<String>,
 ) -> Result<()> {
-    let kept = conflict_name(rel, &target.machine);
-    let kept_file = inside(&target.dir, &kept)?;
-    write_file(&kept_file, ours)?;
-    write_file(&inside(&target.dir, rel)?, &theirs.text)?;
-    revisions.insert(rel.to_string(), theirs.revision.clone());
-    lines.push(format!(
-        "ag: {} memory file {rel} changed on the server too; took the server's and kept yours at {}",
-        target.name(),
-        kept_file.display()
-    ));
-    Ok(())
+    let known = revisions.get(rel).cloned().unwrap_or_default();
+    let merged = match target.last_seen(rel, &known) {
+        Some(base) => merge(target, &base, ours, &theirs.text)?,
+        None => None,
+    };
+    let file = inside(&target.dir, rel)?;
+    // Another session saved the file meanwhile: its text is the change to
+    // combine, in this round's second push or the next round.
+    if !holds(&file, Some(ours))? {
+        return Ok(());
+    }
+    match merged {
+        Some(text) => {
+            if !replace(target, rel, Some(ours), &text, lines)? {
+                return Ok(());
+            }
+            lines.push(format!(
+                "ag: {} memory file {rel} changed on the server too; merged both",
+                target.name()
+            ));
+        }
+        None => {
+            set_aside(target, rel, ours)?;
+            if !replace(target, rel, Some(ours), &theirs.text, lines)? {
+                return Ok(());
+            }
+        }
+    }
+    target.saw(revisions, rel, &theirs.text)
 }
 
-// `plan.md` becomes `plan.conflict-<who>-<time>.md`, beside it.
-fn conflict_name(rel: &str, who: &str) -> String {
+// Both changes in one text, or none when they touch the same place.
+fn merge(target: &Target, base: &str, ours: &str, theirs: &str) -> Result<Option<String>> {
+    let dir = target
+        .seen
+        .join(format!(".merge-{}", crate::fs_util::unique_tag()));
+    std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+    let paths = ["ours", "base", "theirs"].map(|name| dir.join(name));
+    let result = (|| {
+        for (path, text) in paths.iter().zip([ours, base, theirs]) {
+            std::fs::write(path, text).map_err(|e| Error::io(path, e))?;
+        }
+        let labels = ["ours", "base", "theirs"];
+        crate::git::merge_file(&dir, &paths[0], &paths[1], &paths[2], labels, false)
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    let (text, clean) = result?;
+    Ok(clean.then(|| String::from_utf8(text).ok()).flatten())
+}
+
+// Keeps a text that lost its place, in a folder that no round sends. The name
+// holds the text's revision, so the same text waits once.
+fn set_aside(target: &Target, rel: &str, text: &str) -> Result<()> {
     let stem = rel.strip_suffix(".md").unwrap_or(rel);
-    let at = crate::secrets::stamp::now().replace(['.', ':'], "");
-    format!("{stem}.conflict-{who}-{at}.md")
+    let kept = format!("{stem}.{}.md", &revision(text)[..12]);
+    write_file(&inside(&target.conflicts, &kept)?, text)
 }
 
 // A memory file's place in the cache, refusing a link anywhere on the way, so a
@@ -660,6 +784,155 @@ fn inside(dir: &Path, rel: &str) -> Result<PathBuf> {
         }
     }
     Ok(at)
+}
+
+// Whether a file still has the text it was read with, or still is not there.
+fn holds(file: &Path, was: Option<&str>) -> Result<bool> {
+    match std::fs::read(file) {
+        Ok(now) => Ok(was.is_some_and(|was| was.as_bytes() == now)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(was.is_none()),
+        Err(e) => Err(Error::io(file, e)),
+    }
+}
+
+// Runs a test's step right before the last operation on a memory file.
+#[cfg(test)]
+thread_local! {
+    static LAST_STEP: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+fn before_last_step() {
+    #[cfg(test)]
+    if let Some(step) = LAST_STEP.take() {
+        step();
+    }
+}
+
+// Puts a text in a memory file's place while the file holds the text the new
+// one was made from, and says whether it did. The last step swaps the two
+// files, so what the file held then is never lost: when another session saved
+// it after the last look, its text waits. Where files cannot be swapped,
+// nothing changes.
+fn replace(
+    target: &Target,
+    rel: &str,
+    was: Option<&str>,
+    text: &str,
+    lines: &mut Vec<String>,
+) -> Result<bool> {
+    let file = inside(&target.dir, rel)?;
+    if !holds(&file, was)? {
+        return Ok(false);
+    }
+    let Some(was) = was else {
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+        }
+        before_last_step();
+        return match crate::fs_util::create_atomic(&file, text.as_bytes()) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(Error::io(&file, e)),
+        };
+    };
+    let mode = match std::fs::metadata(&file) {
+        Ok(m) => m.permissions().mode() & 0o777,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(Error::io(&file, e)),
+    };
+    let moved = beside(target, rel, was)?;
+    crate::fs_util::write_atomic(&moved, text.as_bytes(), Some(mode), true)?;
+    before_last_step();
+    if let Err(e) = crate::fs_util::swap(&moved, &file) {
+        // Not swapped, so this still is the text written above.
+        let _ = std::fs::remove_file(&moved);
+        if e.kind() != std::io::ErrorKind::NotFound {
+            lines.push(format!(
+                "ag: {} memory file {rel} was not replaced, because this folder cannot swap two files: {e}",
+                target.name()
+            ));
+        }
+        return Ok(false);
+    }
+    left_as(target, rel, &moved, lines);
+    Ok(true)
+}
+
+// A place of its own among the waiting texts for a file that leaves the cache.
+// The name says when it left and the revision it had, so a crash loses
+// nothing: a later round removes the file, or names it when its text differs.
+fn beside(target: &Target, rel: &str, was: &str) -> Result<PathBuf> {
+    let stem = rel.strip_suffix(".md").unwrap_or(rel);
+    let name = format!(
+        "{stem}{LEFT}{}-{}-{}.md",
+        now(),
+        crate::fs_util::unique_tag(),
+        revision(was)
+    );
+    let moved = inside(&target.conflicts, &name)?;
+    if let Some(parent) = moved.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+    }
+    Ok(moved)
+}
+
+const LEFT: &str = ".moved-";
+// How long a file that left the cache is kept: another session can still have
+// it open, and write to it after the sync.
+const LEFT_KEPT: u64 = 3600;
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+struct Left {
+    at: u64,
+    revision: String,
+}
+
+impl Left {
+    fn unchanged(&self, file: &Path) -> bool {
+        !is_link(file) && std::fs::read_to_string(file).is_ok_and(|t| revision(&t) == self.revision)
+    }
+}
+
+// When a file left the cache and as what, from the name `beside` gave it.
+fn left_cache(file: &Path) -> Option<Left> {
+    let name = file.file_name()?.to_str()?.strip_suffix(".md")?;
+    let (_, left) = name.rsplit_once(LEFT)?;
+    Some(Left {
+        at: left.split_once('-')?.0.parse().ok()?,
+        revision: left.rsplit_once('-')?.1.to_string(),
+    })
+}
+
+// Removes the files that left the cache long enough ago and did not change
+// since. One that changed waits with the other texts.
+fn sweep_left(target: &Target, now: u64) {
+    for rel in super::walk(&target.conflicts, &[]).unwrap_or_default() {
+        let file = target.conflicts.join(rel);
+        if left_cache(&file)
+            .is_some_and(|left| now.saturating_sub(left.at) > LEFT_KEPT && left.unchanged(&file))
+        {
+            let _ = std::fs::remove_file(&file);
+        }
+    }
+}
+
+// Whether a file that left the cache had the text it left for. If not, another
+// session saved it after the last look, and a line names it.
+fn left_as(target: &Target, rel: &str, moved: &Path, lines: &mut Vec<String>) -> bool {
+    if left_cache(moved).is_some_and(|left| left.unchanged(moved)) {
+        return true;
+    }
+    lines.push(format!(
+        "ag: {} memory file {rel}: another session saved it during the sync, and its text waits in {}",
+        target.name(),
+        moved.display()
+    ));
+    false
 }
 
 fn write_file(file: &Path, text: &str) -> Result<()> {
@@ -713,23 +986,111 @@ fn pull(
         match ours {
             None if known.as_deref() == Some(theirs.revision.as_str()) => {}
             None => {
-                write_file(&file, &theirs.text)?;
-                revisions.insert(rel.to_string(), theirs.revision.clone());
+                if replace(target, rel, None, &theirs.text, lines)? {
+                    target.saw(revisions, rel, &theirs.text)?;
+                }
             }
             Some(ours) => {
                 let held = revision(&ours);
                 if held == theirs.revision {
-                    revisions.insert(rel.to_string(), theirs.revision.clone());
+                    target.saw(revisions, rel, &ours)?;
+                } else if known.as_deref() == Some(theirs.revision.as_str()) {
+                    // Only this machine changed it, and the server did not
+                    // take the change: it stays here as it is.
                 } else if known.as_deref() == Some(held.as_str()) {
-                    write_file(&file, &theirs.text)?;
-                    revisions.insert(rel.to_string(), theirs.revision.clone());
+                    if replace(target, rel, Some(&ours), &theirs.text, lines)? {
+                        target.saw(revisions, rel, &theirs.text)?;
+                    }
                 } else {
-                    keep_both(target, rel, &ours, theirs, revisions, lines)?;
+                    combine(target, rel, &ours, theirs, revisions, lines)?;
                 }
             }
         }
     }
+    drop_deleted(target, &listed, revisions, lines)
+}
+
+// Takes the memory files that were deleted on the server out of the cache, when
+// they still are as the server last held them. Their last texts stay with the
+// texts last seen. A file the server only left out of its answer stays, and an
+// answer with none at all, as from a new server, takes nothing away.
+fn drop_deleted(
+    target: &Target,
+    listed: &MemoryFiles,
+    revisions: &mut Revisions,
+    lines: &mut Vec<String>,
+) -> Result<()> {
+    let start = format!("{}/", target.prefix);
+    let sent_any = listed.files.iter().any(|f| f.path.starts_with(&start));
+    let skipped = listed.skipped.iter().filter_map(|s| s.split(": ").next());
+    let there: BTreeSet<&str> = listed
+        .files
+        .iter()
+        .map(|f| f.path.as_str())
+        .chain(skipped)
+        .filter_map(|path| path.strip_prefix(&start))
+        .collect();
+    let mut gone = Vec::new();
+    for rel in local_files(target)? {
+        let Some(known) = revisions.get(&rel) else {
+            continue;
+        };
+        let file = inside(&target.dir, &rel)?;
+        if there.contains(rel.as_str()) {
+            continue;
+        }
+        if let Some(text) = target.last_seen(&rel, known)
+            && holds(&file, Some(&text))?
+        {
+            gone.push((rel, file, text));
+        }
+    }
+    if gone.is_empty() {
+        return Ok(());
+    }
+    if !sent_any {
+        lines.push(format!(
+            "ag: {} memory: the server sent none of this project's or machine's memory files, so the {} here stay",
+            target.name(),
+            gone.len()
+        ));
+        return Ok(());
+    }
+    let mut named = Vec::new();
+    for (rel, file, text) in &gone {
+        let moved = beside(target, rel, text)?;
+        before_last_step();
+        match std::fs::rename(file, &moved) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(Error::io(file, e)),
+        }
+        revisions.remove(rel);
+        if left_as(target, rel, &moved, lines) {
+            named.push(rel.as_str());
+        }
+    }
+    if named.is_empty() {
+        return Ok(());
+    }
+    lines.push(format!(
+        "ag: {} memory: {} memory file(s) deleted on the server left this machine: {}. Their last texts are in {}",
+        target.name(),
+        named.len(),
+        first_few(&named),
+        target.seen.display()
+    ));
     Ok(())
+}
+
+// The first few names, and how many more there are.
+fn first_few(names: &[&str]) -> String {
+    const NAMED: usize = 5;
+    let mut out = names[..names.len().min(NAMED)].join(", ");
+    if names.len() > NAMED {
+        out.push_str(&format!(", {} more", names.len() - NAMED));
+    }
+    out
 }
 
 // Stop fires after every answer, so it writes each project's memory files back at
@@ -755,12 +1116,245 @@ fn due(home: &Home, project: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn cache() -> (tempfile::TempDir, Target) {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name);
+        let target = Target {
+            agent: Agent::Claude,
+            project: Some("app".to_string()),
+            prefix: "claude".to_string(),
+            dir: at("claude"),
+            revisions: at(".claude.revisions.json"),
+            seen: at(".claude.seen"),
+            conflicts: at(".claude.conflicts"),
+            one_way: false,
+        };
+        std::fs::create_dir_all(&target.dir).unwrap();
+        (tmp, target)
+    }
+
+    // The texts that wait beside the cache, sorted.
+    fn waiting_texts(target: &Target) -> Vec<String> {
+        let mut texts: Vec<String> = waiting_files(target)
+            .iter()
+            .map(|f| std::fs::read_to_string(target.conflicts.join(f)).unwrap())
+            .collect();
+        texts.sort();
+        texts
+    }
+
+    // Another session's save, after the last look at the file: into the same
+    // file, or as a new file renamed into its place.
+    fn save_at_the_last_step(file: &Path, text: &'static str, renamed: bool) {
+        let file = file.to_path_buf();
+        LAST_STEP.set(Some(Box::new(move || {
+            if renamed {
+                let other = file.with_extension("tmp");
+                std::fs::write(&other, text).unwrap();
+                std::fs::rename(&other, &file).unwrap();
+            } else {
+                std::fs::write(&file, text).unwrap();
+            }
+        })));
+    }
+
+    fn theirs(text: &str) -> MemoryFile {
+        MemoryFile {
+            path: "claude/plan.md".to_string(),
+            revision: revision(text),
+            text: text.to_string(),
+        }
+    }
+
     #[test]
-    fn a_conflict_file_sits_beside_its_file() {
-        let kept = conflict_name("topics/plan.md", "dev");
-        assert!(kept.starts_with("topics/plan.conflict-dev-"), "{kept}");
-        assert!(kept.ends_with(".md"), "{kept}");
-        assert!(file_path(&format!("claude/{kept}")).is_ok(), "{kept}");
+    fn a_text_saved_meanwhile_is_not_replaced() {
+        let (_tmp, target) = cache();
+        let rel = "topics/plan.md";
+        let file = target.dir.join(rel);
+        let read = || std::fs::read_to_string(&file).unwrap();
+        let mut lines = Vec::new();
+        let mut put = |was, text| replace(&target, rel, was, text, &mut lines).unwrap();
+        assert!(!put(Some("One.\n"), "Two.\n"));
+        assert!(!file.exists());
+        assert!(put(None, "One.\n"));
+        assert!(!put(None, "Two.\n"));
+        assert!(!put(Some("Zero.\n"), "Two.\n"));
+        assert_eq!(read(), "One.\n");
+        assert!(put(Some("One.\n"), "Two.\n"));
+        assert_eq!(read(), "Two.\n");
+        assert_eq!(
+            std::fs::read_dir(file.parent().unwrap()).unwrap().count(),
+            1
+        );
+        assert_eq!(waiting_texts(&target), [""; 0]);
+        assert_eq!(lines, [""; 0]);
+    }
+
+    #[test]
+    fn a_text_saved_at_the_last_step_of_a_replace_waits() {
+        for renamed in [false, true] {
+            let (_tmp, target) = cache();
+            let file = target.dir.join("plan.md");
+            std::fs::write(&file, "Ship Tuesday.\n").unwrap();
+            save_at_the_last_step(&file, "Ship Sunday.\n", renamed);
+            let (mut revisions, mut lines) = (Revisions::new(), Vec::new());
+            combine(
+                &target,
+                "plan.md",
+                "Ship Tuesday.\n",
+                &theirs("Ship Monday.\n"),
+                &mut revisions,
+                &mut lines,
+            )
+            .unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "Ship Monday.\n");
+            assert_eq!(
+                waiting_texts(&target),
+                ["Ship Sunday.\n", "Ship Tuesday.\n"]
+            );
+            assert!(lines[0].contains("another session saved"), "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_saved_at_the_last_step_of_a_merge_waits() {
+        let (_tmp, target) = cache();
+        let file = target.dir.join("plan.md");
+        let base = "Ship Friday.\n\nUse sqlite.\n\nAsk Ana.\n";
+        let ours = base.replace("Ana", "Ben");
+        std::fs::write(&file, &ours).unwrap();
+        save_at_the_last_step(&file, "Ship Sunday.\n", false);
+        let (mut revisions, mut lines) = (Revisions::new(), Vec::new());
+        target.saw(&mut revisions, "plan.md", base).unwrap();
+        let on_server = theirs(&base.replace("Friday", "Monday"));
+        combine(
+            &target,
+            "plan.md",
+            &ours,
+            &on_server,
+            &mut revisions,
+            &mut lines,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            ours.replace("Friday", "Monday")
+        );
+        assert_eq!(waiting_texts(&target), ["Ship Sunday.\n"]);
+    }
+
+    // An open file that another session still writes to after the sync.
+    fn appender(file: &Path) -> std::fs::File {
+        std::fs::OpenOptions::new().append(true).open(file).unwrap()
+    }
+
+    #[test]
+    fn a_text_written_after_a_replace_through_an_open_file_waits() {
+        use std::io::Write;
+        let (_tmp, target) = cache();
+        let file = target.dir.join("plan.md");
+        std::fs::write(&file, "Ship Friday.\n").unwrap();
+        let mut open = appender(&file);
+        let was = Some("Ship Friday.\n");
+        assert!(replace(&target, "plan.md", was, "Ship Monday.\n", &mut Vec::new()).unwrap());
+        open.write_all(b"Tell Ana.\n").unwrap();
+        drop(open);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Ship Monday.\n");
+        assert_eq!(waiting_texts(&target), ["Ship Friday.\nTell Ana.\n"]);
+        assert!(waiting(&target).unwrap().contains("plan.moved-"));
+        sweep_left(&target, now() + LEFT_KEPT + 60);
+        assert_eq!(waiting_texts(&target), ["Ship Friday.\nTell Ana.\n"]);
+    }
+
+    #[test]
+    fn a_text_written_after_a_delete_through_an_open_file_waits() {
+        use std::io::Write;
+        let (_tmp, target) = cache();
+        let file = target.dir.join("plan.md");
+        std::fs::write(&file, "Ship Friday.\n").unwrap();
+        let (mut revisions, mut lines) = (Revisions::new(), Vec::new());
+        target
+            .saw(&mut revisions, "plan.md", "Ship Friday.\n")
+            .unwrap();
+        let mut listed = MemoryFiles::default();
+        listed.files.push(MemoryFile {
+            path: "claude/other.md".to_string(),
+            ..theirs("Other.\n")
+        });
+        let mut open = appender(&file);
+        drop_deleted(&target, &listed, &mut revisions, &mut lines).unwrap();
+        open.write_all(b"Tell Ana.\n").unwrap();
+        drop(open);
+        assert!(!file.exists());
+        assert_eq!(waiting_texts(&target), ["Ship Friday.\nTell Ana.\n"]);
+    }
+
+    #[test]
+    fn a_replaced_file_that_nobody_changed_goes_at_a_later_round() {
+        let (_tmp, target) = cache();
+        std::fs::write(target.dir.join("plan.md"), "One.\n").unwrap();
+        assert!(
+            replace(
+                &target,
+                "plan.md",
+                Some("One.\n"),
+                "Two.\n",
+                &mut Vec::new()
+            )
+            .unwrap()
+        );
+        let kept = || crate::memory::walk(&target.conflicts, &[]).unwrap().len();
+        assert_eq!(waiting(&target), None);
+        sweep_left(&target, now());
+        assert_eq!(kept(), 1);
+        sweep_left(&target, now() + LEFT_KEPT + 60);
+        assert_eq!(kept(), 0);
+    }
+
+    #[test]
+    fn a_text_saved_at_the_last_step_of_a_delete_waits() {
+        for renamed in [false, true] {
+            let (_tmp, target) = cache();
+            let file = target.dir.join("plan.md");
+            std::fs::write(&file, "Ship Friday.\n").unwrap();
+            let (mut revisions, mut lines) = (Revisions::new(), Vec::new());
+            target
+                .saw(&mut revisions, "plan.md", "Ship Friday.\n")
+                .unwrap();
+            let mut listed = MemoryFiles::default();
+            listed.files.push(MemoryFile {
+                path: "claude/other.md".to_string(),
+                ..theirs("Other.\n")
+            });
+            save_at_the_last_step(&file, "Ship Sunday.\n", renamed);
+            drop_deleted(&target, &listed, &mut revisions, &mut lines).unwrap();
+            assert!(!file.exists());
+            assert_eq!(waiting_texts(&target), ["Ship Sunday.\n"]);
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(lines[0].contains("another session saved"), "{lines:?}");
+            assert!(revisions.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_file_made_at_the_last_step_stays() {
+        let (_tmp, target) = cache();
+        let file = target.dir.join("plan.md");
+        save_at_the_last_step(&file, "Ship Sunday.\n", false);
+        let mut lines = Vec::new();
+        assert!(!replace(&target, "plan.md", None, "Ship Monday.\n", &mut lines).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Ship Sunday.\n");
+    }
+
+    #[test]
+    fn nothing_is_replaced_where_the_old_text_cannot_be_kept() {
+        let (_tmp, target) = cache();
+        let file = target.dir.join("plan.md");
+        std::fs::write(&file, "One.\n").unwrap();
+        std::fs::write(&target.conflicts, "in the way").unwrap();
+        let mut lines = Vec::new();
+        assert!(replace(&target, "plan.md", Some("One.\n"), "Two.\n", &mut lines).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "One.\n");
     }
 
     #[test]

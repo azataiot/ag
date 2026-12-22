@@ -2,7 +2,7 @@
 // with no store keeps its agents' memory on the server. The answer is the
 // server's own, which it builds from this type.
 
-use super::{Remote, memory_path};
+use super::{Remote, encode, memory_path};
 use crate::Result;
 use serde::{Deserialize, Serialize};
 
@@ -35,5 +35,14 @@ impl Remote {
             &memory_path(project, Some(path))?,
             &Body { text, base },
         )
+    }
+
+    // Deletes one memory file at the revision `base`. One that changed since is
+    // refused as a conflict, and the server's history keeps the text.
+    pub fn delete_memory_file(&self, project: Option<&str>, path: &str, base: &str) -> Result<()> {
+        let path = memory_path(project, Some(path))?;
+        let _: Option<serde_json::Value> =
+            self.call("DELETE", &format!("{path}?base={}", encode(base)), None)?;
+        Ok(())
     }
 }

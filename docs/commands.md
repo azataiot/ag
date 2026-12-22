@@ -27,7 +27,7 @@
 | `ag pages add`, `list`, `tag` | Add, list and tag HTML pages |
 | `ag data push`, `add`, `pull`, `list` | Datasets and models on a Xet hub |
 | `ag data hub` | Print the ag server's hub for datasets, or as an admin set it with `--endpoint`, `--namespace`, `--token-name` and `--second-copy true\|false`. See [Datasets](datasets.md#the-hub-on-an-ag-server) |
-| `ag memory link`, `list`, `read`, `restore` | Memory files on the ag server, which `ag memory link` keeps the agent's folder in. `restore` copies a machine's Codex memory files back into an empty folder |
+| `ag memory link`, `list`, `read`, `rm`, `restore` | Memory files on the ag server, which `ag memory link` keeps the agent's folder in. `rm` deletes one file there, and each machine drops its unchanged copy. `restore` copies a machine's Codex memory files back into an empty folder |
 | `ag note list`, `add`, `show`, `edit`, `cp`, `search`, `history`, `rename`, `rm`, `restore` | Your own notes on the ag server, which no one else reads. See [Notes](notes.md) |
 | `ag note proposals`, `proposal`, `accept`, `decline` | The changes agents proposed to your notes, with a word diff, to accept, edit first or decline. See [Proposed changes](notes.md#proposed-changes) |
 | `ag note expand [file]` | A text with the notes it references as `[[name]]` added after it, as an agent gets them. See [References](notes.md#references) |
