@@ -327,6 +327,8 @@ pub fn delete_skill(home: &Home, scope: Scope, name: &str, base: Base) -> Result
     }
     check_base(Some(&current), base, name)?;
     let at = kit::skills_dir(home, scope).join(name);
+    // First, or a backup that a write left would pass for the skill's last copy.
+    remove_dir(&at.with_file_name(format!(".{name}.old")))?;
     remove_dir(&at)?;
     if matches!(scope, Scope::User) {
         if let Some(mut global) = read_manifest(home, Scope::User)? {
@@ -751,6 +753,18 @@ mod tests {
                 executable: true,
             },
         ]
+    }
+
+    #[test]
+    fn a_deleted_skill_leaves_no_backup_that_passes_for_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = home(tmp.path());
+        let text = files("Reviews a diff for bugs when asked.");
+        let made = write_skill(&store, Scope::User, "review", &text, Base::New).unwrap();
+        std::fs::create_dir(tmp.path().join("skills/.review.old")).unwrap();
+        let base = Base::Revision(&made.revision);
+        delete_skill(&store, Scope::User, "review", base).unwrap();
+        assert!(read_index(&store, Scope::User).unwrap().skills.is_empty());
     }
 
     #[test]

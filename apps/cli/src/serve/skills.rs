@@ -242,10 +242,11 @@ fn listing(
     for name in &names {
         let scope = Scope::Project(name);
         let (rows, mut project_revisions) = found(app, scope, &mut unread);
-        let installed = hub::read_manifest(&app.home, scope)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+        let installed = hub::read_manifest(&app.home, scope).unwrap_or_else(|e| {
+            unread.push(super::shown(&app.home, &e.to_string()));
+            None
+        });
+        let installed = installed.unwrap_or_default();
         for n in &installed {
             if let Some(rev) = hub_revisions.get(n) {
                 project_revisions

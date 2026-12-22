@@ -190,8 +190,8 @@ async fn read_skills(
     }
     let project = project_of(parts);
     blocking(move || {
-        // A write moves a skill's folder aside before the next one is in its
-        // place, and a list read between the two would miss the skill.
+        // Where the filesystem cannot exchange two folders, a write moves a
+        // skill aside first, and a list read then would miss it.
         let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
         let scope = scope_of(project.as_deref());
         if q.index {

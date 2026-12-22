@@ -47,18 +47,34 @@ pub fn listed(dir: &Path) -> Result<Listed> {
         }
         Err(e) => return Err(unlisted(e)),
     };
-    let mut out = Listed::default();
+    let mut found = Vec::new();
     for entry in entries {
-        let Ok(name) = entry.map_err(unlisted)?.file_name().into_string() else {
-            continue;
-        };
+        found.extend(entry.map_err(unlisted)?.file_name().into_string());
+    }
+    let mut out = Listed::default();
+    for name in &found {
+        // A replacement that was cut off: the skill is only in its backup.
+        if let Some(cut) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".old"))
+            && crate::docs::check_part(cut).is_ok()
+            && !found.iter().any(|n| n == cut)
+        {
+            let why = format!(
+                "{} is gone, and its last copy is {name}: a replacement was cut off",
+                dir.join(cut).display()
+            );
+            out.unreadable.push((cut.to_string(), why));
+        }
+    }
+    for name in found {
         if crate::docs::check_part(&name).is_err() {
             continue;
         }
         let main = dir.join(&name).join("SKILL.md");
         match std::fs::metadata(&main) {
             Ok(meta) if meta.is_file() => out.names.push(name),
-            Ok(_) => {}
+            Ok(_) => out
+                .unreadable
+                .push((name, format!("{} is not a file", main.display()))),
             Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => {}
             Err(e)
                 if e.kind() == std::io::ErrorKind::NotFound
@@ -215,7 +231,7 @@ fn link_into(
             continue;
         };
         let name = entry.file_name().to_string_lossy().to_string();
-        let gone = matches!(t.try_exists(), Ok(false));
+        let gone = matches!(t.try_exists(), Ok(false)) && !crate::fs_util::leads_nowhere(&t);
         let unwanted = t.parent() == Some(source) && !wanted.contains(&name);
         let old = former.is_some_and(|f| t.starts_with(f)) && !wanted.contains(&name);
         if (t.starts_with(source) && (gone || unwanted)) || (old && gone) {

@@ -184,17 +184,28 @@ pub(crate) fn replace_dir_atomic(staging: &Path, target: &Path, backup: &Path) -
             backup.display()
         )));
     }
+    let not_placed = |e| Error::new(format!("cannot put {} in place: {e}", target.display()));
     let old_meta = std::fs::symlink_metadata(target).ok();
     let had_old = old_meta.is_some();
     let old_is_dir = old_meta.is_some_and(|m| m.file_type().is_dir());
     if had_old {
+        // One step, so a stop at any point leaves the target there. Only a
+        // filesystem that cannot do it gets the two renames below.
+        match swap(staging, target) {
+            Ok(()) => {
+                discard_old(staging, old_is_dir);
+                return Ok(());
+            }
+            Err(e) if cannot_swap(&e) => {}
+            Err(e) => return Err(not_placed(e)),
+        }
         std::fs::rename(target, backup)
             .map_err(|e| Error::new(format!("cannot move {} aside: {e}", target.display())))?;
     } else if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
     }
     if let Err(e) = std::fs::rename(staging, target) {
-        let msg = format!("cannot put {} in place: {e}", target.display());
+        let msg = not_placed(e).to_string();
         if had_old && let Err(back) = std::fs::rename(backup, target) {
             return Err(Error::new(format!(
                 "{msg}. The earlier folder could not be restored ({back}): it is at {}",
@@ -204,13 +215,23 @@ pub(crate) fn replace_dir_atomic(staging: &Path, target: &Path, backup: &Path) -
         return Err(Error::new(msg));
     }
     if had_old {
-        if old_is_dir {
-            let _ = std::fs::remove_dir_all(backup);
-        } else {
-            let _ = std::fs::remove_file(backup);
-        }
+        discard_old(backup, old_is_dir);
     }
     Ok(())
+}
+
+fn cannot_swap(e: &std::io::Error) -> bool {
+    [libc::ENOTSUP, libc::EINVAL, libc::ENOSYS]
+        .iter()
+        .any(|code| e.raw_os_error() == Some(*code))
+}
+
+fn discard_old(path: &Path, is_dir: bool) {
+    let _ = if is_dir {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
 }
 
 pub(crate) fn create_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -272,6 +293,32 @@ mod tests {
         assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
         assert_eq!(std::fs::read(&a).unwrap(), b"b");
         assert!(!none.exists());
+    }
+
+    #[test]
+    fn a_folder_is_there_at_every_moment_of_its_replacement() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let tmp = tempfile::tempdir().unwrap();
+        let [target, staging, backup] =
+            ["target", "staging", "backup"].map(|name| tmp.path().join(name));
+        std::fs::create_dir(&target).unwrap();
+        let done = AtomicBool::new(false);
+        let gone = std::thread::scope(|scope| {
+            let watch = scope.spawn(|| {
+                let mut gone = 0;
+                while !done.load(Ordering::Relaxed) {
+                    gone += usize::from(!target.exists());
+                }
+                gone
+            });
+            for _ in 0..500 {
+                std::fs::create_dir(&staging).unwrap();
+                replace_dir_atomic(&staging, &target, &backup).unwrap();
+            }
+            done.store(true, Ordering::Relaxed);
+            watch.join().unwrap()
+        });
+        assert_eq!(gone, 0);
     }
 
     #[test]

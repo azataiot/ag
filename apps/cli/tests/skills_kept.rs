@@ -294,3 +294,149 @@ fn rules_and_lists_behind_a_link_that_leads_nowhere_stay_on_every_machine() {
         assert!(installed.is_file(), "{file}: {said}");
     }
 }
+
+// A server that stopped while it replaced a skill: the skill is aside as
+// `.<name>.old`, and the next one is not yet in its place.
+#[test]
+fn a_skill_whose_replacement_was_cut_off_is_refused_and_keeps_its_backup() {
+    for (scope, dir) in [("/u", "skills"), ("/p/myapp", "projects/myapp/skills")] {
+        let kit = Kit::new();
+        let served = kit.server.data.join(dir);
+        let one = format!("{}-one", prefix(dir));
+        let old = served.join(format!(".{one}.old"));
+        std::fs::rename(served.join(&one), &old).unwrap();
+        skill(&served, "next");
+        std::fs::rename(served.join("next"), served.join(format!(".{one}.new"))).unwrap();
+
+        for path in ["/skills", "/skills?index=true"] {
+            let (status, body) = kit.server.get(&format!("/api/v1{scope}{path}"));
+            assert_eq!(status, 500, "{scope}{path}: {body}");
+            assert!(body.contains(&one), "{scope}{path}: {body}");
+        }
+        let mut args = vec!["skills", "new", &one, "-d", "Does it when asked."];
+        if scope == "/u" {
+            args.push("--global");
+        }
+        assert!(!kit.s.az("east", &kit.repo, &args).status.success());
+        assert!(old.join("SKILL.md").is_file());
+        let said = kit.session();
+        assert_eq!(complaints(&said).len(), 1, "{said}");
+        kit.assert_held(&[&one], &said);
+
+        std::fs::rename(&old, served.join(&one)).unwrap();
+        assert!(complaints(&kit.session()).is_empty());
+    }
+}
+
+#[test]
+fn a_skill_md_that_is_a_folder_is_reported() {
+    let kit = Kit::new();
+    let main = kit.server.data.join("skills/hub-one/SKILL.md");
+    std::fs::remove_file(&main).unwrap();
+    std::fs::create_dir(&main).unwrap();
+    let said = kit.session();
+    kit.assert_held(&["hub-one"], &said);
+    assert!(complaints(&said)[0].contains("hub-one"), "{said}");
+}
+
+#[test]
+fn the_skills_page_says_that_a_projects_list_cannot_be_read() {
+    let kit = Kit::new();
+    write(
+        &kit.server.data.join("projects/myapp/skills.toml"),
+        "install = [",
+    );
+    let (status, page) = kit.server.get("/skills");
+    assert_eq!(status, 200);
+    assert!(page.contains("projects/myapp/skills.toml"), "{page}");
+}
+
+// The links to the project's own files, from the copies on this machine.
+#[test]
+fn a_project_copy_that_this_machine_cannot_read_keeps_the_links_to_its_files() {
+    let mut kit = Kit::new();
+    let project = kit.server.data.join("projects/myapp");
+    write(&project.join("worktreeinclude"), "local.toml\n");
+    kit.session();
+    let links = ["AGENTS.md", ".worktreeinclude"].map(|name| kit.repo.join(name));
+    assert!(links.iter().all(|link| link.is_file()));
+
+    kit.server.running.child.kill().unwrap();
+    let copies = kit.s.root.join("home/ag-east/mirror/projects/myapp");
+    mode(&copies, 0o000);
+    let said = kit.session();
+    mode(&copies, 0o755);
+    for link in links {
+        assert!(link.is_file(), "{}: {said}", link.display());
+        let name = link.file_name().unwrap().to_str().unwrap();
+        assert!(
+            said.lines()
+                .any(|l| l.contains(name) && l.contains("stays")),
+            "{name}: {said}"
+        );
+    }
+}
+
+// Sessions that start at the same time fetch into the same copies.
+#[test]
+fn sessions_that_start_together_never_lose_a_skill() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let kit = Kit::new();
+    let served = kit.server.data.join("skills");
+    let done = AtomicBool::new(false);
+    let mut wrong = Vec::new();
+    std::thread::scope(|scope| {
+        let watch = scope.spawn(|| {
+            let mut gone = 0;
+            while !done.load(Ordering::Relaxed) {
+                gone += usize::from(!kit.held("hub-one"));
+            }
+            gone
+        });
+        for round in 0..6 {
+            for name in ["hub-one", "hub-two"] {
+                let text =
+                    format!("---\nname: {name}\ndescription: Does {name} in round {round}.\n---\n");
+                write(&served.join(name).join("SKILL.md"), &text);
+            }
+            let starts: Vec<_> = (0..4).map(|_| scope.spawn(|| kit.session())).collect();
+            for start in starts {
+                let said = start.join().unwrap();
+                if said.contains("cannot") || said.contains("failed") {
+                    wrong.push(said);
+                }
+            }
+        }
+        done.store(true, Ordering::Relaxed);
+        let gone = watch.join().unwrap();
+        if gone > 0 {
+            wrong.push(format!("the skill was gone {gone} times"));
+        }
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let text = std::fs::read_to_string(kit.s.root.join("home/.claude/skills/hub-one/SKILL.md"));
+    assert!(text.unwrap().contains("round 5"));
+    let left: Vec<_> = std::fs::read_dir(kit.s.root.join("home/ag-east/mirror/skills"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with('.'))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+// A fetch that never ends does not hold up a session start.
+#[test]
+fn a_session_waits_only_so_long_for_another_fetch() {
+    let kit = Kit::new();
+    std::fs::remove_dir_all(kit.server.data.join("skills/hub-one")).unwrap();
+    let lock = std::fs::File::open(kit.s.root.join("home/ag-east/mirror/.lock")).unwrap();
+    lock.lock().unwrap();
+    let began = std::time::Instant::now();
+    let said = kit.session();
+    assert!(began.elapsed().as_secs() < 25, "{:?}", began.elapsed());
+    assert!(said.contains("another ag still fetches"), "{said}");
+    kit.assert_held(&["hub-one", "hub-two", "own-one", "own-two"], &said);
+    lock.unlock().unwrap();
+    kit.session();
+    assert!(!kit.held("hub-one"));
+}

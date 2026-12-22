@@ -55,6 +55,9 @@ const SANDBOX_DOC: &str =
     "https://github.com/azataiot/ag/blob/main/docs/server.md#sandboxed-agents";
 const CONFIG: &str = "client.toml";
 const TOKEN: &str = "token";
+// How long a fetch of the rules and skills waits for another one on this
+// machine: a session start waits on it.
+const MIRROR_WAIT: Duration = Duration::from_secs(10);
 const SESSIONS: &str = "sessions";
 // A session token is renewed this long before it dies, so a long wait does
 // not end with a refused answer.
@@ -580,6 +583,13 @@ impl Remote {
     pub fn fetch_kit(&self, project: Option<&str>) -> Result<Vec<String>> {
         let mirror = self.mirror();
         let mut lines = Vec::new();
+        let Some(_lock) = crate::kit::lock_mirror(&mirror, MIRROR_WAIT)? else {
+            lines.push(format!(
+                "ag: another ag still fetches the rules and skills from {}, so the copies here stay as they are",
+                self.url
+            ));
+            return Ok(lines);
+        };
         let mut scopes = vec![None];
         if project.is_some() {
             scopes.push(project);

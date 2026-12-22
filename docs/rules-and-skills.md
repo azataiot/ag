@@ -81,7 +81,7 @@ A `SKILL.md` starts with frontmatter: `name`, the folder's name in lowercase let
 
 The rules and skills come from the [ag server](server.md): the session-start hook and the `ag rules` and `ag skills` commands fetch them into `~/.ag/mirror` and link them from there.
 
-The server is the one place a skill is written. The copies in the mirror are read-only, and each session start fetches only the skills whose version changed. The server records which version of each skill each machine holds. When the server cannot read one of its skills, it names that skill and sends no list, so each machine keeps its copies of that scope's skills until the skill can be read again. The rules still arrive.
+The server is the one place a skill is written. The copies in the mirror are read-only, and each session start fetches only the skills whose version changed. The server records which version of each skill each machine holds. When the server cannot read one of its skills, it names that skill and sends no list. Each machine then keeps its copies of the skills of that scope until the skill can be read again. The rules still arrive.
 
 The linked `AGENTS.md` is that read-only copy, so change the rules on the server: with `ag rules put`, or the `write_rules` MCP tool, and read them with `ag rules get` or `read_rules`. After `ag rules put`, this machine's copy has the new text at once, and a project's first rules are linked into the checkout they were written from. Other machines get them at their next session start.
 

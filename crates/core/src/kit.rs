@@ -436,8 +436,8 @@ pub fn mirror(mirror: &Home, scope: Scope, found_rules: &Rules, found: &Skills) 
                 skill.name
             )));
         }
-        let fresh = dir.join(format!(".{}.new", skill.name));
-        remove_dir(&fresh)?;
+        let own = format!(".{}.{}", skill.name, crate::fs_util::unique_tag());
+        let fresh = dir.join(format!("{own}{STAGED}"));
         for file in &skill.files {
             let rel = safe_relative(&file.path)?;
             let path = fresh.join(rel);
@@ -450,8 +450,8 @@ pub fn mirror(mirror: &Home, scope: Scope, found_rules: &Rules, found: &Skills) 
             crate::fs_util::write_atomic(&path, file.text.as_bytes(), Some(mode), true)?;
         }
         let at = dir.join(&skill.name);
-        remove_dir(&at)?;
-        std::fs::rename(&fresh, &at).map_err(|e| Error::io(&at, e))?;
+        let aside = dir.join(format!("{own}.aside{STAGED}"));
+        crate::fs_util::replace_dir_atomic(&fresh, &at, &aside)?;
     }
     let here = skills::listed(&dir)?;
     let unreadable = here.unreadable.into_iter().map(|(name, _)| name);
@@ -460,7 +460,47 @@ pub fn mirror(mirror: &Home, scope: Scope, found_rules: &Rules, found: &Skills) 
             remove_dir(&dir.join(name))?;
         }
     }
+    sweep_staged(&dir);
     Ok(())
+}
+
+// The end of the name of a folder that `mirror` stages.
+const STAGED: &str = ".staged";
+
+// Takes out what a stopped fetch left. The mirror's lock is held, so no other
+// fetch uses it.
+fn sweep_staged(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') && name.ends_with(STAGED) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+// Held while this machine fetches into its mirror and publishes there, so
+// two sessions that start together do not work on the same copies. None when
+// another fetch holds it for longer than `wait`.
+pub fn lock_mirror(mirror: &Home, wait: std::time::Duration) -> Result<Option<std::fs::File>> {
+    std::fs::create_dir_all(&mirror.root).map_err(|e| Error::io(&mirror.root, e))?;
+    let path = mirror.root.join(".lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| Error::io(&path, e))?;
+    let end = std::time::Instant::now() + wait;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(Some(lock)),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < end => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => return Err(Error::io(&path, e)),
+        }
+    }
 }
 
 fn remove_dir(path: &Path) -> Result<()> {
@@ -473,12 +513,14 @@ fn remove_dir(path: &Path) -> Result<()> {
 
 // Links a project's rules, worktree include file and skills from the mirror
 // into its repo. The lines say what changed for the rules and the include
-// file.
+// file, and what failed.
 pub fn link_project(mirror: &Home, project: &Project) -> Result<Vec<String>> {
     let mut lines = link_project_rules(mirror, project)?;
     lines.extend(link_project_include(mirror, project)?);
     // The skill links report nothing unless they fail.
-    skills::link(mirror, &project.name, &project.root)?;
+    if let Err(e) = skills::link(mirror, &project.name, &project.root) {
+        lines.push(format!("the skill links failed: {e}"));
+    }
     Ok(lines)
 }
 
@@ -519,7 +561,31 @@ fn link_mirror_file(
     let mut lines = Vec::new();
     let link = project.root.join(name);
     let tracked = crate::git::succeeds(&project.root, &["ls-files", "--error-unmatch", "--", name]);
-    if source.is_file() && !tracked {
+    // Only a copy that is confirmed absent takes its link away.
+    let there = match std::fs::metadata(source) {
+        Ok(meta) if meta.is_file() => true,
+        Ok(_) => {
+            lines.push(format!(
+                "{name}: {} is not a file, so its link stays as it is",
+                source.display()
+            ));
+            return Ok(lines);
+        }
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && !crate::fs_util::leads_nowhere(source) =>
+        {
+            false
+        }
+        Err(e) => {
+            lines.push(format!(
+                "{name}: cannot read {} ({e}), so its link stays as it is",
+                source.display()
+            ));
+            return Ok(lines);
+        }
+    };
+    if there && !tracked {
         match std::fs::read_link(&link) {
             Ok(existing) if existing == source => {
                 crate::init::ignore_link(&project.root, name)?;
@@ -540,9 +606,7 @@ fn link_mirror_file(
                 lines.push(format!("{name}: linked from the server"));
             }
         }
-    } else if !source.is_file()
-        && std::fs::read_link(&link).is_ok_and(|t| t.starts_with(&mirror.root))
-    {
+    } else if !there && std::fs::read_link(&link).is_ok_and(|t| t.starts_with(&mirror.root)) {
         std::fs::remove_file(&link).map_err(|e| Error::io(&link, e))?;
     }
     Ok(lines)
