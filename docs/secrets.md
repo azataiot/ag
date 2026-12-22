@@ -22,6 +22,7 @@ ag secrets use DATABASE_URL <version> --env staging   # make an older version th
 ag secrets delete DATABASE_URL --env staging   # mark it deleted on every machine
 ag secrets import .env --env staging --check   # compare a dotenv file, write nothing
 ag secrets rotate                              # encrypt every secret again, to the current keys
+ag secrets copy-check <old>                    # may the secrets of an old project name come here
 ```
 
 In a terminal, `ag secrets set` asks for the value and does not show it. A file secret reaches the command as a path: `ag secrets run` writes the file to a private temporary folder and removes the folder when the command ends.

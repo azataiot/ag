@@ -42,6 +42,7 @@ pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Ro
         .route(&at("/devices/{id}"), delete(revoke_device))
         .route(&at("/devices/{id}/sign"), post(vouch_device))
         .route(&at("/secrets/stale"), get(stale))
+        .route(&at("/p/{project}/secrets-copy"), get(copy_check))
         .route(
             &at("/p/{project}/secrets-allow"),
             get(allowed_globals).post(change_allowed_globals),
@@ -324,6 +325,35 @@ async fn recipients(State(app): Shared, viewer: Viewer, Path(params): Params) ->
     blocking(move || {
         match with_db(&app, |db| {
             db.recipients(&actor, &scope_of(&actor, &params)?)
+        }) {
+            Ok(found) => Json(found).into_response(),
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct CopyQuery {
+    from: String,
+}
+
+// Whether a machine may copy the secrets of an old project name into this
+// one: a server stage of the rename closes it to the same people and
+// devices first.
+async fn copy_check(
+    State(app): Shared,
+    viewer: Viewer,
+    Path(project): Path<String>,
+    Query(q): Query<CopyQuery>,
+) -> Response {
+    let actor = match reader(viewer) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        match with_db(&app, |db| {
+            ag_core::server::rename::copy_check(&app.home, db, &actor, &q.from, &project)
         }) {
             Ok(found) => Json(found).into_response(),
             Err(e) => failed(&app, &e),

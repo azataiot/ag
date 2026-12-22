@@ -440,6 +440,14 @@ impl Db {
         new: &NewSecretVersion,
     ) -> Result<SecretVersion> {
         self.check_scope(by, scope)?;
+        if let SecretScope::Project(project) = scope
+            && new.kind != Some(SecretKind::Deleted)
+            && let Some(to) = crate::server::rename::renamed_to(self, project)?
+        {
+            return Err(Error::conflict(format!(
+                "{project} has a staged rename to {to}, so it takes only a delete until the rename ends: write the value after the rename ends"
+            )));
+        }
         let kind = self.check_new(scope, new)?;
         self.writing_device(by, new.device)?;
         let ciphertext = new
@@ -592,6 +600,23 @@ impl Db {
         Ok(all
             .into_iter()
             .filter(|v| envs.is_empty() || envs.contains(&v.env.as_str()))
+            .collect())
+    }
+
+    // The secrets of a scope that a delete did not end, as env/name.
+    pub(super) fn live_secrets(&self, scope: &SecretScope) -> Result<Vec<String>> {
+        let mut by_name: std::collections::BTreeMap<(String, String), Vec<SecretVersion>> =
+            std::collections::BTreeMap::new();
+        for version in self.versions_of(scope, &[], false)? {
+            by_name
+                .entry((version.env.clone(), version.name.clone()))
+                .or_default()
+                .push(version);
+        }
+        Ok(by_name
+            .into_iter()
+            .filter(|(_, versions)| in_use(versions).is_some_and(|v| v.kind != SecretKind::Deleted))
+            .map(|((env, name), _)| format!("{env}/{name}"))
             .collect())
     }
 

@@ -12,6 +12,79 @@ fn text(out: &std::process::Output) -> String {
 }
 
 #[test]
+fn a_project_gets_a_new_name_on_the_server() {
+    let sb = Sandbox::new();
+    let data = sb.root.join("server-data");
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data.to_str().unwrap()];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let plan = data.join("projects/alpha/docs/plan");
+    std::fs::create_dir_all(&plan).unwrap();
+    std::fs::write(plan.join("index.md"), "# Plan\n").unwrap();
+
+    let missing = ag(&["project", "stage", "delta", "gamma"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no project delta"));
+    let unstaged = ag(&["project", "rename", "alpha", "gamma"]);
+    assert!(!unstaged.status.success());
+    assert!(
+        String::from_utf8_lossy(&unstaged.stderr).contains("ag server project stage alpha gamma")
+    );
+
+    let staged = text(&ag(&["project", "stage", "alpha", "gamma"]));
+    assert!(
+        staged.starts_with("staged gamma for alpha: 0 grants"),
+        "{staged}"
+    );
+    let state = text(&ag(&["project", "state", "alpha", "gamma"]));
+    assert!(state.contains("rename alpha to gamma: staged"), "{state}");
+    assert!(state.contains("folder: at alpha"), "{state}");
+    assert!(state.contains("ready to copy: yes"), "{state}");
+    assert!(state.contains("ready to rename: yes"), "{state}");
+
+    let index_lock = data.join(".git/index.lock");
+    std::fs::write(&index_lock, "").unwrap();
+    let stopped = ag(&["project", "rename", "alpha", "gamma"]);
+    assert!(!stopped.status.success());
+    assert!(String::from_utf8_lossy(&stopped.stderr).contains("committed"));
+    let committed = text(&ag(&["project", "state", "alpha", "gamma"]));
+    assert!(
+        committed.contains("rename alpha to gamma: committed"),
+        "{committed}"
+    );
+    assert!(
+        committed.contains("the rename is committed: run `ag server project rename alpha gamma`"),
+        "{committed}"
+    );
+    let refused = ag(&["start", "--listen", "127.0.0.1:0"]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("stopped before its end"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    std::fs::remove_file(&index_lock).unwrap();
+
+    let renamed = text(&ag(&["project", "rename", "alpha", "gamma"]));
+    assert!(
+        renamed.starts_with("renamed project alpha to gamma: its folder and 0 rows"),
+        "{renamed}"
+    );
+    assert!(renamed.contains("name = \"gamma\""), "{renamed}");
+    assert!(data.join("projects/gamma/docs/plan/index.md").is_file());
+    assert!(!data.join("projects/alpha").exists());
+    let after = text(&ag(&["project", "state", "alpha", "gamma"]));
+    assert!(
+        after.contains("rename alpha to gamma: not staged"),
+        "{after}"
+    );
+    assert!(after.contains("folder: at gamma"), "{after}");
+}
+
+#[test]
 fn a_server_gets_people_and_tokens() {
     let sb = Sandbox::new();
     let data = sb.root.join("server-data");

@@ -125,6 +125,10 @@ pub enum SecretsAction {
     Disallow { name: String },
     /// Re-encrypt every secret to the current recipients
     Rotate,
+    /// Ask the server whether the secrets of an old project name may be
+    /// copied into this one: it exits 1 until a stage of the rename closes
+    /// this name to the same people and devices
+    CopyCheck { from: String },
 }
 
 pub struct Outcome {
