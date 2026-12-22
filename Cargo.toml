@@ -4,7 +4,7 @@ members = ["crates/core", "crates/skillcheck", "apps/cli"]
 
 [workspace.package]
 edition = "2024"
-version = "0.26.0"
+version = "0.26.1"
 license = "MIT OR Apache-2.0"
 publish = false
 
