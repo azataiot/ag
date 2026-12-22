@@ -5549,6 +5549,49 @@ fn user_docs_that_the_server_cannot_read_keep_their_copies_on_every_machine() {
     copies_stay("user", &["--user"], "/");
 }
 
+// The server may lose a folder after it listed the docs in it.
+#[test]
+fn a_doc_that_is_lost_between_its_listing_and_its_read_keeps_its_copies() {
+    use ag_core::{Home, search};
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new();
+    let data = sb.server_data();
+    let docs = data.data.join("projects/demo/docs");
+    for name in ["plan", "notes", "third"] {
+        std::fs::create_dir_all(docs.join(name)).unwrap();
+        std::fs::write(docs.join(name).join("index.md"), format!("# {name}\n")).unwrap();
+    }
+    let server = data.start(&sb);
+    sb.connect(&server, "dev");
+    let list = || sb.az("dev", &sb.root, &["docs", "list", "--project", "demo"]);
+    assert!(text(&list()).contains("plan"));
+    let copy = find_file(&sb.root, "mirror/docs/projects/demo/docs/plan/index.md").unwrap();
+    let copies = copy.parent().unwrap().parent().unwrap();
+    let mode = |mode| {
+        std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+
+    let home = Home {
+        root: server.data.clone(),
+    };
+    let mut listed = Vec::new();
+    let rebuilt = search::rebuild_with(&home, |path| {
+        listed.push(path.to_path_buf());
+        mode(0o000);
+        Ok(std::fs::read_to_string(path)?)
+    });
+    mode(0o755);
+    assert_eq!(listed.len(), 3, "{listed:?}");
+    let said = text(&list());
+    for name in ["plan", "notes", "third"] {
+        assert!(copies.join(name).join("index.md").is_file(), "{name}");
+        assert!(said.contains(name), "{said}");
+    }
+    assert_eq!(rebuilt.unwrap().unreadable.len(), 3);
+    let (_, page) = server.get("/p/demo");
+    assert!(page.contains("could not be read"), "{page}");
+}
+
 fn copies_stay(scope: &str, flags: &[&str], shown: &str) {
     use std::os::unix::fs::PermissionsExt;
     let sb = Sandbox::new();

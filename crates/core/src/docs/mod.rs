@@ -417,7 +417,7 @@ pub fn docs(home: &Home, scope: Scope) -> Result<Listed<Doc>> {
         .map(|(path, why)| format!("{}: {why}", path.display()))
         .collect();
     let mut out = Vec::new();
-    for DocFile { name, path } in files.items {
+    for DocFile { name, path, .. } in files.items {
         let meta = match std::fs::read_to_string(&path) {
             Ok(text) => frontmatter(&text),
             Err(e) => {
@@ -437,6 +437,7 @@ pub fn docs(home: &Home, scope: Scope) -> Result<Listed<Doc>> {
 pub(crate) struct DocFile {
     pub name: String,
     pub path: PathBuf,
+    pub stat: std::fs::Metadata,
 }
 
 // The docs of a folder, and the doc folders in it that could not be looked
@@ -468,18 +469,19 @@ pub(crate) fn doc_files(home: &Home, scope: Scope) -> Result<DocFiles> {
             continue;
         }
         let index = path.join(INDEX);
-        match std::fs::symlink_metadata(&index) {
-            Ok(m) if m.is_file() => {}
+        let stat = match std::fs::symlink_metadata(&index) {
+            Ok(m) if m.is_file() => m,
             Ok(_) => continue,
             Err(e) if absent(&e) => continue,
             Err(e) => {
                 unreadable.push((path, e.to_string()));
                 continue;
             }
-        }
+        };
         out.push(DocFile {
             name: file,
             path: index,
+            stat,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -510,6 +512,18 @@ pub fn rules_not_doc(name: &str, e: Error) -> Error {
 }
 
 pub fn find(home: &Home, scope: Scope, name: &str) -> Result<Doc> {
+    find_read(home, scope, name).map(|found| found.doc)
+}
+
+// A doc with the text its fields come from, and its file as it was just
+// before that read.
+pub(crate) struct Found {
+    pub doc: Doc,
+    pub text: String,
+    pub stat: std::fs::Metadata,
+}
+
+pub(crate) fn find_read(home: &Home, scope: Scope, name: &str) -> Result<Found> {
     check_part(name)?;
     let dir = docs_dir(home, scope)?;
     let label = scope.label();
@@ -519,22 +533,26 @@ pub fn find(home: &Home, scope: Scope, name: &str) -> Result<Doc> {
     let missing = || Error::not_found(format!("{label} has no doc {name:?}"));
     let folder = dir.join(name);
     let index = folder.join(INDEX);
-    for (path, want_dir) in [(&folder, true), (&index, false)] {
-        match std::fs::symlink_metadata(path) {
-            Ok(m) if m.is_dir() == want_dir && (want_dir || m.is_file()) => {}
-            Ok(_) => return Err(missing()),
-            Err(e) if absent(&e) => return Err(missing()),
-            Err(e) => return Err(Error::io(path, e)),
-        }
+    let stat = |path: &Path| match std::fs::symlink_metadata(path) {
+        Ok(m) => Ok(m),
+        Err(e) if absent(&e) => Err(missing()),
+        Err(e) => Err(Error::io(path, e)),
+    };
+    if !stat(&folder)?.is_dir() {
+        return Err(missing());
+    }
+    let stat = stat(&index)?;
+    if !stat.is_file() {
+        return Err(missing());
     }
     let path = stored_path(home, &index);
     let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
-    let meta = frontmatter(&text);
-    Ok(Doc {
+    let doc = Doc {
         name: name.to_string(),
         path,
-        meta,
-    })
+        meta: frontmatter(&text),
+    };
+    Ok(Found { doc, text, stat })
 }
 
 fn absent(e: &std::io::Error) -> bool {
@@ -568,10 +586,14 @@ fn list_field(doc: &Doc, key: &str) -> Vec<String> {
 }
 
 pub fn read(doc: &Doc) -> Result<String> {
-    if is_link(&doc.path) {
+    read_file(&doc.path)
+}
+
+pub(crate) fn read_file(path: &Path) -> Result<String> {
+    if is_link(path) {
         return Err(Error::new("the doc is a symlink"));
     }
-    Ok(std::fs::read_to_string(&doc.path)?)
+    Ok(std::fs::read_to_string(path)?)
 }
 
 fn slugify(text: &str) -> String {
