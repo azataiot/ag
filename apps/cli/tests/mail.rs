@@ -1121,6 +1121,112 @@ fn mail_wakes_a_closed_session_through_a_runner_and_an_idle_pane_through_rex() {
     assert!(agents.contains("@pane\tAna\tlive\tworking"), "{agents}");
 }
 
+// A wake answers with the name whose route it set, also for a session that
+// holds the name in a room only.
+#[test]
+fn mail_wake_answers_with_the_name_it_set_for_a_room_only_holder() {
+    let sb = Sandbox::new();
+    let data_dir = sb.root.join("server-data");
+    let data = data_dir.to_str().unwrap();
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let ana = text(&ag(&["person", "add", "Ana"]))
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    std::fs::create_dir_all(data_dir.join("projects/demo/docs")).unwrap();
+    let server = start(&sb, data);
+    let api = api(&server.base);
+    api.ok(
+        "POST",
+        "/p/demo/rooms",
+        &ana,
+        json!({"name": "fix", "purpose": "Fix login", "members": []}),
+    );
+
+    let cli = |session: Option<&str>, args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut command = sb.command(env!("CARGO_BIN_EXE_ag"), "dev", &sb.root, args);
+        if let Some(session) = session {
+            command.env("CLAUDE_CODE_SESSION_ID", session);
+        }
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    text(&cli(
+        None,
+        &["remote", "set", &server.base, "--machine", "dev"],
+        "",
+    ));
+    text(&cli(None, &["remote", "login"], &format!("{ana}\n")));
+    let wake = |session: &str, block: &str| {
+        text(&cli(
+            Some(session),
+            &[
+                "mail",
+                "wake",
+                "captain",
+                "rex",
+                "--block",
+                block,
+                "--project",
+                "demo",
+            ],
+            "",
+        ))
+    };
+
+    text(&cli(
+        Some("c-1"),
+        &[
+            "mail",
+            "name",
+            "captain",
+            "--room",
+            "fix",
+            "--project",
+            "demo",
+        ],
+        "",
+    ));
+    let set = wake("c-1", "pane-1");
+    assert!(set.starts_with("@captain in fix\t"), "{set}");
+    assert!(set.contains("wakes by rex in pane-1"), "{set}");
+
+    // Another session holds the same name for the whole project: the answer
+    // is still the room's name, and the other keeps its route.
+    text(&cli(
+        Some("c-2"),
+        &["mail", "name", "captain", "--project", "demo"],
+        "",
+    ));
+    let set = wake("c-1", "pane-2");
+    assert!(set.starts_with("@captain in fix\t"), "{set}");
+    assert!(set.contains("wakes by rex in pane-2"), "{set}");
+    let agents = text(&cli(None, &["mail", "agents", "--project", "demo"], ""));
+    let whole = agents
+        .lines()
+        .find(|l| l.starts_with("@captain\t"))
+        .unwrap_or_else(|| panic!("{agents}"));
+    assert!(!whole.contains("wakes by rex"), "{agents}");
+}
+
 #[test]
 fn a_person_reads_and_writes_mail_and_steers_rooms_in_the_browser() {
     let sb = Sandbox::new();

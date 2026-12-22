@@ -569,7 +569,8 @@ impl Db {
     }
 
     // How mail reaches an agent: its own session, or the person behind it.
-    // A Rex wake names the block (pane) that the agent runs in.
+    // A Rex wake names the block (pane) that the agent runs in. Gives back a
+    // holding that this call set, the one for the whole project first.
     pub fn set_agent_wake(
         &self,
         by: &Actor,
@@ -577,7 +578,7 @@ impl Db {
         name: &str,
         wake: &str,
         rex_block: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<AgentName> {
         if let Some(block) = rex_block {
             super::wake::check_block(block)?;
         }
@@ -613,7 +614,10 @@ impl Db {
                 params![project, name, wake, rex_block, session],
             )
             .map_err(sql)?;
-        Ok(())
+        self.agent_rows(project, name)?
+            .into_iter()
+            .find(|h| session.is_none() || h.session.as_deref() == session)
+            .ok_or_else(|| Error::new("the wake route was not kept"))
     }
 
     // ---- rooms -------------------------------------------------------
