@@ -11,7 +11,7 @@
 // and a deleted room can be restored for 30 days before its messages go;
 // the event log keeps who did what.
 //
-// A member is written as a person's name, such as `Azat`, or an agent's
+// A member is written as a person's name, such as `Ana`, or an agent's
 // name in the project, such as `@opus`. An agent's name outlives its
 // session: a new session that takes the name gets the mail left for it.
 // A name is taken for the whole project or for one room alone, so two
