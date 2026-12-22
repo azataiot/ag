@@ -635,6 +635,7 @@ fn a_doc_or_a_folder_that_cannot_be_read_makes_the_page_partial_for_its_readers(
         std::fs::set_permissions(&path, open).unwrap();
         assert!(read, "{}", path.display());
         assert!(ana.1, "{}: {}", path.display(), needs(&ana.0));
+        assert!(row(&ana.0, "locked title").contains("awaiting approval"));
         assert!(!sam.1 && sam.0.contains(CLEAR), "{}", needs(&sam.0));
         store.reindex();
         assert_eq!(rows(&store.inbox()).len(), 1);
@@ -657,12 +658,22 @@ fn a_write_that_the_index_did_not_take_makes_the_page_partial() {
     let (html, partial) = store.partial(&store.ana);
     assert!(partial, "{}", needs(&html));
     assert!(!store.partial(&store.sam).1);
+
+    // A list without the new doc would make machines delete their copies.
+    let list = |token: &str| call(&store.server, "GET", "/p/demo/docs", token, json!({}));
+    assert_eq!(list(&store.ana).0, 200);
+    let body = json!({"text": text, "base": "new"});
+    ok(&store.server, "PUT", "/p/demo/docs/fresh", &store.ana, body);
+    let (status, said) = list(&store.ana);
+    assert_eq!(status, 500, "{said}");
+    assert!(said.to_string().contains("docs/fresh"), "{said}");
     rusqlite::Connection::open(&index)
         .unwrap()
         .execute_batch("ALTER TABLE lost_doc_tags RENAME TO doc_tags")
         .unwrap();
     store.reindex();
-    assert_eq!(rows(&store.inbox()).len(), 1);
+    assert_eq!(rows(&store.inbox()).len(), 2);
+    assert_eq!(list(&store.ana).0, 200);
 }
 
 // The names of the filters over what waits, in order.
@@ -773,10 +784,21 @@ fn a_linked_doc_that_cannot_be_read_is_named_and_one_that_is_gone_is_not() {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
         store.reindex();
     };
+    // What is known of it stays, and still waits.
     locked(0o000);
     store.read(store.mail("Answer in /p/demo/docs/asks"));
-    let (_, html) = page_as(&store.server, "/", &store.ana);
-    assert!(!html.contains(CLEAR), "{}", needs(&html));
+    let (html, partial) = store.partial(&store.ana);
+    assert!(partial, "{}", needs(&html));
+    assert!(row(&html, "Answer in /p/demo/docs/asks").contains("asks you a question"));
+
+    // Of one that was never read, nothing is known but its name.
+    let index = store.server.data.join("index.sqlite");
+    rusqlite::Connection::open(&index)
+        .unwrap()
+        .execute("DELETE FROM doc_rows", [])
+        .unwrap();
+    store.reindex();
+    let (html, _) = store.partial(&store.ana);
     assert!(
         needs(&html).contains("Mail could not be read"),
         "{}",
@@ -789,6 +811,26 @@ fn a_linked_doc_that_cannot_be_read_is_named_and_one_that_is_gone_is_not() {
     );
     locked(0o644);
     assert_eq!(rows(&store.inbox()).len(), 1);
+}
+
+// A disk that takes `Plan` for `plan` opens such a link, so the inbox knows
+// the doc by the name it is stored under.
+#[test]
+fn a_link_in_another_case_is_the_doc_it_opens() {
+    let store = Store::new(|data| {
+        doc(data, "demo", "plan", "awaiting_approval", "Text.");
+        doc(data, "demo", "asks", "draft", QUESTION);
+    });
+    if !store.server.data.join("projects/demo/docs/PLAN").exists() {
+        return;
+    }
+    store.mail("Please read /p/demo/docs/Plan");
+    store.read(store.mail("Answer in /p/demo/docs/Asks or /p/demo/docs/asks"));
+    let (html, partial) = store.partial(&store.ana);
+    assert!(!partial, "{}", needs(&html));
+    assert_eq!(rows(&html).len(), 2, "{}", needs(&html));
+    assert!(row(&html, "plan title").contains("Mail #1 from Sam"));
+    assert!(row(&html, "Answer in").contains("asks you a question"));
 }
 
 // A doc put in the data folder by hand has no row until the next reindex.

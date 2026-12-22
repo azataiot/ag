@@ -8,7 +8,7 @@ use super::docs::{DocLists, Entry, Window};
 use super::mail::Waiting;
 use super::{App, Unindexed, Viewer, approvals, mail};
 use crate::view::{self, Also, Kind, Row, TagLook};
-use ag_core::search::{Catalog, Listing};
+use ag_core::search::{Catalog, Listing, Unread};
 use ag_core::server::db::Approval;
 use ag_core::{Error, docs};
 
@@ -176,19 +176,16 @@ impl Inbox {
 
     // The docs that wait, the doc lists, and what of either is not known for
     // sure: a doc that could not be read in full may wait and not be here.
-    fn read_docs(&mut self, app: &App, catalog: &Catalog, window: &Window, why: &mut Vec<String>) {
-        // Before the catalog's first read: a doc leaves this record when the
-        // index has it, and the catalog may be older than that.
-        let missed: Vec<(String, Unindexed)> = app
-            .unindexed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .map(|(folder, missed)| (folder.clone(), missed.clone()))
-            .collect();
-        let listing = Listing::Inbox(&self.projects);
+    fn read_docs(
+        &mut self,
+        catalog: &Catalog,
+        unread: ag_core::Result<Vec<Unread>>,
+        missed: Vec<(String, Unindexed)>,
+        window: &Window,
+        why: &mut Vec<String>,
+    ) {
         let mut unsure = Vec::new();
-        match catalog.unread(listing) {
+        match unread {
             Ok(found) => {
                 for u in found {
                     why.push(u.why);
@@ -205,6 +202,7 @@ impl Inbox {
                 unsure.push(folder);
             }
         }
+        let listing = Listing::Inbox(&self.projects);
         match catalog.needs(listing) {
             Ok(rows) => {
                 for row in rows {
@@ -285,11 +283,12 @@ impl Inbox {
 // What waits may pass from one source to another, as a mail's question that
 // becomes a doc to approve. So the sources are read in one state: nothing
 // here writes mail, approvals or access while the database is held, and the
-// catalog keeps the state of its first read, which comes after.
+// catalog keeps the state of its first read, which comes in that time.
 pub(super) fn find(app: &App, viewer: &Viewer, window: &Window) -> ag_core::Result<Inbox> {
     let Some(by) = &viewer.0 else {
         return Err(Error::permission("this request needs a token"));
     };
+    let missed = app.missed();
     let catalog = Catalog::open(&app.home);
     let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
     let reach = db.reach(by)?;
@@ -297,6 +296,13 @@ pub(super) fn find(app: &App, viewer: &Viewer, window: &Window) -> ag_core::Resu
         projects: reach.readable(docs::projects(&app.home)?),
         ..Inbox::default()
     };
+    let unread = catalog
+        .as_ref()
+        .map(|c| c.unread(Listing::Inbox(&inbox.projects)));
+    let decide = approvals::to_decide(&db, &reach, by);
+    let (found, no_mail) = mail::waiting(&db, &app.home, catalog.as_ref().ok(), by);
+    // Every other request waits for the database, so the rest does without.
+    drop(db);
     let mut why = Vec::new();
     match docs::unservable_projects(&app.home) {
         Ok(names) => why.extend(names.iter().filter(|p| reach.reads(p)).map(|p| {
@@ -306,19 +312,18 @@ pub(super) fn find(app: &App, viewer: &Viewer, window: &Window) -> ag_core::Resu
         })),
         Err(e) => why.push(e.to_string()),
     }
-    match &catalog {
-        Ok(catalog) => inbox.read_docs(app, catalog, window, &mut why),
-        Err(e) => why.push(e.to_string()),
+    match (&catalog, unread) {
+        (Ok(catalog), Ok(unread)) => inbox.read_docs(catalog, unread, missed, window, &mut why),
+        (Err(e), _) | (_, Err(e)) => why.push(e.to_string()),
     }
     inbox.fail(DOCS, why);
-    match approvals::to_decide(&db, &reach, by) {
+    match decide {
         Ok(found) => inbox
             .items
             .extend(found.into_iter().map(|a| Item::of(What::Approval(a)))),
         Err(e) => inbox.fail(APPROVALS, vec![e.to_string()]),
     }
-    let (found, why) = mail::waiting(&db, &app.home, catalog.as_ref().ok(), by);
-    inbox.fail(MAIL, why);
+    inbox.fail(MAIL, no_mail);
     let mut own = Vec::new();
     for m in found {
         let at = inbox.points_at(&m);

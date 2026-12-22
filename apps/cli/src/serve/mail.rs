@@ -805,7 +805,7 @@ pub(super) fn waiting(
         }
         let pointer = Pointer {
             asks: !row.answered && row.questions > 0,
-            docs: doc_asks::linked_docs(&m.body, &m.project),
+            docs: asks.names(&m.body, &m.project),
             asking: row
                 .docs
                 .iter()
