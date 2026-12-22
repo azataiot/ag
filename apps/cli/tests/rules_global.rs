@@ -133,6 +133,77 @@ fn rules_install_never_overwrites_an_older_backup() {
 }
 
 #[test]
+fn an_install_during_another_install_is_refused_before_anything_moves() {
+    let s = Sandbox::new();
+    let _server = serve(&s, Some(RULES));
+    let home = user_home(&s);
+    write(&home.join(".claude/CLAUDE.md"), "my rules\n");
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    let other = std::fs::File::open(home.join(".claude")).unwrap();
+    other.try_lock().unwrap();
+
+    for args in [
+        &["rules", "install", "--all"][..],
+        &["rules", "install", "claude"],
+        &["hooks", "install", "--all", "--rules"],
+    ] {
+        let out = s.az("east", &s.root, args);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(
+            stderr(&out).contains("another install"),
+            "{args:?}: {}",
+            stderr(&out)
+        );
+        let names = |dir: &str| {
+            std::fs::read_dir(home.join(dir))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(".claude"), ["CLAUDE.md"], "{args:?}");
+        assert!(names(".codex").is_empty(), "{args:?}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap(),
+        "my rules\n"
+    );
+
+    drop(other);
+    assert_ok(&s.az("east", &s.root, &["rules", "install", "--all"]));
+    assert_eq!(
+        std::fs::read_to_string(home.join(".claude/CLAUDE.md.before-a3t")).unwrap(),
+        "my rules\n"
+    );
+}
+
+#[test]
+fn two_agents_that_share_a_folder_do_not_wait_for_each_other() {
+    let s = Sandbox::new();
+    let _server = serve(&s, Some(RULES));
+    let shared = user_home(&s).join(".claude");
+    std::fs::create_dir_all(&shared).unwrap();
+
+    let out = s
+        .command(
+            env!("CARGO_BIN_EXE_ag"),
+            "east",
+            &s.root,
+            &["rules", "install", "--all"],
+        )
+        .env("CODEX_HOME", &shared)
+        .output()
+        .unwrap();
+    assert_ok(&out);
+    for name in ["CLAUDE.md", "AGENTS.md"] {
+        assert_eq!(
+            std::fs::read_link(shared.join(name)).unwrap(),
+            source(&s, "east"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn doctor_warns_when_the_global_rules_are_too_large_for_an_agent() {
     let s = Sandbox::new();
     let _server = serve(&s, Some(&"rule\n".repeat(5000)));

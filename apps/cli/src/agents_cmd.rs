@@ -300,6 +300,10 @@ pub fn hooks(home: &Home, action: HooksAction) -> Result<Vec<String>> {
     } else {
         None
     };
+    let install = mirror
+        .as_ref()
+        .map(|mirror| rules::GlobalInstall::begin(mirror, &agents, &user_home))
+        .transpose()?;
     // Every change is judged before the first write, so a refusal
     // leaves each agent as it was.
     let mut edits = hooks_install::Edits::default();
@@ -313,8 +317,8 @@ pub fn hooks(home: &Home, action: HooksAction) -> Result<Vec<String>> {
                 &mut edits, home, agent, &user_home,
             )?);
         }
-        if let Some(mirror) = &mirror {
-            rules::check_global(mirror, agent, &user_home)?;
+        if let Some(install) = &install {
+            install.check(agent)?;
         }
     }
     for &agent in agents.iter().filter(|_| mirror.is_some()) {
@@ -327,9 +331,9 @@ pub fn hooks(home: &Home, action: HooksAction) -> Result<Vec<String>> {
         }
     }
     edits.write()?;
-    if let Some(mirror) = &mirror {
+    if let Some(install) = &install {
         for &agent in &agents {
-            lines.push(rules::install_global(mirror, agent, &user_home)?);
+            lines.push(install.link(agent)?);
         }
     }
     Ok(lines)
@@ -339,9 +343,11 @@ pub fn hooks(home: &Home, action: HooksAction) -> Result<Vec<String>> {
 // copy of the server's.
 pub fn install_rules(mirror: &Home, agent: Option<String>, all: bool) -> Result<Vec<String>> {
     let user_home = ag_core::home::user_home()?;
-    chosen_agents(agent, all)?
+    let agents = chosen_agents(agent, all)?;
+    let install = rules::GlobalInstall::begin(mirror, &agents, &user_home)?;
+    agents
         .into_iter()
-        .map(|agent| rules::install_global(mirror, agent, &user_home))
+        .map(|agent| install.link(agent))
         .collect()
 }
 
