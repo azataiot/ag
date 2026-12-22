@@ -1,24 +1,26 @@
+{# Who did it, by the agent alone: a list repeats one person and one machine
+   on every row, so they are in the title and on the item's own page. #}
+{% macro by(who) %}<span class="dot-sep" dir="auto" title="{{ who.full }}">{{ who.shown }}</span>{% endmacro %}
+
 {% macro badge(b) %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endmacro %}
 
 {% macro row(r) %}
-<li{% if !r.reason_kind.is_empty() %} data-reason="{{ r.reason_kind }}{% if !r.also.is_empty() %} mail{% endif %}"{% endif %}><a class="row" data-ui-key="doc-row" data-ui-item="{{ r.href }}" data-ui-label="{{ r.title }}" href="{{ r.href }}">
-<span class="kind {{ r.kind.class }}" title="{{ r.kind.label }}" aria-hidden="true">{{ r.kind.letter }}</span>
+<li><a class="row" data-ui-key="doc-row" data-ui-item="{{ r.href }}" data-ui-label="{{ r.title }}" href="{{ r.href }}">
 <span class="row-main">
 <span class="row-title" dir="auto">{{ r.title }}</span>
 <span class="row-meta">
-{%- if let Some(reason) = r.reason %}<span class="badge attn">{{ reason }}</span>{% else %}{% if let Some(b) = r.status %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}{% endif %}
-{%- if let Some(b) = r.work %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}
-{%- if r.linked %}<span class="badge linked">linked</span>{% endif %}
-{%- if let Some(d) = r.disposition %}<span class="badge disposition">{{ d }}</span>{% endif %}
+{%- if let Some(ctx) = r.context %}<span dir="auto">{{ ctx }}</span>{% endif %}
 <span>{{ r.kind.label }}</span>
-{%- if let Some(ctx) = r.context %}<span class="dot-sep">{{ ctx }}</span>{% endif %}
-{%- if r.open > 0 && r.reason.is_none() %}<span class="dot-sep">{{ r.open }} open</span>{% endif %}
+{%- if let Some(b) = r.status %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}
+{%- if let Some(b) = r.work %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}
+{%- if r.linked %}<span>linked</span>{% endif %}
+{%- if let Some(d) = r.disposition %}<span class="badge disposition">{{ d }}</span>{% endif %}
+{%- if r.open > 0 %}<span>{{ r.open }} open</span>{% endif %}
 {%- call tag_spans(r.tags) %}{% endcall %}
 </span>
 </span>
-<span class="row-side"><time title="{{ r.when.full }}">{{ r.when.short }}</time><span class="chev" aria-hidden="true"></span></span>
-</a>
-{%- for a in r.also %}<a class="row-also" href="{{ a.href }}" dir="auto">{{ a.label }}</a>{% endfor %}</li>
+<span class="row-side"><time title="{{ r.when.full }}">{{ r.when.short }}</time></span>
+</a></li>
 {% endmacro %}
 
 {# A row is one link, so its tag chips are spans that base.js opens as a

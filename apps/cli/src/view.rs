@@ -34,9 +34,11 @@ pub struct Layout {
     pub ui_feedback_href: &'static str,
     pub agent_prompt: Option<String>,
     pub shell_script_href: &'static str,
-    // The sidebar entry this page belongs to: inbox, board, approvals or
-    // search. Empty for a project's pages, which the sidebar marks itself.
+    // The page's own name in the navigation, such as inbox, board or
+    // approvals. Empty for a project's pages, which the sidebar marks itself.
     pub section: &'static str,
+    // The top bar shows the title as the page's heading, not the crumbs.
+    pub headed: bool,
     // An ag server that mounts old stores read-only has a Legacy entry.
     pub legacy: bool,
     pub side: std::sync::Arc<crate::serve::side::Side>,
@@ -64,6 +66,7 @@ impl Layout {
             agent_prompt: None,
             shell_script_href: &assets::SHELL_JS.href,
             section: "",
+            headed: false,
             legacy: LEGACY_MODE.load(std::sync::atomic::Ordering::Relaxed),
             side: crate::serve::side::current(),
             inbox: None,
@@ -73,6 +76,26 @@ impl Layout {
     pub fn with_section(mut self, section: &'static str) -> Self {
         self.section = section;
         self
+    }
+
+    pub fn headed(mut self) -> Self {
+        self.headed = true;
+        self
+    }
+
+    // What a sidebar link says of this page: that it is the page, or that
+    // the page is one of those it leads to.
+    pub fn current(&self, link: &str) -> Option<&'static str> {
+        if self.section == link {
+            return Some("page");
+        }
+        let under = match self.section {
+            "tasks" | "agents" | "runs" => "board",
+            "secrets" | "notifications" | "admin" | "approvals" | "tags" | "legacy"
+            | "feedback" | "ui-feedback" => "settings",
+            _ => return None,
+        };
+        (under == link).then_some("true")
     }
 
     pub fn with_agent_prompt(mut self, prompt: String) -> Self {
@@ -151,6 +174,62 @@ pub fn sheet_prompt(title: &str, project: &str, name: &str) -> String {
 
 const PROMPT_END: &str =
     "If neither ag nor az is there, or it has no brief command, stop and tell me.";
+
+// Who did something: "Ana", or "claude, started by Ana, on dev". It shows in
+// full until `tell_apart` finds what a list can leave out.
+pub struct Who {
+    pub full: String,
+    pub shown: String,
+}
+
+impl Who {
+    pub fn new(full: String) -> Who {
+        Who {
+            shown: full.clone(),
+            full,
+        }
+    }
+
+    // None for a person.
+    fn seat(&self) -> Option<Seat> {
+        let (agent, rest) = self.full.split_once(", started by ")?;
+        let (person, machine) = match rest.split_once(", on ") {
+            Some((person, machine)) => (person, Some(machine)),
+            None => (rest, None),
+        };
+        Some(Seat {
+            agent: agent.to_string(),
+            person: person.to_string(),
+            machine: machine.map(str::to_string),
+        })
+    }
+}
+
+struct Seat {
+    agent: String,
+    person: String,
+    machine: Option<String>,
+}
+
+// Leaves out the person and the machine of each agent in a list where all
+// of its agents have the same one.
+pub fn tell_apart<'a>(all: impl IntoIterator<Item = &'a mut Who>) {
+    let seats: Vec<(&mut Who, Seat)> = all
+        .into_iter()
+        .filter_map(|who| who.seat().map(|seat| (who, seat)))
+        .collect();
+    let people = seats.windows(2).any(|w| w[0].1.person != w[1].1.person);
+    let machines = seats.windows(2).any(|w| w[0].1.machine != w[1].1.machine);
+    for (who, seat) in seats {
+        who.shown = seat.agent;
+        if people {
+            who.shown += &format!(", started by {}", seat.person);
+        }
+        if let Some(machine) = seat.machine.filter(|_| machines) {
+            who.shown += &format!(", on {machine}");
+        }
+    }
+}
 
 pub struct Ago {
     pub short: String,
@@ -311,41 +390,15 @@ pub struct Row {
     pub status: Option<Badge>,
     pub work: Option<Badge>,
     pub context: Option<String>,
-    pub reason: Option<String>,
-    pub reason_kind: &'static str,
     pub linked: bool,
     pub disposition: Option<String>,
     pub open: usize,
     pub when: Ago,
-    // Links of their own under the row.
-    pub also: Vec<Also>,
 }
 
 pub struct Also {
     pub href: String,
     pub label: String,
-}
-
-impl Row {
-    // A row with a title and a time, for what is not a doc.
-    pub fn plain(href: String, title: String, when: Ago) -> Row {
-        Row {
-            href,
-            title,
-            kind: kind(""),
-            tags: Vec::new(),
-            status: None,
-            work: None,
-            context: None,
-            reason: None,
-            reason_kind: "",
-            linked: false,
-            disposition: None,
-            open: 0,
-            when,
-            also: Vec::new(),
-        }
-    }
 }
 
 pub struct Person {

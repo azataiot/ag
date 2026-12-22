@@ -113,21 +113,24 @@ fn render_list(app: &App, viewer: &Viewer, project: Option<String>) -> Response 
     let now = view::now();
     let (ended, going): (Vec<&Run>, Vec<&Run>) = runs.iter().partition(|r| r.state.ended());
     let ended_total = ended.len();
+    let mut going: Vec<RunRow> = going.into_iter().map(|r| run_row(now, r)).collect();
+    let mut ended: Vec<RunRow> = ended
+        .into_iter()
+        .take(ENDED_SHOWN)
+        .map(|r| run_row(now, r))
+        .collect();
+    view::tell_apart(going.iter_mut().chain(&mut ended).map(|r| &mut r.who));
     let mut crumbs = vec![home_crumb()];
     if let Some(p) = &project {
         crumbs.push(project_crumb(p));
     }
     crumbs.push(Crumb::here("Runs"));
     render(RunsPage {
-        layout: Layout::new("Runs", crumbs).with_section("runs"),
+        layout: Layout::new("Runs", crumbs).headed().with_section("runs"),
         project,
         projects,
-        going: going.into_iter().map(|r| run_row(now, r)).collect(),
-        ended: ended
-            .into_iter()
-            .take(ENDED_SHOWN)
-            .map(|r| run_row(now, r))
-            .collect(),
+        going,
+        ended,
         ended_total,
     })
 }

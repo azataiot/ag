@@ -160,7 +160,7 @@ ag docs put handoff handoff.md --user  # write a doc in the user scope
 ag comments handoff --user             # read the comments on user/docs/handoff/index.md
 ```
 
-Name the projects it touches in its frontmatter, as `projects: [myapp, infra]`. The web view shows it at `/u/docs/<doc>`, lists it on the start page, and links it from the page of each project it names.
+Name the projects it touches in its frontmatter, as `projects: [myapp, infra]`. The web view shows it at `/u/docs/<doc>`, lists it on the Docs page under **Your docs**, and links it from the page of each project it names.
 
 ## Sheets and pages
 

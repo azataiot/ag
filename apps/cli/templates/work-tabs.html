@@ -1,0 +1,13 @@
+<nav class="tabs-line" aria-label="Work">
+{%- for (section, name) in [("board", "Board"), ("tasks", "Tasks"), ("agents", "Agents"), ("runs", "Runs")] %}
+<a href="/{{ section }}{% if let Some(p) = project %}?project={{ p }}{% endif %}"{% if layout.section == *section %} class="on" aria-current="page"{% endif %}>{{ name }}</a>
+{%- endfor %}
+</nav>
+{%- if projects.len() > 1 || project.is_some() %}
+<nav class="chips" aria-label="Project">
+<a class="chip{% if project.is_none() %} on{% endif %}" href="/{{ layout.section }}"{% if project.is_none() %} aria-current="page"{% endif %}>All projects</a>
+{%- for p in projects %}
+<a class="chip{% if project.as_deref() == Some(p.as_str()) %} on{% endif %}" href="/{{ layout.section }}?project={{ p }}"{% if project.as_deref() == Some(p.as_str()) %} aria-current="page"{% endif %}>{{ p }}</a>
+{%- endfor %}
+</nav>
+{%- endif %}

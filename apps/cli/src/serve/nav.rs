@@ -3,7 +3,6 @@
 // waits on it. Each tab then holds one event stream, which sends the
 // sidebar again when it changes and tells a live page to patch its rows.
 
-use super::docs::Window;
 use super::{App, Shared, Viewer, blocking, inbox};
 use ag_core::server::db::{Level, RunFilter, TaskFilter, TaskState};
 use axum::extract::State;
@@ -11,6 +10,7 @@ use axum::http::header;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,7 +24,20 @@ const SETTLE: Duration = Duration::from_millis(300);
 #[derive(Serialize, PartialEq)]
 struct Nav {
     projects: Vec<String>,
+    // How much waits for the viewer in each project that has some.
+    waits: BTreeMap<String, usize>,
+    // The projects where more may wait, since a source could not be read.
+    unsure: BTreeSet<String>,
     counts: Counts,
+}
+
+// The sidebar with the state of the server it was read in, for a browser
+// that has no stream.
+#[derive(Serialize)]
+struct Asked {
+    state: String,
+    #[serde(flatten)]
+    nav: Nav,
 }
 
 #[derive(Serialize, Default, PartialEq)]
@@ -46,7 +59,12 @@ struct Counts {
 }
 
 pub(super) async fn nav(State(app): Shared, viewer: Viewer) -> Response {
-    blocking(move || match find(&app, &viewer) {
+    let asked = move |app: &App| {
+        let state = app.server.state()?;
+        let nav = find(app, &viewer)?;
+        Ok(Asked { state, nav })
+    };
+    blocking(move || match asked(&app) {
         Ok(nav) => ([(header::CACHE_CONTROL, "no-store")], axum::Json(nav)).into_response(),
         Err(e) => app.fail_error(&e),
     })
@@ -55,7 +73,7 @@ pub(super) async fn nav(State(app): Shared, viewer: Viewer) -> Response {
 
 fn find(app: &App, viewer: &Viewer) -> ag_core::Result<Nav> {
     let reach = app.reach(viewer)?;
-    let inbox = inbox::find(app, viewer, &Window::default())?;
+    let inbox = inbox::find(app, viewer)?;
     let mut counts = Counts {
         inbox: inbox.items.len(),
         inbox_partial: inbox.partial(),
@@ -84,6 +102,8 @@ fn find(app: &App, viewer: &Viewer) -> ag_core::Result<Nav> {
         .filter(|r| reach.can(&r.project, Level::Read))
         .count();
     Ok(Nav {
+        waits: inbox.by_project(),
+        unsure: inbox.unsure,
         projects: inbox.projects,
         counts,
     })
@@ -91,25 +111,30 @@ fn find(app: &App, viewer: &Viewer) -> ag_core::Result<Nav> {
 
 // One stream per tab: `nav` carries the sidebar whenever it differs from
 // what the tab has, and `changed` says that something was written, so a
-// live page fetches itself and patches the rows that differ.
+// live page fetches itself and patches the rows that differ. The id of both
+// is the state of the server, by which a tab that was away, or whose page
+// was laid out before the stream began, sees that it missed a write.
 pub(super) async fn events(State(app): Shared, viewer: Viewer) -> Response {
     let mode = app.server.clone();
     let mut woken = mode.changed.subscribe();
     let (send, receive) = tokio::sync::mpsc::channel::<Event>(4);
     tokio::spawn(async move {
-        let mut seen: Option<(u64, i64)> = None;
+        let mut seen: Option<String> = None;
         let mut sent: Option<Nav> = None;
         loop {
             let looked = {
                 let (app, viewer, mode) = (app.clone(), viewer.clone(), mode.clone());
-                tokio::task::spawn_blocking(move || look(&app, &viewer, &mode, seen)).await
+                let seen = seen.clone();
+                tokio::task::spawn_blocking(move || look(&app, &viewer, &mode, seen.as_deref()))
+                    .await
             };
             match looked {
-                Ok(Ok(Some((generation, nav)))) => {
+                Ok(Ok(Some((id, nav)))) => {
                     let first = seen.is_none();
-                    seen = Some(generation);
+                    seen = Some(id.clone());
                     if sent.as_ref() != Some(&nav) {
-                        let Ok(event) = Event::default().event("nav").json_data(&nav) else {
+                        let Ok(event) = Event::default().event("nav").id(&id).json_data(&nav)
+                        else {
                             return;
                         };
                         if send.send(event).await.is_err() {
@@ -118,15 +143,20 @@ pub(super) async fn events(State(app): Shared, viewer: Viewer) -> Response {
                         sent = Some(nav);
                     }
                     if !first {
-                        let event = Event::default()
-                            .event("changed")
-                            .data(format!("{}.{}", generation.0, generation.1));
+                        let event = Event::default().event("changed").id(&id).data(&id);
                         if send.send(event).await.is_err() {
                             return;
                         }
                     }
                 }
-                Ok(Ok(None)) => {}
+                // Nothing moved. The tab hears from the stream all the same, so
+                // one that hears nothing for long knows the line is cut.
+                Ok(Ok(None)) => {
+                    let event = Event::default().event("still").data("still");
+                    if send.send(event).await.is_err() {
+                        return;
+                    }
+                }
                 // A viewer who lost access, or a database that cannot
                 // answer: the tab falls back to what it has.
                 Ok(Err(_)) | Err(_) => return,
@@ -161,14 +191,11 @@ fn look(
     app: &App,
     viewer: &Viewer,
     mode: &Arc<super::identity::ServerMode>,
-    seen: Option<(u64, i64)>,
-) -> ag_core::Result<Option<((u64, i64), Nav)>> {
-    let generation = {
-        let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
-        db.generation()?
-    };
-    if seen == Some(generation) {
+    seen: Option<&str>,
+) -> ag_core::Result<Option<(String, Nav)>> {
+    let state = mode.state()?;
+    if seen == Some(state.as_str()) {
         return Ok(None);
     }
-    Ok(Some((generation, find(app, viewer)?)))
+    Ok(Some((state, find(app, viewer)?)))
 }

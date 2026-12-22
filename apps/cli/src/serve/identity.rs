@@ -12,6 +12,7 @@ use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const COOKIE: &str = "ag_session";
@@ -43,6 +44,10 @@ pub(super) struct ServerMode {
     // Moves after every request that may have written: the console's live
     // streams wake on it.
     pub(super) changed: tokio::sync::watch::Sender<u64>,
+    started: i64,
+    // How many writes to the folder are done, with a line in the log or
+    // without one.
+    written: AtomicU64,
 }
 
 impl ServerMode {
@@ -55,7 +60,20 @@ impl ServerMode {
             mail,
             grants: Arc::default(),
             changed: tokio::sync::watch::channel(0).0,
+            started: super::now_millis(),
+            written: AtomicU64::new(0),
         })
+    }
+
+    // The state of the server, which moves with each write. A page and the
+    // events after it name the state they speak of, so a tab sees what it
+    // missed. The start of this server is part of it: the counts begin again
+    // with each one.
+    pub(super) fn state(&self) -> ag_core::Result<String> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let (writes, version) = db.generation()?;
+        let written = self.written.load(Ordering::Relaxed);
+        Ok(format!("{}.{writes}.{version}.{written}", self.started))
     }
 
     // What an actor reaches. A database that cannot answer reaches nothing.
@@ -97,28 +115,24 @@ impl ServerMode {
         })
     }
 
-    // Records a write: one commit of the history, and a line of the log.
-    // The commit's author is usually the actor in the log, and can be
-    // another, such as an agent's proposal that the actor accepted.
-    pub(super) fn wrote_by(
-        &self,
-        actor: &Actor,
-        author: &history::Author,
-        action: &str,
-        target: &str,
-    ) {
-        let subject = format!("{action} {target}");
-        let commit = match history::commit(self.server.root(), author, &subject) {
-            Ok(id) => id,
-            Err(e) => {
-                eprintln!("ag: cannot record {subject} in the history: {e}");
-                None
-            }
-        };
+    // A write goes into the history: one commit, whose author is usually the
+    // actor in the log, and can be another, such as an agent's proposal that
+    // the actor accepted.
+    pub(super) fn commit(&self, author: &history::Author, subject: &str) -> Option<String> {
+        history::commit(self.server.root(), author, subject).unwrap_or_else(|e| {
+            eprintln!("ag: cannot record {subject} in the history: {e}");
+            None
+        })
+    }
+
+    // A write gets its line in the log and moves the state, which it does
+    // also when the log cannot take the line.
+    pub(super) fn publish(&self, actor: &Actor, action: &str, target: &str, commit: Option<&str>) {
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(e) = db.record(actor, action, target, commit.as_deref()) {
-            eprintln!("ag: cannot log {subject}: {e}");
+        if let Err(e) = db.record(actor, action, target, commit) {
+            eprintln!("ag: cannot log {action} {target}: {e}");
         }
+        self.written.fetch_add(1, Ordering::Relaxed);
     }
 }
 

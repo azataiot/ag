@@ -1,15 +1,12 @@
 {% extends "base.html" %}
 {% block main_class %} class="console admin-page" data-live{% endblock %}
 {% block content %}
-<div class="head">
-<h1>Admin</h1>
 <p class="sub">The people of this server, your tokens, who reaches your projects, the devices that secrets are sealed to, and the log of writes. People, tokens and access change with <code>ag server</code> on the host; devices with <code>ag devices</code> on a machine.</p>
-</div>
 
 <section aria-labelledby="people">
 <div class="sec"><h2 id="people">People</h2><span class="count">{{ people.len() }}</span></div>
 <ul class="list">{% for p in people %}
-<li><div class="row"><span class="row-main">
+<li><div class="row" data-row="{{ p.name }}"><span class="row-main">
 <span class="row-title" dir="auto">{{ p.name }}</span>
 <span class="row-meta"><span>{% if p.tokens == 1 %}1 token{% else %}{{ p.tokens }} tokens{% endif %}</span><span class="dot-sep">{% if p.devices == 1 %}1 device{% else %}{{ p.devices }} devices{% endif %}</span><span class="dot-sep" title="{{ p.since.full }}">since {{ p.since.short }}</span></span>
 </span></div></li>
@@ -22,7 +19,7 @@
 <p class="calm">You hold no token of your own.</p>
 {% else %}
 <ul class="list">{% for t in tokens %}
-<li><div class="row"><span class="row-main">
+<li><div class="row" data-row="{{ t.id }}"><span class="row-main">
 <span class="row-title" dir="auto">#{{ t.id }} {{ t.label }}</span>
 <span class="row-meta"><span class="badge {{ t.badge.class }}">{{ t.badge.label }}</span><span title="{{ t.made.full }}">made {{ t.made.short }}</span></span>
 </span></div></li>
@@ -36,7 +33,7 @@
 <p class="calm">No project you read names anyone: every person reaches them.</p>
 {% else %}
 <ul class="list">{% for g in grants %}
-<li><div class="row"><span class="row-main">
+<li><div class="row" data-row="{{ g.project }}/{{ g.person }}"><span class="row-main">
 <span class="row-title"><a href="/p/{{ g.project }}">{{ g.project }}</a></span>
 <span class="row-meta"><span dir="auto">{{ g.person }}</span><span class="dot-sep">{{ g.level }}</span>{% if g.removed %}<span class="dot-sep badge no">removed from the server</span>{% endif %}</span>
 </span></div></li>
@@ -67,9 +64,9 @@
 <p class="calm">Nothing was written yet.</p>
 {% else %}
 <ul class="list">{% for e in events %}
-<li><div class="row"><span class="row-main">
+<li><div class="row" data-row="{{ e.id }}"><span class="row-main">
 <span class="row-title"><code>{{ e.action }}</code> <span dir="auto">{{ e.target }}</span></span>
-<span class="row-meta"><span dir="auto">{{ e.actor }}</span><span class="dot-sep" title="{{ e.when.full }}">{{ e.when.short }}</span></span>
+<span class="row-meta"><span dir="auto" title="{{ e.actor.full }}">{{ e.actor.shown }}</span><span class="dot-sep" title="{{ e.when.full }}">{{ e.when.short }}</span></span>
 </span></div></li>
 {% endfor %}</ul>
 {% endif %}

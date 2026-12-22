@@ -15,13 +15,14 @@ pub(crate) struct Side {
     // The page knows its projects, even when there are none.
     pub(crate) known: bool,
     pub(crate) failed: bool,
+    // The state of the server before the page was read, or empty when it is
+    // not known. A page that hears of another one fetches itself again.
+    pub(crate) state: String,
 }
 
 pub(crate) struct SideProject {
     pub(crate) name: String,
     pub(crate) title: String,
-    pub(crate) initial: String,
-    pub(crate) tone: &'static str,
     // The page is one of this project's.
     pub(crate) here: bool,
 }
@@ -54,6 +55,10 @@ pub(super) fn of(home: &Home, mode: &ServerMode, actor: &Actor, uri: &Uri) -> Si
     {
         return Side::default();
     }
+    let state = mode.state().unwrap_or_else(|e| {
+        eprintln!("ag: cannot read the state of the server: {e}");
+        String::new()
+    });
     let read = docs::projects(home).and_then(|all| Ok(mode.reach(actor)?.readable(all)));
     let projects = match read {
         Ok(projects) => projects,
@@ -61,6 +66,7 @@ pub(super) fn of(home: &Home, mode: &ServerMode, actor: &Actor, uri: &Uri) -> Si
             eprintln!("ag: cannot read the projects for the sidebar: {e}");
             return Side {
                 failed: true,
+                state,
                 ..Side::default()
             };
         }
@@ -69,6 +75,7 @@ pub(super) fn of(home: &Home, mode: &ServerMode, actor: &Actor, uri: &Uri) -> Si
     Side {
         known: true,
         failed: false,
+        state,
         projects: projects
             .into_iter()
             .enumerate()
@@ -78,8 +85,6 @@ pub(super) fn of(home: &Home, mode: &ServerMode, actor: &Actor, uri: &Uri) -> Si
                 } else {
                     name.clone()
                 },
-                initial: name.chars().take(1).flat_map(char::to_uppercase).collect(),
-                tone: super::mail::tone(&name),
                 here: here.as_deref() == Some(name.as_str()),
                 name,
             })

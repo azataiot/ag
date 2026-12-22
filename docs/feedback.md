@@ -42,7 +42,7 @@ ag feedback reopen 7
 
 `--state` is `open` (the default), `handled`, `dismissed` or `all`. Anyone on the server reads feedback, except an item about a project they cannot read. Only a person marks an item handled or dismissed, or opens it again: an agent's token is refused, since an agent reports and a person decides what came of it. Every send and every change is in the server's log.
 
-In the web view, **Feedback** in the sidebar (`G` then `F`) lists the same items, open ones first, with chips to narrow them by state, kind and project, and the sidebar counts the open ones. A signed-in person marks each one **Handled** or **Dismiss** with an optional note, or **Reopen**s a closed one.
+In the web view, **Feedback** in Settings (`G` then `F`) lists the same items, open ones first, with filters by state, kind and project. A signed-in person marks each one **Handled** or **Dismiss** with an optional note, or **Reopen**s a closed one.
 
 ## The JSON API
 

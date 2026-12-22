@@ -2231,10 +2231,7 @@ fn a_person_lets_an_agent_open_a_room_from_the_approvals_page() {
     // The question shows the room, the agent and its purpose, with a yes,
     // an always and a no.
     let approvals = page();
-    assert!(
-        approvals.contains("#1 open the room sentry-fixes"),
-        "{approvals}"
-    );
+    assert!(approvals.contains("#1 sentry-fixes"), "{approvals}");
     assert!(
         approvals.contains("@captain: Fix the Sentry errors"),
         "{approvals}"
@@ -3211,7 +3208,7 @@ fn a_person_reads_and_corrects_a_rooms_log_in_the_browser() {
 
 #[test]
 #[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
-fn a_rooms_log_reads_well_wide_and_narrow_light_and_dark_in_a_browser() {
+fn a_rooms_log_reads_well_wide_and_narrow_in_a_browser() {
     let sb = Sandbox::new();
     let data_dir = sb.root.join("server-data");
     let data = data_dir.to_str().unwrap();

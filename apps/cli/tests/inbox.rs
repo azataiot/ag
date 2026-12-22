@@ -107,6 +107,16 @@ fn agent_comment(data: &Path, project: &str, name: &str) {
     );
 }
 
+// Runs one mode of the browser test of live pages.
+fn in_browser(store: &Store, agent: &str, mode: &str) {
+    let status = std::process::Command::new("node")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/inbox-live.cjs"))
+        .args([&store.server.base, &store.ana, agent, mode])
+        .status()
+        .unwrap();
+    assert!(status.success(), "{mode}");
+}
+
 // Takes a table away under a running server, as a broken database does.
 fn lose(database: &Path, table: &str) {
     rusqlite::Connection::open(database)
@@ -263,9 +273,13 @@ impl Store {
     }
 
     fn nav(&self, token: &str) -> Value {
+        self.side(token)["counts"].clone()
+    }
+
+    fn side(&self, token: &str) -> Value {
         let (status, text) = page_as(&self.server, "/nav", token);
         assert_eq!(status, 200, "{text}");
-        serde_json::from_str::<Value>(&text).unwrap()["counts"].clone()
+        serde_json::from_str::<Value>(&text).unwrap()
     }
 
     fn form(&self, path: &str, fields: &[(&str, &str)]) -> u16 {
@@ -287,7 +301,9 @@ const QUESTION: &str =
 fn an_approval_and_mail_wait_in_a_store_with_no_docs() {
     let store = Store::new(|data| std::fs::remove_dir_all(data.join("projects/demo")).unwrap());
     let html = store.inbox();
-    assert!(html.contains("No docs yet"), "{html}");
+    assert!(html.contains(CLEAR), "{html}");
+    let docs = store.page("/search");
+    assert!(docs.contains("No docs yet"), "{docs}");
     let agent = session(&store.server, &store.ana, "claude");
     let id = store.ask(
         &agent,
@@ -303,7 +319,7 @@ fn an_approval_and_mail_wait_in_a_store_with_no_docs() {
         row.contains(&format!(r#"href="/approvals#a{id}""#)),
         "{row}"
     );
-    assert!(row.contains("expires in"), "{row}");
+    assert!(row.contains(" left</span>"), "{row}");
     let approvals = store.page("/approvals");
     assert!(approvals.contains(&format!(r#"id="a{id}""#)), "{approvals}");
 }
@@ -341,7 +357,7 @@ fn a_question_in_mail_waits_until_it_is_answered_and_its_row_says_how_many() {
     assert_eq!(status, 303);
     let html = store.inbox();
     let left = row(&html, "Two choices");
-    assert!(left.contains("asks you a question"), "{left}");
+    assert!(left.contains(r#"data-reason="question""#), "{left}");
     assert!(left.contains(&format!("#m{reply}")), "{left}");
     let status = store.form(
         &format!("/p/demo/mail/{reply}/answer"),
@@ -365,9 +381,87 @@ fn a_doc_linked_twice_in_a_conversation_asks_its_questions_once() {
         &store.sam,
         json!({"to": ["Ana"], "body": "A reminder: /p/demo/docs/asks"}),
     );
+    let two = format!("{QUESTION}\n\n{}", QUESTION.replace("paint", "floor"));
+    doc(&store.server.data, "demo", "pair", "approved", &two);
+    store.reindex();
+    store.mail("Both in /p/demo/docs/pair");
     let html = store.inbox();
     let asked = row(&html, "Answer in");
-    assert!(asked.contains("asks you a question"), "{asked}");
+    assert!(asked.contains(r#"data-reason="question""#), "{asked}");
+    assert!(!asked.contains(" questions"), "{asked}");
+    // A row does say its count when a doc asks more than one.
+    let both = row(&html, "Both in");
+    assert!(both.contains("2 questions"), "{both}");
+}
+
+// A yes rests on who asks and on the exact words. So a requester is never
+// shortened where another one looks the same, and on the page that decides
+// not at all. The subject stands as the server holds it.
+#[test]
+fn requesters_of_one_agent_name_are_told_apart_and_a_subject_stands_as_it_was_sent() {
+    let store = Store::new(|_| ());
+    let of_ana = session(&store.server, &store.ana, "claude");
+    let command = "git  push origin Fix/Login";
+    store.ask(
+        &of_ana,
+        json!({"kind": "step", "subject": format!("{command}\necho done")}),
+    );
+    let ana = "claude, started by Ana, on dev";
+    let title = format!(r#">#1 {command}</span>"#);
+    let approvals = store.page("/approvals");
+    assert!(approvals.contains(&format!(">{ana}</span>")), "{approvals}");
+    assert!(approvals.contains(&title), "{approvals}");
+    assert!(approvals.contains("<code>echo done</code>"), "{approvals}");
+    let html = store.inbox();
+    let alone = row(&html, command);
+    assert!(alone.contains(&format!(">{command}</span>")), "{alone}");
+    assert!(alone.contains("1 more line"), "{alone}");
+    assert!(alone.contains(">asked by claude</span>"), "{alone}");
+
+    let started = ok(
+        &store.server,
+        "POST",
+        "/sessions",
+        &store.sam,
+        json!({"agent": "claude", "machine": "lab"}),
+    );
+    let of_sam = started["token"].as_str().unwrap();
+    store.ask(
+        of_sam,
+        json!({"kind": "step", "subject": "deploy the site\n\n"}),
+    );
+    let sam = "claude, started by Sam, on lab";
+    let (html, approvals, board) = (
+        store.inbox(),
+        store.page("/approvals"),
+        store.page("/board"),
+    );
+    assert!(
+        !row(&html, "deploy the site").contains("more line"),
+        "{html}"
+    );
+    for who in [ana, sam] {
+        assert!(html.contains(&format!(">asked by {who}</span>")), "{html}");
+        assert!(approvals.contains(&format!(">{who}</span>")), "{approvals}");
+        assert!(board.contains(&format!(">{who}</span>")), "{board}");
+    }
+}
+
+// A count beside a project is as sure as what it counts: a doc that cannot
+// be read leaves its own project unsure, and a lost source leaves each one.
+#[test]
+fn a_projects_count_says_when_a_source_of_it_failed() {
+    let store = Store::new(|data| {
+        doc(data, "calm", "fine", "draft", "Text.");
+        doc(data, "demo", "quiet", "draft", "Text.");
+        write(
+            &data.join("projects/demo/docs/quiet/comments/c-20261204T090000000-b.json"),
+            "{ not json",
+        );
+    });
+    assert_eq!(store.side(&store.ana)["unsure"], json!(["demo"]));
+    lose(&store.server.data.join("server.sqlite"), "approvals");
+    assert_eq!(store.side(&store.ana)["unsure"], json!(["calm", "demo"]));
 }
 
 // The page takes a doc's questions from the index, so an answer and a new
@@ -377,7 +471,7 @@ fn a_linked_doc_stops_and_starts_asking_as_it_is_answered_and_written() {
     let store = Store::new(|data| doc(data, "demo", "asks", "approved", QUESTION));
     store.read(store.mail("Answer in /p/demo/docs/asks"));
     let html = store.inbox();
-    assert!(row(&html, "Answer in").contains("asks you a question"));
+    assert!(row(&html, "Answer in").contains(r#"data-reason="question""#));
 
     let status = store.form(
         "/p/demo/docs/asks/question",
@@ -396,7 +490,7 @@ fn a_linked_doc_stops_and_starts_asking_as_it_is_answered_and_written() {
         &store.ana,
         json!({"text": format!("# Asks\n\n{QUESTION}\n\n{more}\n"), "base": held["revision"]}),
     );
-    assert!(row(&store.inbox(), "Answer in").contains("asks you a question"));
+    assert!(row(&store.inbox(), "Answer in").contains(r#"data-reason="question""#));
 }
 
 #[test]
@@ -579,7 +673,7 @@ fn a_comment_that_cannot_be_read_makes_the_page_partial_and_keeps_its_doc_in_sig
     for said in ["Docs could not be read", "docs/quiet/", "docs/old/"] {
         assert!(needs(&html).contains(said), "{said}: {}", needs(&html));
     }
-    assert!(row(&html, "old title").contains("awaiting approval"));
+    assert!(row(&html, "old title").contains(r#"data-reason="review""#));
     assert!(!needs(&html).contains("<details"), "{}", needs(&html));
 
     // Nothing of it reaches Sam, who does not read the project.
@@ -635,7 +729,7 @@ fn a_doc_or_a_folder_that_cannot_be_read_makes_the_page_partial_for_its_readers(
         std::fs::set_permissions(&path, open).unwrap();
         assert!(read, "{}", path.display());
         assert!(ana.1, "{}: {}", path.display(), needs(&ana.0));
-        assert!(row(&ana.0, "locked title").contains("awaiting approval"));
+        assert!(row(&ana.0, "locked title").contains(r#"data-reason="review""#));
         assert!(!sam.1 && sam.0.contains(CLEAR), "{}", needs(&sam.0));
         store.reindex();
         assert_eq!(rows(&store.inbox()).len(), 1);
@@ -676,31 +770,36 @@ fn a_write_that_the_index_did_not_take_makes_the_page_partial() {
     assert_eq!(list(&store.ana).0, 200);
 }
 
-// The names of the filters over what waits, in order.
+// The filters over what waits, in order, each with its count.
 fn filters(html: &str) -> Vec<&str> {
     let tabs = html.split("data-needs-filter=").skip(2);
     tabs.map(|t| &t[t.find('>').unwrap() + 1..t.find('<').unwrap()])
         .collect()
 }
 
-// "Docs" chooses every doc that waits, whatever it waits for.
+// Each thing that waits has one type, so the counts add up to all of them.
 #[test]
-fn the_docs_filter_chooses_every_doc_and_an_agents_reply_only_some() {
+fn each_filter_counts_one_type_and_the_counts_add_up() {
     let store = Store::new(|data| {
         doc(data, "demo", "talk", "draft", "Text.");
         agent_comment(data, "demo", "talk");
     });
     store.mail("The build is green");
     let html = store.inbox();
-    assert_eq!(filters(&html), ["Docs", "Mail"], "{}", needs(&html));
-    assert!(needs(&html).contains(r#"data-reason="doc agent""#));
+    assert_eq!(
+        filters(&html),
+        ["Questions 1", "Mail 1"],
+        "{}",
+        needs(&html)
+    );
 
     let text = "---\ntitle: Plan\ntype: plan\nstatus: awaiting_approval\n---\n\nText.\n";
     let body = json!({"text": text, "base": "new"});
     ok(&store.server, "PUT", "/p/demo/docs/plan", &store.ana, body);
     let html = store.inbox();
-    assert_eq!(filters(&html), ["Docs", "Agent replied", "Mail"]);
-    assert!(needs(&html).contains(r#"data-reason="doc""#));
+    assert_eq!(filters(&html), ["Questions 1", "Reviews 1", "Mail 1"]);
+    assert!(needs(&html).contains(">All 3</button>"), "{}", needs(&html));
+    assert_eq!(rows(&html).len(), 3);
 }
 
 // The lists of the page read more columns and rows than what waits does.
@@ -712,11 +811,8 @@ fn a_doc_list_that_cannot_be_read_is_a_docs_failure() {
         .unwrap()
         .execute("UPDATE doc_rows SET asked = 'many'", [])
         .unwrap();
-    let (html, partial) = store.partial(&store.ana);
-    assert!(
-        partial && needs(&html).contains("Docs could not be read"),
-        "{html}"
-    );
+    let (status, html) = page_as(&store.server, "/search", &store.ana);
+    assert_eq!(status, 500, "{html}");
     for said in ["0 docs", "No docs yet", "No projects yet"] {
         assert!(!html.contains(said), "{said}: {html}");
     }
@@ -789,7 +885,7 @@ fn a_linked_doc_that_cannot_be_read_is_named_and_one_that_is_gone_is_not() {
     store.read(store.mail("Answer in /p/demo/docs/asks"));
     let (html, partial) = store.partial(&store.ana);
     assert!(partial, "{}", needs(&html));
-    assert!(row(&html, "Answer in /p/demo/docs/asks").contains("asks you a question"));
+    assert!(row(&html, "Answer in /p/demo/docs/asks").contains(r#"data-reason="question""#));
 
     // Of one that was never read, nothing is known but its name.
     let index = store.server.data.join("index.sqlite");
@@ -830,7 +926,7 @@ fn a_link_in_another_case_is_the_doc_it_opens() {
     assert!(!partial, "{}", needs(&html));
     assert_eq!(rows(&html).len(), 2, "{}", needs(&html));
     assert!(row(&html, "plan title").contains("Mail #1 from Sam"));
-    assert!(row(&html, "Answer in").contains("asks you a question"));
+    assert!(row(&html, "Answer in").contains(r#"data-reason="question""#));
 }
 
 // A doc put in the data folder by hand has no row until the next reindex.
@@ -841,7 +937,7 @@ fn a_linked_doc_that_the_index_does_not_have_makes_the_page_partial_until_a_rein
     store.read(store.mail("Answer in /p/demo/docs/asks"));
     let (html, partial) = store.partial(&store.ana);
     assert!(partial && needs(&html).contains("ag server reindex"));
-    assert!(row(&html, "Answer in").contains("asks you a question"));
+    assert!(row(&html, "Answer in").contains(r#"data-reason="question""#));
     store.reindex();
     let (html, partial) = store.partial(&store.ana);
     assert!(!partial, "{}", needs(&html));
@@ -882,10 +978,7 @@ fn a_doc_unchanged_for_a_week_folds_under_a_line_that_counts_it() {
         assert!(!shown.contains(name), "{name}: {shown}");
     }
     let summary = &folded[..folded.find("</summary>").unwrap()];
-    assert!(
-        summary.contains("2 docs not changed for more than 7 days"),
-        "{summary}"
-    );
+    assert!(summary.contains("2 older than 7 days"), "{summary}");
     assert!(!summary.contains(" open"), "{summary}");
 }
 
@@ -1024,11 +1117,9 @@ fn a_line_counts_the_blocked_sessions_and_links_to_them() {
         json!({"state": "blocked"}),
     );
     let html = store.inbox();
-    assert!(
-        needs(&html).contains(r#"<a href="/agents#working">1 agent session is blocked</a>"#),
-        "{}",
-        needs(&html)
-    );
+    let line = &needs(&html)[needs(&html).find("class=\"blocked\"").expect("the line")..];
+    assert!(line.contains("1 blocked"), "{line}");
+    assert!(line.contains(r#"<a href="/agents#working">"#), "{line}");
     let agents = store.page("/agents");
     assert!(agents.contains(r#"id="working""#), "{agents}");
 }
@@ -1124,6 +1215,111 @@ fn the_inbox_works_without_scripts_and_keeps_a_filter_and_a_fold_in_a_browser() 
         .status()
         .unwrap();
     assert!(status.success());
+}
+
+#[test]
+#[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
+fn an_inbox_with_a_late_or_silent_line_never_passes_for_a_fresh_one_in_a_browser() {
+    let run = |store: &Store, mode: &str| {
+        let agent = session(&store.server, &store.ana, "claude");
+        if mode == "partial" {
+            lose(&store.server.data.join("server.sqlite"), "approvals");
+        }
+        in_browser(store, &agent, mode);
+    };
+    run(&Store::new(|_| ()), "late");
+    run(&Store::new(|_| ()), "partial");
+}
+
+#[test]
+#[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
+fn a_live_page_keeps_a_draft_and_shows_the_news_after_it_in_a_browser() {
+    // More docs than one page of a list shows.
+    let store = Store::new(|data| {
+        for i in 0..130 {
+            doc(data, "demo", &format!("note-{i}"), "draft", "Text.");
+        }
+    });
+    let agent = session(&store.server, &store.ana, "claude");
+    in_browser(&store, &agent, "draft");
+}
+
+// A page and its live line see a write by the state of the server. The log
+// is a part of it, so a doc must reach them when its line in the log fails.
+#[test]
+fn a_write_whose_log_line_fails_still_moves_the_state() {
+    let store = Store::new(|_| ());
+    let database = store.server.data.join("server.sqlite");
+    let db = rusqlite::Connection::open(&database).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'full'); END",
+    )
+    .unwrap();
+    let logged = || -> i64 {
+        db.query_row("SELECT count(*) FROM events", [], |row| row.get(0))
+            .unwrap()
+    };
+    let state = || store.side(&store.ana)["state"].clone();
+    let (lines, before) = (logged(), state());
+    assert_eq!(before, state(), "it moves with no write");
+    ok(
+        &store.server,
+        "PUT",
+        "/p/demo/docs/plan",
+        &store.ana,
+        json!({"text": "---\ntitle: The plan\nstatus: awaiting_approval\n---\n\nText.\n"}),
+    );
+    assert_eq!(logged(), lines, "the line was stored");
+    assert_ne!(before, state());
+    let html = store.inbox();
+    assert!(row(&html, "The plan").contains("Review"), "{html}");
+    let shown = format!(r#"data-state="{}""#, state().as_str().unwrap());
+    assert!(html.contains(&shown), "{shown} in {html}");
+}
+
+// The next write commits every file that is there. So a write that stops
+// before its own commit would get the author of that one. The state moves
+// last: a page of the new state has the doc.
+#[test]
+fn a_write_goes_to_the_history_then_the_index_and_then_moves_the_state() {
+    let store = Store::new(|_| ());
+    let index = store.server.data.join("index.sqlite");
+    assert!(index.is_file());
+    let db = rusqlite::Connection::open(&index).unwrap();
+    let state = || store.side(&store.ana)["state"].clone();
+    let before = state();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let last = || {
+        let log = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&store.server.data)
+            .args(["log", "-1", "--format=%an %s"])
+            .output()
+            .unwrap();
+        String::from_utf8(log.stdout).unwrap()
+    };
+    std::thread::scope(|threads| {
+        let write = threads.spawn(|| {
+            ok(
+                &store.server,
+                "PUT",
+                "/p/demo/docs/plan",
+                &store.ana,
+                json!({"text": "# The plan\n"}),
+            )
+        });
+        let until = Instant::now() + Duration::from_secs(8);
+        while !last().contains("doc.create") && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let (log, during, done) = (last(), state(), write.is_finished());
+        db.execute_batch("ROLLBACK").unwrap();
+        assert!(log.starts_with("Ana doc.create"), "{log}");
+        assert!(!done, "the write did not wait for the index");
+        assert_eq!(before, during, "the state moved before the index");
+        write.join().unwrap();
+        assert_ne!(before, state());
+    });
 }
 
 // The time of the start page on a store with a few hundred docs, mails and

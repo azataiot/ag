@@ -11,7 +11,7 @@
 <div class="skill-head">
 <div class="skill-title">
 <h1 id="ag_skill-title">{{ name }}</h1>
-<p class="sub">{% if let Some(p) = project %}<span class="sk-tag">{{ p }}</span> A skill of {{ p }}, for its agents.{% else %}<span class="sk-tag hub">hub</span> A hub skill.{% endif %}
+<p class="sub">{% if let Some(p) = project %}A skill of {{ p }}, for its agents.{% else %}A hub skill.{% endif %}
 {%- if let Some(r) = revision %} Version <code data-skill-version>{{ r }}</code>{% if machines > 0 %}, on {{ machines }} machine{% if machines != 1 %}s{% endif %}{% if behind > 0 %} ({{ behind }} with an older version){% endif %}{% endif %}.{% else %} <span data-skill-version>New: nothing is written until you save it.</span>{% endif %}
 {%- if !may_write %} You may read it, but not change it.{% endif %}</p>
 </div>

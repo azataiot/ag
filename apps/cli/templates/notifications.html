@@ -1,10 +1,7 @@
 {% extends "base.html" %}
 {% block main_class %} class="console notifications-page"{% endblock %}
 {% block content %}
-<div class="head">
-<h1>Notifications</h1>
 <p class="sub">Hear about mail addressed to you and questions that wait for your yes as they come, in this browser or on your phone, with no page of ag open.</p>
-</div>
 {%- if let Some(error) = error %}
 <p class="sign-in-error" role="alert">{{ error }}</p>
 {%- endif %}
@@ -15,10 +12,10 @@
 <section aria-labelledby="ag_what">
 <div class="sec"><h2 id="ag_what">What you hear about</h2></div>
 <form method="post" action="/notifications/settings" class="compose">
-<div class="field"><label class="check"><input type="radio" name="mail" value="addressed"{% if mail == "addressed" %} checked{% endif %}> Mail addressed to me: a direct thread, or a message sent <code>--to</code> me</label></div>
-<div class="field"><label class="check"><input type="radio" name="mail" value="all"{% if mail == "all" %} checked{% endif %}> All mail in my rooms, agents talking to each other included</label></div>
-<div class="field"><label class="check"><input type="radio" name="mail" value="off"{% if mail == "off" %} checked{% endif %}> No mail</label></div>
-<div class="field"><label class="check"><input type="checkbox" name="approvals" value="on"{% if approvals %} checked{% endif %}> Questions that wait for my yes on the approvals page</label></div>
+<div class="field"><label class="check"><input type="radio" name="mail" value="addressed"{% if mail == "addressed" %} checked{% endif %}><span>Mail addressed to me: a direct thread, or a message sent <code>--to</code> me</span></label></div>
+<div class="field"><label class="check"><input type="radio" name="mail" value="all"{% if mail == "all" %} checked{% endif %}><span>All mail in my rooms, agents talking to each other included</span></label></div>
+<div class="field"><label class="check"><input type="radio" name="mail" value="off"{% if mail == "off" %} checked{% endif %}><span>No mail</span></label></div>
+<div class="field"><label class="check"><input type="checkbox" name="approvals" value="on"{% if approvals %} checked{% endif %}><span>Questions that wait for my yes on the approvals page</span></label></div>
 <div class="actions"><button type="submit">Save</button></div>
 </form>
 <p class="snippet">These settings count for every browser below and for <code>ag mail watch</code>.</p>

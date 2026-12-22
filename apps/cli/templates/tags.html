@@ -3,10 +3,7 @@
 {% block main_class %} class="console tags-page" data-live{% endblock %}
 {% macro counts(text) %}<span class="dot-sep">{{ text }}</span>{% endmacro %}
 {% block content %}
-<div class="head">
-<h1>Tags</h1>
 <p class="sub">{% if tags.is_empty() %}No tags yet.{% else if tags.len() == 1 %}1 tag is in use.{% else %}{{ tags.len() }} tags are in use.{% endif %} Tags are shared by every project; counts take only the projects you may read. A click on a tag searches by it.{% if person %} Add one with <code>ag tags add name "what it is for"</code>.{% endif %}</p>
-</div>
 
 <section aria-labelledby="in-use">
 <div class="sec"><h2 id="in-use">In use</h2>{% if !tags.is_empty() %}<span class="count">{{ tags.len() }}</span>{% endif %}</div>
@@ -17,7 +14,7 @@
 <li id="tag-{{ t.chip.name }}"><div class="row">
 <span class="row-main">
 <span class="row-title">{% call m::tag_links(std::slice::from_ref(t.chip)) %}{% endcall %} <span dir="auto">{{ t.chip.description }}</span></span>
-<span class="row-meta">{% call counts(t.counts) %}{% endcall %}{% if !t.aliases.is_empty() %}<span class="dot-sep">aliases: {% for a in t.aliases %}{% if !loop.first %}, {% endif %}#{{ a }}{% endfor %}</span>{% endif %}<span class="dot-sep" dir="auto">{{ t.created_by }}</span><span class="dot-sep" title="{{ t.when.full }}">{{ t.when.short }}</span></span>
+<span class="row-meta">{% call counts(t.counts) %}{% endcall %}{% if !t.aliases.is_empty() %}<span class="dot-sep">aliases: {% for a in t.aliases %}{% if !loop.first %}, {% endif %}#{{ a }}{% endfor %}</span>{% endif %}{% call m::by(t.created_by) %}{% endcall %}<span class="dot-sep" title="{{ t.when.full }}">{{ t.when.short }}</span></span>
 </span>
 </div></li>
 {% endfor %}</ul>

@@ -20,6 +20,7 @@ mod pages;
 mod push;
 mod runs;
 mod search;
+mod settings;
 pub(crate) mod side;
 mod sign_in;
 mod skills;
@@ -149,6 +150,7 @@ pub(crate) fn serve(
             .route("/agents/{id}/end", post(agents::end))
             .route("/secrets", get(vault_pages::secrets))
             .route("/admin", get(vault_pages::admin))
+            .route("/settings", get(settings::page))
             .route("/skills", get(skills::page))
             .route("/skills/new", get(skills::start))
             .route("/u/skills/{name}", get(skills::editor).post(skills::save))
@@ -352,7 +354,9 @@ impl App {
             .unwrap_or(path)
             .display()
             .to_string();
-        self.server.wrote_by(actor, author, action, &target);
+        // The history comes first: the next commit takes every file that is
+        // there, so a stop before this one would give the write another author.
+        let commit = self.server.commit(author, &format!("{action} {target}"));
         let indexed = ag_core::search::index_written(&self.home, path);
         if let Err(e) = &indexed {
             eprintln!("ag: cannot index {target}: {e}");
@@ -371,6 +375,10 @@ impl App {
                 }
             }
         }
+        // This moves the state of the server, so it comes last: a page of the
+        // new state then has the doc.
+        self.server
+            .publish(actor, action, &target, commit.as_deref());
     }
 
     // The docs that the index may lack, by their folder. Asked before the

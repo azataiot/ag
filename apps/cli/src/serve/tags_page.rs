@@ -16,7 +16,7 @@ struct TagView {
     // How many items the viewer may read carry it, as "2 docs, 1 task".
     counts: String,
     aliases: Vec<String>,
-    created_by: String,
+    created_by: view::Who,
     when: Ago,
 }
 
@@ -55,7 +55,7 @@ fn tag_view(now: i64, t: Tag) -> TagView {
         },
         counts: view::carried(t.docs, t.tasks, t.sheets, t.pages),
         aliases: t.aliases,
-        created_by: t.created_by,
+        created_by: view::Who::new(t.created_by),
         when: view::ago(now, t.updated_at),
     }
 }
@@ -121,8 +121,15 @@ fn render_page(app: &App, viewer: &Viewer) -> Response {
             }
         })
         .collect();
+    view::tell_apart(
+        tags.iter_mut()
+            .chain(&mut retired)
+            .map(|t| &mut t.created_by),
+    );
     render(TagsPage {
-        layout: Layout::new("Tags", vec![home_crumb(), Crumb::here("Tags")]).with_section("tags"),
+        layout: Layout::new("Tags", vec![home_crumb(), Crumb::here("Tags")])
+            .with_section("tags")
+            .headed(),
         tags,
         proposals,
         retired,

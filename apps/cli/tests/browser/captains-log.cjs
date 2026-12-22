@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 
 // Signs in and looks at a room's captain's log at a desktop and a phone
-// width, light and dark: the room's Mail and Log tabs, the pinned rule,
+// width: the room's Mail and Log tabs, the pinned rule,
 // the agent's rule that waits for a person, the open item, the decisions,
 // the folded history, and the form to add an entry, filled from Log this
 // on a mail. With AG_SCREENSHOTS set, it saves a picture of each.
@@ -71,11 +71,7 @@ async function check() {
     assert.ok(await page.locator(".log-entry:target", { hasText: "one SQLite file" }).isVisible());
 
     await look("desktop", true);
-    await page.evaluate(() => localStorage.setItem("ag.theme", "dark"));
-    await look("desktop-dark", true);
     await page.setViewportSize({ width: 390, height: 844 });
-    await look("phone-dark", false);
-    await page.evaluate(() => localStorage.removeItem("ag.theme"));
     await look("phone", false);
 
     // Confirming the rule takes it out of waiting.

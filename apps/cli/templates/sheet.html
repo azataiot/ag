@@ -9,7 +9,7 @@
 {%- endif %}
 </div>
 {% if tabs.len() > 1 %}
-<nav class="tabs" aria-label="Tabs">{% for t in tabs %}<a data-ui-key="sheet-tab" data-ui-item="{{ t.label }}" class="tab{% if t.on %} on{% endif %}" href="{{ t.href }}"{% if t.on %} aria-current="page"{% endif %}>{{ t.label }}</a>{% endfor %}</nav>
+<nav class="tabs-line" aria-label="Tabs">{% for t in tabs %}<a data-ui-key="sheet-tab" data-ui-item="{{ t.label }}" class="{% if t.on %}on{% endif %}" href="{{ t.href }}"{% if t.on %} aria-current="page"{% endif %}>{{ t.label }}</a>{% endfor %}</nav>
 {% endif %}
 {% if tabs.is_empty() %}
 <div class="empty spaced"><p>This sheet has no tabs.</p><code>ag sheets set {{ name }} --tab NAME FILE.csv</code></div>

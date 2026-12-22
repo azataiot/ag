@@ -60,8 +60,8 @@ pub(in crate::serve) struct DocAsks<'a> {
     catalog: Option<&'a Catalog>,
     seen: HashMap<(String, String), Option<DocRow>>,
     // Linked docs that are there and whose questions are not known for
-    // sure, with why.
-    pub(in crate::serve) unread: Vec<String>,
+    // sure, by their project, with why.
+    pub(in crate::serve) unread: Vec<(String, String)>,
 }
 
 impl<'a> DocAsks<'a> {
@@ -109,8 +109,8 @@ impl<'a> DocAsks<'a> {
             let key = (project.to_string(), name);
             if !self.seen.contains_key(&key) {
                 let found = self.read(&key.0, &key.1).unwrap_or_else(|e| {
-                    self.unread
-                        .push(format!("the linked doc {}/{}: {e}", key.0, key.1));
+                    let why = format!("the linked doc {}/{}: {e}", key.0, key.1);
+                    self.unread.push((key.0.clone(), why));
                     None
                 });
                 self.seen.insert(key.clone(), found);
@@ -143,9 +143,10 @@ impl<'a> DocAsks<'a> {
         if let Some(doc) = known(&read.name)? {
             return Ok(Some(doc));
         }
-        self.unread.push(format!(
+        let why = format!(
             "the linked doc {project}/{name}: it is not in the index yet, which `ag server reindex` mends"
-        ));
+        );
+        self.unread.push((project.to_string(), why));
         Ok(Some(read))
     }
 }

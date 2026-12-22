@@ -137,7 +137,8 @@ async fn index(State(app): Shared, viewer: Viewer) -> Response {
             .collect();
         render(IndexPage {
             layout: Layout::new("Legacy", vec![home_crumb(), Crumb::here("Legacy")])
-                .with_section("legacy"),
+                .with_section("legacy")
+                .headed(),
             stores,
         })
     })

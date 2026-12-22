@@ -75,6 +75,7 @@ fn expiry_row(at: i64, now: i64) -> ExpiryRow {
 }
 
 pub(super) struct ReadRow {
+    pub(super) id: i64,
     pub(super) who: String,
     pub(super) machine: String,
     pub(super) env: String,
@@ -133,7 +134,8 @@ pub(super) struct DeviceRow {
 }
 
 pub(super) struct EventRow {
-    pub(super) actor: String,
+    pub(super) id: i64,
+    pub(super) actor: view::Who,
     pub(super) action: String,
     pub(super) target: String,
     pub(super) when: Ago,
@@ -247,6 +249,7 @@ fn scope_rows(app: &App, viewer: &Viewer) -> ag_core::Result<Vec<ScopeRow>> {
             reads: reads
                 .into_iter()
                 .map(|r| ReadRow {
+                    id: r.id,
                     who: r.actor,
                     machine: r.machine,
                     env: r.env,
@@ -267,7 +270,8 @@ pub(super) async fn secrets(State(app): Shared, viewer: Viewer) -> Response {
             Err(e) => return app.fail_error(&e),
         };
         let layout = Layout::new("Secrets", vec![home_crumb(), Crumb::here("Secrets")])
-            .with_section("secrets");
+            .with_section("secrets")
+            .headed();
         render(SecretsPage { layout, scopes })
     })
     .await
@@ -388,21 +392,24 @@ fn admin_page(app: &App, viewer: &Viewer) -> ag_core::Result<AdminPage> {
         })
         .collect();
     let devices = all_devices.iter().map(|d| device_row(d, now)).collect();
-    let events = db
+    let mut events: Vec<EventRow> = db
         .events(EVENTS_SHOWN * 2)?
         .into_iter()
         .filter(|e| event_shown(&e.target, &reach, &projects, actor.person_id))
         .take(EVENTS_SHOWN)
         .map(|e| EventRow {
-            actor: e.actor,
+            id: e.id,
+            actor: view::Who::new(e.actor),
             action: e.action,
             target: e.target,
             when: view::ago(now, e.at),
         })
         .collect();
+    view::tell_apart(events.iter_mut().map(|e| &mut e.actor));
     Ok(AdminPage {
         layout: Layout::new("Admin", vec![home_crumb(), Crumb::here("Admin")])
-            .with_section("admin"),
+            .with_section("admin")
+            .headed(),
         people,
         tokens: own_tokens,
         grants,

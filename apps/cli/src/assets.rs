@@ -223,7 +223,7 @@ pub(crate) static STYLE: LazyLock<StaticAsset> = LazyLock::new(|| {
 pub(crate) static BASE_JS: LazyLock<StaticAsset> =
     LazyLock::new(|| StaticAsset::new("base", "js", JS_TYPE, include_str!("../templates/base.js")));
 
-// Runs before the first paint, so the theme and the sidebar's width are
+// Runs before the first paint, so whether the sidebar shows is
 // right from the start.
 pub(crate) static SHELL_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
     StaticAsset::new(

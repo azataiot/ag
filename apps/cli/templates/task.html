@@ -5,7 +5,7 @@
 {% block content %}
 <div class="head">
 <h1 dir="auto">#{{ id }} {{ title }}</h1>
-<p class="sub"><span class="badge {{ badge.class }}">{{ badge.label }}</span>
+<p class="sub">{% if holder.is_none() %}<span class="badge {{ badge.class }}">{{ badge.label }}</span>{% endif %}
 {%- if let Some(h) = holder %}{% if badge.label == "done" %} Finished by {{ h }}{% if let Some(d) = done %}, <span title="{{ d.full }}">{{ d.short }}</span>{% endif %}.{% else %} Claimed by {{ h }}{% if let Some(c) = claimed %}, <span title="{{ c.full }}">{{ c.short }}</span>{% endif %}.{% endif %}
 {%- else if let Some(to) = handed_to %} Handed to {{ to }}: only they or their agents claim it.
 {%- else if badge.label == "open" %} Anyone who writes in {{ project }} may claim it.
