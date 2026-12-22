@@ -17,6 +17,13 @@
 * An agent's session can no longer set an approved doc back to `draft`, `in_discussion` or `awaiting_approval`, or drop its status line, through `ag docs status`, the `set_doc_status` tool, the state call or a doc write. The refusal says to keep `approved` and set `work`. `declined` and `superseded` stay open, and the person reopens a doc with their own token.
 * An approved doc's page has a Reopen button for its owner. It moves the doc back to `in_discussion` and sends the agents a round that takes the approval back, so no agent can set the doc `approved` again: only a new Approve does. `ag docs status <doc> in_discussion` run with the owner's own token does the same.
 
+## [0.26.0](https://github.com/azataiot/ag/compare/v0.25.0...v0.26.0) (2026-12-22)
+
+
+### Features
+
+* **memory:** merge both changes and delete files on the server ([#202](https://github.com/azataiot/ag/issues/202)) ([7952cb1](https://github.com/azataiot/ag/commit/7952cb173f5142c0ea14a26d726e666e5212e687))
+
 ## [0.25.0](https://github.com/azataiot/ag/compare/v0.24.1...v0.25.0) (2026-12-20)
 
 
