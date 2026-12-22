@@ -337,6 +337,16 @@ impl Catalog {
         Ok(rows)
     }
 
+    /// One doc of a project, by the name of its folder.
+    pub fn doc(&self, project: &str, name: &str) -> Result<Option<DocRow>> {
+        let mut w = Where::default();
+        w.and(
+            "folder = ?",
+            [text(&format!("projects/{project}/docs/{name}"))],
+        );
+        Ok(self.rows(&w, "")?.into_iter().next())
+    }
+
     /// How many docs a list holds, as a filter chooses them.
     pub fn count(&self, listing: Listing, filter: &ListFilter) -> Result<Count> {
         let mut w = Where::default();

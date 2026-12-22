@@ -10,7 +10,7 @@ pub use list::{Catalog, Count, Cursor, ListFilter, Listing, Page, Status, Values
 // The index is derived from the doc files and never enters git, so a schema
 // change only drops it and builds it again.
 const INDEX: &str = "index.sqlite";
-const SCHEMA: i64 = 10;
+const SCHEMA: i64 = 11;
 const MARK_OPEN: char = '\u{1}';
 const MARK_CLOSE: char = '\u{2}';
 
@@ -393,6 +393,8 @@ fn open_file(path: &std::path::Path) -> Result<Connection> {
                      projects TEXT NOT NULL,
                      open INTEGER NOT NULL,
                      waiting INTEGER NOT NULL,
+                     asked INTEGER NOT NULL,
+                     unanswered INTEGER NOT NULL,
                      changed_at INTEGER NOT NULL,
                      revision TEXT NOT NULL,
                      place TEXT NOT NULL,
@@ -643,6 +645,9 @@ pub struct DocRow {
     /// Comment threads still open, and those waiting on the owner.
     pub open: usize,
     pub waiting: usize,
+    /// The questions its text asks, and those with no answer yet.
+    pub asked: usize,
+    pub unanswered: usize,
     /// Seconds since the epoch: the last commit that touched the doc's
     /// folder, or the time of the write that the server indexed.
     pub changed_at: i64,
@@ -874,6 +879,19 @@ pub fn row(home: &Home, scope: Scope, name: &str) -> Result<Option<DocRow>> {
         .next())
 }
 
+/// The row of one doc of a project made from its files, for a doc that was
+/// put there by hand and that the catalog does not have yet.
+pub fn read_row(home: &Home, project: &str, name: &str) -> Result<DocRow> {
+    let doc = docs::find(home, Scope::Project(project), name)?;
+    let at = docs::changed_at(home, &doc, &HashMap::new());
+    let mut unread = Vec::new();
+    let row = row_of(Some(project.to_string()), &doc, at, &mut unread);
+    match unread.is_empty() {
+        true => Ok(row),
+        false => Err(Error::new(unread.join("; "))),
+    }
+}
+
 fn select_rows(db: &Connection, filter: &str, args: impl rusqlite::Params) -> Result<Vec<DocRow>> {
     let mut statement = db
         .prepare(&format!(
@@ -885,7 +903,7 @@ fn select_rows(db: &Connection, filter: &str, args: impl rusqlite::Params) -> Re
 }
 
 const ROW_COLUMNS: &str = "project, name, title, kind, status, disposition, projects, open, \
-     waiting, changed_at, revision, work, tags";
+     waiting, changed_at, revision, work, tags, asked, unanswered";
 
 // One catalog row, from a query that selects `ROW_COLUMNS` first.
 fn doc_row(row: &rusqlite::Row) -> rusqlite::Result<DocRow> {
@@ -904,6 +922,8 @@ fn doc_row(row: &rusqlite::Row) -> rusqlite::Result<DocRow> {
             .collect(),
         open: row.get::<_, i64>(7)? as usize,
         waiting: row.get::<_, i64>(8)? as usize,
+        asked: row.get::<_, i64>(13)? as usize,
+        unanswered: row.get::<_, i64>(14)? as usize,
         changed_at: row.get(9)?,
         revision: row.get(10)?,
         work: row.get(11)?,
@@ -918,8 +938,9 @@ fn doc_row(row: &rusqlite::Row) -> rusqlite::Result<DocRow> {
 fn put_row(tx: &rusqlite::Transaction, folder: &str, row: &DocRow) -> Result<()> {
     tx.execute(
         "INSERT OR REPLACE INTO doc_rows (folder, project, name, title, kind, status, \
-         disposition, projects, open, waiting, changed_at, revision, place, work, tags) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+         disposition, projects, open, waiting, changed_at, revision, place, work, tags, \
+         asked, unanswered) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             folder,
             row.project,
@@ -935,7 +956,9 @@ fn put_row(tx: &rusqlite::Transaction, folder: &str, row: &DocRow) -> Result<()>
             row.revision,
             row.place(),
             row.work,
-            row.tags.join(" ")
+            row.tags.join(" "),
+            row.asked as i64,
+            row.unanswered as i64
         ],
     )
     .map_err(db_error)?;
@@ -972,24 +995,32 @@ fn row_of(project: Option<String>, doc: &Doc, at: i64, unread: &mut Vec<String>)
             .map(|v| v.trim().to_string())
             .unwrap_or_default()
     };
-    let (revision, tags) = match docs::read(doc) {
-        Ok(text) => (docs::revision(&text), tags_of(&text)),
+    let (revision, tags, questions) = match docs::read(doc) {
+        Ok(text) => (
+            docs::revision(&text),
+            tags_of(&text),
+            docs::document_questions(&text).blocks,
+        ),
         Err(e) => {
             unread.push(format!("{}: {e}", doc.path.display()));
-            (String::new(), Vec::new())
+            (String::new(), Vec::new(), Vec::new())
         }
     };
-    let (open, waiting) = match crate::comments::load(&doc.comments_dir()) {
+    let (open, waiting, unanswered) = match crate::comments::load(&doc.comments_dir()) {
         Ok(loaded) => {
             unread.extend(loaded.unreadable);
             (
                 loaded.threads.iter().filter(|t| t.is_open()).count(),
                 loaded.threads.iter().filter(|t| t.waits_on_owner()).count(),
+                questions
+                    .iter()
+                    .filter(|q| !loaded.questions.iter().any(|a| a.question == q.key))
+                    .count(),
             )
         }
         Err(e) => {
             unread.push(format!("comments of {}: {e}", doc.name));
-            (0, 0)
+            (0, 0, questions.len())
         }
     };
     DocRow {
@@ -1003,6 +1034,8 @@ fn row_of(project: Option<String>, doc: &Doc, at: i64, unread: &mut Vec<String>)
         projects: docs::linked_projects(doc),
         open,
         waiting,
+        asked: questions.len(),
+        unanswered,
         changed_at: at,
         revision,
         tags,
@@ -1193,6 +1226,45 @@ mod tests {
         rebuild(&home).unwrap();
         assert_eq!(found("heron"), 1);
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_catalog_counts_the_questions_a_doc_asks_and_those_without_an_answer() {
+        let root = std::env::temp_dir().join(format!(
+            "a3t-search-questions-{}",
+            crate::fs_util::unique_tag()
+        ));
+        let plan = root.join("projects/alpha/docs/plan/index.md");
+        std::fs::create_dir_all(plan.parent().unwrap()).unwrap();
+        let ask = |key: &str| {
+            format!(":::question mode=single key={key}\nWhich one?\n- [ ] A\n- [ ] B\n:::\n\n")
+        };
+        std::fs::write(&plan, format!("# Plan\n\n{}{}", ask("one"), ask("two"))).unwrap();
+        let home = Home { root: root.clone() };
+        rebuild(&home).unwrap();
+        let counts = || {
+            let row = Catalog::open(&home).unwrap().doc("alpha", "plan").unwrap();
+            row.map(|r| (r.asked, r.unanswered))
+        };
+        assert_eq!(counts(), Some((2, 2)));
+
+        let doc = docs::find(&home, Scope::Project("alpha"), "plan").unwrap();
+        crate::comments::answer_question(&doc.comments_dir(), "one", "Ana", vec!["A".into()], "")
+            .unwrap();
+        assert!(index_written(&home, &doc.comments_dir()).unwrap());
+        assert_eq!(counts(), Some((2, 1)));
+
+        std::fs::write(&plan, "# Plan\n\nNo question.\n").unwrap();
+        assert!(index_written(&home, &plan).unwrap());
+        assert_eq!(counts(), Some((0, 0)));
+        assert!(
+            Catalog::open(&home)
+                .unwrap()
+                .doc("alpha", "gone")
+                .unwrap()
+                .is_none()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
