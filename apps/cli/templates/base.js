@@ -96,9 +96,12 @@
     if (path === base || path.indexOf(base + "/") === 0) return true;
     return path === "/board" && new URLSearchParams(location.search).get("project") === name;
   }
+  function projectNames() {
+    return Array.prototype.map.call(projectList.querySelectorAll(".side-text"), function (el) { return el.textContent; });
+  }
   function drawProjects(projects) {
     if (!projectList) return;
-    var shown = Array.prototype.map.call(projectList.querySelectorAll(".side-text"), function (el) { return el.textContent; });
+    var shown = projectNames();
     if (projects.length && shown.join("/") === projects.join("/")) return;
     projectList.textContent = "";
     if (!projects.length) {
@@ -151,24 +154,14 @@
     }
     listeners.forEach(function (f) { f(nav); });
   }
-  var cached = null;
-  try { cached = JSON.parse(sessionStorage.getItem("ag.nav") || "null"); } catch (e) { cached = null; }
-  if (cached && cached.nav && Date.now() - cached.at < 120000) {
-    // What the server wrote into this page is newer than the last page's.
-    var now = document.querySelector("[data-count][data-now]"), text = now && now.textContent, none = now && now.hidden;
-    ag.nav = cached.nav;
-    if (projectList && !projectList.children.length) drawProjects(cached.nav.projects || []);
-    drawCounts(cached.nav.counts);
-    if (now) { now.textContent = text; now.hidden = none; }
-  }
+  // The server wrote the projects into this page. The counts come fresh from
+  // the stream, and no page keeps them: the next one may be another person's.
+  if (projectList) ag.nav = { projects: projectNames() };
   function poll() {
     if (!window.fetch || !side) return;
     fetch("/nav", { headers: { Accept: "application/json" } })
       .then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
-      .then(function (nav) {
-        try { sessionStorage.setItem("ag.nav", JSON.stringify({ at: Date.now(), nav: nav })); } catch (e) { /* full */ }
-        took(nav);
-      })
+      .then(took)
       .catch(function () { /* the sidebar keeps what it has */ });
   }
   // Each visible tab holds one event stream: it sends the
@@ -187,7 +180,6 @@
     stream.addEventListener("nav", function (e) {
       var nav;
       try { nav = JSON.parse(e.data); } catch (err) { return; }
-      try { sessionStorage.setItem("ag.nav", JSON.stringify({ at: Date.now(), nav: nav })); } catch (err) { /* full */ }
       took(nav);
     });
     stream.addEventListener("changed", function () { patch(); document.dispatchEvent(new CustomEvent("ag-changed")); });
