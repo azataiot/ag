@@ -595,10 +595,13 @@ impl Db {
     // name, the reason and the text are theirs alone; every other kind
     // shows to whoever reads its project, which the caller checks.
     pub fn may_see_approval(&self, by: &Actor, approval: &Approval) -> bool {
-        approval.kind != ApprovalKind::Note
-            || self
-                .approval_person_id(approval.id)
-                .is_ok_and(|person| person == by.person_id)
+        self.sees_approval(by, approval).unwrap_or(false)
+    }
+
+    // The same, with a database that cannot answer told apart from a no.
+    pub fn sees_approval(&self, by: &Actor, approval: &Approval) -> Result<bool> {
+        Ok(approval.kind != ApprovalKind::Note
+            || self.approval_person_id(approval.id)? == by.person_id)
     }
 
     pub(super) fn approval_person_id(&self, id: i64) -> Result<i64> {
@@ -901,6 +904,12 @@ mod tests {
             .execute_batch("ALTER TABLE approvals RENAME TO gone")
             .unwrap();
         assert!(db.decides_approval(&ana, &asked).is_err());
+        let note = Approval {
+            kind: ApprovalKind::Note,
+            ..asked
+        };
+        assert!(db.sees_approval(&ana, &note).is_err());
+        assert!(!db.may_see_approval(&ana, &note));
     }
 
     #[test]

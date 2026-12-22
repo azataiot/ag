@@ -88,6 +88,7 @@ pub(crate) fn serve(
             server: server.clone(),
             times_cache: Mutex::new(None),
             link_cache: Mutex::default(),
+            unindexed: Mutex::default(),
             legacy,
         });
         push::spawn(app.clone());
@@ -288,8 +289,25 @@ struct App {
     server: Arc<identity::ServerMode>,
     times_cache: Mutex<TimesCache>,
     link_cache: Mutex<ag_core::docs::MarkdownLinkCache>,
+    // The docs that the index did not take after a write, by their folder.
+    unindexed: Mutex<std::collections::BTreeMap<String, Unindexed>>,
     // The old stores an ag server shows read-only, apart from its own docs.
     legacy: Vec<ag_core::legacy::Store>,
+}
+
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[derive(Clone)]
+struct Unindexed {
+    project: Option<String>,
+    why: String,
+    // Milliseconds since the epoch, to tell a rebuild that came after it.
+    at: i64,
 }
 
 impl App {
@@ -335,8 +353,23 @@ impl App {
             .display()
             .to_string();
         self.server.wrote_by(actor, author, action, &target);
-        if let Err(e) = ag_core::search::index_written(&self.home, path) {
+        let indexed = ag_core::search::index_written(&self.home, path);
+        if let Err(e) = &indexed {
             eprintln!("ag: cannot index {target}: {e}");
+        }
+        if let Some((folder, project, _)) = ag_core::search::written_doc(&self.home, path) {
+            let mut behind = self.unindexed.lock().unwrap_or_else(|e| e.into_inner());
+            match indexed {
+                Ok(_) => drop(behind.remove(&folder)),
+                Err(e) => {
+                    let missed = Unindexed {
+                        project,
+                        why: format!("{target} is not in the index: {e}"),
+                        at: now_millis(),
+                    };
+                    behind.insert(folder, missed);
+                }
+            }
         }
     }
 

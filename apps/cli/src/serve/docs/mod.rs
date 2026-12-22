@@ -3,7 +3,7 @@ mod listings;
 mod page;
 mod writes;
 
-pub(super) use listings::{Entry, index, project, render_sheet, sheet};
+pub(super) use listings::{DocLists, Entry, Window, index, project, render_sheet, sheet};
 pub(super) use page::{doc_file, doc_page};
 
 use super::{App, shown};

@@ -4,12 +4,13 @@
 // all read it here, so they agree. A source that cannot be read is named,
 // since an empty list says that nothing waits.
 
-use super::docs::Entry;
+use super::docs::{DocLists, Entry, Window};
 use super::mail::Waiting;
-use super::{App, Viewer, approvals, mail};
+use super::{App, Unindexed, Viewer, approvals, mail};
 use crate::view::{self, Also, Kind, Row, TagLook};
 use ag_core::search::{Catalog, Listing};
 use ag_core::server::db::Approval;
+use ag_core::{Error, docs};
 
 // A doc with no write for longer than this folds under one line.
 const STILL: i64 = 7 * 24 * 3600;
@@ -34,15 +35,28 @@ pub(super) struct Item {
     what: What,
     // Mail that only points at this item, so it has no row of its own.
     mail: Vec<Waiting>,
+    // A doc that could not be read in full, so more may wait in it.
+    unsure: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Inbox {
+    // The projects that the viewer reads, and the doc lists over them.
+    pub(super) projects: Vec<String>,
+    pub(super) lists: Option<DocLists>,
     pub(super) items: Vec<Item>,
     pub(super) failed: Vec<Failure>,
 }
 
 impl Item {
+    fn of(what: What) -> Item {
+        Item {
+            what,
+            mail: Vec::new(),
+            unsure: false,
+        }
+    }
+
     // When it last moved, with the mail that points at it.
     fn at(&self) -> i64 {
         let own = match &self.what {
@@ -62,11 +76,14 @@ impl Item {
     }
 
     // A doc nobody wrote to lately. One where an agent waits for an answer,
-    // or that unread mail points at, stays in sight however old it is.
+    // or may, or that unread mail points at, stays in sight however old it is.
     pub(super) fn folds(&self, now: i64) -> bool {
         match &self.what {
             What::Doc(d) => {
-                d.waiting == 0 && now - d.at > STILL && !self.mail.iter().any(|m| m.unread)
+                d.waiting == 0
+                    && !self.unsure
+                    && now - d.at > STILL
+                    && !self.mail.iter().any(|m| m.unread)
             }
             _ => false,
         }
@@ -157,6 +174,60 @@ impl Inbox {
             .count()
     }
 
+    // The docs that wait, the doc lists, and what of either is not known for
+    // sure: a doc that could not be read in full may wait and not be here.
+    fn read_docs(&mut self, app: &App, catalog: &Catalog, window: &Window, why: &mut Vec<String>) {
+        // Before the catalog's first read: a doc leaves this record when the
+        // index has it, and the catalog may be older than that.
+        let missed: Vec<(String, Unindexed)> = app
+            .unindexed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(folder, missed)| (folder.clone(), missed.clone()))
+            .collect();
+        let listing = Listing::Inbox(&self.projects);
+        let mut unsure = Vec::new();
+        match catalog.unread(listing) {
+            Ok(found) => {
+                for u in found {
+                    why.push(u.why);
+                    unsure.push(u.folder);
+                }
+            }
+            Err(e) => why.push(e.to_string()),
+        }
+        let built_at = catalog.built_at().unwrap_or(0);
+        for (folder, missed) in missed {
+            let here = |p: &String| self.projects.contains(p);
+            if missed.at >= built_at && missed.project.as_ref().is_none_or(here) {
+                why.push(missed.why);
+                unsure.push(folder);
+            }
+        }
+        match catalog.needs(listing) {
+            Ok(rows) => {
+                for row in rows {
+                    let docs = match &row.project {
+                        Some(p) => format!("projects/{p}/docs"),
+                        None => "user/docs".to_string(),
+                    };
+                    let own = format!("{docs}/{}", row.name);
+                    self.items.push(Item {
+                        unsure: unsure.iter().any(|f| *f == own || *f == docs),
+                        ..Item::of(What::Doc(Entry::of_row(row)))
+                    });
+                }
+            }
+            Err(e) => why.push(e.to_string()),
+        }
+        match DocLists::of(catalog, &self.projects, window, view::now()) {
+            Ok(lists) => self.lists = Some(lists),
+            Err(e) => why.push(format!("the doc list: {e}")),
+        }
+        why.dedup();
+    }
+
     fn fail(&mut self, source: &'static str, why: Vec<String>) {
         if !why.is_empty() {
             self.failed.push(Failure { source, why });
@@ -210,42 +281,49 @@ impl Inbox {
 
 // Everything that waits for the viewer in the projects they read. What
 // expires comes first, the soonest at the top, then the newest activity.
-pub(super) fn find(app: &App, viewer: &Viewer, projects: &[String]) -> Inbox {
-    let mut inbox = Inbox::default();
+//
+// What waits may pass from one source to another, as a mail's question that
+// becomes a doc to approve. So the sources are read in one state: nothing
+// here writes mail, approvals or access while the database is held, and the
+// catalog keeps the state of its first read, which comes after.
+pub(super) fn find(app: &App, viewer: &Viewer, window: &Window) -> ag_core::Result<Inbox> {
+    let Some(by) = &viewer.0 else {
+        return Err(Error::permission("this request needs a token"));
+    };
+    let catalog = Catalog::open(&app.home);
+    let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
+    let reach = db.reach(by)?;
+    let mut inbox = Inbox {
+        projects: reach.readable(docs::projects(&app.home)?),
+        ..Inbox::default()
+    };
     let mut why = Vec::new();
-    match ag_core::docs::unservable_projects(&app.home) {
-        Ok(names) => why.extend(names.iter().map(|p| {
+    match docs::unservable_projects(&app.home) {
+        Ok(names) => why.extend(names.iter().filter(|p| reach.reads(p)).map(|p| {
             format!(
                 "project {p:?}: a project name with characters other than letters, digits, `.`, `_` and `-` has no page"
             )
         })),
         Err(e) => why.push(e.to_string()),
     }
-    match Catalog::open(&app.home).and_then(|c| c.needs(Listing::Inbox(projects))) {
-        Ok(rows) => inbox.items.extend(rows.into_iter().map(|row| Item {
-            what: What::Doc(Entry::of_row(row)),
-            mail: Vec::new(),
-        })),
+    match &catalog {
+        Ok(catalog) => inbox.read_docs(app, catalog, window, &mut why),
         Err(e) => why.push(e.to_string()),
     }
     inbox.fail(DOCS, why);
-    match approvals::to_decide(app, viewer) {
-        Ok(found) => inbox.items.extend(found.into_iter().map(|a| Item {
-            what: What::Approval(a),
-            mail: Vec::new(),
-        })),
+    match approvals::to_decide(&db, &reach, by) {
+        Ok(found) => inbox
+            .items
+            .extend(found.into_iter().map(|a| Item::of(What::Approval(a)))),
         Err(e) => inbox.fail(APPROVALS, vec![e.to_string()]),
     }
-    let (found, why) = mail::waiting(app, viewer);
+    let (found, why) = mail::waiting(&db, &app.home, catalog.as_ref().ok(), by);
     inbox.fail(MAIL, why);
     let mut own = Vec::new();
     for m in found {
         let at = inbox.points_at(&m);
         if at.is_empty() {
-            own.push(Item {
-                what: What::Mail(m),
-                mail: Vec::new(),
-            });
+            own.push(Item::of(What::Mail(m)));
             continue;
         }
         for i in at {
@@ -256,5 +334,5 @@ pub(super) fn find(app: &App, viewer: &Viewer, projects: &[String]) -> Inbox {
     inbox
         .items
         .sort_by_key(|i| (i.expires().unwrap_or(i64::MAX), std::cmp::Reverse(i.at())));
-    inbox
+    Ok(inbox)
 }

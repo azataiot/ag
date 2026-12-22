@@ -5,10 +5,10 @@ const path = require("node:path");
 // Opens the Inbox without scripts at a phone width: the menu, the projects,
 // the count and the fold work. Then with scripts: the menu is the drawer it
 // was, the keys walk what is in sight, and a filter and an opened fold hold
-// when a write from outside patches the page. With AG_SCREENSHOTS set, it
-// saves pictures.
+// when a write from outside patches the page. Last, a second person signs in
+// in the same tab. With AG_SCREENSHOTS set, it saves pictures.
 async function check() {
-  const [base, token] = process.argv.slice(2);
+  const [base, token, other] = process.argv.slice(2);
   const shots = process.env.AG_SCREENSHOTS || "";
   const launchOpts = process.env.CHROME_CHANNEL === "bundled"
     ? {}
@@ -89,7 +89,7 @@ async function check() {
     assert.equal(await page.locator("#needs-still").isVisible(), false);
     await page.locator('[data-needs-filter="all"]').click();
     await page.locator("#needs-still > summary").click();
-    await page.locator('[data-needs-filter="approval"]').click();
+    await page.locator('[data-needs-filter="doc"]').click();
     assert.equal(await page.locator("#needs-list > li:visible").count(), 1);
     await shot(page, "wide-filtered");
 
@@ -104,8 +104,23 @@ async function check() {
     await page.waitForFunction(() => document.querySelector('#ag_side [data-count="inbox"]').textContent === "5");
     assert.equal(await page.evaluate(() => window.__sameLoad), true, "the page reloaded");
     assert.equal(await page.locator("#needs-list > li:visible").count(), 2, "the filter holds");
-    assert.equal(await page.locator('[data-needs-filter="approval"]').getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator('[data-needs-filter="doc"]').getAttribute("aria-pressed"), "true");
     assert.equal(await page.locator("#needs-still").evaluate((d) => d.open), true, "the fold stays open");
+
+    // Another person signs in in this tab while the counts are held back:
+    // no page shows a count of the person before.
+    assert.ok(await page.locator('#ag_side [data-count="mail"]').isVisible(), "Ana has mail");
+    await page.route("**/events", () => {});
+    await page.route("**/nav", () => {});
+    await page.goto(base + "/?ag_token=" + other);
+    const counts = page.locator("#ag_side [data-count]:visible");
+    assert.deepEqual(await counts.allInnerTexts(), [await page.locator("[data-needs] .count").innerText()]);
+    await page.goto(base + "/tasks");
+    assert.deepEqual(await counts.allInnerTexts(), []);
+    assert.equal(await page.evaluate(() => sessionStorage.length), 0, "the tab keeps no counts");
+    await page.keyboard.press("/");
+    await page.locator("#a3t_find-q").fill("demo");
+    await page.locator('#a3t_find-list a.find-cmd[href="/p/demo"]').waitFor();
     assert.deepEqual(failures, []);
   } finally {
     await browser.close();

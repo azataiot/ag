@@ -9,7 +9,8 @@ use super::{App, Shared, Viewer, blocking, home_crumb, render, same_origin};
 use crate::view::{self, Ago, Badge, Crumb, Layout};
 use ag_core::ErrorKind;
 use ag_core::gate::Rules;
-use ag_core::server::db::{Approval, ApprovalFilter, ApprovalState, Db, Level};
+use ag_core::server::Actor;
+use ag_core::server::db::{Approval, ApprovalFilter, ApprovalState, Db, Level, Reach};
 use askama::Template;
 use axum::extract::{Form, Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -300,17 +301,12 @@ pub(super) fn rows(
     Ok((open, answered))
 }
 
-// The questions that wait for this viewer's yes or no, newest first.
-pub(super) fn to_decide(app: &App, viewer: &Viewer) -> ag_core::Result<Vec<Approval>> {
-    let Some(by) = &viewer.0 else {
-        return Ok(Vec::new());
-    };
-    let reach = app.reach(viewer)?;
-    let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
+// The questions that wait for this person's yes or no, newest first.
+pub(super) fn to_decide(db: &Db, reach: &Reach, by: &Actor) -> ag_core::Result<Vec<Approval>> {
     let mut found = Vec::new();
     for approval in db.approvals(None, ApprovalFilter::Open)? {
         if reach.can(&approval.project, Level::Read)
-            && super::api::approvals::may_see(&db, Some(by), &approval)
+            && db.sees_approval(by, &approval)?
             && db.decides_approval(by, &approval)?
         {
             found.push(approval);

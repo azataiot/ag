@@ -184,6 +184,28 @@ impl Store {
         assert_ok(&self.sb.server_cmd(&self.server.data, &["reindex"]));
     }
 
+    // What the page and `/nav` say when a source could not be read whole.
+    fn partial(&self, token: &str) -> (String, bool) {
+        let (status, html) = page_as(&self.server, "/", token);
+        assert_eq!(status, 200, "{html}");
+        let count = side_count(&html).unwrap_or("0");
+        let partial = count.ends_with(['!', '+']);
+        assert_eq!(
+            self.nav(token)["inbox_partial"],
+            partial,
+            "{}",
+            needs(&html)
+        );
+        assert_eq!(html.contains("could not be read"), partial, "{html}");
+        assert!(!(partial && html.contains(CLEAR)), "{}", needs(&html));
+        (html, partial)
+    }
+
+    fn close_to_ana(&self, project: &str) {
+        let args = ["access", "grant", "Ana", project];
+        assert_ok(&self.sb.server_cmd(&self.server.data, &args));
+    }
+
     // Sam writes to Ana.
     fn mail(&self, body: &str) -> i64 {
         self.send(json!({"room": "fix", "to": ["Ana"], "body": body}))
@@ -456,6 +478,48 @@ fn old_mail_still_waits_and_its_link_opens_its_whole_conversation() {
     assert_eq!(as_sam(href).0, as_sam("/p/demo/mail?m=99999".to_string()).0);
 }
 
+// A fresh reply is among the newest messages, and what it answers is not.
+#[test]
+fn a_fresh_reply_opens_with_the_conversation_it_answers() {
+    let store = Store::new(|_| ());
+    let first = store.mail("The oldest letter");
+    store.read(first);
+    for i in 0..120 {
+        store.read(store.mail(&format!("News {i}")));
+    }
+    let reply = ok(
+        &store.server,
+        "POST",
+        &format!("/p/demo/mail/{first}/reply"),
+        &store.sam,
+        json!({"to": ["Ana"], "body": "Did you get it?"}),
+    )["id"]
+        .as_i64()
+        .unwrap();
+    let html = store.inbox();
+    let href = format!("/p/demo/mail?m={reply}");
+    assert!(needs(&html).contains(&href), "{}", needs(&html));
+    let every = format!("/mail?m={reply}");
+    let room = format!("/p/demo/mail?room=fix&m={reply}");
+    for path in [href, every, room] {
+        let open = store.page(&path);
+        for id in [first, reply] {
+            assert!(open.contains(&format!(r#"id="m{id}""#)), "{id} in {path}");
+        }
+    }
+
+    // Another room's list takes in nothing of it.
+    ok(
+        &store.server,
+        "POST",
+        "/p/demo/rooms",
+        &store.sam,
+        json!({"name": "other", "purpose": "Else"}),
+    );
+    let open = store.page(&format!("/p/demo/mail?room=other&m={reply}"));
+    assert!(!open.contains(&format!(r#"id="m{first}""#)), "{open}");
+}
+
 #[test]
 fn a_source_that_cannot_be_read_is_named_and_the_page_never_says_all_clear() {
     type Lose = fn(&Path);
@@ -489,6 +553,204 @@ fn a_source_that_cannot_be_read_is_named_and_the_page_never_says_all_clear() {
     row(&html, "The build is green");
     assert_eq!(side_count(&html), Some("1+"));
     assert!(store.nav(&store.ana)["approvals"].is_null());
+}
+
+// A reply that cannot be read may wait on the viewer, so its doc says so and
+// stays in sight, until the doc is read again in full.
+#[test]
+fn a_comment_that_cannot_be_read_makes_the_page_partial_and_keeps_its_doc_in_sight() {
+    let broken = |data: &Path, name: &str| {
+        data.join(format!(
+            "projects/demo/docs/{name}/comments/c-20261204T090000000-b.json"
+        ))
+    };
+    let store = Store::new(|data| {
+        doc(data, "demo", "quiet", "draft", "Text.");
+        doc(data, "demo", "old", "awaiting_approval", "Text.");
+        age(data, "demo", "old", 30 * DAY);
+        for name in ["quiet", "old"] {
+            write(&broken(data, name), "{ not json");
+        }
+    });
+    store.close_to_ana("demo");
+    let (html, partial) = store.partial(&store.ana);
+    assert!(partial, "{}", needs(&html));
+    for said in ["Docs could not be read", "docs/quiet/", "docs/old/"] {
+        assert!(needs(&html).contains(said), "{said}: {}", needs(&html));
+    }
+    assert!(row(&html, "old title").contains("awaiting approval"));
+    assert!(!needs(&html).contains("<details"), "{}", needs(&html));
+
+    // Nothing of it reaches Sam, who does not read the project.
+    let (html, partial) = store.partial(&store.sam);
+    assert!(!partial && html.contains(CLEAR), "{}", needs(&html));
+    assert!(!html.contains("demo"), "{html}");
+
+    // A rebuild reads every doc again: the one read in full folds now.
+    std::fs::remove_file(broken(&store.server.data, "old")).unwrap();
+    store.reindex();
+    let (html, partial) = store.partial(&store.ana);
+    assert!(partial, "{}", needs(&html));
+    assert!(needs(&html).contains("<details"), "{}", needs(&html));
+
+    // A write of one doc reads that doc again.
+    let write_quiet = |text: &str| {
+        let at = "/p/demo/docs/quiet";
+        let held = ok(&store.server, "GET", at, &store.ana, json!({}));
+        let body = json!({"text": text, "base": held["revision"]});
+        ok(&store.server, "PUT", at, &store.ana, body);
+    };
+    write_quiet("# Quiet\n\nStill broken.\n");
+    let (html, _) = store.partial(&store.ana);
+    assert!(needs(&html).contains("docs/quiet/"), "{}", needs(&html));
+    std::fs::remove_file(broken(&store.server.data, "quiet")).unwrap();
+    write_quiet("# Quiet\n\nWhole again.\n");
+    let (html, partial) = store.partial(&store.ana);
+    assert!(!partial, "{}", needs(&html));
+}
+
+// A doc that nothing links and that the server may not open, and a docs
+// folder it may not enter.
+#[cfg(unix)]
+#[test]
+fn a_doc_or_a_folder_that_cannot_be_read_makes_the_page_partial_for_its_readers() {
+    use std::os::unix::fs::PermissionsExt;
+    let store = Store::new(|data| doc(data, "demo", "locked", "awaiting_approval", "Text."));
+    store.close_to_ana("demo");
+    let docs = store.server.data.join("projects/demo/docs");
+    for path in [docs.join("locked/index.md"), docs.join("locked"), docs] {
+        let open = std::fs::metadata(&path).unwrap().permissions();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let read = store
+            .sb
+            .server_cmd(&store.server.data, &["reindex"])
+            .status
+            .success();
+        let (ana, sam) = (store.partial(&store.ana), store.partial(&store.sam));
+        std::fs::set_permissions(&path, open).unwrap();
+        assert!(read, "{}", path.display());
+        assert!(ana.1, "{}: {}", path.display(), needs(&ana.0));
+        assert!(!sam.1 && sam.0.contains(CLEAR), "{}", needs(&sam.0));
+        store.reindex();
+        assert_eq!(rows(&store.inbox()).len(), 1);
+    }
+}
+
+// The index holds what the page lists, so a write that did not reach it may
+// wait unseen.
+#[test]
+fn a_write_that_the_index_did_not_take_makes_the_page_partial() {
+    let store = Store::new(|data| doc(data, "demo", "plan", "draft", "Text."));
+    store.close_to_ana("demo");
+    let index = store.server.data.join("index.sqlite");
+    lose(&index, "doc_tags");
+    let at = "/p/demo/docs/plan";
+    let held = ok(&store.server, "GET", at, &store.ana, json!({}));
+    let text = "---\ntitle: Plan\ntype: plan\nstatus: awaiting_approval\n---\n\nText.\n";
+    let body = json!({"text": text, "base": held["revision"]});
+    ok(&store.server, "PUT", at, &store.ana, body);
+    let (html, partial) = store.partial(&store.ana);
+    assert!(partial, "{}", needs(&html));
+    assert!(!store.partial(&store.sam).1);
+    rusqlite::Connection::open(&index)
+        .unwrap()
+        .execute_batch("ALTER TABLE lost_doc_tags RENAME TO doc_tags")
+        .unwrap();
+    store.reindex();
+    assert_eq!(rows(&store.inbox()).len(), 1);
+}
+
+// The names of the filters over what waits, in order.
+fn filters(html: &str) -> Vec<&str> {
+    let tabs = html.split("data-needs-filter=").skip(2);
+    tabs.map(|t| &t[t.find('>').unwrap() + 1..t.find('<').unwrap()])
+        .collect()
+}
+
+// "Docs" chooses every doc that waits, whatever it waits for.
+#[test]
+fn the_docs_filter_chooses_every_doc_and_an_agents_reply_only_some() {
+    let store = Store::new(|data| {
+        doc(data, "demo", "talk", "draft", "Text.");
+        agent_comment(data, "demo", "talk");
+    });
+    store.mail("The build is green");
+    let html = store.inbox();
+    assert_eq!(filters(&html), ["Docs", "Mail"], "{}", needs(&html));
+    assert!(needs(&html).contains(r#"data-reason="doc agent""#));
+
+    let text = "---\ntitle: Plan\ntype: plan\nstatus: awaiting_approval\n---\n\nText.\n";
+    let body = json!({"text": text, "base": "new"});
+    ok(&store.server, "PUT", "/p/demo/docs/plan", &store.ana, body);
+    let html = store.inbox();
+    assert_eq!(filters(&html), ["Docs", "Agent replied", "Mail"]);
+    assert!(needs(&html).contains(r#"data-reason="doc""#));
+}
+
+// The lists of the page read more columns and rows than what waits does.
+#[test]
+fn a_doc_list_that_cannot_be_read_is_a_docs_failure() {
+    let store = Store::new(|data| doc(data, "demo", "plan", "draft", "Text."));
+    assert!(store.inbox().contains(CLEAR));
+    rusqlite::Connection::open(store.server.data.join("index.sqlite"))
+        .unwrap()
+        .execute("UPDATE doc_rows SET asked = 'many'", [])
+        .unwrap();
+    let (html, partial) = store.partial(&store.ana);
+    assert!(
+        partial && needs(&html).contains("Docs could not be read"),
+        "{html}"
+    );
+    for said in ["0 docs", "No docs yet", "No projects yet"] {
+        assert!(!html.contains(said), "{said}: {html}");
+    }
+}
+
+#[test]
+fn an_unread_count_that_cannot_be_read_is_not_a_zero() {
+    let store = Store::new(|_| ());
+    store.mail("The build is green");
+    assert_eq!(store.nav(&store.ana)["mail"], 1);
+    lose(&store.server.data.join("server.sqlite"), "receipts");
+    assert!(store.nav(&store.ana)["mail"].is_null());
+}
+
+// A doc that asks in its text and then awaits approval waits all along, and
+// so does a need that passes from a mail to a doc.
+#[test]
+fn a_need_that_moves_between_sources_is_never_missed() {
+    let store = Store::new(|data| doc(data, "demo", "plan", "draft", QUESTION));
+    store.read(store.mail("Answer in /p/demo/docs/plan"));
+    let texts = [
+        "---\ntitle: Plan\ntype: plan\nstatus: awaiting_approval\n---\n\nText.\n".to_string(),
+        format!("---\ntitle: Plan\ntype: plan\nstatus: draft\n---\n\n{QUESTION}\n"),
+    ];
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let over = || done.load(std::sync::atomic::Ordering::Relaxed);
+    std::thread::scope(|threads| {
+        for _ in 0..3 {
+            threads.spawn(|| {
+                while !over() {
+                    let counts = store.nav(&store.ana);
+                    let missed = counts["inbox"] == 0 && counts["inbox_partial"] == false;
+                    if missed {
+                        done.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    assert!(!missed, "{counts}");
+                }
+            });
+        }
+        let at = "/p/demo/docs/plan";
+        for text in texts.iter().cycle().take(60) {
+            if over() {
+                break;
+            }
+            let held = ok(&store.server, "GET", at, &store.ana, json!({}));
+            let body = json!({"text": text, "base": held["revision"]});
+            ok(&store.server, "PUT", at, &store.ana, body);
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
 }
 
 // A doc that a mail links may ask something, so one that cannot be read is
@@ -796,6 +1058,7 @@ fn the_inbox_works_without_scripts_and_keeps_a_filter_and_a_fold_in_a_browser() 
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/inbox.cjs"))
         .arg(&store.server.base)
         .arg(&store.ana)
+        .arg(&store.sam)
         .status()
         .unwrap();
     assert!(status.success());

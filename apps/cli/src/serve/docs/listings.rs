@@ -3,7 +3,6 @@ use crate::serve::inbox::{self, Failure, Item};
 use crate::serve::pages::pages_origin;
 use crate::serve::{App, Shared, Viewer, blocking, home_crumb, project_crumb, query_value, render};
 use crate::view::{self, Ago, Chip, Crumb, Layout, Row};
-use ag_core::docs::Scope;
 use ag_core::server::db::{Level, SecretKind, SecretScope, SecretVersion, in_use};
 use ag_core::{Home, datasets, docs, pages, search, sheets};
 use askama::Template;
@@ -85,9 +84,9 @@ impl Entry {
     ) -> Row {
         let (reason, reason_kind) = match (needs, self.waiting) {
             (false, _) => (None, ""),
-            (true, 0) => (Some("awaiting approval".to_string()), "approval"),
-            (true, 1) => (Some("agent waits on you".to_string()), "agent"),
-            (true, n) => (Some(format!("{n} agent threads wait on you")), "agent"),
+            (true, 0) => (Some("awaiting approval".to_string()), "doc"),
+            (true, 1) => (Some("agent waits on you".to_string()), "doc agent"),
+            (true, n) => (Some(format!("{n} agent threads wait on you")), "doc agent"),
         };
         Row {
             href: self.href(),
@@ -115,10 +114,6 @@ impl Entry {
     }
 }
 
-fn newest_first(list: &mut [Entry]) {
-    list.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.name.cmp(&b.name)));
-}
-
 struct ProjectCard {
     name: String,
     docs: usize,
@@ -133,7 +128,8 @@ const PAGE: usize = 100;
 const WINDOW: usize = 1000;
 
 // The rows that a list page shows: after `before`, and down to `through`.
-struct Window {
+#[derive(Default)]
+pub(in crate::serve) struct Window {
     before: Option<search::Cursor>,
     through: Option<search::Cursor>,
 }
@@ -159,12 +155,56 @@ impl Window {
 
 // The doc lists of the start page, from the catalog.
 #[derive(Default)]
-struct DocLists {
+pub(in crate::serve) struct DocLists {
     cards: Vec<ProjectCard>,
     user: Vec<Entry>,
     total: usize,
     page: Vec<Entry>,
     older: Option<search::Cursor>,
+}
+
+impl DocLists {
+    // A count for each project and one page of the newest docs, and never
+    // every row.
+    pub(in crate::serve) fn of(
+        catalog: &search::Catalog,
+        projects: &[String],
+        window: &Window,
+        now: i64,
+    ) -> ag_core::Result<DocLists> {
+        let listing = search::Listing::Inbox(projects);
+        let counts = catalog.by_project(projects)?;
+        let cards = projects
+            .iter()
+            .map(|p| {
+                let count = counts.get(p).copied().unwrap_or_default();
+                ProjectCard {
+                    name: p.clone(),
+                    docs: count.docs,
+                    open: count.open,
+                    when: count.at.map(|t| view::ago(now, t)),
+                }
+            })
+            .collect();
+        let page = catalog.page(
+            listing,
+            &search::ListFilter::default(),
+            window.before.as_ref(),
+            window.through.as_ref(),
+            window.limit(),
+        )?;
+        Ok(DocLists {
+            cards,
+            user: catalog
+                .user_docs()?
+                .into_iter()
+                .map(Entry::of_row)
+                .collect(),
+            total: catalog.count(listing, &search::ListFilter::default())?.docs,
+            page: page.rows.into_iter().map(Entry::of_row).collect(),
+            older: page.older,
+        })
+    }
 }
 
 #[derive(Template)]
@@ -187,13 +227,15 @@ struct IndexPage {
     projects: Vec<ProjectCard>,
     user_docs: Vec<Row>,
     doc_total: usize,
+    // The doc lists could be read, so an empty one means no docs.
+    listed: bool,
     empty_store: bool,
-    unread: Vec<String>,
 }
 
-// The filters over what waits, by the reason a row carries.
+// The filters over what waits, by the words of a row's `reason_kind`. The
+// docs where an agent replied are docs too.
 const NEEDS_FILTERS: [(&str, &str); 4] = [
-    ("approval", "Awaiting approval"),
+    ("doc", "Docs"),
     ("agent", "Agent replied"),
     ("yes", "Approvals"),
     ("mail", "Mail"),
@@ -212,14 +254,13 @@ fn render_index(app: &App, viewer: &Viewer, query: &HashMap<String, String>) -> 
         Ok(window) => window,
         Err(e) => return app.fail(StatusCode::BAD_REQUEST, &e),
     };
-    let projects = docs::projects(&app.home).and_then(|all| Ok(app.reach(viewer)?.readable(all)));
-    let projects = match projects {
-        Ok(projects) => projects,
+    let mut inbox = match inbox::find(app, viewer, &window) {
+        Ok(inbox) => inbox,
         Err(e) => return app.fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
     let now = view::now();
-    let mut unread = Vec::new();
-    let lists = lists_of_catalog(app, &projects, &window, now, &mut unread);
+    let listed = inbox.lists.is_some();
+    let lists = inbox.lists.take().unwrap_or_default();
     let look = app.tag_look();
     let user_docs = lists
         .user
@@ -234,18 +275,26 @@ fn render_index(app: &App, viewer: &Viewer, query: &HashMap<String, String>) -> 
             )
         })
         .collect();
-    let inbox = inbox::find(app, viewer, &projects);
     let (still, needs): (Vec<&Item>, Vec<&Item>) = inbox.items.iter().partition(|i| i.folds(now));
     let rows =
         |items: Vec<&Item>| -> Vec<Row> { items.iter().map(|i| i.row(now, &look)).collect() };
     let (needs, still) = (rows(needs), rows(still));
+    let chosen = |kind: &str| {
+        needs
+            .iter()
+            .chain(&still)
+            .filter(|r| {
+                r.reason_kind.split(' ').any(|word| word == kind)
+                    || kind == "mail" && !r.also.is_empty()
+            })
+            .count()
+    };
     let mut needs_filters: Vec<(&str, &str)> = NEEDS_FILTERS
         .into_iter()
-        .filter(|(kind, _)| {
-            needs
-                .iter()
-                .chain(&still)
-                .any(|r| r.reason_kind == *kind || *kind == "mail" && !r.also.is_empty())
+        .filter(|(kind, _)| match *kind {
+            // The same rows under two names would tell nothing.
+            "agent" => chosen("agent") > 0 && chosen("agent") < chosen("doc"),
+            kind => chosen(kind) > 0,
         })
         .collect();
     if needs_filters.len() < 2 {
@@ -285,66 +334,12 @@ fn render_index(app: &App, viewer: &Viewer, query: &HashMap<String, String>) -> 
             .last()
             .map(|e| e.cursor().to_string())
             .unwrap_or_default(),
-        empty_store: lists.total == 0
-            && lists.cards.is_empty()
-            && unread.is_empty()
-            && failed.is_empty(),
+        listed,
+        empty_store: lists.total == 0 && lists.cards.is_empty() && failed.is_empty(),
         failed,
         doc_total: lists.total,
         projects: lists.cards,
         user_docs,
-        unread: in_store(&app.home, unread),
-    })
-}
-
-// The lists come from the catalog: a count for each project and one page of
-// the newest docs, and never every row.
-fn lists_of_catalog(
-    app: &App,
-    projects: &[String],
-    window: &Window,
-    now: i64,
-    unread: &mut Vec<String>,
-) -> DocLists {
-    let read = || -> ag_core::Result<DocLists> {
-        let catalog = search::Catalog::open(&app.home)?;
-        let listing = search::Listing::Inbox(projects);
-        let counts = catalog.by_project(projects)?;
-        let cards = projects
-            .iter()
-            .map(|p| {
-                let count = counts.get(p).copied().unwrap_or_default();
-                ProjectCard {
-                    name: p.clone(),
-                    docs: count.docs,
-                    open: count.open,
-                    when: count.at.map(|t| view::ago(now, t)),
-                }
-            })
-            .collect();
-        let page = catalog.page(
-            listing,
-            &search::ListFilter::default(),
-            window.before.as_ref(),
-            window.through.as_ref(),
-            window.limit(),
-        )?;
-        let mut user: Vec<Entry> = search::rows(&app.home, Scope::User)?
-            .into_iter()
-            .map(Entry::of_row)
-            .collect();
-        newest_first(&mut user);
-        Ok(DocLists {
-            cards,
-            user,
-            total: catalog.count(listing, &search::ListFilter::default())?.docs,
-            page: page.rows.into_iter().map(Entry::of_row).collect(),
-            older: page.older,
-        })
-    };
-    read().unwrap_or_else(|e| {
-        unread.push(format!("the doc list: {e}"));
-        DocLists::default()
     })
 }
 

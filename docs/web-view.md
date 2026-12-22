@@ -42,9 +42,9 @@ The inbox (`/`) opens with one list, **Needs you**, of what waits for you in eve
 
 An approval that expires comes first, the soonest one at the top. The newest activity then leads the rest. Mail that asks nothing itself and links a doc or an approval on the list joins the row of that doc or approval, and the row links the mail. Each row opens its item: the inbox itself decides nothing and marks no mail as read.
 
-A doc that awaits approval and did not change for more than 7 days goes under one line with the number of such docs. The sidebar's count includes them. A doc with a thread that waits for you, or with unread mail on its row, stays in sight.
+A doc that awaits approval and did not change for more than 7 days goes under one line with the number of such docs. The sidebar's count includes them. A doc with a thread that waits for you, or with unread mail on its row, stays in sight. So does a doc that the server could not read in full.
 
-The page says that nothing waits only when it read all three sources and found nothing. If it cannot read a source, it names that source, and the count shows that it can be too low. One more line gives the number of blocked agent sessions and links to them.
+The page says that nothing waits only when it read all three sources and found nothing. If it cannot read a source, or one doc or comment in it, it names what it could not read, and the count shows that it can be too low. You see this only for projects that you can read. One more line gives the number of blocked agent sessions and links to them.
 
 The board opens with tiles for what waits for a yes, works, is claimed or open, and runs, and a filter by project. On a wide screen, runs and runners sit in a column on the right.
 

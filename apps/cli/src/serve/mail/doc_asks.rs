@@ -5,7 +5,7 @@
 
 use ag_core::docs::Scope;
 use ag_core::search::{self, Catalog};
-use ag_core::{ErrorKind, Home};
+use ag_core::{Error, ErrorKind, Home};
 use std::collections::HashMap;
 
 // A doc a mail links, with the questions in it and how many still wait on
@@ -56,23 +56,21 @@ pub(in crate::serve) fn linked_docs(body: &str, project: &str) -> Vec<String> {
 // once per page.
 pub(in crate::serve) struct DocAsks<'a> {
     home: &'a Home,
-    catalog: Option<Catalog>,
+    // None when it could not be opened.
+    catalog: Option<&'a Catalog>,
     seen: HashMap<(String, String), Option<DocAsk>>,
-    // Linked docs that are there and could not be read, with why.
+    // Linked docs that are there and whose questions are not known for
+    // sure, with why.
     pub(in crate::serve) unread: Vec<String>,
 }
 
 impl<'a> DocAsks<'a> {
-    pub(in crate::serve) fn new(home: &'a Home) -> Self {
-        let (catalog, unread) = match Catalog::open(home) {
-            Ok(catalog) => (Some(catalog), Vec::new()),
-            Err(e) => (None, vec![format!("the docs that mail links: {e}")]),
-        };
+    pub(in crate::serve) fn new(home: &'a Home, catalog: Option<&'a Catalog>) -> Self {
         DocAsks {
             home,
             catalog,
             seen: HashMap::new(),
-            unread,
+            unread: Vec::new(),
         }
     }
 
@@ -84,51 +82,53 @@ impl<'a> DocAsks<'a> {
             .filter_map(|name| {
                 let key = (project.to_string(), name);
                 if !self.seen.contains_key(&key) {
-                    let found = match &self.catalog {
-                        Some(catalog) => read(self.home, catalog, &key.0, &key.1),
-                        None => Ok(None),
+                    let found = match self.read(&key.0, &key.1) {
+                        Ok(found) => found,
+                        Err(e) => {
+                            self.unread
+                                .push(format!("the linked doc {}/{}: {e}", key.0, key.1));
+                            None
+                        }
                     };
-                    let found = found.unwrap_or_else(|e| {
-                        self.unread
-                            .push(format!("the linked doc {}/{}: {e}", key.0, key.1));
-                        None
-                    });
                     self.seen.insert(key.clone(), found);
                 }
                 self.seen[&key].clone()
             })
             .collect()
     }
-}
 
-fn read(
-    home: &Home,
-    catalog: &Catalog,
-    project: &str,
-    name: &str,
-) -> ag_core::Result<Option<DocAsk>> {
-    let doc = match catalog.doc(project, name)? {
-        Some(doc) if !doc.revision.is_empty() => doc,
-        _ => match search::read_row(home, project, name) {
-            Ok(doc) => doc,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e),
-        },
-    };
-    if doc.asked == 0 {
-        return Ok(None);
+    fn read(&mut self, project: &str, name: &str) -> ag_core::Result<Option<DocAsk>> {
+        let Some(catalog) = self.catalog else {
+            return Err(Error::new("the index could not be opened"));
+        };
+        let doc = match catalog.doc(project, name)? {
+            Some(doc) if !doc.revision.is_empty() => doc,
+            _ => match search::read_row(self.home, project, name) {
+                Ok(doc) => {
+                    self.unread.push(format!(
+                        "the linked doc {project}/{name}: it is not in the index yet, which `ag server reindex` mends"
+                    ));
+                    doc
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e),
+            },
+        };
+        if doc.asked == 0 {
+            return Ok(None);
+        }
+        Ok(Some(DocAsk {
+            href: format!(
+                "{}/{}",
+                Scope::Project(project).web_path(),
+                crate::serve::docs::href_path(&doc.name)
+            ),
+            name: doc.name,
+            title: doc.title,
+            asked: doc.asked as i64,
+            open: doc.unanswered as i64,
+        }))
     }
-    Ok(Some(DocAsk {
-        href: format!(
-            "{}/{}",
-            Scope::Project(project).web_path(),
-            crate::serve::docs::href_path(&doc.name)
-        ),
-        name: doc.name,
-        title: doc.title,
-        asked: doc.asked as i64,
-        open: doc.unanswered as i64,
-    }))
 }
 
 #[cfg(test)]

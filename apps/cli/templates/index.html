@@ -4,7 +4,7 @@
 {% block content %}
 <div class="head">
 <h1>Inbox</h1>
-<p class="sub">{% let waiting = needs.len() + still.len() %}{% if waiting > 0 %}<b>{{ waiting }}</b> {% if waiting == 1 %}item waits{% else %}items wait{% endif %} for you. {% endif %}{{ doc_total }} docs in {{ projects.len() }} {% if projects.len() == 1 %}project{% else %}projects{% endif %}. <a href="/board">See who works on what</a>.</p>
+<p class="sub">{% let waiting = needs.len() + still.len() %}{% if waiting > 0 %}<b>{{ waiting }}</b> {% if waiting == 1 %}item waits{% else %}items wait{% endif %} for you. {% endif %}{% if listed %}{{ doc_total }} docs in {{ projects.len() }} {% if projects.len() == 1 %}project{% else %}projects{% endif %}. {% endif %}<a href="/board">See who works on what</a>.</p>
 </div>
 
 <form class="find-field" action="/search" role="search">
@@ -12,7 +12,6 @@
 <kbd aria-hidden="true">⌘K</kbd>
 </form>
 
-{% call m::unread(unread, "this list") %}{% endcall %}
 <section aria-labelledby="needs" data-needs>
 <div class="sec">
 <h2 id="needs">Needs you</h2>{% if waiting > 0 %}<span class="count hot">{{ waiting }}</span>{% endif %}
@@ -51,7 +50,7 @@
 <section>
 {% call m::empty("No docs yet. Link a repo to the store and write a doc in its a3t folder.", "ag init") %}{% endcall %}
 </section>
-{% else %}
+{% else if listed %}
 
 {% if !recent.is_empty() %}
 <section aria-labelledby="recent">

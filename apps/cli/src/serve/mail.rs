@@ -12,13 +12,14 @@ mod threads;
 use super::api::notes as notes_api;
 use super::{App, Shared, Viewer, blocking, home_crumb, project_crumb, render, same_origin};
 use crate::view::{self, Ago, Badge, Crumb, Layout, NoteChip};
-use ag_core::ErrorKind;
 use ag_core::docs;
+use ag_core::search::Catalog;
 use ag_core::server::Actor;
 use ag_core::server::db::{
     AgentName, ChannelKind, Db, Level, MailFilter, Message, MessageKind, NewMessage, NewRoom,
     Receipt, Role, Room, RoomState, channel_label,
 };
+use ag_core::{ErrorKind, Home};
 use askama::Template;
 use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -715,7 +716,7 @@ pub(super) fn unread_total(app: &App, viewer: &Viewer) -> ag_core::Result<i64> {
     let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
     let mut total = 0;
     for project in projects {
-        total += db.unread_mail(by, &project).unwrap_or(0);
+        total += db.unread_mail(by, &project)?;
     }
     Ok(total)
 }
@@ -769,13 +770,17 @@ fn linked_approvals(body: &str) -> Vec<i64> {
 // The conversations that wait on the viewer, by the same rule as the page's
 // Needs you, over all of their mail, and what could not be read. Only a
 // person has mail that waits here.
-pub(super) fn waiting(app: &App, viewer: &Viewer) -> (Vec<Waiting>, Vec<String>) {
-    let Ok(by) = person(viewer) else {
+pub(super) fn waiting(
+    db: &Db,
+    home: &Home,
+    catalog: Option<&Catalog>,
+    by: &Actor,
+) -> (Vec<Waiting>, Vec<String>) {
+    if by.agent.is_some() {
         return (Vec::new(), Vec::new());
-    };
+    }
     let mut failed = Vec::new();
-    let mut asks = DocAsks::new(&app.home);
-    let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
+    let mut asks = DocAsks::new(home, catalog);
     let open = |m: &Message| asks.of(&m.body, &m.project).iter().any(|d| d.open > 0);
     let found = match db.waiting_mail(by, open) {
         Ok(found) => found,
@@ -785,7 +790,7 @@ pub(super) fn waiting(app: &App, viewer: &Viewer) -> (Vec<Waiting>, Vec<String>)
     let mut waits: Vec<Waiting> = Vec::new();
     let mut slot: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
     for (m, first) in &found {
-        let row = match message_row(&db, &mut asks, now, &by.person, m, false) {
+        let row = match message_row(db, &mut asks, now, &by.person, m, false) {
             Ok(row) => row,
             Err(e) => {
                 failed.push(format!("{} #{}: {e}", m.project, m.id));
@@ -1076,11 +1081,10 @@ fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) 
                 ("all", all)
             }
         };
-        // A conversation the address names is read whole when it is older
-        // than the messages the list goes back to.
-        if let Some(id) = shown.m.filter(|_| picked.is_none())
-            && !found.iter().any(|m| m.id == id)
-        {
+        // A conversation the address names is read whole, in the room and
+        // the channel that the list shows: it may have begun before the
+        // messages that the list goes back to.
+        if let Some(id) = shown.m {
             let read = sources
                 .iter()
                 .filter(|s| scope.as_deref().is_none_or(|p| p == s.name))
@@ -1088,13 +1092,20 @@ fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) 
                 .find(|read| !matches!(read, Err(e) if e.kind() == ErrorKind::NotFound));
             if let Some(read) = read {
                 let have: std::collections::HashSet<i64> = found.iter().map(|m| m.id).collect();
-                found.extend(read?.into_iter().filter(|m| !have.contains(&m.id)));
+                found.extend(read?.into_iter().filter(|m| {
+                    !have.contains(&m.id)
+                        && picked.is_none_or(|r| r.name == m.room)
+                        && channel.as_ref().is_none_or(|c| *c == m.channel)
+                }));
                 found.sort_by_key(|m| m.id);
             }
         }
         let view = shown.showing().unwrap_or(place);
         let mut rows = Vec::new();
-        let mut asks = DocAsks::new(&app.home);
+        let catalog = Catalog::open(&app.home)
+            .inspect_err(|e| eprintln!("ag: cannot read the docs that mail links: {e}"))
+            .ok();
+        let mut asks = DocAsks::new(&app.home, catalog.as_ref());
         for m in &found {
             let at = me_in(&sources, &m.project, &me);
             rows.push(message_row(
