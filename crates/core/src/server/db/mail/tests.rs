@@ -2006,3 +2006,104 @@ fn a_lead_reaches_no_task_outside_its_crew() {
     db.claim_task(&codex, crew_task).unwrap();
     assert!(db.finish_task(&outsider, crew_task, None).is_err());
 }
+
+#[test]
+fn mail_waits_on_a_person_until_it_is_read_and_answered_however_old_it_is() {
+    let db = Db::in_memory();
+    let (ana, _, _) = crew(&db);
+    let sam = person(&db, "Sam");
+    let asks = ":::question mode=single key=paint\nWhich paint?\n\n- [ ] White (Recommended)\n- [ ] Grey\n:::";
+    let send = |body: &str| {
+        db.send_mail(&sam, "demo", &note("fix", &["Ana"], body))
+            .unwrap()
+            .id
+    };
+    let waiting = |by: &Actor| -> Vec<(i64, i64)> {
+        db.waiting_mail(by, |m| m.body.contains("/docs/plan"))
+            .unwrap()
+            .iter()
+            .map(|(m, first)| (m.id, first.id))
+            .collect()
+    };
+    let asked = send(asks);
+    let told = send("The build is green");
+    let reply = db
+        .reply_mail(&sam, "demo", told, "And it is out", &["Ana".into()])
+        .unwrap()
+        .id;
+    let linked = send("Answer in /p/demo/docs/plan");
+    let read = send("See /p/demo/docs/notes");
+    db.read_mail(&ana, "demo", read).unwrap();
+    for i in 0..150 {
+        db.send_mail(&ana, "demo", &note("fix", &["@lead"], &format!("Step {i}")))
+            .unwrap();
+    }
+    assert_eq!(
+        waiting(&ana),
+        [
+            (asked, asked),
+            (told, told),
+            (reply, told),
+            (linked, linked)
+        ]
+    );
+    assert!(waiting(&sam).is_empty(), "nobody wrote to Sam");
+
+    // Reading ends a message; a question waits for its answer, and a doc's
+    // link stays while the doc asks something.
+    for id in [asked, told, reply, linked] {
+        db.read_mail(&ana, "demo", id).unwrap();
+    }
+    assert_eq!(waiting(&ana), [(asked, asked), (linked, linked)]);
+    let pick = crate::docs::MailAnswer {
+        question: "paint".into(),
+        choices: vec!["White".into()],
+        ..Default::default()
+    };
+    db.answer_mail(&ana, "demo", asked, &[pick]).unwrap();
+    assert_eq!(waiting(&ana), [(linked, linked)]);
+
+    // Mail in a project that closed to them is out of sight.
+    db.grant("Sam", "demo", Level::Write).unwrap();
+    assert!(waiting(&ana).is_empty());
+    db.grant("Ana", "demo", Level::Write).unwrap();
+    assert_eq!(waiting(&ana), [(linked, linked)]);
+
+    // A room that takes no mail asks nothing.
+    db.archive_room(&ana, "demo", "fix").unwrap();
+    assert!(waiting(&ana).is_empty());
+}
+
+#[test]
+fn a_conversation_is_whole_and_missing_to_those_who_may_not_read_it() {
+    let db = Db::in_memory();
+    let (ana, lead, _) = crew(&db);
+    let sam = person(&db, "Sam");
+    let send = |body: &str| {
+        db.send_mail(&ana, "demo", &note("fix", &["@lead"], body))
+            .unwrap()
+            .id
+    };
+    let first = send("Start");
+    let other = send("Another");
+    let answer = db
+        .reply_mail(&lead, "demo", first, "Started", &[])
+        .unwrap()
+        .id;
+    let last = db.reply_mail(&ana, "demo", answer, "Good", &[]).unwrap().id;
+    for id in [first, answer, last] {
+        let whole = db.conversation(&ana, "demo", id).unwrap();
+        let ids: Vec<i64> = whole.iter().map(|m| m.id).collect();
+        assert_eq!(ids, [first, answer, last]);
+    }
+    assert_eq!(db.conversation(&ana, "demo", other).unwrap().len(), 1);
+
+    db.grant("Ana", "demo", Level::Write).unwrap();
+    let closed = db.conversation(&sam, "demo", first).unwrap_err();
+    let nowhere = db.conversation(&sam, "demo", 9_999).unwrap_err();
+    assert_eq!(closed.kind(), nowhere.kind());
+    assert_eq!(closed.to_string(), format!("no message {first} in demo"));
+    assert_eq!(nowhere.to_string(), "no message 9999 in demo");
+    assert!(db.conversation(&ana, "other", first).is_err());
+    assert!(db.conversation(&lead, "demo", first).is_err());
+}

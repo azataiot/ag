@@ -3,8 +3,8 @@
 // waits on it. Each tab then holds one event stream, which sends the
 // sidebar again when it changes and tells a live page to patch its rows.
 
-use super::{App, Shared, Viewer, blocking};
-use ag_core::docs;
+use super::docs::Window;
+use super::{App, Shared, Viewer, blocking, inbox};
 use ag_core::server::db::{Level, RunFilter, TaskFilter, TaskState};
 use axum::extract::State;
 use axum::http::header;
@@ -29,14 +29,18 @@ struct Nav {
 
 #[derive(Serialize, Default, PartialEq)]
 struct Counts {
-    // Questions agents wait on that this viewer may answer.
-    approvals: usize,
+    // What the start page lists, and whether a part of it could not be read.
+    inbox: usize,
+    inbox_partial: bool,
+    // Questions agents wait on that this viewer may answer, or none when
+    // they could not be read.
+    approvals: Option<usize>,
     working: usize,
     claimed: usize,
     open: usize,
     runs: usize,
-    // Mail that waits unread for the viewer.
-    mail: i64,
+    // Mail that waits unread for the viewer, or none when it could not be read.
+    mail: Option<i64>,
     // Open feedback on ag that the viewer may read.
     feedback: usize,
 }
@@ -51,15 +55,15 @@ pub(super) async fn nav(State(app): Shared, viewer: Viewer) -> Response {
 
 fn find(app: &App, viewer: &Viewer) -> ag_core::Result<Nav> {
     let reach = app.reach(viewer)?;
-    let projects = reach.readable(docs::projects(&app.home)?);
+    let inbox = inbox::find(app, viewer, &Window::default())?;
     let mut counts = Counts {
-        approvals: super::approvals::rows(app, viewer, None)?
-            .0
-            .iter()
-            .filter(|a| a.may_decide)
-            .count(),
+        inbox: inbox.items.len(),
+        inbox_partial: inbox.partial(),
+        approvals: (!inbox.lost(inbox::APPROVALS)).then(|| inbox.approvals()),
         working: super::api::working(app, viewer)?.len(),
-        mail: super::mail::unread_total(app, viewer)?,
+        mail: super::mail::unread_total(app, viewer)
+            .inspect_err(|e| eprintln!("ag: cannot count the unread mail: {e}"))
+            .ok(),
         feedback: super::agent_feedback::open_count(app, viewer)?,
         ..Counts::default()
     };
@@ -79,7 +83,10 @@ fn find(app: &App, viewer: &Viewer) -> ag_core::Result<Nav> {
         .iter()
         .filter(|r| reach.can(&r.project, Level::Read))
         .count();
-    Ok(Nav { projects, counts })
+    Ok(Nav {
+        projects: inbox.projects,
+        counts,
+    })
 }
 
 // One stream per tab: `nav` carries the sidebar whenever it differs from

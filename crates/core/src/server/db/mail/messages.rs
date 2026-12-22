@@ -742,6 +742,104 @@ impl Db {
         self.messages_where("r.project = ?1 AND r.state != 'deleted'", project, filter)
     }
 
+    // The mail that may wait on a person, in every project they read and over
+    // all time, oldest first, each with the message that started its
+    // conversation: mail for them that they have not read, questions to them
+    // with no answer yet, and mail to them that links a doc of its project
+    // when `asks` finds a question in what it links. A room that takes no
+    // mail has none. Most old mail is here for a link alone, so `asks` drops
+    // it before anything else is read for it.
+    pub fn waiting_mail(
+        &self,
+        by: &Actor,
+        mut asks: impl FnMut(&Message) -> bool,
+    ) -> Result<Vec<(Message, Message)>> {
+        if by.agent.is_some() {
+            return Err(Error::permission(
+                "mail waits on people here; an agent reads its inbox",
+            ));
+        }
+        let reach = self.reach(by)?;
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT {MESSAGE_COLS}, (rc.addressed = 1 AND rc.read_at IS NULL)
+                     OR (m.questions > 0 AND rc.answered_at IS NULL)
+                 FROM {MESSAGE_FROM}
+                 JOIN receipts rc ON rc.message_id = m.id
+                 WHERE rc.project IN (SELECT project FROM rooms) AND rc.member = ?1
+                 AND r.state NOT IN ('archived', 'deleted')
+                 AND ((rc.addressed = 1 AND rc.read_at IS NULL)
+                   OR (instr(' ' || m.to_names || ' ', ' ' || ?1 || ' ') > 0
+                     AND ((m.questions > 0 AND rc.answered_at IS NULL)
+                       OR instr(m.body, '/p/' || r.project || '/docs/') > 0)))
+                 ORDER BY m.id"
+            ))
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([&by.person], |row| {
+                Ok((message_row(row)?, row.get::<_, bool>(AFTER_MESSAGE)?))
+            })
+            .map_err(sql)?;
+        let found: Vec<(Message, bool)> =
+            rows.collect::<std::result::Result<_, _>>().map_err(sql)?;
+        found
+            .into_iter()
+            .filter(|(message, waits)| reach.reads(&message.project) && (*waits || asks(message)))
+            .map(|(message, _)| {
+                if message.reply_to.is_none() {
+                    return Ok((message.clone(), message));
+                }
+                let first = self.first_of_conversation(message.id)?;
+                let first = self.message_by_id(first)?.map(|(first, _, _)| first);
+                Ok((message.clone(), first.unwrap_or(message)))
+            })
+            .collect()
+    }
+
+    // The message that started the conversation of `id`.
+    fn first_of_conversation(&self, id: i64) -> Result<i64> {
+        self.conn
+            .query_row(
+                "WITH RECURSIVE up(id, reply_to) AS (
+                     SELECT id, reply_to FROM messages WHERE id = ?1
+                     UNION SELECT m.id, m.reply_to FROM messages m JOIN up ON m.id = up.reply_to
+                 ) SELECT MIN(id) FROM up",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(sql)
+    }
+
+    // The whole conversation of one message, oldest first, for people. One
+    // they may not read is missing, as one that does not exist.
+    pub fn conversation(&self, by: &Actor, project: &str, id: i64) -> Result<Vec<Message>> {
+        if by.agent.is_some() {
+            return Err(Error::permission(
+                "only people read a whole conversation; an agent reads its inbox",
+            ));
+        }
+        crate::docs::check_part(project)?;
+        if !self.reach(by)?.can(project, Level::Read) {
+            return Err(Error::not_found(format!("no message {id} in {project}")));
+        }
+        let me = self.mail_self(by, project)?;
+        self.visible_message(by, project, id, &me)?;
+        let first = self.first_of_conversation(id)?;
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "WITH RECURSIVE down(id) AS (
+                     SELECT ?1 UNION
+                     SELECT n.id FROM messages n JOIN down ON n.reply_to = down.id
+                 ) SELECT {MESSAGE_COLS} FROM {MESSAGE_FROM}
+                 WHERE m.id IN (SELECT id FROM down) ORDER BY m.id"
+            ))
+            .map_err(sql)?;
+        let rows = stmt.query_map([first], message_row).map_err(sql)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(sql)
+    }
+
     // The newest messages, at most `limit`, whose text or author holds
     // every word of `text`, from the projects a person reads: the mail the
     // console's search finds. Like `all_mail`, it is for people and leaves

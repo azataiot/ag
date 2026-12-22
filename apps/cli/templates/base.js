@@ -8,7 +8,7 @@
   function save(key, value) { try { if (store) { if (value == null) store.removeItem(key); else store.setItem(key, value); } } catch (e) { /* private mode */ } }
   function load(key) { try { return store && store.getItem(key); } catch (e) { return null; } }
   var listeners = [];
-  var ag = window.agConsole = { nav: null, onNav: function (f) { listeners.push(f); if (ag.nav) f(ag.nav); } };
+  var ag = window.agConsole = { nav: null, carry: [], onNav: function (f) { listeners.push(f); if (ag.nav) f(ag.nav); } };
 
   // The sidebar stays beside every page on wide screens, docs included,
   // and slides over the page on narrow ones.
@@ -42,7 +42,15 @@
   if (side) {
     setRail(root.getAttribute("data-side") === "rail");
     if (toggle) toggle.addEventListener("click", function () { if (docked()) ag.toggleSide(); else setDrawer(false); });
-    if (opener) opener.addEventListener("click", function () { setDrawer(true); });
+    // Without this script the opener is a link to the sidebar, which the
+    // style then shows. With it, it is a button.
+    if (opener) {
+      opener.setAttribute("role", "button");
+      opener.setAttribute("aria-controls", "ag_side");
+      opener.setAttribute("aria-expanded", "false");
+      opener.addEventListener("click", function (e) { e.preventDefault(); setDrawer(true); });
+      opener.addEventListener("keydown", function (e) { if (e.key === " ") { e.preventDefault(); setDrawer(true); } });
+    }
     if (scrim) scrim.addEventListener("click", function () { setDrawer(false); });
     side.addEventListener("keydown", function (e) { if (e.key === "Escape" && root.hasAttribute("data-side-open")) { e.preventDefault(); setDrawer(false); } });
     if (wide.addEventListener) wide.addEventListener("change", function () { setDrawer(false); });
@@ -88,8 +96,13 @@
     if (path === base || path.indexOf(base + "/") === 0) return true;
     return path === "/board" && new URLSearchParams(location.search).get("project") === name;
   }
+  function projectNames() {
+    return Array.prototype.map.call(projectList.querySelectorAll(".side-text"), function (el) { return el.textContent; });
+  }
   function drawProjects(projects) {
     if (!projectList) return;
+    var shown = projectNames();
+    if (projects.length && shown.join("/") === projects.join("/")) return;
     projectList.textContent = "";
     if (!projects.length) {
       var none = document.createElement("li");
@@ -115,17 +128,21 @@
     });
   }
   function hash(text) { var h = 0; for (var i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) | 0; return h; }
+  // A count that could not be read shows "!", and one that may be too low
+  // ends in "+", as the server writes the Inbox count.
   function drawCounts(counts) {
     document.querySelectorAll("[data-count]").forEach(function (el) {
-      var n = counts ? counts[el.getAttribute("data-count")] || 0 : 0;
-      el.textContent = n > 99 ? "99+" : String(n);
-      el.hidden = n === 0;
+      var k = el.getAttribute("data-count"), n = counts ? counts[k] : 0;
+      var partial = !!counts && (n === null || (k === "inbox" && counts.inbox_partial));
+      n = n || 0;
+      el.textContent = n > 99 ? "99+" : partial ? (n ? n + "+" : "!") : String(n);
+      el.hidden = n === 0 && !partial;
     });
     if (live) live.hidden = !counts;
   }
   function changed(a, b) {
     if (!a || !b) return false;
-    return ["approvals", "working", "claimed", "open", "runs", "mail", "feedback"].some(function (k) { return a[k] !== b[k]; });
+    return ["inbox", "inbox_partial", "approvals", "working", "claimed", "open", "runs", "mail", "feedback"].some(function (k) { return a[k] !== b[k]; });
   }
   function took(nav) {
     ag.nav = nav;
@@ -137,17 +154,14 @@
     }
     listeners.forEach(function (f) { f(nav); });
   }
-  var cached = null;
-  try { cached = JSON.parse(sessionStorage.getItem("ag.nav") || "null"); } catch (e) { cached = null; }
-  if (cached && cached.nav && Date.now() - cached.at < 120000) { ag.nav = cached.nav; drawProjects(cached.nav.projects || []); drawCounts(cached.nav.counts); }
+  // The server wrote the projects into this page. The counts come fresh from
+  // the stream, and no page keeps them: the next one may be another person's.
+  if (projectList) ag.nav = { projects: projectNames() };
   function poll() {
     if (!window.fetch || !side) return;
     fetch("/nav", { headers: { Accept: "application/json" } })
       .then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
-      .then(function (nav) {
-        try { sessionStorage.setItem("ag.nav", JSON.stringify({ at: Date.now(), nav: nav })); } catch (e) { /* full */ }
-        took(nav);
-      })
+      .then(took)
       .catch(function () { /* the sidebar keeps what it has */ });
   }
   // Each visible tab holds one event stream: it sends the
@@ -166,7 +180,6 @@
     stream.addEventListener("nav", function (e) {
       var nav;
       try { nav = JSON.parse(e.data); } catch (err) { return; }
-      try { sessionStorage.setItem("ag.nav", JSON.stringify({ at: Date.now(), nav: nav })); } catch (err) { /* full */ }
       took(nav);
     });
     stream.addEventListener("changed", function () { patch(); document.dispatchEvent(new CustomEvent("ag-changed")); });
@@ -258,6 +271,7 @@
       .then(function (html) {
         var next = new DOMParser().parseFromString(html, "text/html").querySelector("main[data-live]");
         if (!next || busy()) return;
+        ag.carry.forEach(function (f) { f(main, next); });
         var count = patchInto(main, next);
         if (count && said) said.textContent = count === 1 ? "1 row updated" : count + " rows updated";
         if (fresh) fresh.hidden = true;
@@ -267,6 +281,15 @@
       .then(function () { patching = false; if (again) { again = false; patch(); } });
   }
   ag.patch = patch;
+
+  // What the person did to a live page goes into the fetched one before the
+  // two are compared: a fold they opened stays open.
+  ag.carry.push(function (main, next) {
+    main.querySelectorAll("details[id][open]").forEach(function (d) {
+      var same = next.querySelector("#" + CSS.escape(d.id));
+      if (same) same.open = true;
+    });
+  });
 
   // A tag chip inside a row's link searches by its tag instead of
   // opening the row: a link cannot hold another link, so it is a span.
@@ -318,7 +341,8 @@
   var cursor = null;
   function rows() {
     return Array.prototype.filter.call(document.querySelectorAll("main .list > li:not([hidden]) > .row, main [data-row]"), function (el) {
-      return el.offsetParent !== null;
+      // A row in a closed fold still has an offset parent.
+      return el.checkVisibility ? el.checkVisibility() : el.offsetParent !== null;
     });
   }
   function select(el) {
@@ -893,20 +917,32 @@
   }
 }());
 
+// The filters over what waits. The choice holds when the page patches itself.
 (function () {
-  var list = document.getElementById("needs-list");
-  if (!list) return;
-  document.querySelectorAll("[data-needs-filter]").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      var mode = btn.dataset.needsFilter;
-      document.querySelectorAll("[data-needs-filter]").forEach(function (b) {
-        var on = b === btn;
-        b.classList.toggle("on", on);
-        b.setAttribute("aria-selected", String(on));
-      });
-      list.querySelectorAll("li").forEach(function (li) {
-        li.hidden = mode !== "all" && li.dataset.reason !== mode;
-      });
+  var mode = "all";
+  function filter(part) {
+    var needs = part.querySelector("[data-needs]");
+    if (!needs) return;
+    var tabs = needs.querySelectorAll("[data-needs-filter]");
+    var known = Array.prototype.some.call(tabs, function (b) { return b.dataset.needsFilter === mode; });
+    if (!known) mode = "all";
+    tabs.forEach(function (b) {
+      var on = b.dataset.needsFilter === mode;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
     });
+    needs.querySelectorAll("li[data-reason]").forEach(function (li) {
+      li.hidden = mode !== "all" && li.dataset.reason.split(" ").indexOf(mode) < 0;
+    });
+    needs.querySelectorAll(".needs-still").forEach(function (fold) {
+      fold.hidden = !fold.querySelector("li:not([hidden])");
+    });
+  }
+  document.addEventListener("click", function (e) {
+    var btn = e.target.closest && e.target.closest("[data-needs-filter]");
+    if (!btn) return;
+    mode = btn.dataset.needsFilter;
+    filter(document);
   });
+  window.agConsole.carry.push(function (main, next) { filter(next); });
 }());

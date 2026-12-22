@@ -5,10 +5,10 @@
 // row nor skips one.
 
 use super::{DocRow, ROW_COLUMNS, db_error, doc_row, open};
-use crate::docs::{FINISHED, FINISHED_DISPOSITIONS, FINISHED_WORK};
-use crate::{Home, Result};
+use crate::docs::{FINISHED, FINISHED_DISPOSITIONS, FINISHED_WORK, Scope};
+use crate::{Error, Home, Result};
 use rusqlite::types::Value;
-use rusqlite::{Connection, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, params_from_iter};
 use std::collections::HashMap;
 
 /// A doc's place in a list: `project/name`, or `/name` for a user doc.
@@ -101,6 +101,15 @@ pub enum Status {
 pub struct Page {
     pub rows: Vec<DocRow>,
     pub older: Option<Cursor>,
+}
+
+/// A doc folder, or a whole docs folder, that could not be read in full.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unread {
+    pub folder: String,
+    pub why: String,
+    /// Docs of it may have no row, so a list may leave them out.
+    pub hides: bool,
 }
 
 /// How many docs a list holds, their open threads and the newest change.
@@ -267,9 +276,92 @@ fn up_to(w: &mut Where, cursor: &Cursor) {
     );
 }
 
+// Of a folder in `doc_unread`: it is a docs folder, or a doc with no row.
+const HIDES: &str = "NOT EXISTS (SELECT 1 FROM doc_rows WHERE doc_rows.folder = doc_unread.folder)";
+
+fn of_scope(scope: Scope) -> Where {
+    let mut w = Where::default();
+    match scope {
+        Scope::Project(p) => w.and("project = ?", [text(p)]),
+        Scope::User => w.and("project IS NULL", []),
+    }
+    w
+}
+
 impl Catalog {
+    /// Every read of one catalog sees the docs in one state, that of its
+    /// first read.
     pub fn open(home: &Home) -> Result<Catalog> {
-        Ok(Catalog { db: open(home)? })
+        let db = open(home)?;
+        db.execute_batch("BEGIN").map_err(db_error)?;
+        Ok(Catalog { db })
+    }
+
+    /// The docs of a list that could not be read in full, or a whole docs
+    /// folder of it: its rows may be old or missing.
+    pub fn unread(&self, listing: Listing) -> Result<Vec<Unread>> {
+        let mut w = Where::default();
+        match listing {
+            Listing::Inbox(_) => listing.whole(&mut w),
+            // Which projects a user doc names is not known without its row.
+            Listing::Project(p) => w.and(
+                &format!("(project = ? OR project IS NULL AND {HIDES})"),
+                [text(p)],
+            ),
+        }
+        self.unread_where(&w)
+    }
+
+    /// The same for the docs that `scope_rows` lists.
+    pub fn scope_unread(&self, scope: Scope) -> Result<Vec<Unread>> {
+        self.unread_where(&of_scope(scope))
+    }
+
+    /// The docs of one scope and of no other.
+    pub fn scope_rows(&self, scope: Scope) -> Result<Vec<DocRow>> {
+        self.rows(&of_scope(scope), "ORDER BY changed_at DESC, name")
+    }
+
+    fn unread_where(&self, w: &Where) -> Result<Vec<Unread>> {
+        // Another version of ag that opens the index empties it.
+        if self.state("catalog")?.is_none() {
+            return Err(Error::new(
+                "the doc index is empty until `ag server reindex` or the next start of the server fills it",
+            ));
+        }
+        let sql = format!(
+            "SELECT folder, why, {HIDES} FROM doc_unread {} ORDER BY folder",
+            w.sql()
+        );
+        let mut statement = self.db.prepare(&sql).map_err(db_error)?;
+        let rows = statement
+            .query_map(params_from_iter(w.args.iter()), |row| {
+                Ok(Unread {
+                    folder: row.get(0)?,
+                    why: row.get(1)?,
+                    hides: row.get(2)?,
+                })
+            })
+            .map_err(db_error)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_error)
+    }
+
+    /// When a rebuild last filled the catalog, in milliseconds since the
+    /// epoch.
+    pub fn built_at(&self) -> Result<i64> {
+        let value = self.state("built_at")?;
+        Ok(value.and_then(|v| v.parse().ok()).unwrap_or(0))
+    }
+
+    fn state(&self, key: &str) -> Result<Option<String>> {
+        self.db
+            .query_row(
+                "SELECT value FROM catalog_state WHERE key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_error)
     }
 
     fn rows(&self, w: &Where, tail: &str) -> Result<Vec<DocRow>> {
@@ -335,6 +427,16 @@ impl Catalog {
         let mut rows = self.rows(&w, "")?;
         rows.sort_by_cached_key(DocRow::cursor);
         Ok(rows)
+    }
+
+    /// One doc of a project, by the name of its folder.
+    pub fn doc(&self, project: &str, name: &str) -> Result<Option<DocRow>> {
+        let mut w = Where::default();
+        w.and(
+            "folder = ?",
+            [text(&format!("projects/{project}/docs/{name}"))],
+        );
+        Ok(self.rows(&w, "")?.into_iter().next())
     }
 
     /// How many docs a list holds, as a filter chooses them.

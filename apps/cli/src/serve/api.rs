@@ -551,7 +551,35 @@ fn doc_list(app: &App, project: Option<&str>) -> ag_core::Result<DocList> {
     if let Some(project) = project {
         docs::docs_dir_of(&app.home, project)?;
     }
-    let rows = search::rows(&app.home, scope_of(project))?;
+    let scope = scope_of(project);
+    let missed = app.missed();
+    let catalog = search::Catalog::open(&app.home)?;
+    let unread = catalog.scope_unread(scope)?;
+    let rows = catalog.scope_rows(scope)?;
+    let built_at = catalog.built_at()?;
+    let no_row = |folder: &str| {
+        rows.iter()
+            .all(|r| !folder.ends_with(&format!("/{}", r.name)))
+    };
+    // A machine deletes its copy of each doc that a list leaves out.
+    let mut hides: Vec<&str> = unread
+        .iter()
+        .filter(|u| u.hides)
+        .map(|u| u.why.as_str())
+        .collect();
+    hides.extend(
+        missed
+            .iter()
+            .filter(|(_, m)| m.project.as_deref() == project && m.at >= built_at)
+            .filter(|(folder, _)| no_row(folder))
+            .map(|(_, m)| m.why.as_str()),
+    );
+    if !hides.is_empty() {
+        return Err(ag_core::Error::new(format!(
+            "the server cannot read some docs here, so it cannot list them all: {}",
+            hides.join("; ")
+        )));
+    }
     let mut docs: Vec<DocEntry> = rows
         .into_iter()
         .map(|r| DocEntry {
@@ -567,7 +595,10 @@ fn doc_list(app: &App, project: Option<&str>) -> ag_core::Result<DocList> {
     docs.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(DocList {
         docs,
-        unreadable: Vec::new(),
+        unreadable: unread
+            .iter()
+            .map(|u| super::shown(&app.home, &u.why))
+            .collect(),
     })
 }
 

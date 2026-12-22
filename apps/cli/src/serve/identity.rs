@@ -5,7 +5,7 @@
 // its own, sets it as a cookie and sends the browser on without the token,
 // so the token does not stay in the address bar or the history.
 
-use super::{fail, grants, sign_in};
+use super::{fail, grants, side, sign_in};
 use ag_core::server::db::{Level, Reach};
 use ag_core::server::{Actor, Db, Server, db::WEB_TTL, history};
 use axum::extract::FromRequestParts;
@@ -304,9 +304,10 @@ async fn sign_in_page(
 
 pub(super) async fn require(
     mode: Arc<ServerMode>,
+    home: Arc<ag_core::Home>,
     listen: Arc<str>,
     pages_host: Arc<Option<String>>,
-    mut req: axum::extract::Request,
+    req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
     if sign_in::is_public(req.method(), req.uri().path()) {
@@ -347,19 +348,35 @@ pub(super) async fn require(
     // A page's load through a grant carries the sign-in that opened the
     // page, when the request has none of its own.
     let granted = req.extensions().get::<grants::Granted>().cloned();
+    let uri = req.uri().clone();
     let signed_in = tokio::task::spawn_blocking(move || {
         let own = work.signed_in(&headers).map(|(c, a)| (Some(c), a));
-        own.or_else(|| {
+        let (own, actor) = own.or_else(|| {
             let granted = granted?;
             work.authenticate(&granted.0).map(|a| (None, a))
-        })
+        })?;
+        let side = side::of(&home, &work, &actor, &uri);
+        Some((own, actor, side))
     })
     .await
     .ok()
     .flatten();
-    let Some((own, actor)) = signed_in else {
+    let Some((own, actor, side)) = signed_in else {
         return refused_for(req.method(), req.uri(), req.headers());
     };
+    side::around(side, admit(mode, pages_host, own, actor, req, next)).await
+}
+
+// Answers a request whose sender is known, when they may make it. `own` is
+// the credential that the request itself carried.
+async fn admit(
+    mode: Arc<ServerMode>,
+    pages_host: Arc<Option<String>>,
+    own: Option<String>,
+    actor: Actor,
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
     // A page or an API route of one project needs access to it: reading
     // for a look, writing for anything else.
     if let Some(project) = project_of(req.uri().path()) {
