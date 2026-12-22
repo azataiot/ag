@@ -5,8 +5,8 @@
 
 use ag_core::remote::Remote;
 use ag_core::server::db::{
-    AgentName, Channel, InboxItem, LOG_LOAD_BUDGET, MailFilter, Message, NewMessage, NewRoom, Room,
-    channel_label, log_envelope,
+    AgentName, Channel, InboxItem, LOG_LOAD_BUDGET, MAX_STATE_NOTE, MailFilter, Message,
+    NewMessage, NewRoom, Room, channel_label, log_envelope,
 };
 use ag_core::server::db::{mail_number as mail_number_of, parse_mail_number};
 use ag_core::{Error, Result};
@@ -1246,7 +1246,7 @@ fn hook(cwd: &Path, event: HookEvent) -> Vec<String> {
     let Ok(Some(remote)) = Remote::configured() else {
         return Vec::new();
     };
-    match hooked(&remote, &folder, event) {
+    match hooked(&remote, &folder, event, &input) {
         Ok(lines) => lines,
         Err(e) => {
             eprintln!("ag mail: {e}");
@@ -1255,16 +1255,44 @@ fn hook(cwd: &Path, event: HookEvent) -> Vec<String> {
     }
 }
 
-fn hooked(remote: &Remote, folder: &Path, event: HookEvent) -> Result<Vec<String>> {
-    let state = match event {
-        HookEvent::Prompt => Some("working"),
-        HookEvent::Notify => Some("blocked"),
-        HookEvent::End => Some("gone"),
+// What a notification of Claude Code says of its agent: blocked, with the
+// message as the reason, when it asks its person, and idle when it only waits
+// for the next prompt. Any other says nothing, such as a sign-in that worked.
+fn notified(input: &[u8]) -> Option<(&'static str, Option<String>)> {
+    let input: serde_json::Value = serde_json::from_slice(input).ok()?;
+    match input.get("notification_type")?.as_str()? {
+        "permission_prompt" | "elicitation_dialog" | "elicitation_url_dialog" => {
+            let message = input.get("message").and_then(|m| m.as_str());
+            Some(("blocked", message.and_then(state_note)))
+        }
+        "idle_prompt" => Some(("idle", None)),
+        _ => None,
+    }
+}
+
+// A message as the server takes it for a state's note.
+fn state_note(message: &str) -> Option<String> {
+    let mut note: String = message
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect();
+    note.truncate(note.floor_char_boundary(MAX_STATE_NOTE));
+    (!note.trim().is_empty()).then_some(note)
+}
+
+fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Result<Vec<String>> {
+    let at = folder.to_str();
+    let said = match event {
+        HookEvent::Prompt => Some(("working", None)),
+        HookEvent::End => Some(("gone", None)),
+        HookEvent::Notify => match notified(input) {
+            Some(said) => Some(said),
+            None => return Ok(Vec::new()),
+        },
         HookEvent::SessionStart | HookEvent::Stop => None,
     };
-    let at = folder.to_str();
-    if let Some(state) = state {
-        remote.set_agent_state(state, None, at)?;
+    if let Some((state, note)) = said {
+        remote.set_agent_state(state, note.as_deref(), at)?;
         return Ok(Vec::new());
     }
     let Some(project) = here(folder) else {

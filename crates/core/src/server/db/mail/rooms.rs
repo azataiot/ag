@@ -3,8 +3,8 @@
 // gone after 30 days.
 
 use super::{
-    AgentName, Channel, ChannelKind, GENERAL, MAX_PURPOSE, MessageKind, NewRoom, PURGE_AFTER, Role,
-    Room, RoomMember, RoomState, Seat, Who, check_room_name, check_text,
+    AgentName, Channel, ChannelKind, GENERAL, MAX_PURPOSE, MAX_STATE_NOTE, MessageKind, NewRoom,
+    PURGE_AFTER, Role, Room, RoomMember, RoomState, Seat, Who, check_room_name, check_text,
 };
 use crate::server::Actor;
 use crate::server::db::{
@@ -548,7 +548,7 @@ impl Db {
             )));
         }
         if let Some(note) = note {
-            check_text(note, "state note", 1_000, true)?;
+            check_text(note, "state note", MAX_STATE_NOTE, true)?;
         }
         if let Some(folder) = folder {
             check_text(folder, "folder", 4_000, false)?;

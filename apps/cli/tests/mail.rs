@@ -690,7 +690,7 @@ fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
     let folder = sb.root.join("work");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("ag.toml"), "[project]\nname = \"demo\"\n").unwrap();
-    let hook = |event: &str| {
+    let hook_with = |event: &str, input: Value| {
         use std::io::Write;
         let mut command = sb.command(
             env!("CARGO_BIN_EXE_ag"),
@@ -705,7 +705,6 @@ fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let input = json!({"cwd": folder.to_str().unwrap(), "hook_event_name": event});
         child
             .stdin
             .take()
@@ -713,6 +712,10 @@ fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
             .write_all(input.to_string().as_bytes())
             .unwrap();
         child.wait_with_output().unwrap()
+    };
+    let hook = |event: &str| {
+        let input = json!({"cwd": folder.to_str().unwrap(), "hook_event_name": event});
+        hook_with(event, input)
     };
     let setup = |args: &[&str]| {
         let mut command = sb.command(env!("CARGO_BIN_EXE_ag"), "dev", &folder, args);
@@ -776,6 +779,62 @@ fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
         .find(|a| a["name"] == "hooked")
         .unwrap();
     assert_eq!(hooked["state"], "working", "{agents}");
+
+    // A notification blocks the agent only when it asks its person, and its
+    // message is the reason. Others say nothing of the agent's state.
+    let long = "x".repeat(1_500);
+    let kept = "x".repeat(1_000);
+    let asks = "Claude needs your permission";
+    let cases = [
+        (Some("permission_prompt"), asks, "blocked", Some(asks)),
+        (
+            Some("elicitation_dialog"),
+            "A\u{7} form",
+            "blocked",
+            Some("A form"),
+        ),
+        (
+            Some("elicitation_url_dialog"),
+            &long,
+            "blocked",
+            Some(kept.as_str()),
+        ),
+        (Some("permission_prompt"), "", "blocked", None),
+        (
+            Some("idle_prompt"),
+            "Claude is waiting for your input",
+            "idle",
+            None,
+        ),
+        (Some("auth_success"), "Signed in", "working", None),
+        (Some("elicitation_complete"), "Done", "working", None),
+        (Some("agent_completed"), "Done", "working", None),
+        (Some("a_later_type"), "Something", "working", None),
+        (None, "Something", "working", None),
+    ];
+    for (kind, message, state, note) in cases {
+        text(&hook("prompt"));
+        let mut input = json!({
+            "session_id": "c-9",
+            "transcript_path": "/tmp/c-9.jsonl",
+            "cwd": folder.to_str().unwrap(),
+            "hook_event_name": "Notification",
+            "message": message,
+        });
+        if let Some(kind) = kind {
+            input["notification_type"] = json!(kind);
+        }
+        assert_eq!(text(&hook_with("notify", input)).trim(), "");
+        let agents = api.ok("GET", "/p/demo/agents", &ana, json!({}));
+        let agent = agents
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == "hooked")
+            .unwrap();
+        assert_eq!(agent["state"], state, "{kind:?}: {agent}");
+        assert_eq!(agent["state_note"].as_str(), note, "{kind:?}: {agent}");
+    }
 
     // A session that starts, or compacts, reads the captain's log of the
     // rooms it leads, even with no mail.

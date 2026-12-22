@@ -44,6 +44,8 @@ pub const PURGE_AFTER: i64 = 30 * 24 * 60 * 60;
 pub const GENERAL: &str = "general";
 
 const MAX_PURPOSE: usize = 2_000;
+// What an agent says of its state, in bytes.
+pub const MAX_STATE_NOTE: usize = 1_000;
 const MAX_BODY: usize = 20_000;
 // What the system writes as the author of its own notes.
 pub const SYSTEM_AUTHOR: &str = "ag";
