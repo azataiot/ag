@@ -107,6 +107,16 @@ fn agent_comment(data: &Path, project: &str, name: &str) {
     );
 }
 
+// Runs one mode of the browser test of live pages.
+fn in_browser(store: &Store, agent: &str, mode: &str) {
+    let status = std::process::Command::new("node")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/inbox-live.cjs"))
+        .args([&store.server.base, &store.ana, agent, mode])
+        .status()
+        .unwrap();
+    assert!(status.success(), "{mode}");
+}
+
 // Takes a table away under a running server, as a broken database does.
 fn lose(database: &Path, table: &str) {
     rusqlite::Connection::open(database)
@@ -1215,15 +1225,101 @@ fn an_inbox_with_a_late_or_silent_line_never_passes_for_a_fresh_one_in_a_browser
         if mode == "partial" {
             lose(&store.server.data.join("server.sqlite"), "approvals");
         }
-        let status = std::process::Command::new("node")
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/inbox-live.cjs"))
-            .args([&store.server.base, &store.ana, &agent, mode])
-            .status()
-            .unwrap();
-        assert!(status.success(), "{mode}");
+        in_browser(store, &agent, mode);
     };
     run(&Store::new(|_| ()), "late");
     run(&Store::new(|_| ()), "partial");
+}
+
+#[test]
+#[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
+fn a_live_page_keeps_a_draft_and_shows_the_news_after_it_in_a_browser() {
+    // More docs than one page of a list shows.
+    let store = Store::new(|data| {
+        for i in 0..130 {
+            doc(data, "demo", &format!("note-{i}"), "draft", "Text.");
+        }
+    });
+    let agent = session(&store.server, &store.ana, "claude");
+    in_browser(&store, &agent, "draft");
+}
+
+// A page and its live line see a write by the state of the server. The log
+// is a part of it, so a doc must reach them when its line in the log fails.
+#[test]
+fn a_write_whose_log_line_fails_still_moves_the_state() {
+    let store = Store::new(|_| ());
+    let database = store.server.data.join("server.sqlite");
+    let db = rusqlite::Connection::open(&database).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'full'); END",
+    )
+    .unwrap();
+    let logged = || -> i64 {
+        db.query_row("SELECT count(*) FROM events", [], |row| row.get(0))
+            .unwrap()
+    };
+    let state = || store.side(&store.ana)["state"].clone();
+    let (lines, before) = (logged(), state());
+    assert_eq!(before, state(), "it moves with no write");
+    ok(
+        &store.server,
+        "PUT",
+        "/p/demo/docs/plan",
+        &store.ana,
+        json!({"text": "---\ntitle: The plan\nstatus: awaiting_approval\n---\n\nText.\n"}),
+    );
+    assert_eq!(logged(), lines, "the line was stored");
+    assert_ne!(before, state());
+    let html = store.inbox();
+    assert!(row(&html, "The plan").contains("Review"), "{html}");
+    let shown = format!(r#"data-state="{}""#, state().as_str().unwrap());
+    assert!(html.contains(&shown), "{shown} in {html}");
+}
+
+// The next write commits every file that is there. So a write that stops
+// before its own commit would get the author of that one. The state moves
+// last: a page of the new state has the doc.
+#[test]
+fn a_write_goes_to_the_history_then_the_index_and_then_moves_the_state() {
+    let store = Store::new(|_| ());
+    let index = store.server.data.join("index.sqlite");
+    assert!(index.is_file());
+    let db = rusqlite::Connection::open(&index).unwrap();
+    let state = || store.side(&store.ana)["state"].clone();
+    let before = state();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let last = || {
+        let log = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&store.server.data)
+            .args(["log", "-1", "--format=%an %s"])
+            .output()
+            .unwrap();
+        String::from_utf8(log.stdout).unwrap()
+    };
+    std::thread::scope(|threads| {
+        let write = threads.spawn(|| {
+            ok(
+                &store.server,
+                "PUT",
+                "/p/demo/docs/plan",
+                &store.ana,
+                json!({"text": "# The plan\n"}),
+            )
+        });
+        let until = Instant::now() + Duration::from_secs(8);
+        while !last().contains("doc.create") && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let (log, during, done) = (last(), state(), write.is_finished());
+        db.execute_batch("ROLLBACK").unwrap();
+        assert!(log.starts_with("Ana doc.create"), "{log}");
+        assert!(!done, "the write did not wait for the index");
+        assert_eq!(before, during, "the state moved before the index");
+        write.join().unwrap();
+        assert_ne!(before, state());
+    });
 }
 
 // The time of the start page on a store with a few hundred docs, mails and

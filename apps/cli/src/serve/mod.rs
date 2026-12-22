@@ -354,6 +354,9 @@ impl App {
             .unwrap_or(path)
             .display()
             .to_string();
+        // The history comes first: the next commit takes every file that is
+        // there, so a stop before this one would give the write another author.
+        let commit = self.server.commit(author, &format!("{action} {target}"));
         let indexed = ag_core::search::index_written(&self.home, path);
         if let Err(e) = &indexed {
             eprintln!("ag: cannot index {target}: {e}");
@@ -372,9 +375,10 @@ impl App {
                 }
             }
         }
-        // The log moves the state of the server, so it comes last: a page of
-        // the new state then has the doc.
-        self.server.wrote_by(actor, author, action, &target);
+        // This moves the state of the server, so it comes last: a page of the
+        // new state then has the doc.
+        self.server
+            .publish(actor, action, &target, commit.as_deref());
     }
 
     // The docs that the index may lack, by their folder. Asked before the

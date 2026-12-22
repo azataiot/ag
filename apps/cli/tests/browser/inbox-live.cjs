@@ -4,7 +4,8 @@ const assert = require("node:assert/strict");
 // What the Inbox says when its live line starts late or not at all. The
 // page was laid out before something came to wait, and the first event is
 // the only one that tells of it. Mode "partial" opens a server that cannot
-// read its approvals.
+// read its approvals. Mode "draft" is what a live page does with news while
+// a person is in the middle of something.
 async function check() {
   const [base, token, agent, mode] = process.argv.slice(2);
   const launchOpts = process.env.CHROME_CHANNEL === "bundled"
@@ -20,6 +21,17 @@ async function check() {
     return page;
   };
   const enter = (page, path) => page.goto(base + path + (path.includes("?") ? "&" : "?") + "ag_token=" + token);
+  const call = async (holder, path, body) => {
+    const answer = await fetch(base + "/api/v1/p/demo/approvals" + path, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + holder, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    assert.ok(answer.ok, path + ": " + answer.status);
+    return answer.json();
+  };
+  const ask = async (subject) => (await call(agent, "", { kind: "step", subject })).id;
+  const deny = (id) => call(token, "/" + id + "/deny", {});
   // The first word of the server comes on `line`, after something came to
   // wait with `subject`.
   const late = async (line, subject, page) => {
@@ -30,12 +42,7 @@ async function check() {
     await enter(page, "/");
     assert.equal(await page.locator("main .need", { hasText: subject }).count(), 0);
     await page.evaluate(() => { window.__sameLoad = true; });
-    const asked = await fetch(base + "/api/v1/p/demo/approvals", {
-      method: "POST",
-      headers: { Authorization: "Bearer " + agent, "Content-Type": "application/json" },
-      body: JSON.stringify({ kind: "step", subject }),
-    });
-    assert.ok(asked.ok, "the question failed: " + asked.status);
+    await ask(subject);
     go();
     await page.locator("main .need", { hasText: subject }).waitFor({ timeout: 10000 });
     assert.doesNotMatch(await page.locator("main").innerText(), /Nothing waits for you/);
@@ -96,7 +103,140 @@ async function check() {
     await page.close();
     await late("/events", "deploy the site");
   };
-  const parts = mode === "partial" ? { partial } : { calm, fragment, silent, stream, asking };
+  const waits = (id) => 'section[aria-labelledby="open"] li#a' + id;
+  // Opens Approvals with one question that waits. With `held`, the first
+  // word of the server waits for the function that comes back.
+  const approvals = async (held) => {
+    const first = await ask("first question");
+    const page = await open();
+    await enter(page, "/approvals");
+    let go = () => {};
+    if (held) {
+      const wait = new Promise((done) => { go = done; });
+      await page.route("**/events", async (route) => { await wait; await route.continue(); });
+    }
+    await page.goto(base + "/approvals");
+    if (!held) await page.waitForFunction(() => window.agConsole.nav.counts);
+    await page.evaluate(() => { window.__sameLoad = true; });
+    return { page, first, go };
+  };
+  const news = (page) => page.locator("#ag_fresh").waitFor({ state: "visible", timeout: 10000 });
+  // What the person put in a form stays while news comes, with no focus in
+  // it, and the news comes by itself once the form is as it was.
+  const draft = (held, fill, holds, clear) => async () => {
+    const { page, first, go } = await approvals(held);
+    const row = page.locator(waits(first));
+    await fill(row, page);
+    await page.evaluate(() => document.activeElement.blur());
+    const second = await ask("second question");
+    go();
+    await news(page);
+    await page.waitForTimeout(1500);
+    assert.equal(await holds(row, page), true, "the draft is gone");
+    assert.equal(await page.locator(waits(second)).count(), 0);
+    await clear(row, page);
+    await page.evaluate(() => document.activeElement.blur());
+    await page.locator(waits(second)).waitFor({ timeout: 10000 });
+    assert.equal(await page.locator("#ag_fresh").isVisible(), false);
+    assert.equal(await page.evaluate(() => window.__sameLoad), true, "the page reloaded");
+    await page.close();
+    await deny(first);
+    await deny(second);
+  };
+  const note = [
+    (row) => row.locator("[name=note]").fill("Only after lunch"),
+    async (row) => await row.locator("[name=note]").inputValue() === "Only after lunch",
+    (row) => row.locator("[name=note]").fill(""),
+  ];
+  const box = (page) => page.locator("#rules-demo [name=green_merges]");
+  const checked = [
+    async (row, page) => { await page.locator("#rules-demo summary").click(); await box(page).check(); },
+    (row, page) => box(page).isChecked(),
+    (row, page) => box(page).uncheck(),
+  ];
+  // No live page has a list to choose from in a form now, so one is put in.
+  const choice = [
+    (row) => row.locator("form").evaluate((form) => {
+      form.insertAdjacentHTML("beforeend", "<select name=way><option>one<option>two</select>");
+      form.way.value = "two";
+    }),
+    (row) => row.locator("form").evaluate((form) => !!form.way && form.way.value === "two"),
+    (row) => row.locator("form").evaluate((form) => { form.way.value = "one"; }),
+  ];
+  // The rows come back while the palette is open: they wait for its close.
+  const palette = async () => {
+    const { page, first } = await approvals(false);
+    let go, seen;
+    const held = new Promise((done) => { go = done; });
+    const fetched = new Promise((done) => { seen = done; });
+    await page.route(base + "/approvals", async (route) => {
+      seen();
+      await held;
+      await route.continue();
+    });
+    const second = await ask("second question");
+    await fetched;
+    await page.keyboard.press("/");
+    await page.locator("#a3t_find[open]").waitFor();
+    const answered = page.waitForResponse(base + "/approvals");
+    go();
+    await answered;
+    await news(page);
+    assert.equal(await page.locator(waits(second)).count(), 0);
+    await page.keyboard.press("Escape");
+    await page.locator(waits(second)).waitFor({ timeout: 10000 });
+    await page.close();
+    await deny(first);
+    await deny(second);
+  };
+  // One question goes and another comes, so only the rows differ. Rows with
+  // no key of their own, as `bare` makes them, come as a whole list.
+  const swap = (bare) => async () => {
+    const other = await ask("other question");
+    const { page, first, go } = await approvals(true);
+    if (bare) await page.locator('section[aria-labelledby="open"] .list > li').evaluateAll((all) => all.forEach((li) => {
+      li.removeAttribute("id");
+      li.firstElementChild.removeAttribute("data-ui-item");
+    }));
+    await deny(other);
+    const second = await ask("second question");
+    go();
+    await page.locator(waits(second)).waitFor({ timeout: 10000 });
+    const ids = await page.locator('section[aria-labelledby="open"] .list > li').evaluateAll((all) => all.map((li) => li.id));
+    assert.deepEqual(ids.sort(), ["a" + first, "a" + second].sort());
+    await page.close();
+    await deny(first);
+    await deny(second);
+  };
+  // Older rows come under the ones that are there, with no new page.
+  const older = async () => {
+    const page = await open();
+    await enter(page, "/search");
+    await page.evaluate(() => { window.__sameLoad = true; });
+    const rows = page.locator("#docs-list > li a.row");
+    assert.equal(await rows.count(), 100);
+    await page.locator('a[data-older="docs-list"]').click();
+    await page.waitForURL(/through=/, { timeout: 10000 });
+    assert.equal(await page.evaluate(() => window.__sameLoad), true, "the page loaded again");
+    const names = await rows.evaluateAll((all) => all.map((a) => a.getAttribute("href")));
+    assert.equal(names.length, 130);
+    assert.equal(new Set(names).size, 130);
+    await page.close();
+  };
+  const parts = {
+    late: { calm, fragment, silent, stream, asking },
+    partial: { partial },
+    draft: {
+      "late note": draft(true, ...note),
+      "live note": draft(false, ...note),
+      "live check": draft(false, ...checked),
+      "live choice": draft(false, ...choice),
+      palette,
+      swap: swap(false),
+      "swap bare": swap(true),
+      older,
+    },
+  }[mode];
   try {
     // One after the other: a write of one part would move another's page.
     for (const [name, part] of Object.entries(parts)) {

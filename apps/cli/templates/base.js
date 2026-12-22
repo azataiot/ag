@@ -163,7 +163,6 @@
     if (!lost && !graceTimer) graceTimer = setTimeout(function () { lost = true; if (lostLine) lostLine.hidden = false; }, GRACE);
   }
   function heard() {
-    if (behind) return;
     clearTimeout(graceTimer); graceTimer = 0;
     lost = false;
     if (lostLine) lostLine.hidden = true;
@@ -176,17 +175,16 @@
     silenceTimer = setTimeout(function () { lose(); restart(); }, SILENCE);
   }
   // Each event names the state of the server it speaks of, and so does the
-  // page. One that is not the last one seen means that something was
-  // written, also before the stream began or while none was open. `behind`
-  // holds while a page could not be fetched again.
-  var state = root.getAttribute("data-state") || "", behind = false;
+  // page. `shown` is the state of the rows on the page, and moves only when
+  // they are in place. While it is not `state`, the page has news to show.
+  var state = root.getAttribute("data-state") || "", shown = state;
   function alive(id) {
     watch();
     var moved = !!id && id !== state;
-    state = id || state;
-    heard();
-    if (!moved && !behind) return;
+    if (moved) state = id;
     patch();
+    // A page that asks for its rows hears from their answer.
+    if (!patching) heard();
     if (moved) document.dispatchEvent(new CustomEvent("ag-changed"));
   }
   function listen() {
@@ -233,27 +231,45 @@
 
   // A live page patches itself: it fetches its own address and swaps in the
   // rows that differ, keeping the rest, the scroll and the cursor's row. A
-  // person typing or in a dialog is not interrupted: the page offers a
-  // reload instead. A screen reader hears how many rows changed.
-  var said = document.getElementById("ag_said"), patching = false, again = false;
+  // person who types, has a dialog open or left something in a form is not
+  // interrupted: the page offers a reload, and patches itself once they are
+  // done. A screen reader hears how many rows changed.
+  var said = document.getElementById("ag_said"), patching = false, idleTimer = 0;
+  function unsent(el) {
+    if (/^(checkbox|radio)$/.test(el.type)) return el.checked !== el.defaultChecked;
+    if (!el.options) return "defaultValue" in el && el.value !== el.defaultValue;
+    var set = Array.prototype.filter.call(el.options, function (o) { return o.defaultSelected; });
+    if (!set.length && !el.multiple) return el.selectedIndex > 0;
+    return Array.prototype.some.call(el.options, function (o) { return o.selected !== o.defaultSelected; });
+  }
   function busy() {
     var a = document.activeElement;
-    return layerOpen() || (a && editable(a)) || !!document.querySelector("main form[data-mode]");
+    return layerOpen() || (a && editable(a)) || !!document.querySelector("main form[data-mode]")
+      || Array.prototype.some.call(document.querySelectorAll("main form"), function (f) { return Array.prototype.some.call(f.elements, unsent); });
   }
-  function key(el) {
-    var link = el.matches && el.matches("a[href]") ? el : el.querySelector && el.querySelector("a[href], [data-row]");
-    return link ? (link.getAttribute("href") || link.getAttribute("data-row") || "") : "";
+  function key(li) {
+    var row = li.querySelector("[data-ui-item], [data-row]");
+    return li.id || (row && (row.getAttribute("data-ui-item") || row.getAttribute("data-row"))) || "";
+  }
+  // The rows of a list by their keys, or none when a row has no key of its
+  // own.
+  function keyed(list) {
+    var rows = new Map(), all = Array.prototype.slice.call(list.children);
+    all.forEach(function (li) { if (key(li)) rows.set(key(li), li); });
+    return rows.size === all.length ? rows : null;
   }
   function patchList(now, next) {
-    var keep = {}, count = 0;
     // Both lists are copied first: a row moved into the page leaves `next`,
     // and the live child lists would skip the rows after it.
-    Array.prototype.slice.call(now.children).forEach(function (li) { keep[key(li)] = li; });
-    var before = null;
-    Array.prototype.slice.call(next.children).forEach(function (li) {
-      var k = key(li), old = k && keep[k];
+    var keep = keyed(now), rows = keyed(next), count = 0, before = null;
+    if (!keep || !rows) {
+      now.replaceChildren.apply(now, Array.prototype.slice.call(next.children));
+      return 1;
+    }
+    rows.forEach(function (li, k) {
+      var old = keep.get(k);
       if (old) {
-        delete keep[k];
+        keep.delete(k);
         if (old.outerHTML !== li.outerHTML) {
           var mine = cursor && old.contains(cursor);
           old.replaceWith(li);
@@ -270,7 +286,7 @@
         count++;
       }
     });
-    Object.keys(keep).forEach(function (k) { keep[k].remove(); count++; });
+    keep.forEach(function (li) { li.remove(); count++; });
     return count;
   }
   function patchInto(now, next) {
@@ -298,29 +314,38 @@
     now.replaceChildren.apply(now, Array.prototype.slice.call(next.childNodes));
     return 1;
   }
+  function wait() {
+    if (fresh) fresh.hidden = false;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(patch, 1000);
+  }
   function patch() {
-    var main = document.querySelector("main[data-live]");
-    if (!main || main.hasAttribute("data-mail") || main.classList.contains("mail-page")) return;
-    if (patching) { again = true; return; }
-    if (busy()) { if (fresh) fresh.hidden = false; return; }
+    var main = document.querySelector("main[data-live]:not(.mail-page)");
+    if (patching) return;
+    if (!main) shown = state;
+    if (shown === state) return;
+    if (busy()) return wait();
+    var next = state;
     patching = true;
     fetch(location.href, { headers: { Accept: "text/html" }, cache: "no-store" })
       .then(function (r) { if (!r.ok) throw new Error(); return r.text(); })
       .then(function (html) {
-        var next = new DOMParser().parseFromString(html, "text/html").querySelector("main[data-live]");
-        behind = false;
+        var page = new DOMParser().parseFromString(html, "text/html").querySelector("main[data-live]");
+        if (!page) throw new Error();
         heard();
-        if (!next || busy()) return;
-        ag.carry.forEach(function (f) { f(main, next); });
-        var count = patchInto(main, next);
+        patching = false;
+        if (busy()) return wait();
+        ag.carry.forEach(function (f) { f(main, page); });
+        var count = patchInto(main, page);
         if (count && said) said.textContent = count === 1 ? "1 row updated" : count + " rows updated";
         if (fresh) fresh.hidden = true;
+        shown = next;
+        patch();
       })
-      // The stream is up but the page did not come: it is old until it does.
-      .catch(function () { behind = true; lose(); })
-      .then(function () { patching = false; if (again) { again = false; patch(); } });
+      // The stream is up but the page did not come: it is old until it does,
+      // and the next event asks for it again.
+      .catch(function () { patching = false; lose(); });
   }
-  ag.patch = patch;
 
   // What the person did to a live page goes into the fetched one before the
   // two are compared: a fold they opened stays open.

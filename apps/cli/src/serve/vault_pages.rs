@@ -75,6 +75,7 @@ fn expiry_row(at: i64, now: i64) -> ExpiryRow {
 }
 
 pub(super) struct ReadRow {
+    pub(super) id: i64,
     pub(super) who: String,
     pub(super) machine: String,
     pub(super) env: String,
@@ -133,6 +134,7 @@ pub(super) struct DeviceRow {
 }
 
 pub(super) struct EventRow {
+    pub(super) id: i64,
     pub(super) actor: view::Who,
     pub(super) action: String,
     pub(super) target: String,
@@ -247,6 +249,7 @@ fn scope_rows(app: &App, viewer: &Viewer) -> ag_core::Result<Vec<ScopeRow>> {
             reads: reads
                 .into_iter()
                 .map(|r| ReadRow {
+                    id: r.id,
                     who: r.actor,
                     machine: r.machine,
                     env: r.env,
@@ -395,6 +398,7 @@ fn admin_page(app: &App, viewer: &Viewer) -> ag_core::Result<AdminPage> {
         .filter(|e| event_shown(&e.target, &reach, &projects, actor.person_id))
         .take(EVENTS_SHOWN)
         .map(|e| EventRow {
+            id: e.id,
             actor: view::Who::new(e.actor),
             action: e.action,
             target: e.target,
