@@ -354,7 +354,6 @@ impl App {
             .unwrap_or(path)
             .display()
             .to_string();
-        self.server.wrote_by(actor, author, action, &target);
         let indexed = ag_core::search::index_written(&self.home, path);
         if let Err(e) = &indexed {
             eprintln!("ag: cannot index {target}: {e}");
@@ -373,6 +372,9 @@ impl App {
                 }
             }
         }
+        // The log moves the state of the server, so it comes last: a page of
+        // the new state then has the doc.
+        self.server.wrote_by(actor, author, action, &target);
     }
 
     // The docs that the index may lack, by their folder. Asked before the

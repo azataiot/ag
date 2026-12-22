@@ -4,7 +4,7 @@
 <li data-reason="{{ n.ask.word() }}"><a class="row need" data-ui-key="need-row" data-ui-item="{{ n.href }}" data-ui-label="{{ n.title }}" href="{{ n.href }}">
 <span class="need-kind only-wide">{{ n.ask.one() }}</span>
 <span class="row-main">
-<span class="row-title" dir="auto">{{ n.title }}</span>
+<span class="row-title{% if n.ask.word() == "permission" %} is-exact{% endif %}" dir="auto">{{ n.title }}</span>
 <span class="row-meta"><span class="only-phone">{{ n.ask.one() }}</span>{% for part in n.from %}<span dir="auto">{{ part }}</span>{% endfor %}<time title="{{ n.when.full }}">{{ n.when.short }}</time></span>
 </span>
 <span class="row-side">{% if let Some(left) = n.left %}<span class="badge attn">{{ left }}</span>{% endif %}<span class="act{% if first %} is-main{% endif %}">{{ n.ask.action() }}</span></span>

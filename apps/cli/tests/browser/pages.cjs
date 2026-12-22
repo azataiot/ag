@@ -2,9 +2,9 @@ const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 
-// Opens every page at a phone's width and a desktop's. None scrolls
-// sideways, no text is too pale to read, and on the phone no title or
-// control is cut off and every control is high enough for a finger. With
+// Opens every page at the width of a phone, a tablet and a desktop. None
+// scrolls sideways, no text is too pale to read, and where a finger points
+// no title or control is cut off and every control is high enough for it. With
 // AG_SCREENSHOTS set, it saves a picture of each. A page whose address
 // carries a filter shows the choice that is on.
 
@@ -118,7 +118,7 @@ async function check() {
       for (const fault of await page.evaluate(look, asked)) faults.push(name + " at " + label + ": " + fault);
       if (choice && !(await page.evaluate(shows, choice))) faults.push(name + " at " + label + ": does not show that " + choice + " is on");
     }
-    if (options.isMobile) {
+    if (options.viewport.width < 900) {
       await page.goto(base + "/");
       await page.locator("#ag_side-open").click();
       await page.waitForTimeout(300);
@@ -133,6 +133,7 @@ async function check() {
   try {
     await Promise.all([
       sweep("390", { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }),
+      sweep("1024", { viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true }),
       sweep("1280", { viewport: { width: 1280, height: 900 } }),
     ]);
     assert.deepEqual(faults, []);

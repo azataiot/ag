@@ -2,6 +2,10 @@
 // palette and the keys that work anywhere.
 (function () {
   var root = document.documentElement, body = document.body;
+  // These lists stood on the start page before Docs had a page of its own.
+  function moveOld() { if (location.pathname === "/" && /^#(recent|yours)$/.test(location.hash)) location.replace("/search" + location.hash); }
+  moveOld();
+  window.addEventListener("hashchange", moveOld);
   var side = document.getElementById("ag_side");
   var store = null;
   try { store = window.localStorage; } catch (e) { store = null; }
@@ -69,7 +73,6 @@
   // Projects and live counts.
   var projectList = document.getElementById("ag_side-projects");
   var fresh = document.getElementById("ag_fresh");
-  var first = null;
   function here(name) {
     var path = location.pathname, base = "/p/" + encodeURIComponent(name);
     if (path === base || path.indexOf(base + "/") === 0) return true;
@@ -106,39 +109,32 @@
       li.appendChild(a); projectList.appendChild(li);
     });
   }
+  // How a count reads: one that may be too low ends in "+", and "!" stands
+  // for one that is not known, as the server writes the Inbox count.
+  function counted(n, partial) { return n > 99 ? "99+" : partial ? (n ? n + "+" : "!") : String(n); }
   // What waits in each project, in the order of the list.
-  function drawWaits(projects, waits) {
+  function drawWaits(projects, waits, unsure) {
     if (!projectList) return;
     projectList.querySelectorAll(".side-count").forEach(function (el, i) {
-      var n = waits[projects[i]] || 0;
-      el.textContent = n > 99 ? "99+" : String(n);
-      el.hidden = n === 0;
+      var n = waits[projects[i]] || 0, partial = unsure.indexOf(projects[i]) >= 0;
+      el.textContent = counted(n, partial);
+      el.hidden = n === 0 && !partial;
     });
   }
-  // A count that could not be read shows "!", and one that may be too low
-  // ends in "+", as the server writes the Inbox count.
   function drawCounts(counts) {
     document.querySelectorAll("[data-count]").forEach(function (el) {
       var k = el.getAttribute("data-count"), n = counts ? counts[k] : 0;
       var partial = !!counts && (n === null || (k === "inbox" && counts.inbox_partial));
       n = n || 0;
-      el.textContent = n > 99 ? "99+" : partial ? (n ? n + "+" : "!") : String(n);
+      el.textContent = counted(n, partial);
       el.hidden = n === 0 && !partial;
     });
-  }
-  function changed(a, b) {
-    if (!a || !b) return false;
-    return ["inbox", "inbox_partial", "approvals", "working", "claimed", "open", "runs", "mail", "feedback"].some(function (k) { return a[k] !== b[k]; });
   }
   function took(nav) {
     ag.nav = nav;
     drawProjects(nav.projects || []);
-    drawWaits(nav.projects || [], nav.waits || {});
+    drawWaits(nav.projects || [], nav.waits || {}, nav.unsure || []);
     drawCounts(nav.counts);
-    if (nav.counts) {
-      if (!first) first = nav.counts;
-      else if (fresh && !stream && document.querySelector("[data-live]") && changed(first, nav.counts)) fresh.hidden = false;
-    }
     listeners.forEach(function (f) { f(nav); });
   }
   // The server wrote the projects into this page. The counts come fresh from
@@ -148,7 +144,7 @@
     if (!window.fetch || !side) return;
     fetch("/nav", { headers: { Accept: "application/json" } })
       .then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
-      .then(function (nav) { took(nav); heard(); })
+      .then(function (nav) { took(nav); alive(nav.state); })
       .catch(lose);
   }
   // Each visible tab holds one event stream: it sends the
@@ -173,15 +169,21 @@
     if (lostLine) lostLine.hidden = true;
   }
   function restart() { quiet(); listen(); }
-  // Each event names the state of the server it speaks of. One that is not
-  // the last one seen means that something was written, also while no stream
-  // was open. `behind` holds while a page could not be fetched again.
-  var state = "", behind = false;
-  function alive(e) {
+  // The timer runs from the start of the wait, since a line that opens and
+  // says nothing is cut too.
+  function watch() {
     clearTimeout(silenceTimer);
     silenceTimer = setTimeout(function () { lose(); restart(); }, SILENCE);
-    var moved = !!state && !!e.lastEventId && e.lastEventId !== state;
-    state = e.lastEventId || state;
+  }
+  // Each event names the state of the server it speaks of, and so does the
+  // page. One that is not the last one seen means that something was
+  // written, also before the stream began or while none was open. `behind`
+  // holds while a page could not be fetched again.
+  var state = root.getAttribute("data-state") || "", behind = false;
+  function alive(id) {
+    watch();
+    var moved = !!id && id !== state;
+    state = id || state;
     heard();
     if (!moved && !behind) return;
     patch();
@@ -190,18 +192,22 @@
   function listen() {
     if (stream || document.hidden) return;
     if (!window.EventSource) {
+      watch();
+      poll();
       if (!asking) asking = setInterval(function () { if (!document.hidden) poll(); }, 20000);
       return;
     }
+    watch();
     stream = new EventSource("/events");
     stream.addEventListener("nav", function (e) {
       var nav;
       try { nav = JSON.parse(e.data); } catch (err) { return; }
       took(nav);
-      alive(e);
+      alive(e.lastEventId);
     });
-    stream.addEventListener("still", alive);
-    stream.addEventListener("changed", alive);
+    ["still", "changed"].forEach(function (name) {
+      stream.addEventListener(name, function (e) { alive(e.lastEventId); });
+    });
     stream.addEventListener("error", function () {
       lose();
       // The browser tries again by itself, unless the server refused.
@@ -309,7 +315,6 @@
         var count = patchInto(main, next);
         if (count && said) said.textContent = count === 1 ? "1 row updated" : count + " rows updated";
         if (fresh) fresh.hidden = true;
-        first = ag.nav && ag.nav.counts;
       })
       // The stream is up but the page did not come: it is old until it does.
       .catch(function () { behind = true; lose(); })
@@ -367,8 +372,8 @@
   });
   ag.reload = function () { location.reload(); };
   // A page that changes the counts itself, as mail marking what you open
-  // read, starts the comparison again from the counts after its change.
-  ag.settle = function () { first = null; poll(); };
+  // read, asks for the counts after its change.
+  ag.settle = poll;
   var freshGo = document.getElementById("ag_fresh-go");
   if (freshGo) freshGo.addEventListener("click", ag.reload);
 

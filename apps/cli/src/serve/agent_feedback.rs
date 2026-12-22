@@ -28,7 +28,7 @@ pub(super) struct FeedbackRow {
     pub(super) kind: &'static str,
     pub(super) about: String,
     pub(super) project: Option<String>,
-    pub(super) sent_by: String,
+    pub(super) sent_by: view::Who,
     pub(super) badge: Badge,
     pub(super) open: bool,
     pub(super) count: i64,
@@ -104,7 +104,7 @@ fn row(now: i64, f: &Feedback) -> FeedbackRow {
         kind: f.kind.label(),
         about: f.about.clone(),
         project: f.project.clone(),
-        sent_by: f.sent_by.clone(),
+        sent_by: view::Who::new(f.sent_by.clone()),
         badge: badge(f.state),
         open: f.state == FeedbackState::Open,
         count: f.count,
@@ -184,7 +184,7 @@ fn render_page(app: &App, viewer: &Viewer, query: &ListQuery, error: Option<Stri
     let (open, closed): (Vec<&Feedback>, Vec<&Feedback>) =
         found.iter().partition(|f| f.state == FeedbackState::Open);
     let hidden = closed.len().saturating_sub(CLOSED_SHOWN);
-    let items = open
+    let mut items: Vec<FeedbackRow> = open
         .into_iter()
         .chain(closed.into_iter().take(CLOSED_SHOWN))
         .map(|f| row(now, f))
@@ -238,6 +238,7 @@ fn render_page(app: &App, viewer: &Viewer, query: &ListQuery, error: Option<Stri
         .with_badge(open_total)
         .with_section("feedback")
         .headed();
+    view::tell_apart(items.iter_mut().map(|f| &mut f.sent_by));
     let mut response = render(FeedbackPage {
         layout,
         items,

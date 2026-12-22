@@ -263,9 +263,13 @@ impl Store {
     }
 
     fn nav(&self, token: &str) -> Value {
+        self.side(token)["counts"].clone()
+    }
+
+    fn side(&self, token: &str) -> Value {
         let (status, text) = page_as(&self.server, "/nav", token);
         assert_eq!(status, 200, "{text}");
-        serde_json::from_str::<Value>(&text).unwrap()["counts"].clone()
+        serde_json::from_str::<Value>(&text).unwrap()
     }
 
     fn form(&self, path: &str, fields: &[(&str, &str)]) -> u16 {
@@ -300,7 +304,7 @@ fn an_approval_and_mail_wait_in_a_store_with_no_docs() {
     assert_eq!(rows(&html).len(), 2, "{html}");
     let open = store.page(&format!("/p/demo/mail?m={mail}"));
     assert!(open.contains(&format!(r#"id="m{mail}""#)), "{open}");
-    let row = row(&html, "Deploy the site");
+    let row = row(&html, "deploy the site");
     assert!(
         row.contains(&format!(r#"href="/approvals#a{id}""#)),
         "{row}"
@@ -367,9 +371,87 @@ fn a_doc_linked_twice_in_a_conversation_asks_its_questions_once() {
         &store.sam,
         json!({"to": ["Ana"], "body": "A reminder: /p/demo/docs/asks"}),
     );
+    let two = format!("{QUESTION}\n\n{}", QUESTION.replace("paint", "floor"));
+    doc(&store.server.data, "demo", "pair", "approved", &two);
+    store.reindex();
+    store.mail("Both in /p/demo/docs/pair");
     let html = store.inbox();
     let asked = row(&html, "Answer in");
     assert!(asked.contains(r#"data-reason="question""#), "{asked}");
+    assert!(!asked.contains(" questions"), "{asked}");
+    // A row does say its count when a doc asks more than one.
+    let both = row(&html, "Both in");
+    assert!(both.contains("2 questions"), "{both}");
+}
+
+// A yes rests on who asks and on the exact words. So a requester is never
+// shortened where another one looks the same, and on the page that decides
+// not at all. The subject stands as the server holds it.
+#[test]
+fn requesters_of_one_agent_name_are_told_apart_and_a_subject_stands_as_it_was_sent() {
+    let store = Store::new(|_| ());
+    let of_ana = session(&store.server, &store.ana, "claude");
+    let command = "git  push origin Fix/Login";
+    store.ask(
+        &of_ana,
+        json!({"kind": "step", "subject": format!("{command}\necho done")}),
+    );
+    let ana = "claude, started by Ana, on dev";
+    let title = format!(r#">#1 {command}</span>"#);
+    let approvals = store.page("/approvals");
+    assert!(approvals.contains(&format!(">{ana}</span>")), "{approvals}");
+    assert!(approvals.contains(&title), "{approvals}");
+    assert!(approvals.contains("<code>echo done</code>"), "{approvals}");
+    let html = store.inbox();
+    let alone = row(&html, command);
+    assert!(alone.contains(&format!(">{command}</span>")), "{alone}");
+    assert!(alone.contains("1 more line"), "{alone}");
+    assert!(alone.contains(">asked by claude</span>"), "{alone}");
+
+    let started = ok(
+        &store.server,
+        "POST",
+        "/sessions",
+        &store.sam,
+        json!({"agent": "claude", "machine": "lab"}),
+    );
+    let of_sam = started["token"].as_str().unwrap();
+    store.ask(
+        of_sam,
+        json!({"kind": "step", "subject": "deploy the site\n\n"}),
+    );
+    let sam = "claude, started by Sam, on lab";
+    let (html, approvals, board) = (
+        store.inbox(),
+        store.page("/approvals"),
+        store.page("/board"),
+    );
+    assert!(
+        !row(&html, "deploy the site").contains("more line"),
+        "{html}"
+    );
+    for who in [ana, sam] {
+        assert!(html.contains(&format!(">asked by {who}</span>")), "{html}");
+        assert!(approvals.contains(&format!(">{who}</span>")), "{approvals}");
+        assert!(board.contains(&format!(">{who}</span>")), "{board}");
+    }
+}
+
+// A count beside a project is as sure as what it counts: a doc that cannot
+// be read leaves its own project unsure, and a lost source leaves each one.
+#[test]
+fn a_projects_count_says_when_a_source_of_it_failed() {
+    let store = Store::new(|data| {
+        doc(data, "calm", "fine", "draft", "Text.");
+        doc(data, "demo", "quiet", "draft", "Text.");
+        write(
+            &data.join("projects/demo/docs/quiet/comments/c-20261204T090000000-b.json"),
+            "{ not json",
+        );
+    });
+    assert_eq!(store.side(&store.ana)["unsure"], json!(["demo"]));
+    lose(&store.server.data.join("server.sqlite"), "approvals");
+    assert_eq!(store.side(&store.ana)["unsure"], json!(["calm", "demo"]));
 }
 
 // The page takes a doc's questions from the index, so an answer and a new
@@ -960,7 +1042,7 @@ fn a_mail_that_points_at_an_approval_here_joins_its_row() {
     ));
     let html = store.inbox();
     assert_eq!(rows(&html).len(), 1, "{html}");
-    let joined = row(&html, "Deploy the site");
+    let joined = row(&html, "deploy the site");
     assert!(joined.contains(&format!("#m{mail}\"")), "{joined}");
 
     // Another number that starts with the same digits is another approval,
@@ -992,9 +1074,9 @@ fn what_expires_first_leads_and_the_newest_follows() {
     store.mail("Fresh news");
     let html = store.inbox();
     let order: Vec<usize> = [
-        "In an hour",
-        "In ten hours",
-        "In a day",
+        "in an hour",
+        "in ten hours",
+        "in a day",
         "Fresh news",
         "late title",
         "early title",
@@ -1123,6 +1205,25 @@ fn the_inbox_works_without_scripts_and_keeps_a_filter_and_a_fold_in_a_browser() 
         .status()
         .unwrap();
     assert!(status.success());
+}
+
+#[test]
+#[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
+fn an_inbox_with_a_late_or_silent_line_never_passes_for_a_fresh_one_in_a_browser() {
+    let run = |store: &Store, mode: &str| {
+        let agent = session(&store.server, &store.ana, "claude");
+        if mode == "partial" {
+            lose(&store.server.data.join("server.sqlite"), "approvals");
+        }
+        let status = std::process::Command::new("node")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/inbox-live.cjs"))
+            .args([&store.server.base, &store.ana, &agent, mode])
+            .status()
+            .unwrap();
+        assert!(status.success(), "{mode}");
+    };
+    run(&Store::new(|_| ()), "late");
+    run(&Store::new(|_| ()), "partial");
 }
 
 // The time of the start page on a store with a few hundred docs, mails and

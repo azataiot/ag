@@ -175,20 +175,60 @@ pub fn sheet_prompt(title: &str, project: &str, name: &str) -> String {
 const PROMPT_END: &str =
     "If neither ag nor az is there, or it has no brief command, stop and tell me.";
 
-// An agent's session by its harness: "claude" of "claude, started by Ana, on
-// dev". A person keeps their name.
-pub fn brief(who: &str) -> &str {
-    who.split_once(", started by ")
-        .map_or(who, |(agent, _)| agent)
+// Who did something: "Ana", or "claude, started by Ana, on dev". It shows in
+// full until `tell_apart` finds what a list can leave out.
+pub struct Who {
+    pub full: String,
+    pub shown: String,
 }
 
-// The same words with a capital first letter.
-pub fn sentence(words: &str) -> String {
-    let mut chars = words.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
+impl Who {
+    pub fn new(full: String) -> Who {
+        Who {
+            shown: full.clone(),
+            full,
+        }
+    }
+
+    // None for a person.
+    fn seat(&self) -> Option<Seat> {
+        let (agent, rest) = self.full.split_once(", started by ")?;
+        let (person, machine) = match rest.split_once(", on ") {
+            Some((person, machine)) => (person, Some(machine)),
+            None => (rest, None),
+        };
+        Some(Seat {
+            agent: agent.to_string(),
+            person: person.to_string(),
+            machine: machine.map(str::to_string),
+        })
+    }
+}
+
+struct Seat {
+    agent: String,
+    person: String,
+    machine: Option<String>,
+}
+
+// Leaves out the person and the machine of each agent in a list where all
+// of its agents have the same one.
+pub fn tell_apart<'a>(all: impl IntoIterator<Item = &'a mut Who>) {
+    let seats: Vec<(&mut Who, Seat)> = all
+        .into_iter()
+        .filter_map(|who| who.seat().map(|seat| (who, seat)))
+        .collect();
+    let people = seats.windows(2).any(|w| w[0].1.person != w[1].1.person);
+    let machines = seats.windows(2).any(|w| w[0].1.machine != w[1].1.machine);
+    for (who, seat) in seats {
+        who.shown = seat.agent;
+        if people {
+            who.shown += &format!(", started by {}", seat.person);
+        }
+        if let Some(machine) = seat.machine.filter(|_| machines) {
+            who.shown += &format!(", on {machine}");
+        }
+    }
 }
 
 pub struct Ago {

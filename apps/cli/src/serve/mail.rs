@@ -767,6 +767,9 @@ fn linked_approvals(body: &str) -> Vec<i64> {
         .collect()
 }
 
+// Mail that could not be read: of one project, or none for all of the mail.
+pub(super) type Lost = (Option<String>, String);
+
 // The conversations that wait on the viewer, by the same rule as the page's
 // Needs you, over all of their mail, and what could not be read. Only a
 // person has mail that waits here.
@@ -775,7 +778,7 @@ pub(super) fn waiting(
     home: &Home,
     catalog: Option<&Catalog>,
     by: &Actor,
-) -> (Vec<Waiting>, Vec<String>) {
+) -> (Vec<Waiting>, Vec<Lost>) {
     if by.agent.is_some() {
         return (Vec::new(), Vec::new());
     }
@@ -784,7 +787,7 @@ pub(super) fn waiting(
     let open = |m: &Message| asks.of(&m.body, &m.project).iter().any(|d| d.open > 0);
     let found = match db.waiting_mail(by, open) {
         Ok(found) => found,
-        Err(e) => return (Vec::new(), vec![e.to_string()]),
+        Err(e) => return (Vec::new(), vec![(None, e.to_string())]),
     };
     let now = view::now();
     let mut waits: Vec<Waiting> = Vec::new();
@@ -793,7 +796,8 @@ pub(super) fn waiting(
         let row = match message_row(db, &mut asks, now, &by.person, m, false) {
             Ok(row) => row,
             Err(e) => {
-                failed.push(format!("{} #{}: {e}", m.project, m.id));
+                let why = format!("{} #{}: {e}", m.project, m.id);
+                failed.push((Some(m.project.clone()), why));
                 continue;
             }
         };
@@ -841,7 +845,7 @@ pub(super) fn waiting(
         thread.task |= row.unread && row.task.is_some();
         thread.messages.push(pointer);
     }
-    failed.append(&mut asks.unread);
+    failed.extend(asks.unread.into_iter().map(|(p, why)| (Some(p), why)));
     (waits, failed)
 }
 

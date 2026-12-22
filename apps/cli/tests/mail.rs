@@ -2231,10 +2231,7 @@ fn a_person_lets_an_agent_open_a_room_from_the_approvals_page() {
     // The question shows the room, the agent and its purpose, with a yes,
     // an always and a no.
     let approvals = page();
-    assert!(
-        approvals.contains("#1 open the room sentry-fixes"),
-        "{approvals}"
-    );
+    assert!(approvals.contains("#1 sentry-fixes"), "{approvals}");
     assert!(
         approvals.contains("@captain: Fix the Sentry errors"),
         "{approvals}"

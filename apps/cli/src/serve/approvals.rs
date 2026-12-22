@@ -21,14 +21,19 @@ const ANSWERED_SHOWN: usize = 20;
 
 pub(super) struct ApprovalRow {
     pub(super) id: i64,
+    // What a yes lets happen, in the words of a notice.
     pub(super) what: String,
+    // The first line of what the agent asks, as the agent sent it.
+    pub(super) subject: String,
     // The rest of a subject that runs over more than one line.
     pub(super) more: Option<String>,
     pub(super) details: String,
     pub(super) project: String,
     pub(super) kind: &'static str,
+    // What a yes does, where the kind alone does not say it.
+    pub(super) does: &'static str,
     pub(super) badge: Badge,
-    pub(super) asked_by: String,
+    pub(super) asked_by: view::Who,
     pub(super) when: Ago,
     // Who decided it, and their note.
     pub(super) answer: Option<String>,
@@ -187,9 +192,7 @@ fn badge(state: ApprovalState) -> Badge {
 }
 
 pub(super) fn row(db: &Db, viewer: &Viewer, now: i64, a: &Approval) -> ApprovalRow {
-    let mut lines = a.subject.lines();
-    lines.next();
-    let more = lines.collect::<Vec<_>>().join("\n");
+    let (subject, more) = a.subject.split_once('\n').unwrap_or((&a.subject, ""));
     let answer = a.decided_by.as_ref().map(|who| match &a.note {
         Some(note) => format!("{who}: {note}"),
         None => who.clone(),
@@ -197,12 +200,14 @@ pub(super) fn row(db: &Db, viewer: &Viewer, now: i64, a: &Approval) -> ApprovalR
     ApprovalRow {
         id: a.id,
         what: a.what(),
-        more: (!more.trim().is_empty()).then_some(more),
+        subject: subject.to_string(),
+        more: (!more.trim().is_empty()).then(|| more.to_string()),
         details: a.details.clone(),
         project: a.project.clone(),
         kind: a.kind.as_str(),
+        does: super::inbox::kind_of(a.kind).unwrap_or(a.kind.as_str()),
         badge: badge(a.state),
-        asked_by: a.asked_by.clone(),
+        asked_by: view::Who::new(a.asked_by.clone()),
         when: view::ago(now, a.decided_at.unwrap_or(a.created_at)),
         answer,
         may_decide: viewer
@@ -316,12 +321,13 @@ pub(super) fn to_decide(db: &Db, reach: &Reach, by: &Actor) -> ag_core::Result<V
 }
 
 // The agent that asks, by its name in the project's crew, or else by its
-// harness.
-pub(super) fn asker(db: &Db, a: &Approval) -> String {
-    match db.session_agent_name(&a.session, &a.project) {
-        Ok(Some(own)) => format!("@{}", own.name),
-        _ => a.asked_by.split(',').next().unwrap_or_default().to_string(),
-    }
+// harness, with its person and its machine.
+pub(super) fn asker(db: &Db, a: &Approval) -> view::Who {
+    let named = db.session_agent_name(&a.session, &a.project).ok().flatten();
+    view::Who::new(match (named, a.asked_by.split_once(',')) {
+        (Some(own), Some((_, rest))) => format!("@{},{rest}", own.name),
+        _ => a.asked_by.clone(),
+    })
 }
 
 // The approval rules of every project the viewer reads. Only a person, never
@@ -361,7 +367,7 @@ pub(super) async fn page(State(app): Shared, viewer: Viewer) -> Response {
 }
 
 fn render_page(app: &App, viewer: &Viewer, error: Option<String>) -> Response {
-    let (open, answered) = match rows(app, viewer, None) {
+    let (open, mut answered) = match rows(app, viewer, None) {
         Ok(found) => found,
         Err(e) => return app.fail_error(&e),
     };
@@ -369,6 +375,8 @@ fn render_page(app: &App, viewer: &Viewer, error: Option<String>) -> Response {
         Ok(found) => found,
         Err(e) => return app.fail_error(&e),
     };
+    // A question that waits shows in full who asks it.
+    view::tell_apart(answered.iter_mut().map(|a| &mut a.asked_by));
     let waiting = open.iter().filter(|r| r.may_decide).count();
     let layout = Layout::new("Approvals", vec![home_crumb(), Crumb::here("Approvals")])
         .with_badge(waiting)

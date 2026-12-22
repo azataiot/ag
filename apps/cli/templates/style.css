@@ -323,9 +323,9 @@ button.side-close:hover { background: none; color: var(--accent-ink); }
 .side-more { flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px; min-height: 32px; padding: 0; background: none; color: var(--muted); }
 .side-more:hover { background: var(--sunk); color: var(--ink); }
 .side-more svg { width: 18px; height: 18px; }
-@media (max-width: 899.98px) {
+@media (max-width: 899.98px) { .side-head { margin-bottom: var(--s-4); } }
+@media (max-width: 899.98px), (pointer: coarse) {
   .side-link, .side-nav .side-link { min-height: var(--touch); }
-  .side-head { margin-bottom: var(--s-4); }
   .side-more { width: var(--touch); height: var(--touch); }
 }
 #a3t_viewer-options {
@@ -372,6 +372,9 @@ main > section:first-child { margin-top: 0; }
 .count { color: var(--muted); font: 600 var(--t-detail)/1.4 var(--sans); font-variant-numeric: tabular-nums; }
 .count.hot { color: var(--attn); }
 
+/* What an agent asks for stands as it was sent, with each space. */
+.row-title.is-exact { white-space: pre-wrap; }
+
 /* A line of choices over a list. The one in use has the bar. */
 .tabs-line { display: flex; flex-wrap: wrap; gap: 0 26px; margin: var(--s-3) 0 0; border-bottom: 1px solid var(--line); }
 .tabs-line > * { min-height: 40px; margin-bottom: -1px; padding: 0; border: 0; border-bottom: 2.5px solid transparent; border-radius: 0; background: none; color: var(--muted); font: 450 14.5px/1 var(--sans); }
@@ -379,7 +382,8 @@ main > section:first-child { margin-top: 0; }
 .tabs-line > :hover { background: none; color: var(--ink); }
 .tabs-line > .on { border-bottom-color: var(--ink); color: var(--ink); font-weight: 650; }
 .tab-n { font-size: var(--t-detail); font-variant-numeric: tabular-nums; }
-@media (max-width: 899.98px) { .tabs-line { gap: 0 var(--s-4); } .tabs-line > * { min-height: var(--touch); } }
+@media (max-width: 899.98px) { .tabs-line { gap: 0 var(--s-4); } }
+@media (max-width: 899.98px), (pointer: coarse) { .tabs-line > * { min-height: var(--touch); } }
 
 /* Lists: rows with a thin rule between them, as wide as the text, and no box
    around. A row under the pointer has a ground that reaches a little past it. */
@@ -527,7 +531,7 @@ p.calm { margin: var(--s-2) 0 0; }
 }
 .chip:hover { background: none; color: var(--ink); }
 .chip:is(.on, [aria-pressed="true"]) { color: var(--ink); font-weight: 650; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 7px; }
-@media (max-width: 899.98px) { .chip { min-height: var(--touch); } }
+@media (max-width: 899.98px), (pointer: coarse) { .chip { min-height: var(--touch); } }
 
 code {
   font: 0.86em var(--mono);
@@ -793,7 +797,7 @@ details.thread > summary::-webkit-details-marker { display: none; }
 .filters { margin-top: var(--s-3); }
 .filters .chips { align-items: flex-start; margin: 0; }
 .chips-label { flex: none; width: 78px; color: var(--muted); font: 600 var(--t-detail)/32px var(--sans); }
-@media (max-width: 899.98px) { .chips-label { line-height: var(--touch); } }
+@media (max-width: 899.98px), (pointer: coarse) { .chips-label { line-height: var(--touch); } }
 
 /* Search: the top bar button, the field, and the palette */
 kbd { font: 600 11px/1 var(--sans); color: var(--muted); padding: 3px 5px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); }
@@ -1827,8 +1831,7 @@ main .head .sub { order: 3; }
 .mail-picker { position: relative; flex: none; display: block; }
 @media (max-width: 639.98px) {
   .mail-view { display: grid; grid-template-columns: 1fr 1fr; }
-  .mail-view .mail-picker select { width: 100%; max-width: none; min-height: var(--touch); padding-right: 2px; font-size: 14px; }
-  .mail-clear { display: inline-flex; align-items: center; min-height: var(--touch); }
+  .mail-view .mail-picker select { width: 100%; max-width: none; padding-right: 2px; font-size: 14px; }
 }
 .mail-picker select { min-height: 32px; max-width: 220px; padding: 3px 26px 3px 9px; border: 1px solid var(--line-strong); border-radius: 7px; background-color: var(--surface); color: var(--ink); font: 12.5px/1.2 var(--sans); }
 .mail-picker.on select { border-color: var(--ink-2); background-color: var(--sunk); font-weight: 600; }
@@ -2108,16 +2111,17 @@ button.danger:disabled { opacity: 0.45; cursor: not-allowed; }
   border-color: transparent;
 }
 
-/* What a finger presses is 44 px high on a phone: a row by all of its
+/* What a finger presses is 44 px high at each width: a row by all of its
    ground, an icon by the space around it, the rest by its own height. */
-@media (max-width: 899.98px) {
+@media (max-width: 899.98px), (pointer: coarse) {
   .top .hdr-btn { position: relative; }
   .top .hdr-btn::after { content: ""; position: absolute; inset: -7px; }
   .row { position: relative; }
   :is(a.row-title, .row-title > a:not(.tag-chip))::after { content: ""; position: absolute; inset: 0; }
   .row :is(button, input, select, textarea, summary, .row-meta a, .snippet a) { position: relative; z-index: 1; }
   :is(.row, .note-new, .memory-edit) summary { padding-block: 11px; }
-  .act, .sk-new > summary, .mail-back, .mail-step, .log-ask > summary, .mail-reply > summary, .mail-delete > summary { min-height: var(--touch); }
-  .mail-back, .mail-step { display: inline-flex; align-items: center; }
+  .act, .sk-new > summary, .mail-picker select, .mail-clear, .mail-back, .mail-step, .log-ask > summary, .mail-reply > summary, .mail-delete > summary { min-height: var(--touch); }
+  .mail-back, .mail-step, .mail-clear { display: inline-flex; align-items: center; }
+  .find-open { height: var(--touch); }
   :is(.log-add, .log-ask) :is(select, input) { min-height: var(--touch); }
 }

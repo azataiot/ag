@@ -133,7 +133,7 @@ pub(super) struct DeviceRow {
 }
 
 pub(super) struct EventRow {
-    pub(super) actor: String,
+    pub(super) actor: view::Who,
     pub(super) action: String,
     pub(super) target: String,
     pub(super) when: Ago,
@@ -389,18 +389,19 @@ fn admin_page(app: &App, viewer: &Viewer) -> ag_core::Result<AdminPage> {
         })
         .collect();
     let devices = all_devices.iter().map(|d| device_row(d, now)).collect();
-    let events = db
+    let mut events: Vec<EventRow> = db
         .events(EVENTS_SHOWN * 2)?
         .into_iter()
         .filter(|e| event_shown(&e.target, &reach, &projects, actor.person_id))
         .take(EVENTS_SHOWN)
         .map(|e| EventRow {
-            actor: e.actor,
+            actor: view::Who::new(e.actor),
             action: e.action,
             target: e.target,
             when: view::ago(now, e.at),
         })
         .collect();
+    view::tell_apart(events.iter_mut().map(|e| &mut e.actor));
     Ok(AdminPage {
         layout: Layout::new("Admin", vec![home_crumb(), Crumb::here("Admin")])
             .with_section("admin")

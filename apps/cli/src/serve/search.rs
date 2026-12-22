@@ -255,7 +255,11 @@ pub(super) async fn search_page(
             }
             (
                 named_tags(&app, &viewer, &q),
-                task_rows(&app, &viewer, &q),
+                {
+                    let mut tasks = task_rows(&app, &viewer, &q);
+                    view::tell_apart(tasks.iter_mut().map(|t| &mut t.who));
+                    tasks
+                },
                 tagged_items(&app, &viewer, &q),
                 app.tag_look(),
             )

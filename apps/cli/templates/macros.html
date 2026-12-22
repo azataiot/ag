@@ -1,6 +1,6 @@
 {# Who did it, by the agent alone: a list repeats one person and one machine
    on every row, so they are in the title and on the item's own page. #}
-{% macro by(who) %}<span class="dot-sep" dir="auto" title="{{ who }}">{{ crate::view::brief(who) }}</span>{% endmacro %}
+{% macro by(who) %}<span class="dot-sep" dir="auto" title="{{ who.full }}">{{ who.shown }}</span>{% endmacro %}
 
 {% macro badge(b) %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endmacro %}
 

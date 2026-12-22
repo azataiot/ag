@@ -83,7 +83,7 @@ pub(super) fn between(
             notices.push(Notice {
                 kind: "approval".into(),
                 id: row.id,
-                title: format!("{} asks for a yes in {}", row.asked_by, row.project),
+                title: format!("{} asks for a yes in {}", row.asked_by.full, row.project),
                 body: clip(&row.what),
                 path: format!("/approvals#a{}", row.id),
                 project: row.project,

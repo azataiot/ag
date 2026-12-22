@@ -4205,10 +4205,7 @@ fn a_person_answers_an_agent_in_the_web_view() {
         got.body_mut().read_to_string().unwrap()
     };
     let approvals = page("/approvals");
-    assert!(
-        approvals.contains("#1 run git push origin main"),
-        "{approvals}"
-    );
+    assert!(approvals.contains("#1 git push origin main"), "{approvals}");
     assert!(approvals.contains("the login fix"), "{approvals}");
     assert!(
         approvals.contains(r#"action="/approvals/1/approve""#),
@@ -4279,10 +4276,7 @@ fn a_person_answers_an_agent_in_the_web_view() {
         .split(r#"<h2 id="answered">Answered lately</h2>"#)
         .nth(1)
         .unwrap_or_else(|| panic!("no answered section: {approvals}"));
-    assert!(
-        answered.contains("#1 run git push origin main"),
-        "{approvals}"
-    );
+    assert!(answered.contains("#1 git push origin main"), "{approvals}");
     assert!(answered.contains("approved by Ana: ship it"), "{approvals}");
     assert!(!approvals.contains(r#"action="/approvals/1/approve""#));
     let board = page("/board");

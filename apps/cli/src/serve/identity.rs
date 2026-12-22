@@ -43,6 +43,7 @@ pub(super) struct ServerMode {
     // Moves after every request that may have written: the console's live
     // streams wake on it.
     pub(super) changed: tokio::sync::watch::Sender<u64>,
+    started: i64,
 }
 
 impl ServerMode {
@@ -55,7 +56,18 @@ impl ServerMode {
             mail,
             grants: Arc::default(),
             changed: tokio::sync::watch::channel(0).0,
+            started: super::now_millis(),
         })
+    }
+
+    // The state of the server, which moves with each write. A page and the
+    // events after it name the state they speak of, so a tab sees what it
+    // missed. The start of this server is part of it: the counts begin again
+    // with each one.
+    pub(super) fn state(&self) -> ag_core::Result<String> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let (writes, version) = db.generation()?;
+        Ok(format!("{}.{writes}.{version}", self.started))
     }
 
     // What an actor reaches. A database that cannot answer reaches nothing.

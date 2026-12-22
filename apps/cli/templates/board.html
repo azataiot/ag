@@ -15,8 +15,8 @@
 {%- for a in approvals %}
 <li><div class="row" data-ui-key="board-approval" data-ui-item="{{ a.id }}">
 <span class="row-main">
-<a class="row-title" dir="auto" href="/approvals#a{{ a.id }}">#{{ a.id }} {{ a.what }}</a>
-<span class="row-meta"><span class="badge {{ a.badge.class }}">{{ a.badge.label }}</span><a href="/p/{{ a.project }}">{{ a.project }}</a>{% call m::by(a.asked_by) %}{% endcall %}<span class="dot-sep" title="{{ a.when.full }}">{{ a.when.short }}</span></span>
+<a class="row-title is-exact" dir="auto" href="/approvals#a{{ a.id }}">#{{ a.id }} {{ a.subject }}</a>
+<span class="row-meta"><span class="badge {{ a.badge.class }}">{{ a.badge.label }}</span><span>{{ a.does }}</span><a class="dot-sep" href="/p/{{ a.project }}">{{ a.project }}</a>{% call m::by(a.asked_by) %}{% endcall %}<span class="dot-sep" title="{{ a.when.full }}">{{ a.when.short }}</span></span>
 </span>
 </div></li>
 {%- endfor %}
@@ -34,7 +34,7 @@
 {%- for s in working %}
 <li><div class="row" data-ui-key="board-session" data-ui-item="{{ s.id }}">
 <span class="row-main">
-<span class="row-title" dir="auto" title="{{ s.actor }}">{{ s.name }}</span>
+<span class="row-title" dir="auto" title="{{ s.actor.full }}">{{ s.name }}{% if let Some(more) = s.apart() %} <span class="row-meta-inline">{{ more }}</span>{% endif %}</span>
 <span class="row-meta"><span class="badge {{ s.badge.class }}">{{ s.badge.label }}</span>{% if let Some(p) = s.project %}<a href="/p/{{ p }}">{{ p }}</a>{% else %}<span>no project</span>{% endif %}{% if let Some(b) = s.branch %}<span class="dot-sep"><code>{{ b }}</code></span>{% endif %}{% if let Some(w) = s.worktree %}<span class="dot-sep" dir="auto">{{ w }}</span>{% endif %}<span class="dot-sep" title="{{ s.seen.full }}">seen {{ s.seen.short }}</span></span>
 {%- if !s.tasks.is_empty() %}
 <span class="snippet" dir="auto">{% for t in s.tasks %}{% if !loop.first %} · {% endif %}<a href="/p/{{ t.project }}/tasks/{{ t.id }}">#{{ t.id }} {{ t.title }}</a>{% endfor %}</span>

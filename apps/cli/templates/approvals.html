@@ -67,8 +67,8 @@
 {% macro approval_row(a) %}
 <li id="a{{ a.id }}"><div class="row" data-ui-key="approval" data-ui-item="{{ a.id }}">
 <span class="row-main">
-<span class="row-title" dir="auto">#{{ a.id }} {{ a.what }}</span>
-<span class="row-meta"><span class="badge {{ a.badge.class }}">{{ a.badge.label }}</span><span>{{ a.kind }}</span><a class="dot-sep" href="/p/{{ a.project }}">{{ a.project }}</a>{% call m::by(a.asked_by) %}{% endcall %}<span class="dot-sep" title="{{ a.when.full }}">{{ a.when.short }}</span></span>
+<span class="row-title is-exact" dir="auto">#{{ a.id }} {{ a.subject }}</span>
+<span class="row-meta"><span class="badge {{ a.badge.class }}">{{ a.badge.label }}</span><span>{{ a.does }}</span><a class="dot-sep" href="/p/{{ a.project }}">{{ a.project }}</a>{% call m::by(a.asked_by) %}{% endcall %}<span class="dot-sep" title="{{ a.when.full }}">{{ a.when.short }}</span></span>
 {%- if let Some(more) = a.more %}
 <pre class="approval-subject"><code>{{ more }}</code></pre>
 {%- endif %}

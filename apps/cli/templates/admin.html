@@ -66,7 +66,7 @@
 <ul class="list">{% for e in events %}
 <li><div class="row"><span class="row-main">
 <span class="row-title"><code>{{ e.action }}</code> <span dir="auto">{{ e.target }}</span></span>
-<span class="row-meta"><span dir="auto" title="{{ e.actor }}">{{ crate::view::brief(e.actor) }}</span><span class="dot-sep" title="{{ e.when.full }}">{{ e.when.short }}</span></span>
+<span class="row-meta"><span dir="auto" title="{{ e.actor.full }}">{{ e.actor.shown }}</span><span class="dot-sep" title="{{ e.when.full }}">{{ e.when.short }}</span></span>
 </span></div></li>
 {% endfor %}</ul>
 {% endif %}

@@ -11,7 +11,7 @@ use crate::view::{self, Ago, Also};
 use ag_core::search::{Catalog, Listing, Unread};
 use ag_core::server::db::{Approval, ApprovalKind};
 use ag_core::{Error, docs};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // A doc with no write for longer than this folds under one line.
 const STILL: i64 = 7 * 24 * 3600;
@@ -31,7 +31,7 @@ pub(super) struct Failure {
 enum What {
     Doc(Entry),
     // With the name in the crew of the agent that asks.
-    Approval(Approval, String),
+    Approval(Approval, view::Who),
     Mail(Waiting),
 }
 
@@ -113,6 +113,8 @@ pub(super) struct Inbox {
     pub(super) projects: Vec<String>,
     pub(super) items: Vec<Item>,
     pub(super) failed: Vec<Failure>,
+    // The projects of which more may wait than `items` holds.
+    pub(super) unsure: BTreeSet<String>,
 }
 
 impl Item {
@@ -197,11 +199,16 @@ impl Item {
             What::Approval(a, name) => Need {
                 ask: Ask::Permission,
                 href: format!("/approvals#a{}", a.id),
-                title: view::sentence(a.subject.lines().next().unwrap_or_default()),
+                title: a.subject.lines().next().unwrap_or_default().to_string(),
                 from: [a.project.clone()]
                     .into_iter()
                     .chain(kind_of(a.kind).map(str::to_string))
-                    .chain([format!("asked by {name}")])
+                    .chain(match a.subject.trim_end().lines().count() {
+                        0 | 1 => None,
+                        2 => Some("1 more line".to_string()),
+                        n => Some(format!("{} more lines", n - 1)),
+                    })
+                    .chain([format!("asked by {}", name.shown)])
                     .collect(),
                 when: view::ago(now, a.created_at),
                 left: self.expires().map(|at| left(at - now)),
@@ -233,7 +240,7 @@ impl Item {
 
 // What a yes does, where the subject alone does not say it: the name of a
 // secrets layer, a room, a tag or a note, or a merge by its command.
-fn kind_of(kind: ApprovalKind) -> Option<&'static str> {
+pub(super) fn kind_of(kind: ApprovalKind) -> Option<&'static str> {
     match kind {
         ApprovalKind::Secret => Some("use of secrets"),
         ApprovalKind::Merge => Some("merge"),
@@ -288,7 +295,16 @@ impl Inbox {
         missed: Vec<(String, Unindexed)>,
         why: &mut Vec<String>,
     ) {
+        if unread.is_err() {
+            self.unsure_of_all();
+        }
         let unsure = unsure(catalog, unread, missed, &self.projects, why);
+        for folder in &unsure {
+            let project = folder
+                .strip_prefix("projects/")
+                .and_then(|f| f.split('/').next());
+            self.unsure.extend(project.map(str::to_string));
+        }
         let listing = Listing::Inbox(&self.projects);
         match catalog.needs(listing) {
             Ok(rows) => {
@@ -304,7 +320,10 @@ impl Inbox {
                     });
                 }
             }
-            Err(e) => why.push(e.to_string()),
+            Err(e) => {
+                self.unsure_of_all();
+                why.push(e.to_string());
+            }
         }
         why.dedup();
     }
@@ -313,6 +332,11 @@ impl Inbox {
         if !why.is_empty() {
             self.failed.push(Failure { source, why });
         }
+    }
+
+    // A source that covers each project could not be read.
+    fn unsure_of_all(&mut self) {
+        self.unsure.extend(self.projects.iter().cloned());
     }
 
     // The item that is this doc of `project`, or this approval.
@@ -409,15 +433,17 @@ pub(super) fn find(app: &App, viewer: &Viewer) -> ag_core::Result<Inbox> {
         projects: reach.readable(docs::projects(&app.home)?),
         ..Inbox::default()
     };
-    let unread = catalog
-        .as_ref()
-        .map(|c| c.unread(Listing::Inbox(&inbox.projects)));
+    let unread = catalog.as_ref().map_or(Ok(Vec::new()), |c| {
+        c.unread(Listing::Inbox(&inbox.projects))
+    });
     let decide = approvals::to_decide(&db, &reach, by).map(|found| {
-        let named = found.into_iter().map(|a| {
-            let name = approvals::asker(&db, &a);
-            Item::of(What::Approval(a, name))
-        });
-        named.collect::<Vec<_>>()
+        let named = found.into_iter().map(|a| (approvals::asker(&db, &a), a));
+        let mut named: Vec<_> = named.collect();
+        view::tell_apart(named.iter_mut().map(|(name, _)| name));
+        named
+            .into_iter()
+            .map(|(name, a)| Item::of(What::Approval(a, name)))
+            .collect::<Vec<_>>()
     });
     let (found, no_mail) = mail::waiting(&db, &app.home, catalog.as_ref().ok(), by);
     // Every other request waits for the database, so the rest does without.
@@ -432,15 +458,29 @@ pub(super) fn find(app: &App, viewer: &Viewer) -> ag_core::Result<Inbox> {
         Err(e) => why.push(e.to_string()),
     }
     match (&catalog, unread) {
-        (Ok(catalog), Ok(unread)) => inbox.read_docs(catalog, unread, missed, &mut why),
-        (Err(e), _) | (_, Err(e)) => why.push(e.to_string()),
+        (Ok(catalog), unread) => inbox.read_docs(catalog, unread, missed, &mut why),
+        (Err(e), _) => {
+            inbox.unsure_of_all();
+            why.push(e.to_string());
+        }
     }
     inbox.fail(DOCS, why);
     match decide {
         Ok(found) => inbox.items.extend(found),
-        Err(e) => inbox.fail(APPROVALS, vec![e.to_string()]),
+        Err(e) => {
+            inbox.unsure_of_all();
+            inbox.fail(APPROVALS, vec![e.to_string()]);
+        }
     }
-    inbox.fail(MAIL, no_mail);
+    let mut why = Vec::new();
+    for (project, reason) in no_mail {
+        match project {
+            Some(project) => drop(inbox.unsure.insert(project)),
+            None => inbox.unsure_of_all(),
+        }
+        why.push(reason);
+    }
+    inbox.fail(MAIL, why);
     let mut own = Vec::new();
     for m in found {
         let at = inbox.points_at(&m);

@@ -123,17 +123,19 @@ fn render_list(app: &App, viewer: &Viewer, project: Option<String>) -> Response 
     let now = view::now();
     let look = app.tag_look();
     let of = |state: TaskState| tasks.iter().filter(move |t| t.state == state);
-    let claimed = of(TaskState::Claimed)
+    let mut claimed: Vec<TaskRow> = of(TaskState::Claimed)
         .map(|t| task_row(now, t, &look))
         .collect();
-    let open = of(TaskState::Open)
+    let mut open: Vec<TaskRow> = of(TaskState::Open)
         .map(|t| task_row(now, t, &look))
         .collect();
     let done_total = of(TaskState::Done).count();
-    let done = of(TaskState::Done)
+    let mut done: Vec<TaskRow> = of(TaskState::Done)
         .take(DONE_SHOWN)
         .map(|t| task_row(now, t, &look))
         .collect();
+    let all = [&mut claimed, &mut open, &mut done].into_iter().flatten();
+    view::tell_apart(all.map(|t| &mut t.who));
     let mut crumbs = vec![home_crumb()];
     if let Some(p) = &project {
         crumbs.push(project_crumb(p));
@@ -243,11 +245,12 @@ fn render_task(
     };
     let now = view::now();
     let task = view.task;
-    let runs = runs
+    let mut runs: Vec<RunRow> = runs
         .iter()
         .filter(|r| r.task == Some(id))
         .map(|r| run_row(now, r))
         .collect();
+    view::tell_apart(runs.iter_mut().map(|r| &mut r.who));
     let steps = view
         .steps
         .into_iter()

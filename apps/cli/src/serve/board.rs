@@ -25,12 +25,19 @@ struct SessionRow {
     id: String,
     name: String,
     badge: Badge,
-    actor: String,
+    actor: view::Who,
     project: Option<String>,
     branch: Option<String>,
     worktree: Option<String>,
     seen: Ago,
     tasks: Vec<TaskRef>,
+}
+
+impl SessionRow {
+    // Its person and its machine, where the list needs them.
+    fn apart(&self) -> Option<&str> {
+        self.actor.shown.split_once(", ").map(|(_, rest)| rest)
+    }
 }
 
 struct TaskRef {
@@ -45,7 +52,7 @@ pub(super) struct TaskRow {
     pub(super) title: String,
     pub(super) project: String,
     pub(super) badge: Badge,
-    pub(super) who: String,
+    pub(super) who: view::Who,
     pub(super) when: Ago,
     pub(super) note: Option<String>,
     pub(super) tags: Vec<view::TagChip>,
@@ -58,7 +65,7 @@ pub(super) struct RunRow {
     pub(super) title: String,
     pub(super) project: String,
     pub(super) badge: Badge,
-    pub(super) who: String,
+    pub(super) who: view::Who,
     pub(super) branch: Option<String>,
     pub(super) task: Option<i64>,
     pub(super) when: Ago,
@@ -153,13 +160,13 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
         ),
         Err(e) => return app.fail_error(&e),
     };
-    let approvals = match super::approvals::rows(app, viewer, project.as_deref()) {
+    let mut approvals = match super::approvals::rows(app, viewer, project.as_deref()) {
         Ok((open, _)) => open,
         Err(e) => return app.fail_error(&e),
     };
     let to_answer = approvals.iter().filter(|a| a.may_decide).count();
     let now = view::now();
-    let working = sessions
+    let mut working: Vec<SessionRow> = sessions
         .into_iter()
         .filter(|s| project.is_none() || s.project.as_deref().is_some_and(wanted))
         .map(|s| {
@@ -168,7 +175,8 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
                     label: "working".to_string(),
                     class: "ok",
                 };
-                (view::brief(&s.actor).to_string(), badge)
+                let agent = s.actor.split(',').next().unwrap_or_default();
+                (agent.to_string(), badge)
             });
             SessionRow {
                 name,
@@ -186,7 +194,7 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
                     .collect(),
                 seen: view::ago(now, s.last_seen_at),
                 id: s.id,
-                actor: s.actor,
+                actor: view::Who::new(s.actor),
                 project: s.project,
                 branch: match (s.branch, s.head) {
                     (Some(b), Some(h)) => Some(format!("{b}@{}", h.get(..7).unwrap_or(&h))),
@@ -198,25 +206,25 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
         .collect();
     let look = app.tag_look();
     let row = |t: &Task| task_row(now, t, &look);
-    let claimed = tasks
+    let mut claimed: Vec<TaskRow> = tasks
         .iter()
         .filter(|t| t.state == TaskState::Claimed)
         .map(row)
         .collect();
-    let open = tasks
+    let mut open: Vec<TaskRow> = tasks
         .iter()
         .filter(|t| t.state == TaskState::Open)
         .map(row)
         .collect();
-    let done = tasks
+    let mut done: Vec<TaskRow> = tasks
         .iter()
         .filter(|t| t.state == TaskState::Done)
         .take(DONE_SHOWN)
         .map(row)
         .collect();
     let (ended, runs): (Vec<&Run>, Vec<&Run>) = runs.iter().partition(|r| r.state.ended());
-    let runs = runs.into_iter().map(|r| run_row(now, r)).collect();
-    let ended = ended
+    let mut runs: Vec<RunRow> = runs.into_iter().map(|r| run_row(now, r)).collect();
+    let mut ended: Vec<RunRow> = ended
         .into_iter()
         .take(ENDED_SHOWN)
         .map(|r| run_row(now, r))
@@ -242,6 +250,16 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
         crumbs.push(project_crumb(p));
     }
     crumbs.push(Crumb::here("Board"));
+    view::tell_apart(working.iter_mut().map(|s| &mut s.actor));
+    let work = [&mut claimed, &mut open, &mut done].into_iter().flatten();
+    let runs_all = runs.iter_mut().chain(&mut ended);
+    view::tell_apart(
+        approvals
+            .iter_mut()
+            .map(|a| &mut a.asked_by)
+            .chain(work.map(|t| &mut t.who))
+            .chain(runs_all.map(|r| &mut r.who)),
+    );
     render(BoardPage {
         layout: Layout::new("Board", crumbs).with_section("board").headed(),
         project,
@@ -286,7 +304,7 @@ pub(super) fn run_row(now: i64, r: &Run) -> RunRow {
         title: r.prompt.lines().next().unwrap_or_default().to_string(),
         project: r.project.clone(),
         badge: run_badge(r),
-        who: run_who(r),
+        who: view::Who::new(run_who(r)),
         branch: r.branch.clone(),
         task: r.task,
         when: view::ago(now, r.ended_at.or(r.started_at).unwrap_or(r.created_at)),
@@ -318,7 +336,7 @@ pub(super) fn task_row(now: i64, t: &Task, look: &view::TagLook) -> TaskRow {
         title: t.title.clone(),
         project: t.project.clone(),
         badge: task_badge(t.state),
-        who,
+        who: view::Who::new(who),
         when: view::ago(now, t.updated_at),
         note: t.note.clone(),
         tags: look.chips(&t.tags),
