@@ -348,11 +348,12 @@
   }
 
   // What the person did to a live page goes into the fetched one before the
-  // two are compared: a fold they opened or closed stays so.
+  // two are compared: a fold they opened stays open, and a
+  // project of Work that they closed stays closed.
   ag.carry.push(function (main, next) {
     main.querySelectorAll("details[id]").forEach(function (d) {
       var same = next.querySelector("#" + CSS.escape(d.id));
-      if (same) same.open = d.open;
+      if (same && (d.open || d.matches(".work-group"))) same.open = d.open;
     });
   });
 
