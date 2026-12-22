@@ -500,17 +500,6 @@ impl Db {
             })
     }
 
-    // How many runners are online now.
-    pub fn runners_online(&self) -> Result<i64> {
-        self.conn
-            .query_row(
-                "SELECT COUNT(*) FROM runners WHERE last_seen_at >= ?1",
-                [now() - ONLINE],
-                |row| row.get(0),
-            )
-            .map_err(sql)
-    }
-
     // Every runner of the server, the most recently seen first.
     pub fn runners(&self) -> Result<Vec<Runner>> {
         let mut stmt = self

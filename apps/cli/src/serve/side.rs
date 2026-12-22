@@ -3,7 +3,7 @@
 // read once for each request, when its sender is known, and travel with
 // the request to where its page is laid out.
 
-use super::identity::ServerMode;
+use super::identity::{ServerMode, Viewer};
 use ag_core::server::Actor;
 use ag_core::{Home, docs};
 use axum::http::Uri;
@@ -55,10 +55,12 @@ pub(super) fn of(home: &Home, mode: &ServerMode, actor: &Actor, uri: &Uri) -> Si
     {
         return Side::default();
     }
-    let state = mode.state().unwrap_or_else(|e| {
-        eprintln!("ag: cannot read the state of the server: {e}");
-        String::new()
-    });
+    let state = mode
+        .state(&Viewer(Some(actor.clone())))
+        .unwrap_or_else(|e| {
+            eprintln!("ag: cannot read the state of the server: {e}");
+            String::new()
+        });
     let read = docs::projects(home).and_then(|all| Ok(mode.reach(actor)?.readable(all)));
     let projects = match read {
         Ok(projects) => projects,

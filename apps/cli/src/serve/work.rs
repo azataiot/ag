@@ -123,7 +123,7 @@ pub(super) struct Runs {
     // The ones that ended last, and whether there are more.
     pub(super) ended: Vec<Run>,
     pub(super) cut: bool,
-    // Those that the viewer may know of.
+    // Those that the viewer may know of, for the project when there is one.
     pub(super) runners: Vec<Runner>,
     // How many queued runs no runner that is online may take.
     alone: usize,
@@ -167,17 +167,14 @@ impl Runs {
         })?;
         let cut = ended.len() > MOST_RUNS;
         ended.truncate(MOST_RUNS);
-        // A runner that the viewer may not know of still takes their runs.
-        let alone = going
-            .iter()
-            .filter(|r| r.state == RunState::Queued)
-            .filter(|r| !all.iter().any(|o| o.is_online(now) && o.takes(r)))
-            .count();
+        let alone = super::api::runs::alone(&going, &all, now).count();
+        let mut runners = super::api::runs::known(viewer, reach, all);
+        runners.retain(|r| only.is_none_or(|want| r.projects.iter().any(|p| p == want)));
         Ok(Runs {
             going,
             ended,
             cut,
-            runners: super::api::runs::known(viewer, reach, all),
+            runners,
             alone,
         })
     }

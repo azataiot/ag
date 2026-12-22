@@ -26,6 +26,22 @@ struct Agent {
     id: String,
 }
 
+struct Events(std::sync::mpsc::Receiver<String>);
+
+impl Events {
+    // What came up to the line that is wanted.
+    fn until(&self, want: &str) -> Vec<String> {
+        let mut heard: Vec<String> = Vec::new();
+        while heard.last().is_none_or(|l| l != want) {
+            match self.0.recv_timeout(std::time::Duration::from_secs(40)) {
+                Ok(line) => heard.push(line),
+                Err(e) => panic!("no {want}: {e} after {heard:?}"),
+            }
+        }
+        heard
+    }
+}
+
 struct Store {
     _sb: Sandbox,
     server: TestServer,
@@ -148,6 +164,27 @@ impl Store {
             .map(|l| l.to_str().unwrap().to_string());
         let status = got.status().as_u16();
         (status, got.body_mut().read_to_string().unwrap(), to)
+    }
+
+    // The live events of one reader, line by line as they come.
+    fn events(&self, token: &str) -> Events {
+        use std::io::BufRead;
+        let mut stream = http()
+            .get(&format!("{}/events", self.server.base))
+            .header("Authorization", &format!("Bearer {token}"))
+            .call()
+            .unwrap();
+        assert_eq!(stream.status().as_u16(), 200);
+        let (send, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let reader = std::io::BufReader::new(stream.body_mut().as_reader());
+            for line in reader.lines().map_while(Result::ok) {
+                if send.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        Events(lines)
     }
 
     fn page(&self, path: &str) -> String {
@@ -592,24 +629,80 @@ fn every_run_that_waits_counts_whatever_a_list_leaves_out() {
 }
 
 // A runner that stops writes nothing, so the time alone tells an open page.
+// It tells only the readers whose page differs.
 #[test]
-fn a_runner_that_goes_away_moves_the_state_of_an_open_page() {
-    let state = |store: &Store| {
-        let (_, nav, _) = store.get("/nav", &store.ana);
+fn a_runner_that_goes_away_reaches_only_those_who_may_know_of_it() {
+    let store = Store::new();
+    store.runner_for(&store.ana, "vault", &["closed"]);
+    store.sql("UPDATE runners SET last_seen_at = strftime('%s','now') - 115");
+    let whole = |token: &str| {
+        ["/work", "/work/runs", "/work?project=alpha", "/nav"].map(|path| {
+            let (status, text, _) = store.get(path, token);
+            assert_eq!(status, 200, "{path}: {text}");
+            text
+        })
+    };
+    let (ana, sam) = (store.events(&store.ana), store.events(&store.sam));
+    let (ana_saw, sam_saw) = (whole(&store.ana), whole(&store.sam));
+    assert!(ana_saw[1].contains("<span>online</span>"), "{}", ana_saw[1]);
+
+    let changed = ana.until("event: changed");
+    assert!(whole(&store.ana)[1].contains("<span>away</span>"));
+    assert_ne!(ana_saw[3], whole(&store.ana)[3], "{changed:?}");
+    assert_eq!(sam_saw, whole(&store.sam));
+    let heard = sam.until("event: still");
+    assert!(!heard.iter().any(|l| l == "event: changed"), "{heard:?}");
+    let state = serde_json::from_str::<Value>(&sam_saw[3]).unwrap()["state"].clone();
+    let ids: Vec<&str> = heard
+        .iter()
+        .filter_map(|l| l.strip_prefix("id: "))
+        .collect();
+    assert_eq!(ids, [state.as_str().unwrap()], "{heard:?}");
+}
+
+// A wake run needs no project of its runner, so one that a reader may not
+// know of keeps the red line away until it stops.
+#[test]
+fn a_hidden_runner_that_goes_away_shows_only_as_a_red_line() {
+    let store = Store::new();
+    store.runner_for(&store.ana, "vault", &["closed"]);
+    store.run("Answer the mail");
+    store.sql(
+        "UPDATE runs SET wake = 'resume';
+         UPDATE runners SET last_seen_at = strftime('%s','now') - 117",
+    );
+    let state = || {
+        let (_, nav, _) = store.get("/nav", &store.sam);
         serde_json::from_str::<Value>(&nav).unwrap()["state"].clone()
     };
-    let store = Store::new();
-    let calm = state(&store);
-    store.runner(&store.ana, "laptop");
-    store.sql("UPDATE runners SET last_seen_at = strftime('%s','now') - 117");
-    let online = state(&store);
-    assert_ne!(calm, online);
-    assert_eq!(online, state(&store));
+    const FAULT: &str = "1 run is queued and no runner is online";
+    let online = state();
+    assert!(!store.page_as("/work", &store.sam).contains(FAULT));
     std::thread::sleep(std::time::Duration::from_secs(6));
-    let away = state(&store);
+    let html = store.page_as("/work", &store.sam);
+    assert!(html.contains(FAULT), "{html}");
+    let away = state();
     assert_ne!(online, away);
-    std::thread::sleep(std::time::Duration::from_secs(2));
-    assert_eq!(away, state(&store));
+    assert_eq!(away, state());
+}
+
+// The line speaks of the runners that its page lists.
+#[test]
+fn the_red_line_of_one_project_speaks_of_its_own_runners() {
+    let store = Store::new();
+    store.runner_for(&store.ana, "laptop", &["beta"]);
+    store.run("Fix the export");
+    for path in ["/work", "/work/runs"] {
+        let html = store.page(path);
+        assert!(
+            html.contains("none of the runners online"),
+            "{path}: {html}"
+        );
+        let html = store.page(&format!("{path}?project=alpha"));
+        assert!(html.contains("no runner is online"), "{path}: {html}");
+    }
+    let html = store.page("/work/runs?project=alpha");
+    assert!(html.contains("No runner works for alpha"), "{html}");
 }
 
 // Hooks tell the state of the names that a session holds, so without one

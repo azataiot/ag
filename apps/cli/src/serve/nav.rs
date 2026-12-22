@@ -60,7 +60,7 @@ struct Counts {
 
 pub(super) async fn nav(State(app): Shared, viewer: Viewer) -> Response {
     let asked = move |app: &App| {
-        let state = app.server.state()?;
+        let state = app.server.state(&viewer)?;
         let nav = find(app, &viewer)?;
         Ok(Asked { state, nav })
     };
@@ -191,7 +191,7 @@ fn look(
     mode: &Arc<super::identity::ServerMode>,
     seen: Option<&str>,
 ) -> ag_core::Result<Option<(String, Nav)>> {
-    let state = mode.state()?;
+    let state = mode.state(viewer)?;
     if seen == Some(state.as_str()) {
         return Ok(None);
     }

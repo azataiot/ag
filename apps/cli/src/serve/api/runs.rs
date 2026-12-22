@@ -6,10 +6,11 @@
 
 use super::{blocking, failed, reader, writer};
 use crate::serve::{App, Shared, Viewer};
+use crate::view;
 use ag_core::server::Actor;
 use ag_core::server::db::{
     BROWSER, Claimed, Db, Level, MOST_RUNS, NewRun, NewRunner, Reach, Run, RunEnd, RunFilter,
-    Runner,
+    RunState, Runner,
 };
 use axum::Json;
 use axum::Router;
@@ -19,6 +20,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -107,6 +109,36 @@ pub(in crate::serve) fn known(viewer: &Viewer, reach: &Reach, all: Vec<Runner>) 
             (own || !runner.projects.is_empty()).then_some(runner)
         })
         .collect()
+}
+
+// The queued ones of these runs that no runner of the server that is online
+// may take, whether or not the viewer may know of that runner.
+pub(in crate::serve) fn alone<'a>(
+    runs: &'a [Run],
+    all: &[Runner],
+    now: i64,
+) -> impl Iterator<Item = &'a Run> {
+    runs.iter()
+        .filter(|r| r.state == RunState::Queued)
+        .filter(move |r| !all.iter().any(|o| o.is_online(now) && o.takes(r)))
+}
+
+// Moves when time alone changes what the viewer sees of the runners: which of
+// those they may know of are online, and which runs they read wait for none.
+pub(in crate::serve) fn pulse(db: &Db, viewer: &Viewer, reach: &Reach) -> ag_core::Result<u64> {
+    let now = view::now();
+    let going = db.runs_where(RunFilter::Active, usize::MAX, |p| reach.reads(p))?;
+    let all = db.runners()?;
+    let alone: Vec<i64> = alone(&going, &all, now).map(|r| r.id).collect();
+    let mut online: Vec<i64> = known(viewer, reach, all)
+        .iter()
+        .filter(|r| r.is_online(now))
+        .map(|r| r.id)
+        .collect();
+    online.sort_unstable();
+    let mut hasher = DefaultHasher::new();
+    (alone, online).hash(&mut hasher);
+    Ok(hasher.finish())
 }
 
 // One run, for someone who reads its project.

@@ -115,11 +115,9 @@ fn lists(runs: &work::Runs, work: &Work) -> Lists {
     let mut going: Vec<RunRow> = runs.going.iter().map(|r| run_row(now, r)).collect();
     let mut ended: Vec<RunRow> = runs.ended.iter().map(|r| run_row(now, r)).collect();
     view::tell_apart(going.iter_mut().chain(&mut ended).map(|r| &mut r.who));
-    let project = work.project.as_ref();
     let runners = runs
         .runners
         .iter()
-        .filter(|r| project.is_none_or(|want| r.projects.contains(want)))
         .map(|r| RunnerRow {
             name: r.name.clone(),
             person: r.person.clone(),

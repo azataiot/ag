@@ -68,15 +68,19 @@ impl ServerMode {
     // The state of the server, which moves with each write. A page and the
     // events after it name the state they speak of, so a tab sees what it
     // missed. The start of this server is part of it: the counts begin again
-    // with each one. So is how many runners are online, since one that goes
-    // away writes nothing.
-    pub(super) fn state(&self) -> ag_core::Result<String> {
+    // with each one. So is what the viewer may know of the runners, since one
+    // that goes away writes nothing.
+    pub(super) fn state(&self, viewer: &Viewer) -> ag_core::Result<String> {
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         let (writes, version) = db.generation()?;
-        let online = db.runners_online()?;
+        let reach = match &viewer.0 {
+            Some(actor) => db.reach(actor)?,
+            None => return Err(ag_core::Error::permission("this request needs a token")),
+        };
+        let runners = super::api::runs::pulse(&db, viewer, &reach)?;
         let written = self.written.load(Ordering::Relaxed);
         Ok(format!(
-            "{}.{writes}.{version}.{written}.{online}",
+            "{}.{writes}.{version}.{written}.{runners:x}",
             self.started
         ))
     }
