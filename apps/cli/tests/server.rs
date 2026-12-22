@@ -3621,12 +3621,14 @@ fn a_runner_starts_an_agent_that_finishes_its_task() {
     )
     .unwrap();
     std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = common::path_with(&bin);
+    // The runner offers each harness on its PATH, so the test names all of
+    // it: the PATH of the machine can hold a real codex or rex.
+    std::os::unix::fs::symlink(common::which("git").unwrap(), bin.join("git")).unwrap();
     let run = |args: &[&str], input: &str| {
         use std::io::Write;
         let mut child = sb
             .command(env!("CARGO_BIN_EXE_ag"), "dev", &sb.root, args)
-            .env("PATH", &path)
+            .env("PATH", &bin)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())

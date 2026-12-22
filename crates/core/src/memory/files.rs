@@ -504,9 +504,18 @@ mod tests {
 
     #[test]
     fn a_memory_file_has_a_history_and_old_versions_from_git() {
-        let (_tmp, home) = home();
+        let (tmp, home) = home();
         let root = home.root.clone();
-        crate::git::run(&root, &["init", "--quiet"]).unwrap();
+        crate::server::Server { home: home.clone() }.init().unwrap();
+        // A global gitignore can name a memory file. The server's own ignore
+        // rules must still keep it in the history.
+        let excludes = tmp.path().join(".git/excludes");
+        std::fs::write(&excludes, "plan.md\n").unwrap();
+        crate::git::run(
+            &root,
+            &["config", "core.excludesFile", excludes.to_str().unwrap()],
+        )
+        .unwrap();
         let scope = Scope::Project("demo");
         assert!(history(&home, scope, "plan.md", 10).unwrap().is_empty());
         let commit = |subject: &str| {
