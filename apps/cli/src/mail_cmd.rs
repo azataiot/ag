@@ -17,6 +17,27 @@ use std::time::{Duration, Instant};
 
 use crate::tasks_cmd::here;
 
+// How long a mail wait spends on the receipt of the mail it found, the pause
+// before its second try, and the least time its first try gets.
+const RECEIPT_BUDGET: Duration = Duration::from_secs(5);
+const RECEIPT_PAUSE: Duration = Duration::from_millis(500);
+const RECEIPT_LEAST: Duration = Duration::from_secs(1);
+
+// Marks found mail as delivered: once, and once more after a transient error
+// while both the budget and the wait's deadline leave time.
+fn mark_pulled(remote: &Remote, project: &str, ids: &[i64], until: Instant) -> Result<()> {
+    let now = Instant::now();
+    let end = until.min(now + RECEIPT_BUDGET);
+    let first = remote.until(end.max(now + RECEIPT_LEAST));
+    match first.mail_delivered(project, ids, "pull") {
+        Err(e) if e.is_transient() && Instant::now() + RECEIPT_PAUSE < end => {
+            std::thread::sleep(RECEIPT_PAUSE);
+            remote.until(end).mail_delivered(project, ids, "pull")
+        }
+        marked => marked,
+    }
+}
+
 #[derive(Subcommand)]
 pub enum MailAction {
     /// Send a message: direct to one member, or in a channel of a room
@@ -711,7 +732,7 @@ pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
                 ..Default::default()
             };
             let until = Instant::now() + Duration::from_secs(timeout);
-            let found = crate::long_poll::wait_until(until, |window| {
+            let found = crate::long_poll::wait_for(Duration::from_secs(timeout), |window| {
                 let found = remote.mail_inbox(&project, &filter, window)?;
                 Ok((!found.is_empty()).then_some(found))
             })?;
@@ -719,18 +740,10 @@ pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
                 return Err(Error::conflict(format!("no new mail in {timeout} seconds")));
             };
             let ids: Vec<i64> = found.iter().map(|i| i.message.id).collect();
-            // The mail is found, so a receipt the server cannot take in time
-            // does not keep it from the reader.
-            let marked = crate::long_poll::wait_until(until, |_| {
-                remote.mail_delivered(&project, &ids, "pull").map(Some)
-            });
-            match marked {
-                Err(e) if e.is_transient() => {
-                    eprintln!("ag: {e}; the mail is printed, but not marked as delivered")
-                }
-                marked => {
-                    marked?;
-                }
+            // The mail is found, so it is printed whatever the receipt does.
+            // A failed receipt may still be stored: an answer can be lost.
+            if let Err(e) = mark_pulled(&remote, &project, &ids, until) {
+                eprintln!("ag: {e}; the mail is printed, but its delivery is unconfirmed");
             }
             found.iter().map(inbox_line).collect()
         }

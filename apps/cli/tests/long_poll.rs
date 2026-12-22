@@ -10,6 +10,7 @@ use std::net::{TcpListener, TcpStream};
 use std::process::Output;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 fn text(out: &Output) -> String {
     assert!(
@@ -26,6 +27,8 @@ enum Fail {
     Status(u16),
     // Closes the connection with no answer.
     Drop,
+    // Holds the connection and never answers.
+    Hang,
 }
 
 struct Proxy {
@@ -40,7 +43,8 @@ struct Proxy {
 #[derive(Default)]
 struct Receipts {
     fails: Mutex<VecDeque<Fail>>,
-    down: AtomicBool,
+    // The status of each receipt's answer, 0 for none, in the order they came.
+    answers: Mutex<Vec<u16>>,
 }
 
 impl Proxy {
@@ -56,12 +60,8 @@ impl Proxy {
             .extend(fails.iter().copied());
     }
 
-    fn fail_every_receipt(&self) {
-        self.receipts.down.store(true, Ordering::SeqCst);
-    }
-
-    fn receipts_left(&self) -> usize {
-        self.receipts.fails.lock().unwrap().len()
+    fn receipt_answers(&self) -> Vec<u16> {
+        self.receipts.answers.lock().unwrap().clone()
     }
 
     fn go_down(&self) {
@@ -116,14 +116,24 @@ fn pass(
     let target = head.lines().next().unwrap_or_default().to_string();
     let receipt = target.contains("/delivered");
     if down || receipt || target.contains("wait=") {
-        let fail = if down || (receipt && receipts.down.load(Ordering::SeqCst)) {
+        let fail = if down {
             Some(Fail::Status(502))
         } else if receipt {
             receipts.fails.lock().unwrap().pop_front()
         } else {
             fails.lock().unwrap().pop_front()
         };
+        if receipt && let Some(fail) = fail {
+            receipts.answers.lock().unwrap().push(match fail {
+                Fail::Status(status) => status,
+                Fail::Drop | Fail::Hang => 0,
+            });
+        }
         match fail {
+            Some(Fail::Hang) => {
+                std::thread::sleep(Duration::from_secs(600));
+                return;
+            }
             Some(Fail::Status(status)) => {
                 let page = format!("<html><body>{status} Bad Gateway</body></html>");
                 let _ = write!(
@@ -155,6 +165,14 @@ fn pass(
     server.write_all(&body).unwrap();
     let mut answer = Vec::new();
     let _ = server.read_to_end(&mut answer);
+    if receipt {
+        let status = String::from_utf8_lossy(&answer)
+            .split_whitespace()
+            .nth(1)
+            .and_then(|status| status.parse().ok())
+            .unwrap_or(0);
+        receipts.answers.lock().unwrap().push(status);
+    }
     let _ = client.write_all(&answer);
 }
 
@@ -196,12 +214,13 @@ fn read_request(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
 // through the proxy; Ana herself works on home. The room `fix` holds the
 // agents lead (dev) and helper (box).
 struct Crew {
+    // First, so the server stops before the sandbox's folder is removed.
+    _server: Running,
     sb: Sandbox,
     // Ana's token and the server's own address, for what she does on the web.
     ana: String,
     base: String,
     flaky: Proxy,
-    _server: Running,
 }
 
 impl Crew {
@@ -379,26 +398,60 @@ fn long_waits_sit_out_a_proxy_that_gives_up_on_a_look() {
     assert!(!err.contains("no new mail"), "{err}");
 }
 
-#[test]
-fn a_mail_wait_sits_out_a_proxy_that_gives_up_on_the_receipt() {
+// The mail wait of box for one new mail, with these failures of its receipt:
+// it prints the mail and exits 0, soon, whatever the receipt does. Answers
+// what it said on stderr and the answers its receipts got.
+fn waits_with_receipts(fails: &[Fail], timeout: &str) -> (String, Vec<u16>) {
     let crew = Crew::new();
     crew.send("Check the login test");
-
-    crew.flaky.fail_next_receipts(&[Fail::Status(502)]);
-    let waited = crew.mail("box", &["wait", "--timeout", "60"]);
+    crew.flaky.fail_next_receipts(fails);
+    let started = Instant::now();
+    let waited = crew.mail("box", &["wait", "--timeout", timeout]);
+    let took = started.elapsed();
     let err = String::from_utf8_lossy(&waited.stderr).to_string();
     assert!(text(&waited).contains("Check the login test"));
-    assert!(err.contains("answered 502"), "{err}");
-    assert_eq!(crew.flaky.receipts_left(), 0);
+    assert!(took < Duration::from_secs(20), "{took:?}\n{err}");
+    (err, crew.flaky.receipt_answers())
+}
 
-    // When the receipt fails until the wait's timeout, the mail is printed
-    // all the same.
-    crew.send("Check the logout test");
-    crew.flaky.fail_every_receipt();
-    let waited = crew.mail("box", &["wait", "--timeout", "3"]);
-    let err = String::from_utf8_lossy(&waited.stderr).to_string();
-    assert!(text(&waited).contains("Check the logout test"));
-    assert!(err.contains("not marked as delivered"), "{err}");
+const UNCONFIRMED: &str = "delivery is unconfirmed";
+
+#[test]
+fn a_mail_wait_tries_a_receipt_again_after_a_502() {
+    let (err, answers) = waits_with_receipts(&[Fail::Status(502)], "600");
+    assert_eq!(answers, [502, 200]);
+    assert!(!err.contains(UNCONFIRMED), "{err}");
+}
+
+#[test]
+fn a_mail_wait_prints_the_mail_when_the_receipt_is_refused() {
+    let (err, answers) = waits_with_receipts(&[Fail::Status(500)], "600");
+    assert_eq!(answers, [500]);
+    assert!(err.contains(UNCONFIRMED), "{err}");
+}
+
+#[test]
+fn a_mail_wait_tries_a_receipt_no_more_than_twice() {
+    let fails = [Fail::Status(502), Fail::Status(500), Fail::Status(500)];
+    let (err, answers) = waits_with_receipts(&fails, "600");
+    assert_eq!(answers, [502, 500]);
+    assert!(err.contains(UNCONFIRMED), "{err}");
+}
+
+#[test]
+fn a_mail_wait_does_not_hang_on_a_receipt_that_hangs() {
+    let (err, answers) = waits_with_receipts(&[Fail::Hang], "600");
+    assert_eq!(answers, [0]);
+    assert!(err.contains(UNCONFIRMED), "{err}");
+}
+
+#[test]
+fn a_mail_wait_with_no_time_left_still_sends_one_receipt() {
+    let (_, answers) = waits_with_receipts(&[], "0");
+    assert_eq!(answers, [200]);
+    let (err, answers) = waits_with_receipts(&[Fail::Status(502)], "0");
+    assert_eq!(answers, [502]);
+    assert!(err.contains(UNCONFIRMED), "{err}");
 }
 
 #[test]
