@@ -2,15 +2,16 @@
 // on the server. A stage closes the new name to the people of the old one
 // before any secret is copied there. The rename moves the folder and every
 // row at once, with the server stopped, because a serving server reads both.
-// A marker in the history folder says that a rename is staged or moving, so
-// that a rename that stopped halfway finishes when it runs again, and the
-// server does not start until it does.
+// A setting in the database says that a rename is staged, moving or
+// committed. The stage writes it with the grants, and the rename marks its
+// commit with the rows, so that a rename that stopped finishes when it runs
+// again, and the server does not start until it does.
 
-use super::db::{Db, MoveFailure, SecretScope};
+use super::db::{Db, MoveFailure, RENAME_KEY, SecretScope};
 use super::{Server, history};
 use crate::{Error, Result};
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Debug, Default)]
 pub struct Renamed {
@@ -33,6 +34,7 @@ pub struct Staged {
 pub enum Phase {
     Staged,
     Moving,
+    Committed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,13 +65,54 @@ pub struct State {
     pub unrelated_new: Vec<String>,
     pub stale_new: usize,
     pub twins: Vec<String>,
+    // Rows of the new name besides grants, rules and the presence of agents.
+    pub content_new: usize,
+    pub agent_conflicts: Vec<String>,
 }
 
 impl State {
     // What stops a staged rename, in words: none when it may run.
     pub fn problems(&self) -> Vec<String> {
+        let mut out = self.copy_problems();
+        if !self.live_old.is_empty() {
+            out.push(format!(
+                "{} still has live secrets, each signed over its name, which only a machine can copy: copy each into {} from a machine with a device key, then delete it in {}: {}",
+                self.from,
+                self.to,
+                self.from,
+                self.live_old.join(", ")
+            ));
+        }
+        out
+    }
+
+    // What stops a machine from copying the secrets of the old name into the
+    // new one: none when the new name is staged and closed to the same
+    // people and devices.
+    pub fn copy_problems(&self) -> Vec<String> {
         let (from, to) = (&self.from, &self.to);
         let mut out = self.twins.clone();
+        let staged = self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.from == *from && p.to == *to && p.phase == Phase::Staged);
+        if !staged {
+            out.push(format!(
+                "{to} is not staged for {from}: run `ag server project stage {from} {to}`"
+            ));
+        }
+        if self.recipients_old != self.recipients_new {
+            out.push(format!(
+                "the secrets of {to} are sealed to other devices than those of {from}"
+            ));
+        }
+        if self.content_new > 0 {
+            out.push(format!(
+                "{to} holds {} rows besides its grants, its rules and the presence of agents",
+                self.content_new
+            ));
+        }
+        out.extend(self.agent_conflicts.iter().cloned());
         if !self.from_exists {
             out.push(format!("no project {from} on this server"));
         }
@@ -85,12 +128,6 @@ impl State {
         if !self.same_rules {
             out.push(format!(
                 "the approval rules of {to} differ from the rules of {from}"
-            ));
-        }
-        if !self.live_old.is_empty() {
-            out.push(format!(
-                "{from} still has live secrets, each signed over its name, which only a machine can copy: copy each into {to} from a machine with a device key, then delete it in {from}: {}",
-                self.live_old.join(", ")
             ));
         }
         if !self.unrelated_new.is_empty() {
@@ -135,7 +172,12 @@ pub fn stage_project(server: &Server, from: &str, to: &str) -> Result<Staged> {
     if !twins.is_empty() {
         return Err(Error::new(twins.join("; ")));
     }
-    if folders.contains(to) || db.held_rows(to)? > 0 || !db.project_secret_names(to)?.is_empty() {
+    if folders.contains(to)
+        || db.content_rows(to)? > 0
+        || !db.grant_rows(to)?.is_empty()
+        || db.approval_rules_of(to)?.is_some()
+        || !db.project_secret_names(to)?.is_empty()
+    {
         return Err(Error::conflict(format!(
             "a project {to} is already on this server, with a folder, rows or secrets: only the sessions and names of agents may be there before a stage"
         )));
@@ -145,14 +187,7 @@ pub fn stage_project(server: &Server, from: &str, to: &str) -> Result<Staged> {
         to: to.to_string(),
         phase: Phase::Staged,
     };
-    write_pending(server, &staged)?;
-    let grants = match db.stage_project_rows(from, to) {
-        Ok(grants) => grants,
-        Err(e) => {
-            clear_pending(server)?;
-            return Err(e);
-        }
-    };
+    let grants = db.stage_project_rows(from, to, &staged.text())?;
     Ok(Staged {
         grants,
         rules: db.approval_rules_of(to)?.is_some(),
@@ -192,10 +227,13 @@ pub fn rename_project(server: &Server, from: &str, to: &str) -> Result<Renamed> 
             "a folder {from} and a folder {to} are both on this server: keep one, then run this again"
         )));
     }
-    let moving = |phase| Pending {
-        from: from.to_string(),
-        to: to.to_string(),
-        phase,
+    let marked = |phase| {
+        Pending {
+            from: from.to_string(),
+            to: to.to_string(),
+            phase,
+        }
+        .text()
     };
     if phase == Phase::Staged {
         let state = state_of(server, &db, from, to)?;
@@ -208,37 +246,41 @@ pub fn rename_project(server: &Server, from: &str, to: &str) -> Result<Renamed> 
         if !problems.is_empty() {
             return Err(Error::conflict(problems.join("; ")));
         }
-        write_pending(server, &moving(Phase::Moving))?;
+        db.set_setting(RENAME_KEY, Some(&marked(Phase::Moving)))?;
     }
-    let old_dir = server.home.project(from);
-    let new_dir = server.home.project(to);
-    let rows = match db.rename_project_rows(
-        from,
-        to,
-        || move_folder(at_old, &old_dir, &new_dir),
-        || move_folder(at_old, &new_dir, &old_dir),
-    ) {
-        Ok(rows) => rows,
-        Err(MoveFailure::NothingChanged(e)) if !at_new => {
-            write_pending(server, &moving(Phase::Staged))?;
-            return Err(Error::new(format!(
-                "nothing changed, and the server may start: {e}"
-            )));
-        }
-        Err(MoveFailure::NothingChanged(e) | MoveFailure::Halfway(e)) => {
-            return Err(Error::new(format!(
-                "the rename stopped halfway, with the folder at {to} and the rows at {from}: {e}. {}",
-                run_again(from, to)
-            )));
-        }
-    };
+    let mut rows = Vec::new();
+    if phase != Phase::Committed {
+        let old_dir = server.home.project(from);
+        let new_dir = server.home.project(to);
+        rows = match db.rename_project_rows(
+            from,
+            to,
+            Some(&marked(Phase::Committed)),
+            || move_folder(at_old, &old_dir, &new_dir),
+            || move_folder(at_old, &new_dir, &old_dir),
+        ) {
+            Ok(rows) => rows,
+            Err(MoveFailure::NothingChanged(e)) if !at_new => {
+                db.set_setting(RENAME_KEY, Some(&marked(Phase::Staged)))?;
+                return Err(Error::new(format!(
+                    "nothing changed, and the server may start: {e}"
+                )));
+            }
+            Err(MoveFailure::NothingChanged(e) | MoveFailure::Halfway(e)) => {
+                return Err(Error::new(format!(
+                    "the rename stopped halfway, with the folder at {to} and the rows at {from}: {e}. {}",
+                    run_again(from, to)
+                )));
+            }
+        };
+    }
     let commit = finish(server, from, to).map_err(|e| {
         Error::new(format!(
             "the rename is committed, with the folder and the rows at {to}, but {e}. {}",
             run_again(from, to)
         ))
     })?;
-    clear_pending(server)?;
+    db.set_setting(RENAME_KEY, None)?;
     Ok(Renamed {
         rows,
         folder: at_old || at_new,
@@ -248,11 +290,11 @@ pub fn rename_project(server: &Server, from: &str, to: &str) -> Result<Renamed> 
     })
 }
 
-// Refuses to serve while a rename is moving, because the folder and the
-// rows may then name the project differently.
+// Refuses to serve while a rename is moving or committed but not recorded,
+// because the folder and the rows may then name the project differently.
 pub fn check_settled(server: &Server) -> Result<()> {
     match pending(server)? {
-        Some(p) if p.phase == Phase::Moving => Err(Error::conflict(format!(
+        Some(p) if p.phase != Phase::Staged => Err(Error::conflict(format!(
             "a rename of project {} to {} stopped before its end: run `ag server project rename {} {}` to finish it, and `ag server project state {} {}` to see where each part is",
             p.from, p.to, p.from, p.to, p.from, p.to
         ))),
@@ -261,26 +303,22 @@ pub fn check_settled(server: &Server) -> Result<()> {
 }
 
 pub fn pending(server: &Server) -> Result<Option<Pending>> {
-    let path = marker(server);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(Error::io(&path, e)),
+    let Some(text) = server.open()?.setting(RENAME_KEY)? else {
+        return Ok(None);
     };
     let mut lines = text.lines();
     let (Some(from), Some(to), Some(phase)) = (lines.next(), lines.next(), lines.next()) else {
         return Err(Error::new(format!(
-            "{} holds no rename: it needs a name, a new name and a phase",
-            path.display()
+            "the setting {RENAME_KEY} holds no rename: it needs a name, a new name and a phase"
         )));
     };
     let phase = match phase {
         "staged" => Phase::Staged,
         "moving" => Phase::Moving,
+        "committed" => Phase::Committed,
         other => {
             return Err(Error::new(format!(
-                "{} names an unknown phase {other:?}",
-                path.display()
+                "the setting {RENAME_KEY} names an unknown phase {other:?}"
             )));
         }
     };
@@ -296,33 +334,22 @@ impl Phase {
         match self {
             Phase::Staged => "staged",
             Phase::Moving => "moving",
+            Phase::Committed => "committed",
         }
     }
 }
 
-fn marker(server: &Server) -> PathBuf {
-    server.root().join(".git").join("ag-project-rename")
-}
-
-fn write_pending(server: &Server, pending: &Pending) -> Result<()> {
-    let path = marker(server);
-    let next = path.with_extension("next");
-    let text = format!(
-        "{}\n{}\n{}\n",
-        pending.from,
-        pending.to,
-        pending.phase.word()
-    );
-    std::fs::write(&next, text).map_err(|e| Error::io(&next, e))?;
-    std::fs::rename(&next, &path).map_err(|e| Error::io(&path, e))
-}
-
-fn clear_pending(server: &Server) -> Result<()> {
-    let path = marker(server);
-    match std::fs::remove_file(&path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::io(&path, e)),
-        _ => Ok(()),
+impl Pending {
+    fn text(&self) -> String {
+        format!("{}\n{}\n{}", self.from, self.to, self.phase.word())
     }
+}
+
+#[cfg(test)]
+fn write_pending(server: &Server, pending: &Pending) -> Result<()> {
+    server
+        .open()?
+        .set_setting(RENAME_KEY, Some(&pending.text()))
 }
 
 fn run_again(from: &str, to: &str) -> String {
@@ -384,6 +411,8 @@ fn state_of(server: &Server, db: &Db, from: &str, to: &str) -> Result<State> {
         secrets_new: secrets_new.into_iter().collect(),
         stale_new: db.stale_versions(&new_scope)?.len(),
         twins: twins(from, to, &names),
+        content_new: db.content_rows(to)?,
+        agent_conflicts: db.agent_name_conflicts(from, to)?,
     })
 }
 
@@ -488,7 +517,7 @@ mod tests {
         .unwrap();
     }
 
-    fn folder(server: &Server, project: &str) -> PathBuf {
+    fn folder(server: &Server, project: &str) -> std::path::PathBuf {
         server.root().join("projects").join(project)
     }
 
@@ -582,11 +611,12 @@ mod tests {
     fn a_new_name_that_only_agents_took_can_be_staged_and_renamed_to() {
         let (_tmp, server) = server_with_alpha();
         let conn = rusqlite::Connection::open(server.db_file()).unwrap();
-        for (project, at) in [("alpha", 5), ("gamma", 9)] {
+        for (project, at, ended) in [("alpha", 5, None), ("gamma", 9, Some(10))] {
             conn.execute(
-                "INSERT INTO sessions (id, person_id, agent, machine, project, started_at, last_seen_at)
-                 VALUES (?1, 1, 'claude', 'mac', ?1, ?2, ?2)",
-                rusqlite::params![project, at],
+                "INSERT INTO sessions (id, person_id, agent, machine, project, started_at, last_seen_at,
+                   ended_at)
+                 VALUES (?1, 1, 'claude', 'mac', ?1, ?2, ?2, ?3)",
+                rusqlite::params![project, at, ended],
             )
             .unwrap();
             conn.execute(
@@ -738,7 +768,7 @@ mod tests {
         assert!(err.to_string().contains("committed"), "{err}");
         assert!(folder(&server, "gamma").is_dir());
         assert_eq!(server.open().unwrap().moved_rows("alpha").unwrap(), 0);
-        assert_eq!(pending(&server).unwrap().unwrap().phase, Phase::Moving);
+        assert_eq!(pending(&server).unwrap().unwrap().phase, Phase::Committed);
         let refused = check_settled(&server).unwrap_err();
         assert!(
             refused
@@ -796,6 +826,62 @@ mod tests {
             problems.iter().any(|p| p.contains("base/DEPLOY_KEY")),
             "{problems:?}"
         );
+        assert!(state.copy_problems().is_empty(), "{state:?}");
+    }
+
+    #[test]
+    fn a_copy_waits_for_a_stage_and_for_the_same_grants() {
+        let (_tmp, server) = server_with_alpha();
+        let unstaged = project_state(&server, "alpha", "gamma").unwrap();
+        assert!(
+            unstaged
+                .copy_problems()
+                .iter()
+                .any(|p| p.contains("not staged")),
+            "{unstaged:?}"
+        );
+        stage_project(&server, "alpha", "gamma").unwrap();
+        let db = server.open().unwrap();
+        actor(&db, "Cy");
+        db.grant("Cy", "gamma", Level::Write).unwrap();
+        let drifted = project_state(&server, "alpha", "gamma").unwrap();
+        assert!(
+            drifted.copy_problems().iter().any(|p| p.contains("grants")),
+            "{drifted:?}"
+        );
+    }
+
+    #[test]
+    fn a_rename_refuses_rows_that_came_to_the_new_name_after_the_stage() {
+        let (_tmp, server) = server_with_alpha();
+        stage_project(&server, "alpha", "gamma").unwrap();
+        let db = server.open().unwrap();
+        let ana = actor(&db, "Ana");
+        db.add_task(&ana, "gamma", "A task of the new name", "")
+            .unwrap();
+        let err = rename_project(&server, "alpha", "gamma").unwrap_err();
+        assert!(err.to_string().contains("rows"), "{err}");
+        assert!(folder(&server, "alpha").is_dir());
+    }
+
+    #[test]
+    fn a_rename_refuses_an_agent_name_that_another_person_holds() {
+        let (_tmp, server) = server_with_alpha();
+        let db = server.open().unwrap();
+        let bo = actor(&db, "Bo");
+        let conn = rusqlite::Connection::open(server.db_file()).unwrap();
+        for (project, room, person) in [("alpha", 0, 1), ("gamma", 7, bo.person_id)] {
+            conn.execute(
+                "INSERT INTO agent_names (project, room_id, name, person_id, created_at, bound_at)
+                 VALUES (?1, ?2, 'scout', ?3, 0, 0)",
+                rusqlite::params![project, room, person],
+            )
+            .unwrap();
+        }
+        stage_project(&server, "alpha", "gamma").unwrap();
+        let err = rename_project(&server, "alpha", "gamma").unwrap_err();
+        assert!(err.to_string().contains("@scout"), "{err}");
+        assert!(folder(&server, "alpha").is_dir());
     }
 
     #[test]

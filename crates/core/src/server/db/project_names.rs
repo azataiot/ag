@@ -28,6 +28,8 @@ const KEPT_TABLE: &str = "access";
 // The tables that a session fills when an agent works in a checkout of the
 // new name before the rename: a stage lets the new name hold these alone.
 const PRESENCE: [&str; 2] = ["sessions", "agent_names"];
+// The setting that says a rename is staged, moving or committed.
+pub const RENAME_KEY: &str = "server.project_rename";
 
 // Why a rename of the rows failed: before its commit, so that nothing
 // changed, or with the files moved and the rows not, so that it is halfway.
@@ -170,11 +172,11 @@ impl Db {
         Ok(count)
     }
 
-    // How many rows name the project, the presence of agents left out: a
-    // stage refuses a new name that holds any.
-    pub fn held_rows(&self, project: &str) -> Result<usize> {
+    // How many rows name the project, its grants, its approval rules and the
+    // presence of agents left out.
+    pub fn content_rows(&self, project: &str) -> Result<usize> {
         let mut count = 0;
-        for (table, column) in self.project_columns()? {
+        for (table, column) in self.moved_columns()? {
             if PRESENCE.contains(&table.as_str()) {
                 continue;
             }
@@ -183,9 +185,62 @@ impl Db {
                 project,
             )?;
         }
-        count += self.project_settings(project)?.len();
+        count += self.moved_settings(project)?.len();
         count += self.runners_of(project)?.len();
         Ok(count)
+    }
+
+    // The agent names that stop a rename: a name of another person, in any
+    // room, because a name is one person's in a project, and a name of the
+    // same person in the same room that a running session holds under `to`.
+    pub fn agent_name_conflicts(&self, from: &str, to: &str) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT DISTINCT n.name FROM agent_names o JOIN agent_names n ON n.name = o.name
+                 WHERE o.project = ?1 AND n.project = ?2 AND n.person_id != o.person_id
+                 ORDER BY n.name",
+            )
+            .map_err(sql)?;
+        let names = stmt
+            .query_map([from, to], |row| row.get::<_, String>(0))
+            .map_err(sql)?
+            .collect::<rusqlite::Result<Vec<String>>>()
+            .map_err(sql)?;
+        for name in names {
+            out.push(format!(
+                "@{name} is the agent of one person in {from} and of another in {to}: a name is one person's in a project, so one of them takes another name first"
+            ));
+        }
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT n.name, n.room_id, n.session_id FROM agent_names o
+                 JOIN agent_names n ON n.name = o.name AND n.room_id = o.room_id
+                   AND n.person_id = o.person_id
+                 JOIN sessions s ON s.id = n.session_id
+                 WHERE o.project = ?1 AND n.project = ?2 AND s.ended_at IS NULL
+                 ORDER BY n.name",
+            )
+            .map_err(sql)?;
+        let live = stmt
+            .query_map([from, to], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(sql)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sql)?;
+        for (name, room, session) in live {
+            out.push(format!(
+                "@{name} in room {room} of {to} is held by a session that still runs: end it with `ag sessions end {session}`, then run this again"
+            ));
+        }
+        Ok(out)
     }
 
     fn moved_columns(&self) -> Result<Vec<(String, String)>> {
@@ -261,9 +316,9 @@ impl Db {
         self.setting(&format!("{RULES_PREFIX}{project}"))
     }
 
-    // Copies the grants and the approval rules of `from` to `to` in one
-    // transaction, and gives the count of grants.
-    pub fn stage_project_rows(&self, from: &str, to: &str) -> Result<usize> {
+    // Copies the grants and the approval rules of `from` to `to`, and writes
+    // the rename's marker, in one transaction. Gives the count of grants.
+    pub fn stage_project_rows(&self, from: &str, to: &str, marker: &str) -> Result<usize> {
         let tx = self.conn.unchecked_transaction().map_err(sql)?;
         let grants = tx
             .execute(
@@ -280,6 +335,11 @@ impl Db {
                 format!("{RULES_PREFIX}{from}"),
                 format!("{RULES_PREFIX}{to}")
             ],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+            params![RENAME_KEY, marker],
         )
         .map_err(sql)?;
         tx.commit().map_err(sql)?;
@@ -308,21 +368,28 @@ impl Db {
     }
 
     // Moves every row that names `from` to `to` in one transaction, its
-    // grants and approval rules left on `from`, and calls `move_files` before
-    // the commit. An agent name that both hold stays the one of `from`: the
-    // one of `to` was taken in a checkout of the new name before the rename,
-    // and its session takes it again. When `move_files` fails, no row
-    // moves. When the commit
-    // fails, `move_back` undoes what `move_files` did. When that fails too,
-    // the files are at `to` and the rows at `from`: halfway.
+    // grants and approval rules left on `from`, writes `committed` as the
+    // rename's marker in it, and calls `move_files` before the commit. An
+    // agent name that both hold in one room for one person stays the one of
+    // `from` when no running session holds the one of `to`: that one was
+    // taken in a checkout of the new name, and its session takes it again.
+    // Any other shared agent name stops the rename. When `move_files` fails,
+    // no row moves. When the commit fails, `move_back` undoes what
+    // `move_files` did. When that fails too, the files are at `to` and the
+    // rows at `from`: halfway.
     pub fn rename_project_rows(
         &self,
         from: &str,
         to: &str,
+        committed: Option<&str>,
         move_files: impl FnOnce() -> Result<()>,
         move_back: impl FnOnce() -> Result<()>,
     ) -> std::result::Result<Vec<(String, usize)>, MoveFailure> {
         let unchanged = MoveFailure::NothingChanged;
+        let conflicts = self.agent_name_conflicts(from, to).map_err(unchanged)?;
+        if !conflicts.is_empty() {
+            return Err(unchanged(Error::conflict(conflicts.join("; "))));
+        }
         let columns = self.moved_columns().map_err(unchanged)?;
         let settings = self.moved_settings(from).map_err(unchanged)?;
         let runners = self.runners_of(from).map_err(unchanged)?;
@@ -333,8 +400,12 @@ impl Db {
         let mut moved = Vec::new();
         let dropped = tx
             .execute(
-                "DELETE FROM agent_names WHERE project = ?2 AND (room_id, name) IN
-                   (SELECT room_id, name FROM agent_names WHERE project = ?1)",
+                "DELETE FROM agent_names WHERE project = ?2
+                   AND EXISTS (SELECT 1 FROM agent_names o WHERE o.project = ?1
+                     AND o.room_id = agent_names.room_id AND o.name = agent_names.name
+                     AND o.person_id = agent_names.person_id)
+                   AND NOT EXISTS (SELECT 1 FROM sessions s
+                     WHERE s.id = agent_names.session_id AND s.ended_at IS NULL)",
                 params![from, to],
             )
             .map_err(|e| unchanged(sql(e)))?;
@@ -373,6 +444,13 @@ impl Db {
         }
         if !runners.is_empty() {
             moved.push((format!("{table}.{column}"), runners.len()));
+        }
+        if let Some(marker) = committed {
+            tx.execute(
+                "UPDATE settings SET value = ?2 WHERE key = ?1",
+                params![RENAME_KEY, marker],
+            )
+            .map_err(|e| unchanged(sql(e)))?;
         }
         move_files().map_err(unchanged)?;
         if let Err(e) = tx.commit() {
@@ -564,7 +642,7 @@ mod tests {
         let (db, ana) = seeded();
         let grants = db.grant_rows("alpha").unwrap();
         let moved = db
-            .rename_project_rows("alpha", "gamma", || Ok(()), || Ok(()))
+            .rename_project_rows("alpha", "gamma", None, || Ok(()), || Ok(()))
             .unwrap();
         let names: Vec<&str> = moved.iter().map(|(c, _)| c.as_str()).collect();
         for column in [
@@ -606,7 +684,10 @@ mod tests {
         db.add_person("Bo").unwrap();
         db.grant("Bo", "alpha", super::super::Level::Write).unwrap();
         db.remove_person("Bo").unwrap();
-        assert_eq!(db.stage_project_rows("alpha", "gamma").unwrap(), 2);
+        assert_eq!(
+            db.stage_project_rows("alpha", "gamma", "marker").unwrap(),
+            2
+        );
         let grants = db.grant_rows("gamma").unwrap();
         assert_eq!(grants.len(), 2, "{grants:?}");
         assert_eq!(grants, db.grant_rows("alpha").unwrap());
@@ -652,6 +733,7 @@ mod tests {
         let failed = db.rename_project_rows(
             "alpha",
             "gamma",
+            None,
             || Err(crate::Error::new("the folder did not move")),
             || Ok(()),
         );
@@ -666,22 +748,174 @@ mod tests {
     }
 
     fn take_name(db: &Db, project: &str, name: &str, created_at: i64) {
+        bind(db, project, 0, name, 1, None, created_at);
+    }
+
+    // An agent name in a room, held by a person, with a session that still
+    // runs (Some(true)), one that ended (Some(false)) or none.
+    fn bind(
+        db: &Db,
+        project: &str,
+        room: i64,
+        name: &str,
+        person: i64,
+        live: Option<bool>,
+        at: i64,
+    ) {
+        let session = live.map(|running| {
+            let id = format!("s-{project}-{room}-{name}");
+            let ended: Option<i64> = (!running).then_some(at);
+            db.conn
+                .execute(
+                    "INSERT INTO sessions (id, person_id, agent, machine, project, started_at,
+                       last_seen_at, ended_at)
+                     VALUES (?1, ?2, 'scout', 'mac', ?3, ?4, ?4, ?5)",
+                    params![id, person, project, at, ended],
+                )
+                .unwrap();
+            id
+        });
         db.conn
             .execute(
-                "INSERT INTO agent_names (project, room_id, name, person_id, created_at, bound_at)
-                 VALUES (?1, 0, ?2, 1, ?3, ?3)",
-                params![project, name, created_at],
+                "INSERT INTO agent_names (project, room_id, name, person_id, session_id,
+                   created_at, bound_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                params![project, room, name, person, session, at],
             )
             .unwrap();
+    }
+
+    fn second_person(db: &Db) -> i64 {
+        db.add_person("Bo").unwrap();
+        db.person("Bo").unwrap().id
     }
 
     #[test]
     fn a_new_name_may_hold_the_presence_of_agents_alone() {
         let (db, ana) = seeded();
         take_name(&db, "gamma", "claude", 9);
-        assert_eq!(db.held_rows("gamma").unwrap(), 0);
+        assert_eq!(db.content_rows("gamma").unwrap(), 0);
         db.add_task(&ana, "gamma", "A task", "").unwrap();
-        assert_eq!(db.held_rows("gamma").unwrap(), 1);
+        assert_eq!(db.content_rows("gamma").unwrap(), 1);
+    }
+
+    #[test]
+    fn a_grant_or_a_rule_is_not_content() {
+        let (db, _) = seeded();
+        db.stage_project_rows("alpha", "gamma", "marker").unwrap();
+        assert_eq!(db.content_rows("gamma").unwrap(), 0);
+    }
+
+    #[test]
+    fn a_stage_that_fails_leaves_no_grant_and_no_marker() {
+        let (db, _) = seeded();
+        db.conn
+            .execute_batch(&format!(
+                "CREATE TRIGGER no_marker BEFORE INSERT ON settings WHEN NEW.key = '{RENAME_KEY}'
+                 BEGIN SELECT RAISE(ABORT, 'no marker'); END;"
+            ))
+            .unwrap();
+        let err = db
+            .stage_project_rows("alpha", "gamma", "marker")
+            .unwrap_err();
+        assert!(err.to_string().contains("no marker"), "{err}");
+        assert!(db.grant_rows("gamma").unwrap().is_empty());
+        assert!(db.approval_rules_of("gamma").unwrap().is_none());
+        assert!(db.setting(RENAME_KEY).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_stage_writes_its_marker_with_the_grants() {
+        let (db, _) = seeded();
+        db.stage_project_rows("alpha", "gamma", "marker").unwrap();
+        assert_eq!(db.setting(RENAME_KEY).unwrap().as_deref(), Some("marker"));
+        assert!(db.stage_project_rows("alpha", "delta", "other").is_err());
+        assert!(db.grant_rows("delta").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_rename_marks_its_commit_in_the_same_transaction() {
+        let (db, _) = seeded();
+        db.stage_project_rows("alpha", "gamma", "staged").unwrap();
+        db.rename_project_rows("alpha", "gamma", Some("committed"), || Ok(()), || Ok(()))
+            .unwrap();
+        assert_eq!(
+            db.setting(RENAME_KEY).unwrap().as_deref(),
+            Some("committed")
+        );
+        failing_commit(&db);
+        db.set_setting(RENAME_KEY, Some("moving")).unwrap();
+        db.conn
+            .execute("INSERT INTO owners VALUES ('gamma')", [])
+            .unwrap();
+        db.conn
+            .execute("INSERT INTO ledger VALUES ('gamma')", [])
+            .unwrap();
+        assert!(
+            db.rename_project_rows("gamma", "delta", Some("committed"), || Ok(()), || Ok(()))
+                .is_err()
+        );
+        assert_eq!(db.setting(RENAME_KEY).unwrap().as_deref(), Some("moving"));
+    }
+
+    #[test]
+    fn an_agent_name_of_another_person_in_any_room_is_a_conflict() {
+        let (db, _) = seeded();
+        let bo = second_person(&db);
+        bind(&db, "alpha", 0, "scout", 1, None, 5);
+        bind(&db, "gamma", 7, "scout", bo, None, 9);
+        bind(&db, "alpha", 0, "guide", 1, None, 5);
+        bind(&db, "gamma", 7, "guide", 1, None, 9);
+        let conflicts = db.agent_name_conflicts("alpha", "gamma").unwrap();
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert!(conflicts[0].contains("@scout"), "{conflicts:?}");
+    }
+
+    #[test]
+    fn a_live_agent_name_of_the_new_name_is_a_conflict() {
+        let (db, _) = seeded();
+        bind(&db, "alpha", 0, "ranger", 1, None, 5);
+        bind(&db, "gamma", 0, "ranger", 1, Some(true), 9);
+        bind(&db, "alpha", 0, "pilot", 1, None, 5);
+        bind(&db, "gamma", 0, "pilot", 1, Some(false), 9);
+        let conflicts = db.agent_name_conflicts("alpha", "gamma").unwrap();
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert!(conflicts[0].contains("@ranger"), "{conflicts:?}");
+        assert!(conflicts[0].contains("ag sessions end"), "{conflicts:?}");
+    }
+
+    #[test]
+    fn a_rename_never_drops_a_live_agent_name() {
+        let (db, _) = seeded();
+        bind(&db, "alpha", 0, "ranger", 1, None, 5);
+        bind(&db, "gamma", 0, "ranger", 1, Some(true), 9);
+        let failed = db.rename_project_rows("alpha", "gamma", None, || Ok(()), || Ok(()));
+        assert!(
+            matches!(failed, Err(MoveFailure::NothingChanged(_))),
+            "{failed:?}"
+        );
+        let live: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM agent_names WHERE project = 'gamma' AND name = 'ranger'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(live, 1);
+    }
+
+    #[test]
+    fn a_rename_never_drops_an_agent_name_of_another_person() {
+        let (db, _) = seeded();
+        let bo = second_person(&db);
+        bind(&db, "alpha", 0, "scout", 1, None, 5);
+        bind(&db, "gamma", 0, "scout", bo, None, 9);
+        let failed = db.rename_project_rows("alpha", "gamma", None, || Ok(()), || Ok(()));
+        assert!(
+            matches!(failed, Err(MoveFailure::NothingChanged(_))),
+            "{failed:?}"
+        );
     }
 
     #[test]
@@ -692,7 +926,7 @@ mod tests {
         take_name(&db, "gamma", "claude", 9);
         take_name(&db, "gamma", "opus", 9);
         let moved = db
-            .rename_project_rows("alpha", "gamma", || Ok(()), || Ok(()))
+            .rename_project_rows("alpha", "gamma", None, || Ok(()), || Ok(()))
             .unwrap();
         assert!(
             moved
@@ -742,6 +976,7 @@ mod tests {
         let failed = db.rename_project_rows(
             "alpha",
             "gamma",
+            None,
             || Ok(()),
             || {
                 back.set(true);
@@ -767,6 +1002,7 @@ mod tests {
         let failed = db.rename_project_rows(
             "alpha",
             "gamma",
+            None,
             || Ok(()),
             || Err(crate::Error::new("the folder stayed")),
         );

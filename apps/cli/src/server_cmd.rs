@@ -626,21 +626,29 @@ fn state_lines(state: &server::rename::State) -> Vec<String> {
         format!("live secrets of {old}: {}", list(&state.live_old)),
         format!("secrets of {new}: {}", list(&state.secrets_new)),
         format!("stale secret versions of {new}: {}", state.stale_new),
+        format!(
+            "rows of {new} besides grants, rules and agents: {}",
+            state.content_new
+        ),
     ];
-    match &state.pending {
-        Some(p) if p.phase == Phase::Moving => lines.push(format!(
-            "the rename is moving: run `ag server project rename {} {}` to finish it",
-            p.from, p.to
-        )),
-        Some(p) if p.from == *old && p.to == *new => {
-            let problems = state.problems();
-            lines.push(if problems.is_empty() {
-                "ready to rename: yes".to_string()
-            } else {
-                format!("ready to rename: no: {}", problems.join("; "))
-            });
+    let ready = |what: &str, problems: Vec<String>| {
+        if problems.is_empty() {
+            format!("ready to {what}: yes")
+        } else {
+            format!("ready to {what}: no: {}", problems.join("; "))
         }
-        _ => {}
+    };
+    match &state.pending {
+        Some(p) if p.phase != Phase::Staged => lines.push(format!(
+            "the rename is {}: run `ag server project rename {} {}` to finish it",
+            p.phase.word(),
+            p.from,
+            p.to
+        )),
+        _ => {
+            lines.push(ready("copy", state.copy_problems()));
+            lines.push(ready("rename", state.problems()));
+        }
     }
     lines
 }

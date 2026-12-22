@@ -42,10 +42,23 @@ fn a_project_gets_a_new_name_on_the_server() {
     let state = text(&ag(&["project", "state", "alpha", "gamma"]));
     assert!(state.contains("rename alpha to gamma: staged"), "{state}");
     assert!(state.contains("folder: at alpha"), "{state}");
+    assert!(state.contains("ready to copy: yes"), "{state}");
     assert!(state.contains("ready to rename: yes"), "{state}");
 
-    let marker = data.join(".git/ag-project-rename");
-    std::fs::write(&marker, "alpha\ngamma\nmoving\n").unwrap();
+    let index_lock = data.join(".git/index.lock");
+    std::fs::write(&index_lock, "").unwrap();
+    let stopped = ag(&["project", "rename", "alpha", "gamma"]);
+    assert!(!stopped.status.success());
+    assert!(String::from_utf8_lossy(&stopped.stderr).contains("committed"));
+    let committed = text(&ag(&["project", "state", "alpha", "gamma"]));
+    assert!(
+        committed.contains("rename alpha to gamma: committed"),
+        "{committed}"
+    );
+    assert!(
+        committed.contains("the rename is committed: run `ag server project rename alpha gamma`"),
+        "{committed}"
+    );
     let refused = ag(&["start", "--listen", "127.0.0.1:0"]);
     assert!(!refused.status.success());
     assert!(
@@ -53,7 +66,7 @@ fn a_project_gets_a_new_name_on_the_server() {
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );
-    std::fs::write(&marker, "alpha\ngamma\nstaged\n").unwrap();
+    std::fs::remove_file(&index_lock).unwrap();
 
     let renamed = text(&ag(&["project", "rename", "alpha", "gamma"]));
     assert!(

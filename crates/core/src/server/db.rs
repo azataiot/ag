@@ -49,7 +49,7 @@ pub use mail::{
 pub use note_proposals::{NoteProposal, NoteProposalState};
 pub use notify::{MailNotify, Notice, NoticeCursor, Notices, NotifyChange, NotifyPrefs};
 pub use place::Place;
-pub use project_names::MoveFailure;
+pub use project_names::{MoveFailure, RENAME_KEY};
 pub use runs::{
     BROWSER, Claimed, MAX_CHUNK, MAX_OUTPUT, NewRun, NewRunner, Run, RunEnd, RunFilter, RunLog,
     RunState, RunWake, Runner, check_browser_endpoint,
