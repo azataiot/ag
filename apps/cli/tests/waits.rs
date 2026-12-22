@@ -5,6 +5,7 @@ mod common;
 
 use common::{Sandbox, TestServer, assert_ok, stderr};
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::process::Output;
 
@@ -18,6 +19,7 @@ struct Session {
     id: &'static str,
     // The process of Claude Code, which each hook gets in CLAUDE_PID.
     pid: Option<u32>,
+    turn: Cell<u32>,
 }
 
 impl Session {
@@ -36,6 +38,7 @@ impl Session {
             folder,
             id: "c-1",
             pid: Some(std::process::id()),
+            turn: Cell::new(0),
         };
         assert_ok(&session.ag(&["mail", "name", "worker"], &json!({})));
         session
@@ -47,8 +50,7 @@ impl Session {
         let mut command = self.sb.command(bin, "dev", &self.folder, args);
         command
             .env("CLAUDECODE", "1")
-            .env("CLAUDE_CODE_SESSION_ID", self.id)
-            .env_remove("CLAUDE_PID");
+            .env("CLAUDE_CODE_SESSION_ID", self.id);
         if let Some(pid) = self.pid {
             command.env("CLAUDE_PID", pid.to_string());
         }
@@ -67,6 +69,7 @@ impl Session {
     // A hook gives Claude Code no answer and the person no error.
     fn hook(&self, event: &str, mut input: Value) {
         input["cwd"] = json!(self.folder);
+        input["prompt_id"] = json!(format!("turn-{}", self.turn.get()));
         let out = self.ag(&["mail", "hook", event], &input);
         assert_ok(&out);
         assert!(out.stdout.is_empty(), "{event}: {out:?}");
@@ -89,7 +92,13 @@ impl Session {
         self.hook("session-start", json!({"source": source}));
     }
 
+    // A prompt that the person types while a turn runs joins that turn.
+    fn typed(&self, text: &str) {
+        self.hook("prompt", json!({"prompt": text}));
+    }
+
     fn prompt(&self, text: &str) {
+        self.turn.set(self.turn.get() + 1);
         self.hook("prompt", json!({"prompt": text}));
     }
 
@@ -141,6 +150,42 @@ fn a_yes_ends_the_block() {
     assert_eq!(s.state(), "blocked");
     s.answered(None);
     assert_eq!(s.state(), "working");
+    assert_eq!(s.kept(), 0);
+}
+
+// Claude Code hides an open dialog while the person types, so a prompt can
+// come before the answer. After a No to the main agent it is the first event.
+#[test]
+fn only_a_prompt_of_the_next_turn_answers_for_the_main_agent() {
+    let s = Session::new();
+    s.prompt("go");
+    s.asks(None);
+    s.notified("permission_prompt");
+    s.typed("and then this");
+    assert_eq!(s.state(), "blocked");
+    s.prompt("no, do that");
+    assert_eq!(s.state(), "working");
+    assert_eq!(s.kept(), 0);
+
+    s.notified("elicitation_dialog");
+    s.typed("and then this");
+    assert_eq!(s.state(), "blocked");
+    s.prompt("no, do that");
+    assert_eq!(s.state(), "working");
+}
+
+// The end of a turn names the work that goes on without it.
+#[test]
+fn no_agent_waits_when_nothing_runs() {
+    let s = Session::new();
+    s.prompt("go");
+    s.asks(Some(SUB));
+    s.notified("permission_prompt");
+    let runs = json!([{"id": SUB, "type": "subagent", "status": "running"}]);
+    s.hook("stop", json!({"background_tasks": runs}));
+    assert_eq!(s.state(), "blocked");
+    s.hook("stop", json!({"background_tasks": []}));
+    assert_eq!(s.state(), "idle");
     assert_eq!(s.kept(), 0);
 }
 
@@ -300,7 +345,7 @@ fn a_folder_that_takes_no_file_changes_nothing_else() {
 }
 
 // The end of each step of an agent runs a hook, so it asks the server only
-// when it ends a block. No word of the request is kept.
+// when it ends a block. Only the turn of a request is kept.
 #[test]
 fn an_ordinary_step_asks_no_server() {
     let mut s = Session::new();
@@ -308,7 +353,8 @@ fn an_ordinary_step_asks_no_server() {
     let mut read = 0;
     for session in std::fs::read_dir(s.waits()).unwrap() {
         for file in std::fs::read_dir(session.unwrap().path()).unwrap() {
-            assert!(std::fs::read(file.unwrap().path()).unwrap().is_empty());
+            let held = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            assert_eq!(held, "turn-0");
             read += 1;
         }
     }

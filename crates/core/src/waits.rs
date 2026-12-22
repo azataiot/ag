@@ -1,7 +1,7 @@
 // Which agents of a Claude Code session wait on their person. The hooks of
 // one session run as separate commands, and its main agent and subagents ask
-// at the same time, so a folder of the session holds one empty file for each
-// that waits. A second mark says that the server was told of the block. Each
+// at the same time, so a folder of the session holds one file for each that
+// waits, with the id of the turn that it asked in. A second mark says that the server was told of the block. Each
 // name starts with the process of Claude Code, so what a killed session left
 // behind counts no more.
 //
@@ -32,16 +32,16 @@ impl Waits {
     }
 
     /// An agent asks: a subagent by its id, or the main agent.
-    pub fn asks(&self, agent: Option<&str>) {
+    pub fn asks(&self, agent: Option<&str>, turn: &str) {
         if let Some(who) = who(agent) {
-            self.put(&format!("waits.{who}"));
+            self.put(&format!("waits.{who}"), turn);
         }
     }
 
     /// A dialog of an MCP server is open. Which agent it belongs to is not
     /// known.
-    pub fn dialog(&self) {
-        self.put(&format!("waits.{DIALOG}"));
+    pub fn dialog(&self, turn: &str) {
+        self.put(&format!("waits.{DIALOG}"), turn);
     }
 
     /// The agent goes on, or ended. Says whether it was known to wait.
@@ -53,6 +53,37 @@ impl Waits {
         self.take(&format!("waits.{DIALOG}"), false);
     }
 
+    /// The main agent is at a turn. What it asked in another turn is over,
+    /// and so is a dialog when the person began the turn. A prompt can also
+    /// join the turn that waits, and then nothing is.
+    pub fn at_turn(&self, turn: &str, by_person: bool) {
+        let Some((folder, own)) = &self.session else {
+            return;
+        };
+        for who in [Some(MAIN), by_person.then_some(DIALOG)]
+            .into_iter()
+            .flatten()
+        {
+            let file = folder.join(format!("{own}.waits.{who}"));
+            let asked = std::fs::read_to_string(&file).unwrap_or_default();
+            if !turn.is_empty() && !asked.is_empty() && asked != turn {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
+
+    /// No agent of the process runs, so none waits.
+    pub fn nobody(&self) {
+        let Some((folder, own)) = &self.session else {
+            return;
+        };
+        for (name, pid, mark) in marks(folder) {
+            if pid == *own && mark.starts_with("waits.") {
+                let _ = std::fs::remove_file(folder.join(name));
+            }
+        }
+    }
+
     pub fn anyone(&self) -> bool {
         self.live().iter().any(|mark| mark.starts_with("waits."))
     }
@@ -62,7 +93,7 @@ impl Waits {
     }
 
     pub fn tell(&self) {
-        self.put("blocked");
+        self.put("blocked", "");
     }
 
     pub fn untell(&self) {
@@ -99,11 +130,11 @@ impl Waits {
         }
     }
 
-    fn put(&self, mark: &str) {
+    fn put(&self, mark: &str, text: &str) {
         if let Some((folder, pid)) = &self.session
             && crate::fs_util::ensure_private_dir(folder).is_ok()
         {
-            let _ = std::fs::write(folder.join(format!("{pid}.{mark}")), "");
+            let _ = std::fs::write(folder.join(format!("{pid}.{mark}")), text);
         }
     }
 

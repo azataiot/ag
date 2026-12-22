@@ -1289,6 +1289,25 @@ fn agent_of(input: &[u8]) -> Option<Option<String>> {
     Some(id.map(str::to_string))
 }
 
+// The turn that an event is of: the id of the prompt that began it.
+fn turn_of(input: &[u8]) -> String {
+    serde_json::from_slice::<serde_json::Value>(input)
+        .ok()
+        .and_then(|input| Some(input.get("prompt_id")?.as_str()?.to_string()))
+        .unwrap_or_default()
+}
+
+// Whether an agent can still run when the main agent stops: the event lists
+// the work that goes on. A Claude Code that gives no list does not say.
+fn agents_run(input: &[u8]) -> Option<bool> {
+    let input: serde_json::Value = serde_json::from_slice(input).ok()?;
+    let tasks = input.get("background_tasks")?.as_array()?;
+    Some(tasks.iter().any(|task| {
+        let kind = task.get("type").and_then(|kind| kind.as_str());
+        !matches!(kind, Some("shell" | "monitor"))
+    }))
+}
+
 // The prompt by which Claude Code tells the main agent that background work
 // ended names each of them. It is the only event for an agent that its
 // person stopped.
@@ -1336,7 +1355,7 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
     let waits = remote.waits();
     match event {
         HookEvent::Asks => {
-            waits.asks(agent_of(input).flatten().as_deref());
+            waits.asks(agent_of(input).flatten().as_deref(), &turn_of(input));
             return Ok(Vec::new());
         }
         // This runs after each step of an agent, so it asks the server only
@@ -1349,12 +1368,10 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
             return Ok(Vec::new());
         }
         HookEvent::Prompt => {
-            waits.answered(None);
-            match ended_agents(input) {
-                Some(ended) => ended.iter().for_each(|agent| {
-                    waits.answered(Some(agent));
-                }),
-                None => waits.dialog_closed(),
+            let ended = ended_agents(input);
+            waits.at_turn(&turn_of(input), ended.is_none());
+            for agent in ended.iter().flatten() {
+                waits.answered(Some(agent));
             }
             unblocked(remote, &waits, "working", at)?;
             return Ok(Vec::new());
@@ -1363,13 +1380,12 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
             match notified(input) {
                 Some(("blocked", note)) => {
                     if note != Some(PERMISSION) {
-                        waits.dialog();
+                        waits.dialog(&turn_of(input));
                     }
                     blocked(remote, &waits, note, at)?;
                 }
                 Some((state, _)) => {
                     waits.answered(None);
-                    waits.dialog_closed();
                     unblocked(remote, &waits, state, at)?;
                 }
                 None => {}
@@ -1383,7 +1399,11 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
         }
         HookEvent::Stop => {
             waits.answered(None);
-            waits.dialog_closed();
+            match agents_run(input) {
+                Some(true) => {}
+                Some(false) => waits.nobody(),
+                None => waits.dialog_closed(),
+            }
         }
         HookEvent::SessionStart => waits.sweep(),
     }

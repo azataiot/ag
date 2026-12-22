@@ -179,12 +179,13 @@ The block ends when every agent of the session has its answer. The main agent an
 | Yes, or a question answered | When the tool ends |
 | No to a subagent | At once |
 | No to the main agent | With your next prompt, since Claude Code 2.1.334 and older has no event for it |
-| A dialog of an MCP server | With the turn or your next prompt, since the event does not say which agent asked |
+| A prompt you type before you answer | It does not end the block |
+| A dialog of an MCP server | When the turn ends and no subagent runs, or with your next prompt, since the event does not say which agent asked |
 | A subagent that you stop | When the main agent hears of it |
 
 A pi session is blocked while an extension asks you something and the agent runs.
 
-Who waits is noted in `~/.ag/waits/` as empty files, and no text of a request is kept or sent. Where ag cannot write there, and with the hook entries of an ag before these, a block ends with the turn or your next prompt. Run `ag mail hooks --all` again after an update to get the entries.
+Who waits is noted in `~/.ag/waits/` with the ID of the turn, and no text of a request is kept or sent. Where ag cannot write there, and with the hook entries of an ag before these, a block ends with the turn or your next prompt. Run `ag mail hooks --all` again after an update to get the entries.
 
 #### At the start of a session
 
