@@ -850,6 +850,34 @@ fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
     }
     assert!(looked > 0);
 
+    // A session is idle when it starts, and stays as it was when it compacts
+    // or when an older extension does not say which of the two it is.
+    let state = || {
+        let agents = api.ok("GET", "/p/demo/agents", &ana, json!({}));
+        let all = agents.as_array().unwrap();
+        let agent = all.iter().find(|a| a["name"] == "hooked").unwrap();
+        agent["state"].as_str().unwrap().to_string()
+    };
+    for (source, after) in [
+        (Some("startup"), "idle"),
+        (Some("resume"), "idle"),
+        (Some("compact"), "working"),
+        (Some("reload"), "working"),
+        (None, "working"),
+    ] {
+        text(&hook("prompt"));
+        let input = json!({"cwd": folder.to_str().unwrap(), "source": source});
+        text(&hook_with("session-start", input));
+        assert_eq!(state(), after, "{source:?}");
+    }
+    // Outside a project there is no mail to read, and a state all the same.
+    text(&hook("prompt"));
+    text(&hook_with(
+        "stop",
+        json!({"cwd": sb.root.to_str().unwrap()}),
+    ));
+    assert_eq!(state(), "idle");
+
     // A session that starts, or compacts, reads the captain's log of the
     // rooms it leads, even with no mail.
     assert_eq!(text(&hook("session-start")).trim(), "");

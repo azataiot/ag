@@ -530,7 +530,7 @@ impl Db {
             .map_err(sql)
     }
 
-    // A session's hooks say what it is doing, for every name it holds.
+    // A session's hooks say what it is doing, for it and every name it holds.
     pub fn set_agent_state(
         &self,
         by: &Actor,
@@ -553,14 +553,21 @@ impl Db {
         if let Some(folder) = folder {
             check_text(folder, "folder", 4_000, false)?;
         }
-        let changed = self
-            .conn
+        let at = now();
+        let tx = self.conn.unchecked_transaction().map_err(sql)?;
+        tx.execute(
+            "UPDATE sessions SET state = ?2, state_note = ?3, state_at = ?4 WHERE id = ?1",
+            params![session, state, note, at],
+        )
+        .map_err(sql)?;
+        let changed = tx
             .execute(
                 "UPDATE agent_names SET state = ?2, state_note = ?3, state_at = ?4,
                  folder = COALESCE(?5, folder) WHERE session_id = ?1",
-                params![session, state, note, now(), folder],
+                params![session, state, note, at, folder],
             )
             .map_err(sql)?;
+        tx.commit().map_err(sql)?;
         // An agent that stopped listening may have mail that waits for it.
         if state == "gone" || state == "idle" {
             self.wake_waiting(by, session)?;

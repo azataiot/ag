@@ -1285,15 +1285,44 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
         remote.set_agent_state(state, note, at)?;
         return Ok(Vec::new());
     }
-    let Some(project) = here(folder) else {
-        return Ok(Vec::new());
+    let lines = match here(folder) {
+        Some(project) => handed(remote, &project, event)?,
+        None => Vec::new(),
     };
+    // After the mail, so that none of it wakes an agent that just got it.
+    let idle = match event {
+        HookEvent::Stop => lines.is_empty(),
+        _ => starts(input),
+    };
+    if idle {
+        remote.set_agent_state("idle", None, at)?;
+    }
+    Ok(lines)
+}
+
+// Whether the session is at its start. After a compaction or a reload it goes
+// on with what it did, and an older extension of pi does not say which it is.
+fn starts(input: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(input)
+        .ok()
+        .and_then(|input| {
+            Some(!matches!(
+                input.get("source")?.as_str()?,
+                "compact" | "reload"
+            ))
+        })
+        .unwrap_or(false)
+}
+
+// The mail and the logs that a session gets when it starts, or the mail that
+// keeps it going when it stops.
+fn handed(remote: &Remote, project: &str, event: HookEvent) -> Result<Vec<String>> {
     let filter = MailFilter {
         unread: true,
         ..Default::default()
     };
     let new: Vec<InboxItem> = remote
-        .mail_inbox(&project, &filter, 0)?
+        .mail_inbox(project, &filter, 0)?
         .into_iter()
         .filter(|item| item.delivered_at.is_none())
         .collect();
@@ -1301,13 +1330,12 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
         new.iter().partition(|item| item.addressed);
     // Mail only for context never keeps an agent from stopping.
     if matches!(event, HookEvent::Stop) && asks.is_empty() {
-        remote.set_agent_state("idle", None, at)?;
         return Ok(Vec::new());
     }
     // A session that starts, or starts again after compaction, reads the
     // logs of the rooms it leads, mail or none.
     let logs = match event {
-        HookEvent::SessionStart => led_logs(remote, &project),
+        HookEvent::SessionStart => led_logs(remote, project),
         _ => Vec::new(),
     };
     if asks.is_empty() && context.is_empty() {
@@ -1321,9 +1349,9 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
     for item in asks.iter().take(HOOK_MESSAGES) {
         handed.push(item.message.id);
     }
-    remote.mail_delivered(&project, &handed, "hook")?;
+    remote.mail_delivered(project, &handed, "hook")?;
     for id in &handed {
-        text.push(remote.mail_read(&project, *id)?.text);
+        text.push(remote.mail_read(project, *id)?.text);
     }
     let mut notes = Vec::new();
     if asks.len() > HOOK_MESSAGES {
@@ -1334,7 +1362,7 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
     }
     if !context.is_empty() {
         let ids: Vec<i64> = context.iter().map(|item| item.message.id).collect();
-        remote.mail_delivered(&project, &ids, "hook")?;
+        remote.mail_delivered(project, &ids, "hook")?;
         notes.push(format!(
             "{} new messages in your rooms are context, not asks of you: `ag mail inbox --unread` lists them.",
             context.len()

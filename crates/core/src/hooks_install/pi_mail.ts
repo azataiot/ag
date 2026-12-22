@@ -48,8 +48,8 @@ function run(kind: string, event: string, ctx: any, input: object): Promise<stri
   });
 }
 
-function hook(event: string, ctx: any): Promise<string> {
-  return run("mail", event, ctx, {});
+function hook(event: string, ctx: any, input: object = {}): Promise<string> {
+  return run("mail", event, ctx, input);
 }
 
 // The mail text in a hook's output: the reason of a stop, or the context
@@ -66,8 +66,8 @@ function mail(out: string): string | undefined {
 }
 
 export default function (pi: any) {
-  pi.on("session_start", async (_event: any, ctx: any) => {
-    const text = mail(await hook("session-start", ctx));
+  pi.on("session_start", async (event: any, ctx: any) => {
+    const text = mail(await hook("session-start", ctx, { source: event?.reason ?? "startup" }));
     if (text) {
       pi.sendMessage({ customType: "ag-mail", content: text, display: true }, { deliverAs: "nextTurn" });
     }
@@ -76,7 +76,7 @@ export default function (pi: any) {
   // After compaction the session reads the logs of the rooms it leads
   // again, as Claude Code and Codex do through their session start hook.
   pi.on("session_compact", async (_event: any, ctx: any) => {
-    const text = mail(await hook("session-start", ctx));
+    const text = mail(await hook("session-start", ctx, { source: "compact" }));
     if (text) {
       pi.sendMessage({ customType: "ag-mail", content: text, display: true }, { deliverAs: "nextTurn" });
     }

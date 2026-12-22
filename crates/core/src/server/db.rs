@@ -71,7 +71,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 21;
+const VERSION: i64 = 22;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -741,8 +741,16 @@ CREATE TABLE message_notes (
 );
 ";
 
+// Version 22: what a session's hooks last said it does, also when it holds
+// no mail name.
+const SESSION_STATE: &str = "
+ALTER TABLE sessions ADD COLUMN state TEXT;
+ALTER TABLE sessions ADD COLUMN state_note TEXT;
+ALTER TABLE sessions ADD COLUMN state_at INTEGER;
+";
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 21] = [
+const STEPS: [&str; 22] = [
     SCHEMA,
     ACCESS,
     PLACE,
@@ -764,6 +772,7 @@ const STEPS: [&str; 21] = [
     NOTE_GRANTS,
     NOTE_PROPOSALS,
     MESSAGE_NOTES,
+    SESSION_STATE,
 ];
 
 pub struct Db {
@@ -817,6 +826,10 @@ pub struct Session {
     pub branch: Option<String>,
     pub head: Option<String>,
     pub placed_at: Option<i64>,
+    // What its hooks last said it does, why, and when, once they have.
+    pub state: Option<String>,
+    pub state_note: Option<String>,
+    pub state_at: Option<i64>,
 }
 
 // What an agent's hook tells the server when its session starts.
@@ -1361,7 +1374,8 @@ impl Db {
 
 const SESSION_SELECT: &str =
     "SELECT s.id, p.name, s.agent, s.machine, s.harness_session, s.project,
-    s.started_at, s.last_seen_at, s.ended_at, s.worktree, s.branch, s.head, s.placed_at
+    s.started_at, s.last_seen_at, s.ended_at, s.worktree, s.branch, s.head, s.placed_at,
+    s.state, s.state_note, s.state_at
     FROM sessions s JOIN people p ON p.id = s.person_id";
 
 fn session_row(row: &rusqlite::Row) -> rusqlite::Result<Session> {
@@ -1379,6 +1393,9 @@ fn session_row(row: &rusqlite::Row) -> rusqlite::Result<Session> {
         branch: row.get(10)?,
         head: row.get(11)?,
         placed_at: row.get(12)?,
+        state: row.get(13)?,
+        state_note: row.get(14)?,
+        state_at: row.get(15)?,
     })
 }
 
@@ -1625,6 +1642,35 @@ mod tests {
             (0, "s1".into(), "resume".into(), 1, "/src/demo".into())
         );
         assert!(db.agent_name("demo", "codex").unwrap().is_some());
+    }
+
+    #[test]
+    fn the_session_state_step_keeps_the_sessions_and_their_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("ag.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for (step, at) in STEPS.iter().zip(1..).take(21) {
+                conn.execute_batch(step).unwrap();
+                conn.pragma_update(None, "user_version", at).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO people (id, name, created_at) VALUES (1, 'Ana', 0);
+                 INSERT INTO sessions (id, person_id, agent, machine, project, started_at,
+                 last_seen_at) VALUES ('s1', 1, 'claude', 'dev', 'demo', 3, 4);
+                 INSERT INTO agent_names (project, name, person_id, session_id, state, state_note,
+                 state_at, created_at, bound_at)
+                 VALUES ('demo', 'lead', 1, 's1', 'blocked', 'asks a question', 5, 0, 0);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let session = db.session("s1").unwrap();
+        assert_eq!((session.started_at, session.last_seen_at), (3, 4));
+        assert_eq!((session.state, session.state_note), (None, None));
+        let name = db.agent_name("demo", "lead").unwrap().unwrap();
+        assert_eq!(name.state.as_deref(), Some("blocked"));
+        assert_eq!(name.state_at, Some(5));
     }
 
     #[test]

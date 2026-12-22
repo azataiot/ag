@@ -144,6 +144,36 @@ fn a_stale_holder_gives_its_name_up_to_its_persons_next_session() {
 }
 
 #[test]
+fn a_state_stays_with_its_session_when_the_name_moves() {
+    let db = Db::in_memory();
+    let ana = person(&db, "Ana");
+    let first = agent(&db, &ana, "claude");
+    let state = |who: &Actor| {
+        let session = db.session(who.session_id().unwrap()).unwrap();
+        (session.state, session.state_note)
+    };
+    let said = |state: &str, note: Option<&str>| (Some(state.into()), note.map(str::to_string));
+
+    // Without a name too.
+    db.set_agent_state(&first, "blocked", Some("asks a question"), None)
+        .unwrap();
+    assert_eq!(state(&first), said("blocked", Some("asks a question")));
+    db.name_agent(&first, "demo", "captain").unwrap();
+    assert_eq!(state(&first), said("blocked", Some("asks a question")));
+
+    db.set_agent_state(&first, "gone", None, None).unwrap();
+    let second = agent(&db, &ana, "claude");
+    db.name_agent(&second, "demo", "captain").unwrap();
+    assert_eq!(state(&second), (None, None));
+    db.set_agent_state(&second, "idle", None, None).unwrap();
+    db.set_agent_state(&first, "working", None, None).unwrap();
+    assert_eq!(state(&second), said("idle", None));
+    assert_eq!(state(&first), said("working", None));
+    let name = db.agent_name("demo", "captain").unwrap().unwrap();
+    assert_eq!(name.state.as_deref(), Some("idle"));
+}
+
+#[test]
 fn the_same_harness_session_takes_its_name_back() {
     let db = Db::in_memory();
     let ana = person(&db, "Ana");
