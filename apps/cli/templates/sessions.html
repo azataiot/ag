@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% import "work-rows.html" as w %}
+{% block main_class %} class="console" data-live{% endblock %}
+{% block content %}
+{% include "work-tabs.html" %}
+{% if let Some(f) = found %}
+<section aria-labelledby="working">
+<div class="sec"><h2 id="working">Live now</h2>{% if !f.working.is_empty() %}<span class="count">{{ f.working.len() }}</span>{% endif %}</div>
+{% if f.working.is_empty() %}
+<p class="calm">No agent session is live now. Sessions show here once their hooks start them.</p>
+{% else %}
+<ul class="list">{% for s in f.working %}{% call w::session_row(s) %}{% endcall %}{% endfor %}</ul>
+{% endif %}
+</section>
+
+<section aria-labelledby="lately">
+<div class="sec"><h2 id="lately">Lately</h2>{% if !f.lately.is_empty() %}<span class="count">{{ f.lately.len() }}</span>{% endif %}</div>
+{% if f.lately.is_empty() %}
+<p class="calm">No other session was seen in the last day.</p>
+{% else %}
+<ul class="list">{% for s in f.lately %}{% call w::session_row(s) %}{% endcall %}{% endfor %}</ul>
+{% endif %}
+</section>
+{% endif %}
+{% endblock %}

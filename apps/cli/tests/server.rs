@@ -2806,39 +2806,41 @@ fn an_agent_hands_a_task_to_a_person() {
     let refused = tool("add_task", serde_json::json!({"project": "demo"}));
     assert_eq!(refused["result"]["isError"], true, "{refused}");
 
-    // The board shows who works on what, in the projects each person reads.
-    let board = |token: &str, query: &str| {
+    // Work shows who works on what, in the projects each person reads.
+    let tasks = |token: &str, query: &str| {
         let mut response = http
-            .get(&format!("{}/board{query}", server.base))
+            .get(&format!("{}/work/tasks{query}", server.base))
             .header("Authorization", format!("Bearer {token}"))
             .call()
             .unwrap();
         let status = response.status().as_u16();
         (status, response.body_mut().read_to_string().unwrap())
     };
-    let (status, page) = board(&ana, "");
+    let (status, page) = tasks(&ana, "");
     assert_eq!(status, 200);
     assert!(page.contains("#2 Rotate the keys"), "{page}");
     assert!(page.contains("#1 Fix the login"), "{page}");
-    assert!(page.contains("Working now"), "{page}");
-    assert!(page.contains("href=\"/board?project=secret\""), "{page}");
-    let (_, page) = board(&ana, "?project=demo");
     assert!(
-        page.contains("href=\"/board?project=demo\" aria-current=\"page\""),
+        page.contains("href=\"/work/tasks?project=secret\""),
         "{page}"
     );
-    let (_, page) = board(&sam, "");
+    let (_, page) = tasks(&ana, "?project=demo");
+    assert!(
+        page.contains("href=\"/work/tasks?project=demo\" aria-current=\"page\""),
+        "{page}"
+    );
+    let (_, page) = tasks(&sam, "");
     assert!(!page.contains("Rotate"), "{page}");
-    assert!(!page.contains("/board?project=secret"), "{page}");
+    assert!(!page.contains("/work/tasks?project=secret"), "{page}");
     assert!(page.contains("merged"), "{page}");
-    assert_eq!(board(&sam, "?project=secret").0, 403);
+    assert_eq!(tasks(&sam, "?project=secret").0, 403);
     let mut home = http
         .get(&format!("{}/", server.base))
         .header("Authorization", format!("Bearer {ana}"))
         .call()
         .unwrap();
     let home = home.body_mut().read_to_string().unwrap();
-    assert!(home.contains("href=\"/board\""), "{home}");
+    assert!(home.contains("href=\"/work\""), "{home}");
 }
 
 #[test]
@@ -3453,7 +3455,7 @@ fn tags_show_as_chips_with_their_own_page_and_cards_in_the_web_view() {
     let doc = page("/p/demo/docs/dock");
     assert!(doc.contains(link), "{doc}");
     assert!(page("/p/demo/tasks/1").contains(link));
-    assert!(page("/board").contains(link));
+    assert!(page("/work/tasks").contains(link));
 
     // A search by a tag names the tag and finds its docs and tasks.
     let found = page("/search?q=%23osx");
@@ -3641,17 +3643,17 @@ fn a_runner_takes_a_run_over_the_api() {
         "{stopped}"
     );
 
-    let board = http
-        .get(&format!("{}/board", server.base))
+    let runs = http
+        .get(&format!("{}/work/runs", server.base))
         .header("Authorization", format!("Bearer {sam}"))
         .call()
         .unwrap()
         .body_mut()
         .read_to_string()
         .unwrap();
-    assert!(board.contains("Runs ended lately"), "{board}");
-    assert!(board.contains("Run 2: Write the docs"), "{board}");
-    assert!(board.contains("Runners"), "{board}");
+    assert!(runs.contains("Ended"), "{runs}");
+    assert!(runs.contains("Run 2: <bdi>Write the docs"), "{runs}");
+    assert!(runs.contains("Runners"), "{runs}");
 }
 
 #[test]
@@ -4211,11 +4213,8 @@ fn a_person_answers_an_agent_in_the_web_view() {
         approvals.contains(r#"action="/approvals/1/approve""#),
         "{approvals}"
     );
-    let board = page("/board");
-    assert!(
-        board.contains(r#"<h2 id="approvals">Waiting for a yes</h2>"#),
-        "{board}"
-    );
+    let work = page("/work");
+    assert!(work.contains("1 question waits for a yes"), "{work}");
     assert!(page("/").contains(r#"<li data-reason="permission">"#));
 
     // A post from another site is refused.
@@ -4262,7 +4261,7 @@ fn a_person_answers_an_agent_in_the_web_view() {
     assert_eq!(read["note"], "ship it");
 
     // A yes the agent has not used yet waits for no one: it leaves Waiting
-    // for a yes, on the page and on the board, and shows as answered.
+    // for a yes, on the page and on Work, and shows as answered.
     let approvals = page("/approvals");
     assert!(
         approvals.contains("No agent waits for a yes."),
@@ -4279,8 +4278,8 @@ fn a_person_answers_an_agent_in_the_web_view() {
     assert!(answered.contains("#1 git push origin main"), "{approvals}");
     assert!(answered.contains("approved by Ana: ship it"), "{approvals}");
     assert!(!approvals.contains(r#"action="/approvals/1/approve""#));
-    let board = page("/board");
-    assert!(!board.contains(r#"<h2 id="approvals">"#), "{board}");
+    let work = page("/work");
+    assert!(!work.contains("for a yes"), "{work}");
     let listed = call("list_approvals", serde_json::json!({"state": "pending"}));
     assert_eq!(
         listed["items"].as_array().map(Vec::len),
@@ -6518,7 +6517,7 @@ fn a_person_follows_tasks_and_runs_in_the_web_view() {
         "{task}"
     );
     assert!(task.contains(r#"href="/p/demo/runs/1""#), "{task}");
-    assert!(task.contains("Run 1: Fix the login"), "{task}");
+    assert!(task.contains("Run 1: <bdi>Fix the login</bdi>"), "{task}");
     // Sam does not hold it, so the page offers him nothing to do with it.
     assert!(!task.contains(r#"action="/p/demo/tasks/1/"#), "{task}");
     assert_eq!(get("/p/demo/tasks/9", &sam).0, 404);
@@ -6587,8 +6586,8 @@ fn a_person_follows_tasks_and_runs_in_the_web_view() {
     let (_, shown) = api("GET", "/p/demo/tasks/2", &ana, "");
     assert!(shown.contains(r#""state":"done""#), "{shown}");
 
-    // The lists, and the board's rows, link to the pages.
-    let tasks = page("/tasks", &sam);
+    // The lists link to the pages.
+    let tasks = page("/work/tasks", &sam);
     assert!(
         tasks.contains(r#"href="/p/demo/tasks/1">#1 Fix the login"#),
         "{tasks}"
@@ -6598,18 +6597,15 @@ fn a_person_follows_tasks_and_runs_in_the_web_view() {
         "{tasks}"
     );
     assert!(!tasks.contains("Rotate the keys"), "{tasks}");
-    assert!(page("/tasks", &ana).contains("#3 Rotate the keys"));
-    assert!(!page("/tasks?project=demo", &ana).contains("Rotate the keys"));
-    assert_eq!(get("/tasks?project=secret", &sam).0, 403);
-    let runs = page("/runs", &sam);
+    assert!(page("/work/tasks", &ana).contains("#3 Rotate the keys"));
+    assert!(!page("/work/tasks?project=demo", &ana).contains("Rotate the keys"));
+    assert_eq!(get("/work/tasks?project=secret", &sam).0, 403);
+    let runs = page("/work/runs", &sam);
     assert!(
-        runs.contains(r#"href="/p/demo/runs/1">Run 1: Fix the login"#),
+        runs.contains(r#"href="/p/demo/runs/1">Run 1: <bdi>Fix the login</bdi>"#),
         "{runs}"
     );
     assert!(runs.contains(r#"href="/p/demo/tasks/1">task #1"#), "{runs}");
-    let board = page("/board", &sam);
-    assert!(board.contains(r#"href="/p/demo/tasks/1""#), "{board}");
-    assert!(board.contains(r#"href="/p/demo/runs/1""#), "{board}");
 
     // The run's page shows its output to Ana, with where the next part
     // starts, and only the rest of it to Sam.
@@ -6921,7 +6917,7 @@ fn the_agents_page_shows_who_works_where_in_the_projects_one_reads() {
             started["session"].as_str().unwrap().to_string(),
         )
     };
-    let (codex, _) = start_session("codex", "mac", "demo");
+    let (codex, scout) = start_session("codex", "mac", "demo");
     call(
         "PUT",
         &codex,
@@ -6953,7 +6949,7 @@ fn the_agents_page_shows_who_works_where_in_the_projects_one_reads() {
 
     let page = |token: &str, query: &str| {
         let mut response = http
-            .get(&url(&format!("/agents{query}")))
+            .get(&url(&format!("/work/sessions{query}")))
             .header("Authorization", token)
             .call()
             .unwrap();
@@ -6968,7 +6964,9 @@ fn the_agents_page_shows_who_works_where_in_the_projects_one_reads() {
         .unwrap()
         .to_string();
     assert!(
-        working.contains(r#"<a href="/p/demo/mail">@scout</a>"#),
+        working.contains(&format!(
+            r#"<a href="/work/sessions/{scout}" dir="auto">@scout</a>"#
+        )),
         "{working}"
     );
     assert!(working.contains(">codex, on mac</span>"), "{working}");
@@ -6978,10 +6976,8 @@ fn the_agents_page_shows_who_works_where_in_the_projects_one_reads() {
         working.contains(r#"<span class="badge attn">blocked</span>"#),
         "{working}"
     );
-    assert!(
-        working.contains("#1 Fix the lexer · waiting on a review"),
-        "{working}"
-    );
+    assert!(working.contains(">#1 Fix the lexer</a>"), "{working}");
+    assert!(working.contains(">waiting on a review</span>"), "{working}");
     assert!(working.contains(">on dev</span>"), "{working}");
     assert!(!working.contains(&gone_id), "{working}");
     let lately = shown.split(r#"<h2 id="lately">"#).nth(1).unwrap();
@@ -6992,13 +6988,13 @@ fn the_agents_page_shows_who_works_where_in_the_projects_one_reads() {
         "{lately}"
     );
     assert!(
-        shown.contains(r#"<a href="/agents" class="on" aria-current="page">Agents</a>"#),
+        shown.contains(r#"<a href="/work/sessions" class="on" aria-current="page">Sessions</a>"#),
         "{shown}"
     );
 
     let (_, shown) = page(&ana, "?project=secret");
     assert!(
-        shown.contains(r#">claude</a> <span class="row-meta-inline"></span>"#),
+        shown.contains(">claude</a></span>"),
         "one person and one machine need no name: {shown}"
     );
     assert!(!shown.contains("@scout"), "{shown}");

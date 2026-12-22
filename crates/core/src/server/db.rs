@@ -51,8 +51,8 @@ pub use notify::{MailNotify, Notice, NoticeCursor, Notices, NotifyChange, Notify
 pub use place::Place;
 pub use project_names::{MoveFailure, RENAME_KEY};
 pub use runs::{
-    BROWSER, Claimed, MAX_CHUNK, MAX_OUTPUT, NewRun, NewRunner, Run, RunEnd, RunFilter, RunLog,
-    RunState, RunWake, Runner, check_browser_endpoint,
+    BROWSER, Claimed, MAX_CHUNK, MAX_OUTPUT, MOST_RUNS, NewRun, NewRunner, Run, RunEnd, RunFilter,
+    RunLog, RunState, RunWake, Runner, check_browser_endpoint,
 };
 pub use secrets::{
     ExpiryChange, GLOBAL, NewSecretVersion, Rotation, SecretKind, SecretRead, SecretScope,
@@ -1265,7 +1265,7 @@ impl Db {
             // never ends it, so it cannot take a name from a live agent.
             if by.agent.is_some() && session.person == by.person {
                 return Err(Error::permission(format!(
-                    "an agent ends only its own session: {} ends {id} with `ag sessions end {id}` in their own terminal, or with End on the Agents page of the web console",
+                    "an agent ends only its own session: {} ends {id} with `ag sessions end {id}` in their own terminal, or with End on the session's page under Work, Sessions of the web console",
                     by.person
                 )));
             }

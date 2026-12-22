@@ -2,25 +2,46 @@
 {% import "work-rows.html" as w %}
 {% block main_class %} class="console" data-live{% endblock %}
 {% block content %}
-<p class="sub">{% if going.len() == 1 %}1 run is queued or going{% else %}{{ going.len() }} runs are queued or going{% endif %}{% if let Some(p) = project %} in {{ p }}{% endif %}. A run is an agent that a runner starts on someone's machine. Open one to follow its output.</p>
 {% include "work-tabs.html" %}
-
+{% if let Some(l) = lists %}
+{% if let Some(s) = l.stuck %}
+<div class="alert" role="alert"><p>{{ s.text() }}.</p></div>
+{% endif %}
 <section aria-labelledby="going">
-<div class="sec"><h2 id="going">Queued and going</h2>{% if !going.is_empty() %}<span class="count">{{ going.len() }}</span>{% endif %}</div>
-{% if going.is_empty() %}
+<div class="sec"><h2 id="going">Queued and going</h2>{% if !l.going.is_empty() %}<span class="count">{{ l.going.len() }}</span>{% endif %}</div>
+{% if l.going.is_empty() %}
 <p class="calm">No run is queued or going. Ask for one with <code>ag run</code>.</p>
 {% else %}
-<ul class="list">{% for r in going %}{% call w::run_row(r) %}{% endcall %}{% endfor %}</ul>
+<ul class="list">{% for r in l.going %}{% call w::run_row(r) %}{% endcall %}{% endfor %}</ul>
+{% endif %}
+</section>
+
+<section aria-labelledby="runners">
+<div class="sec"><h2 id="runners">Runners</h2>{% if !l.runners.is_empty() %}<span class="count">{{ l.runners.len() }}</span>{% endif %}</div>
+{% if l.runners.is_empty() %}
+<p class="calm">No runner works{% if let Some(p) = head.project %} for {{ p }}{% endif %}. A runner starts runs on someone's machine.</p>
+{% else %}
+<ul class="list">
+{%- for r in l.runners %}
+<li><div class="row" data-ui-key="work-runner" data-ui-item="{{ r.person }}/{{ r.name }}">
+<span class="row-main">
+<span class="row-title" dir="auto">{{ r.name }}</span>
+<span class="row-meta"><span>{% if r.online %}online{% else %}away{% endif %}</span><span class="dot-sep" dir="auto">{{ r.person }}</span><span class="dot-sep">{{ r.harnesses }}</span>{% if !r.projects.is_empty() %}<span class="dot-sep" dir="auto">{{ r.projects }}</span>{% endif %}<span class="dot-sep" title="{{ r.seen.full }}">seen {{ r.seen.short }}</span></span>
+</span>
+</div></li>
+{%- endfor %}
+</ul>
 {% endif %}
 </section>
 
 <section aria-labelledby="ended">
-<div class="sec"><h2 id="ended">Ended</h2>{% if ended_total > 0 %}<span class="count">{{ ended_total }}</span>{% endif %}</div>
-{% if ended.is_empty() %}
+<div class="sec"><h2 id="ended">Ended</h2>{% if !l.ended.is_empty() %}<span class="count">{{ l.ended.len() }}{% if l.cut %}+{% endif %}</span>{% endif %}</div>
+{% if l.ended.is_empty() %}
 <p class="calm">No run has ended yet.</p>
 {% else %}
-<ul class="list">{% for r in ended %}{% call w::run_row(r) %}{% endcall %}{% endfor %}</ul>
-{% if ended_total > ended.len() %}<p class="calm">The {{ ended.len() }} that ended last show here.</p>{% endif %}
+<ul class="list">{% for r in l.ended %}{% call w::run_row(r) %}{% endcall %}{% endfor %}</ul>
+{% if l.cut %}<p class="calm">Only the newest runs show here.</p>{% endif %}
 {% endif %}
 </section>
+{% endif %}
 {% endblock %}

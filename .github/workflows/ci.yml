@@ -100,6 +100,8 @@ jobs:
           grep -q '1 passed;' "$log"
           AG_SCREENSHOTS="$RUNNER_TEMP/screenshots" cargo test -p ag-cli --test look -- --ignored --exact every_page_fits_a_phone_and_a_desktop_in_a_browser | tee "$log"
           grep -q '1 passed;' "$log"
+          cargo test -p ag-cli --test work -- --ignored --exact a_folded_project_stays_so_and_its_blocked_session_shows_in_a_browser | tee "$log"
+          grep -q '1 passed;' "$log"
           cargo test -p ag-cli --test look -- --ignored --exact the_page_says_when_it_is_cut_off_and_the_sidebar_comes_back_in_a_browser | tee "$log"
           grep -q '1 passed;' "$log"
       - name: Keep the layout screenshots

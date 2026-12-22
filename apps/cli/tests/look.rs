@@ -12,10 +12,10 @@ const DAY: u64 = 24 * 3600;
 // The pages a person goes to by themselves.
 const PAGES: [(&str, &str); 20] = [
     ("inbox", "/"),
-    ("board", "/board"),
-    ("tasks", "/tasks"),
-    ("agents", "/agents"),
-    ("runs", "/runs"),
+    ("work", "/work"),
+    ("tasks", "/work/tasks"),
+    ("sessions", "/work/sessions"),
+    ("runs", "/work/runs"),
     ("approvals", "/approvals"),
     ("mail", "/mail"),
     ("project", "/p/alpha"),
@@ -51,10 +51,10 @@ const INNER: [(&str, &str); 12] = [
 
 // An address that carries a filter, and the choice its page must show.
 const FILTERED: [(&str, &str, &str); 7] = [
-    ("board-alpha", "/board?project=alpha", "alpha"),
-    ("tasks-alpha", "/tasks?project=alpha", "alpha"),
-    ("agents-alpha", "/agents?project=alpha", "alpha"),
-    ("runs-alpha", "/runs?project=alpha", "alpha"),
+    ("work-alpha", "/work?project=alpha", "alpha"),
+    ("tasks-alpha", "/work/tasks?project=alpha", "alpha"),
+    ("sessions-alpha", "/work/sessions?project=alpha", "alpha"),
+    ("runs-alpha", "/work/runs?project=alpha", "alpha"),
     ("mail-alpha", "/mail?project=alpha", "alpha"),
     ("feedback-handled", "/feedback?state=handled", "Handled"),
     ("project-plans", "/p/alpha?type=plan", "plan"),
@@ -213,16 +213,16 @@ fn seed_work(server: &TestServer, sam: &str) {
     let ana = server.token.as_str();
     let post = |path: &str, token: &str, body: Value| call(server, "POST", path, token, body);
     let put = |path: &str, token: &str, body: Value| call(server, "PUT", path, token, body);
-    let session = |name: &str, project: &str, state: &str| {
+    let session = |name: &str, project: &str, room: Option<&str>, state: Value| {
         let body = json!({"agent": "claude", "machine": "laptop"});
         let started = post("/sessions", ana, body);
         let token = started["token"].as_str().unwrap().to_string();
         put(
             &format!("/p/{project}/agents/{name}"),
             &token,
-            json!({"description": "Works on the export"}),
+            json!({"description": "Works on the export", "room": room}),
         );
-        post("/agents/state", &token, json!({"state": state}));
+        post("/agents/state", &token, state);
         token
     };
     for (project, room) in [("alpha", "build-room"), ("beta", "export-room")] {
@@ -250,22 +250,29 @@ fn seed_work(server: &TestServer, sam: &str) {
         let body = json!({"title": title, "body": "It must open in a sheet."});
         post(&format!("/p/{project}/tasks"), ana, body);
     }
-    let lead = session("lead", "alpha", "blocked");
-    let writer = session("writer", "beta", "blocked");
-    session("tester", "alpha", "working");
+    let blocked =
+        json!({"state": "blocked", "note": "Claude needs your permission to run git push"});
+    let working = json!({"state": "working"});
+    let lead = session("lead", "alpha", Some("build-room"), blocked);
+    let writer = session("writer", "beta", None, json!({"state": "blocked"}));
+    let builder = session("builder", "alpha", Some("build-room"), working.clone());
+    let importer = session("importer", "beta", None, working.clone());
+    session("tester", "alpha", None, working);
     post("/p/alpha/tasks/1/claim", &lead, json!({}));
+    post("/p/alpha/tasks/2/claim", &builder, json!({}));
+    post("/p/beta/tasks/3/claim", &importer, json!({}));
     post(
         "/runners",
         ana,
         json!({"name": "laptop", "harnesses": ["claude"], "projects": ["alpha"]}),
     );
-    let run = |prompt: &str| {
-        let body = json!({"project": "alpha", "prompt": prompt});
+    let run = |prompt: &str, machine: Option<&str>| {
+        let body = json!({"project": "alpha", "prompt": prompt, "machine": machine});
         post("/runs", ana, body);
     };
-    run("Fix the export");
+    run("Fix the export", None);
     post("/runners/laptop/claim?wait=1", ana, json!({}));
-    run("Test the export");
+    run("Test the export", Some("tower"));
     post(
         "/feedback",
         &writer,
@@ -309,7 +316,13 @@ fn every_page_answers_at_its_address() {
 fn every_page_fits_a_phone_and_a_desktop_in_a_browser() {
     let mut pages: Vec<Value> = PAGES.iter().chain(&INNER).map(|p| json!(p)).collect();
     pages.extend(FILTERED.iter().map(|p| json!(p)));
-    Store::full().in_a_browser("pages.cjs", &[&json!(pages).to_string()]);
+    let store = Store::full();
+    let (_, work) = store.page("/work");
+    let lead = &work[..work.find(">@lead</a>").unwrap()];
+    let session = links(lead).pop().unwrap();
+    pages.push(json!(("session", session)));
+    pages.push(json!(("session-end", format!("{session}/end"))));
+    store.in_a_browser("pages.cjs", &[&json!(pages).to_string()]);
 }
 
 #[test]
@@ -333,7 +346,7 @@ fn every_page_is_at_most_two_steps_from_the_sidebar() {
     let store = Store::full();
     let (_, start) = store.page("/");
     let side = &start[start.find("<aside").unwrap()..start.find("</aside>").unwrap()];
-    let (settings, work) = (store.page("/settings").1, store.page("/board").1);
+    let (settings, work) = (store.page("/settings").1, store.page("/work").1);
     let near: Vec<&str> = [side, &settings, &work]
         .into_iter()
         .flat_map(links)

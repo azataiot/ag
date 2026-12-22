@@ -1,13 +1,15 @@
 <nav class="tabs-line" aria-label="Work">
-{%- for (section, name) in [("board", "Board"), ("tasks", "Tasks"), ("agents", "Agents"), ("runs", "Runs")] %}
-<a href="/{{ section }}{% if let Some(p) = project %}?project={{ p }}{% endif %}"{% if layout.section == *section %} class="on" aria-current="page"{% endif %}>{{ name }}</a>
+{%- for t in head.tabs %}
+<a href="{{ t.href }}"{% if t.on %} class="on" aria-current="page"{% endif %}>{{ t.name }}</a>
 {%- endfor %}
 </nav>
-{%- if projects.len() > 1 || project.is_some() %}
+{%- if !head.projects.is_empty() %}
 <nav class="chips" aria-label="Project">
-<a class="chip{% if project.is_none() %} on{% endif %}" href="/{{ layout.section }}"{% if project.is_none() %} aria-current="page"{% endif %}>All projects</a>
-{%- for p in projects %}
-<a class="chip{% if project.as_deref() == Some(p.as_str()) %} on{% endif %}" href="/{{ layout.section }}?project={{ p }}"{% if project.as_deref() == Some(p.as_str()) %} aria-current="page"{% endif %}>{{ p }}</a>
+{%- for p in head.projects %}
+<a class="chip{% if p.on %} on{% endif %}" href="{{ p.href }}"{% if p.on %} aria-current="page"{% endif %}>{{ p.name }}</a>
 {%- endfor %}
 </nav>
 {%- endif %}
+{%- for f in head.failed %}
+<div class="alert" role="alert"><p>{{ f.source }} could not be read, so this page may be incomplete:</p><ul>{% for w in f.why %}<li>{{ w }}</li>{% endfor %}</ul></div>
+{%- endfor %}

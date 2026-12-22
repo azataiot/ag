@@ -690,7 +690,7 @@ fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
     let folder = sb.root.join("work");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("ag.toml"), "[project]\nname = \"demo\"\n").unwrap();
-    let hook = |event: &str| {
+    let hook_with = |event: &str, input: Value| {
         use std::io::Write;
         let mut command = sb.command(
             env!("CARGO_BIN_EXE_ag"),
@@ -705,7 +705,6 @@ fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let input = json!({"cwd": folder.to_str().unwrap(), "hook_event_name": event});
         child
             .stdin
             .take()
@@ -713,6 +712,10 @@ fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
             .write_all(input.to_string().as_bytes())
             .unwrap();
         child.wait_with_output().unwrap()
+    };
+    let hook = |event: &str| {
+        let input = json!({"cwd": folder.to_str().unwrap(), "hook_event_name": event});
+        hook_with(event, input)
     };
     let setup = |args: &[&str]| {
         let mut command = sb.command(env!("CARGO_BIN_EXE_ag"), "dev", &folder, args);
@@ -776,6 +779,76 @@ fn an_agent_uses_ag_mail_over_mcp_and_hooks_hand_it_new_mail() {
         .find(|a| a["name"] == "hooked")
         .unwrap();
     assert_eq!(hooked["state"], "working", "{agents}");
+
+    // A notification blocks the agent only when it asks its person. The type
+    // gives the reason. The message may hold a secret, so it goes nowhere.
+    let cases = [
+        (
+            Some("permission_prompt"),
+            "blocked",
+            Some("waits for a permission"),
+        ),
+        (
+            Some("elicitation_dialog"),
+            "blocked",
+            Some("asks a question"),
+        ),
+        (
+            Some("elicitation_url_dialog"),
+            "blocked",
+            Some("asks you to open a link"),
+        ),
+        (Some("idle_prompt"), "idle", None),
+        (Some("auth_success"), "working", None),
+        (Some("elicitation_complete"), "working", None),
+        (Some("agent_completed"), "working", None),
+        (Some("a_later_type"), "working", None),
+        (None, "working", None),
+    ];
+    const MARK: &str = "marker-in-a-message";
+    for (kind, state, note) in cases {
+        text(&hook("prompt"));
+        let mut input = json!({
+            "session_id": "c-9",
+            "transcript_path": "/tmp/c-9.jsonl",
+            "cwd": folder.to_str().unwrap(),
+            "hook_event_name": "Notification",
+            "message": format!("Open https://example.test/?key={MARK}"),
+        });
+        if let Some(kind) = kind {
+            input["notification_type"] = json!(kind);
+        }
+        assert_eq!(text(&hook_with("notify", input)).trim(), "");
+        let agents = api.ok("GET", "/p/demo/agents", &ana, json!({}));
+        let agent = agents
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == "hooked")
+            .unwrap();
+        assert_eq!(agent["state"], state, "{kind:?}: {agent}");
+        assert_eq!(agent["state_note"].as_str(), note, "{kind:?}: {agent}");
+        let mut page = ureq::get(&format!("{}/work", server.base))
+            .header("Authorization", &format!("Bearer {ana}"))
+            .call()
+            .unwrap();
+        let html = page.body_mut().read_to_string().unwrap();
+        assert!(!html.contains(MARK), "{kind:?}: {html}");
+        if let Some(note) = note {
+            assert!(html.contains(note), "{kind:?}: {html}");
+        }
+    }
+    let mut looked = 0;
+    for file in std::fs::read_dir(&data_dir).unwrap() {
+        let path = file.unwrap().path();
+        if path.is_file() {
+            let held = std::fs::read(&path).unwrap();
+            let found = held.windows(MARK.len()).any(|w| w == MARK.as_bytes());
+            assert!(!found, "{}", path.display());
+            looked += usize::from(path.to_str().unwrap().contains("server.sqlite"));
+        }
+    }
+    assert!(looked > 0);
 
     // A session that starts, or compacts, reads the captain's log of the
     // rooms it leads, even with no mail.
@@ -3308,7 +3381,7 @@ fn a_rooms_log_reads_well_wide_and_narrow_in_a_browser() {
 
 // An agent restarted and its earlier session, which never ended, still
 // holds its name: the new session may not end it or take the name, but its
-// person ends it on the Agents page, and then the name is the new session's.
+// person ends it on its own page in Work, and then the name is the new session's.
 #[test]
 fn a_person_ends_a_stale_session_so_the_agents_next_session_takes_its_name() {
     let sb = Sandbox::new();
@@ -3379,7 +3452,7 @@ fn a_person_ends_a_stale_session_so_the_agents_next_session_takes_its_name() {
             .http
             .post(&url("/sign-in"))
             .header("Origin", &server.base)
-            .send_form([("token", token), ("next", "/agents")])
+            .send_form([("token", token), ("next", "/work")])
             .unwrap();
         signed
             .headers()
@@ -3393,29 +3466,26 @@ fn a_person_ends_a_stale_session_so_the_agents_next_session_takes_its_name() {
             .to_string()
     };
     let cookie = sign_in(&ana);
-    let mut got = api
-        .http
-        .get(&url("/agents"))
-        .header("Cookie", &cookie)
-        .call()
-        .unwrap();
-    assert_eq!(got.status().as_u16(), 200);
-    let page = got.body_mut().read_to_string().unwrap();
-    assert!(
-        page.contains(&format!(r#"action="/agents/{before_id}/end""#)),
-        "{page}"
-    );
-    assert!(
-        !page.contains(&format!(r#"action="/agents/{bos_id}/end""#)),
-        "{page}"
-    );
+    let has_end = |id: &str| {
+        let mut got = api
+            .http
+            .get(&url(&format!("/work/sessions/{id}")))
+            .header("Cookie", &cookie)
+            .call()
+            .unwrap();
+        assert_eq!(got.status().as_u16(), 200);
+        let page = got.body_mut().read_to_string().unwrap();
+        page.contains(&format!(r#"href="/work/sessions/{id}/end""#))
+    };
+    assert!(has_end(&before_id));
+    assert!(!has_end(&bos_id));
     let end = |id: &str, origin: &str| {
         let got = api
             .http
-            .post(&url(&format!("/agents/{id}/end")))
+            .post(&url(&format!("/work/sessions/{id}/end")))
             .header("Cookie", &cookie)
             .header("Origin", origin)
-            .send_form([("x", "")])
+            .send_form([("confirm", id)])
             .unwrap();
         got.status().as_u16()
     };

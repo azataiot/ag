@@ -64,7 +64,7 @@ environment, never in a file inside the repo:
   AG_TOKEN=$(ag remote agent-token agy --project myapp --for 3d)
   AG_MACHINE=laptop
 The token prints alone on stdout; its session and expiry go to stderr. End
-the session early with `ag sessions` and the web view's Agents page.";
+the session early with `ag sessions` and the web view's Sessions page.";
 
 pub fn run(action: RemoteAction) -> Result<Vec<String>> {
     let dir = remote::dir()?;
@@ -214,8 +214,8 @@ pub enum SessionsAction {
     /// session of yours that stopped without ending, such as one that held
     /// its name when the agent restarted: the agent's next session then takes
     /// the name with `ag mail name <name>`. An agent ends only its own
-    /// session, with no id. The Agents page of the web console has the same
-    /// End button.
+    /// session, with no id. The session's page in the web console can
+    /// end it too.
     End {
         /// The session, as `ag sessions` lists it, such as s-622e4ab4160a6ae8
         session: Option<String>,

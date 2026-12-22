@@ -2,34 +2,34 @@
 {% import "work-rows.html" as w %}
 {% block main_class %} class="console" data-live{% endblock %}
 {% block content %}
-<p class="sub">{% if claimed.len() == 1 %}1 task is claimed{% else %}{{ claimed.len() }} tasks are claimed{% endif %} and {{ open.len() }} {% if open.len() == 1 %}waits{% else %}wait{% endif %} for someone{% if let Some(p) = project %} in {{ p }}{% endif %}. Open one to claim, hand off or finish it.</p>
 {% include "work-tabs.html" %}
-
+{% if let Some(l) = lists %}
 <section aria-labelledby="open">
-<div class="sec"><h2 id="open">Open</h2>{% if !open.is_empty() %}<span class="count">{{ open.len() }}</span>{% endif %}</div>
-{% if open.is_empty() %}
+<div class="sec"><h2 id="open">Open</h2>{% if !l.open.is_empty() %}<span class="count">{{ l.open.len() }}</span>{% endif %}</div>
+{% if l.open.is_empty() %}
 <p class="calm">No task waits for someone. Add one with <code>ag tasks add</code>.</p>
 {% else %}
-<ul class="list">{% for t in open %}{% call w::task_row(t) %}{% endcall %}{% endfor %}</ul>
+<ul class="list">{% for t in l.open %}{% call w::task_row(t) %}{% endcall %}{% endfor %}</ul>
 {% endif %}
 </section>
 
 <section aria-labelledby="claimed">
-<div class="sec"><h2 id="claimed">Claimed</h2>{% if !claimed.is_empty() %}<span class="count">{{ claimed.len() }}</span>{% endif %}</div>
-{% if claimed.is_empty() %}
+<div class="sec"><h2 id="claimed">Claimed</h2>{% if !l.claimed.is_empty() %}<span class="count">{{ l.claimed.len() }}</span>{% endif %}</div>
+{% if l.claimed.is_empty() %}
 <p class="calm">No one holds a task now.</p>
 {% else %}
-<ul class="list">{% for t in claimed %}{% call w::task_row(t) %}{% endcall %}{% endfor %}</ul>
+<ul class="list">{% for t in l.claimed %}{% call w::task_row(t) %}{% endcall %}{% endfor %}</ul>
 {% endif %}
 </section>
 
 <section aria-labelledby="done">
-<div class="sec"><h2 id="done">Done</h2>{% if done_total > 0 %}<span class="count">{{ done_total }}</span>{% endif %}</div>
-{% if done.is_empty() %}
+<div class="sec"><h2 id="done">Done</h2>{% if l.done_total > 0 %}<span class="count">{{ l.done_total }}</span>{% endif %}</div>
+{% if l.done.is_empty() %}
 <p class="calm">No task is done yet.</p>
 {% else %}
-<ul class="list">{% for t in done %}{% call w::task_row(t) %}{% endcall %}{% endfor %}</ul>
-{% if done_total > done.len() %}<p class="calm">The {{ done.len() }} done last show here. <code>ag tasks list --state done</code> lists them all.</p>{% endif %}
+<ul class="list">{% for t in l.done %}{% call w::task_row(t) %}{% endcall %}{% endfor %}</ul>
+{% if l.done_total > l.done.len() %}<p class="calm">The {{ l.done.len() }} done last show here. <code>ag tasks list --state done</code> lists them all.</p>{% endif %}
 {% endif %}
 </section>
+{% endif %}
 {% endblock %}

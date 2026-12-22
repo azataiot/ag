@@ -35,7 +35,7 @@ async function check() {
       return { left: Math.round(r.left), width: Math.round(r.width) };
     });
     let widths = null;
-    for (const [name, url] of [["inbox", "/"], ["project", "/p/demo"], ["search", "/search"], ["board", "/board"], ["tasks", "/tasks"], ["mail", "/mail"], ["doc", docPath]]) {
+    for (const [name, url] of [["inbox", "/"], ["project", "/p/demo"], ["search", "/search"], ["work", "/work"], ["tasks", "/work/tasks"], ["mail", "/mail"], ["doc", docPath]]) {
       await page.goto(base + url);
       const side = await page.locator("#ag_side").evaluate((el) => {
         const r = el.getBoundingClientRect();

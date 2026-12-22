@@ -5,11 +5,11 @@
 // page's script asks for what came after the part it has. A stop is a form
 // post from the run's page, checked as one of this site's own pages.
 
-use super::board::{RunRow, run_badge, run_row};
+use super::work::{self, Head, RunRow, View, ViewQuery, Work, run_badge, run_row};
 use super::{App, Shared, Viewer, blocking, home_crumb, project_crumb, render, same_origin};
 use crate::view::{self, Ago, Badge, Crumb, Layout};
 use ag_core::ErrorKind;
-use ag_core::server::db::{Level, Run, RunState};
+use ag_core::server::db::{Run, RunState};
 use askama::Template;
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -17,29 +17,37 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
-const ENDED_SHOWN: usize = 50;
-
-#[derive(Deserialize)]
-pub(super) struct ListQuery {
-    #[serde(default)]
-    project: Option<String>,
-}
-
 #[derive(Deserialize, Default)]
 pub(super) struct LogQuery {
     #[serde(default)]
     from: Option<i64>,
 }
 
+struct RunnerRow {
+    name: String,
+    person: String,
+    harnesses: String,
+    projects: String,
+    online: bool,
+    seen: Ago,
+}
+
+struct Lists {
+    going: Vec<RunRow>,
+    ended: Vec<RunRow>,
+    // Older runs than the ones listed are left out.
+    cut: bool,
+    runners: Vec<RunnerRow>,
+    stuck: Option<work::Stuck>,
+}
+
 #[derive(Template)]
 #[template(path = "runs.html")]
 struct RunsPage {
     layout: Layout,
-    project: Option<String>,
-    projects: Vec<String>,
-    going: Vec<RunRow>,
-    ended: Vec<RunRow>,
-    ended_total: usize,
+    head: Head,
+    // None when they could not be read.
+    lists: Option<Lists>,
 }
 
 // The output a viewer may follow: the part the server keeps, and where the
@@ -84,55 +92,48 @@ struct RunPage {
 pub(super) async fn list(
     State(app): Shared,
     viewer: Viewer,
-    Query(query): Query<ListQuery>,
+    Query(query): Query<ViewQuery>,
 ) -> Response {
-    blocking(move || render_list(&app, &viewer, query.project)).await
+    blocking(move || {
+        let work = match Work::read(&app, &viewer, query.project) {
+            Ok(work) => work,
+            Err(response) => return response,
+        };
+        let lists = work.runs.as_ref().map(|runs| lists(runs, &work));
+        let (layout, head) = work.head(View::Runs);
+        render(RunsPage {
+            layout,
+            head,
+            lists,
+        })
+    })
+    .await
 }
 
-fn render_list(app: &App, viewer: &Viewer, project: Option<String>) -> Response {
-    let reach = match app.reach(viewer) {
-        Ok(reach) => reach,
-        Err(e) => return app.fail_error(&e),
-    };
-    if let Some(p) = &project
-        && !reach.can(p, Level::Read)
-    {
-        return app.fail(
-            StatusCode::FORBIDDEN,
-            &format!("you may not read the project {p}"),
-        );
-    }
-    let projects = match ag_core::docs::projects(&app.home) {
-        Ok(all) => reach.readable(all),
-        Err(e) => return app.fail_error(&e),
-    };
-    let runs = match super::api::runs::list(app, viewer, project.as_deref(), Some("all")) {
-        Ok(found) => found,
-        Err(e) => return app.fail_error(&e),
-    };
-    let now = view::now();
-    let (ended, going): (Vec<&Run>, Vec<&Run>) = runs.iter().partition(|r| r.state.ended());
-    let ended_total = ended.len();
-    let mut going: Vec<RunRow> = going.into_iter().map(|r| run_row(now, r)).collect();
-    let mut ended: Vec<RunRow> = ended
-        .into_iter()
-        .take(ENDED_SHOWN)
-        .map(|r| run_row(now, r))
-        .collect();
+fn lists(runs: &work::Runs, work: &Work) -> Lists {
+    let now = work.now;
+    let mut going: Vec<RunRow> = runs.going.iter().map(|r| run_row(now, r)).collect();
+    let mut ended: Vec<RunRow> = runs.ended.iter().map(|r| run_row(now, r)).collect();
     view::tell_apart(going.iter_mut().chain(&mut ended).map(|r| &mut r.who));
-    let mut crumbs = vec![home_crumb()];
-    if let Some(p) = &project {
-        crumbs.push(project_crumb(p));
-    }
-    crumbs.push(Crumb::here("Runs"));
-    render(RunsPage {
-        layout: Layout::new("Runs", crumbs).headed().with_section("runs"),
-        project,
-        projects,
+    let runners = runs
+        .runners
+        .iter()
+        .map(|r| RunnerRow {
+            name: r.name.clone(),
+            person: r.person.clone(),
+            harnesses: r.harnesses.join(", "),
+            projects: r.projects.join(", "),
+            online: r.is_online(now),
+            seen: view::ago(now, r.last_seen_at),
+        })
+        .collect();
+    Lists {
         going,
         ended,
-        ended_total,
-    })
+        cut: runs.cut,
+        runners,
+        stuck: runs.stuck(now),
+    }
 }
 
 // The run, when it belongs to the project of the address.
@@ -193,10 +194,7 @@ fn render_run(
     let crumbs = vec![
         home_crumb(),
         project_crumb(project),
-        Crumb::link(
-            "Runs",
-            format!("/runs?project={}", super::query_value(project)),
-        ),
+        Crumb::link("Runs", View::Runs.href(Some(project))),
         Crumb::here(&format!("Run {id}")),
     ];
     let title = run.prompt.lines().next().unwrap_or_default().to_string();

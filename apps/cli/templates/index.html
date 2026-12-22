@@ -47,9 +47,9 @@
 </details>
 {% endif %}
 {% if let Some(n) = blocked %}{% if *n > 0 %}
-<p class="blocked"><b>{{ n }} blocked<span class="only-phone"> {% if *n == 1 %}session{% else %}sessions{% endif %}</span></b> <span class="only-wide">{% if *n == 1 %}session{% else %}sessions{% endif %} cannot continue</span> <a href="/agents#working"><span class="only-wide">See {% if *n == 1 %}it{% else %}them{% endif %} in </span>Work<span class="only-phone" aria-hidden="true">&nbsp;›</span></a></p>
+<p class="blocked"><b>{{ n }} blocked<span class="only-phone"> {% if *n == 1 %}session{% else %}sessions{% endif %}</span></b> <span class="only-wide">{% if *n == 1 %}session{% else %}sessions{% endif %} cannot continue</span> <a href="/work#blocked"><span class="only-wide">See {% if *n == 1 %}it{% else %}them{% endif %} in </span>Work<span class="only-phone" aria-hidden="true">&nbsp;›</span></a></p>
 {% endif %}{% else %}
-<p class="blocked"><span>The blocked sessions could not be counted.</span> <a href="/agents#working">See the agents</a></p>
+<p class="blocked"><span>The blocked sessions could not be counted.</span> <a href="/work">See Work</a></p>
 {% endif %}
 </section>
 {% endblock %}

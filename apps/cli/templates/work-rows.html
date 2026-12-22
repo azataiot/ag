@@ -1,8 +1,8 @@
 {% import "macros.html" as m %}
 {% macro task_row(t) %}
-<li><div class="row" data-ui-key="board-task" data-ui-item="{{ t.id }}">
+<li><div class="row" data-ui-key="work-task" data-ui-item="{{ t.id }}">
 <span class="row-main">
-<a class="row-title" dir="auto" href="/p/{{ t.project }}/tasks/{{ t.id }}">#{{ t.id }} {{ t.title }}</a>
+<a class="row-title is-exact" dir="auto" href="/p/{{ t.project }}/tasks/{{ t.id }}">#{{ t.id }} {{ t.title }}</a>
 <span class="row-meta"><span class="badge {{ t.badge.class }}">{{ t.badge.label }}</span><a href="/p/{{ t.project }}">{{ t.project }}</a>{% call m::by(t.who) %}{% endcall %}<span class="dot-sep" title="{{ t.when.full }}">{{ t.when.short }}</span>{% call m::tag_links(t.tags) %}{% endcall %}</span>
 {%- if let Some(note) = t.note %}
 <span class="snippet" dir="auto">{{ note }}</span>
@@ -12,13 +12,48 @@
 {% endmacro %}
 
 {% macro run_row(r) %}
-<li><div class="row" data-ui-key="board-run" data-ui-item="{{ r.id }}">
+<li><div class="row" data-ui-key="work-run" data-ui-item="{{ r.id }}">
 <span class="row-main">
-<a class="row-title" dir="auto" href="/p/{{ r.project }}/runs/{{ r.id }}">Run {{ r.id }}: {{ r.title }}</a>
+<a class="row-title is-exact" href="/p/{{ r.project }}/runs/{{ r.id }}">Run {{ r.id }}: <bdi>{{ r.title }}</bdi></a>
 <span class="row-meta"><span class="badge {{ r.badge.class }}">{{ r.badge.label }}</span><a href="/p/{{ r.project }}">{{ r.project }}</a>{% call m::by(r.who) %}{% endcall %}{% if let Some(t) = r.task %}<a class="dot-sep" href="/p/{{ r.project }}/tasks/{{ t }}">task #{{ t }}</a>{% endif %}{% if let Some(b) = r.branch %}<span class="dot-sep"><code>{{ b }}</code></span>{% endif %}<span class="dot-sep" title="{{ r.when.full }}">{{ r.when.short }}</span></span>
 {%- if let Some(note) = r.note %}
 <span class="snippet" dir="auto">{{ note }}</span>
 {%- endif %}
+</span>
+</div></li>
+{% endmacro %}
+
+{# Why a blocked session cannot go on. #}
+{% macro why(r) %}<span class="why" dir="auto">{% if let Some(h) = r.href %}<a href="{{ h }}">{{ r.text }}</a>{% else %}{{ r.text }}{% endif %}</span>{% endmacro %}
+
+{% macro held_task(t) %}<a class="held-task" dir="auto" href="/p/{{ t.project }}/tasks/{{ t.id }}">#{{ t.id }} {{ t.title }}</a>{% endmacro %}
+
+{# A session on the Overview. A `placed` one stands under headings that name
+   its project and its room, so its row leaves them out. #}
+{% macro overview_row(s, placed) %}
+<li><div class="row work-row" data-ui-key="work-session" data-ui-item="{{ s.id }}">
+<span class="row-title"><a href="/work/sessions/{{ s.id }}" dir="auto">{{ s.name }}</a></span>
+<span class="row-main">
+{%- if let Some(tasks) = s.tasks %}{% for t in tasks %}{% call held_task(t) %}{% endcall %}{% endfor %}{% endif %}
+{%- if s.has_no_task() %}<span class="held-task">No task</span>{% endif %}
+<span class="row-meta">{% if !placed %}{% if let Some(p) = s.project %}<span>{{ p }}</span>{% else %}<span>no project</span>{% endif %}{% for r in s.rooms %}<span><a href="{{ r.href }}">{{ r.name }}</a></span>{% endfor %}{% endif %}{% if let Some(r) = s.reason %}{% call why(r) %}{% endcall %}{% endif %}{% if s.namesake %}<span dir="auto">started by {{ s.person }}</span>{% endif %}{% if placed || s.namesake %}<span dir="auto">on {{ s.machine }}</span>{% endif %}{% if s.twin %}<span><code>{{ s.id }}</code></span>{% endif %}</span>
+</span>
+<span class="work-state"><span class="badge {{ s.badge.class }}">{{ s.badge.label }}</span>{% if let Some(a) = s.blocked_for %} <span class="work-age">{{ a }}</span>{% endif %}</span>
+<span class="work-seen" title="{{ s.seen.full }}">seen {{ s.seen.short }}</span>
+<a class="act" href="/work/sessions/{{ s.id }}" aria-label="Details of {{ s.name }}">Details</a>
+</div></li>
+{% endmacro %}
+
+{# A session with all that a list says of it. #}
+{% macro session_row(s) %}
+<li><div class="row" data-ui-key="work-session" data-ui-item="{{ s.id }}">
+<span class="row-main">
+<span class="row-title"><a href="/work/sessions/{{ s.id }}" dir="auto">{{ s.name }}</a>{% if !s.about.is_empty() %} <span class="row-meta-inline" dir="auto">{{ s.about }}</span>{% endif %}{% if s.twin %} <code class="row-meta-inline">{{ s.id }}</code>{% endif %}</span>
+{%- if let Some(tasks) = s.tasks %}{% for t in tasks %}{% call held_task(t) %}{% endcall %}{% endfor %}{% endif %}
+{%- if let Some(n) = s.note %}
+<span class="snippet" dir="auto">{{ n }}</span>
+{%- endif %}
+<span class="row-meta"><span class="badge {{ s.badge.class }}">{{ s.badge.label }}</span>{% if let Some(p) = s.project %}<a class="dot-sep" href="/p/{{ p }}">{{ p }}</a>{% else %}<span class="dot-sep">no project</span>{% endif %}{% for r in s.rooms %}<span class="dot-sep">room <a href="{{ r.href }}">{{ r.name }}</a></span>{% endfor %}{% if let Some(b) = s.branch %}<span class="dot-sep"><code>{{ b }}</code></span>{% endif %}{% if let Some(w) = s.worktree %}<span class="dot-sep" dir="auto">{{ w }}</span>{% endif %}<span class="dot-sep" title="{{ s.seen.full }}">seen {{ s.seen.short }}</span>{% if let Some(r) = s.reason %}{% call why(r) %}{% endcall %}{% endif %}</span>
 </span>
 </div></li>
 {% endmacro %}

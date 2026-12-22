@@ -34,7 +34,7 @@ pub struct Layout {
     pub ui_feedback_href: &'static str,
     pub agent_prompt: Option<String>,
     pub shell_script_href: &'static str,
-    // The page's own name in the navigation, such as inbox, board or
+    // The page's own name in the navigation, such as inbox, work or
     // approvals. Empty for a project's pages, which the sidebar marks itself.
     pub section: &'static str,
     // The top bar shows the title as the page's heading, not the crumbs.
@@ -90,7 +90,7 @@ impl Layout {
             return Some("page");
         }
         let under = match self.section {
-            "tasks" | "agents" | "runs" => "board",
+            "tasks" | "sessions" | "runs" => "work",
             "secrets" | "notifications" | "admin" | "approvals" | "tags" | "legacy"
             | "feedback" | "ui-feedback" => "settings",
             _ => return None,

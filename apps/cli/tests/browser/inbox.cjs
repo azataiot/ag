@@ -119,7 +119,7 @@ async function check() {
     await page.goto(base + "/?ag_token=" + other);
     const counts = page.locator("#ag_side [data-count]:visible");
     assert.deepEqual(await counts.allInnerTexts(), [(await page.locator("#needs").innerText()).match(/\d+/)[0]]);
-    await page.goto(base + "/tasks");
+    await page.goto(base + "/work/tasks");
     assert.deepEqual(await counts.allInnerTexts(), []);
     assert.equal(await page.evaluate(() => sessionStorage.length), 0, "the tab keeps no counts");
     await page.keyboard.press("/");

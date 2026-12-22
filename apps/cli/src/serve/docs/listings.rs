@@ -277,7 +277,7 @@ fn render_index(app: &App, viewer: &Viewer) -> Response {
             ..f
         })
         .collect();
-    let blocked = crate::serve::agents::blocked(app, viewer)
+    let blocked = crate::serve::sessions::blocked(app, viewer)
         .inspect_err(|e| eprintln!("ag: cannot count the blocked sessions: {e}"))
         .ok();
     render(IndexPage {
