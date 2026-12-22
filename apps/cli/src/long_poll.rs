@@ -21,18 +21,25 @@ pub(crate) fn wait_for<T>(
     timeout: Duration,
     look: impl FnMut(u64) -> Result<Option<T>>,
 ) -> Result<Option<T>> {
-    wait_with(timeout, look, std::thread::sleep, |e| {
+    wait_until(Instant::now() + timeout, look)
+}
+
+// wait_for with a deadline that several steps of one wait share.
+pub(crate) fn wait_until<T>(
+    until: Instant,
+    look: impl FnMut(u64) -> Result<Option<T>>,
+) -> Result<Option<T>> {
+    wait_with(until, look, std::thread::sleep, |e| {
         eprintln!("ag: {e}; the wait goes on and tries again")
     })
 }
 
 fn wait_with<T>(
-    timeout: Duration,
+    until: Instant,
     mut look: impl FnMut(u64) -> Result<Option<T>>,
     mut sleep: impl FnMut(Duration),
     mut tell: impl FnMut(&Error),
 ) -> Result<Option<T>> {
-    let until = Instant::now() + timeout;
     let mut retry = RETRY_FIRST;
     // Whether the last look failed, so an outage is told once.
     let mut down = false;
@@ -89,7 +96,7 @@ mod tests {
         let mut sleeps = Vec::new();
         let mut told = 0;
         let result = wait_with(
-            Duration::from_secs(timeout),
+            Instant::now() + Duration::from_secs(timeout),
             |window| {
                 windows.push(window);
                 answers.pop().unwrap_or(Ok(None))

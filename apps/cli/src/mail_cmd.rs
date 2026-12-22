@@ -13,7 +13,7 @@ use ag_core::{Error, Result};
 use clap::Subcommand;
 use std::io::Read;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::tasks_cmd::here;
 
@@ -710,7 +710,8 @@ pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
                 unread: true,
                 ..Default::default()
             };
-            let found = crate::long_poll::wait_for(Duration::from_secs(timeout), |window| {
+            let until = Instant::now() + Duration::from_secs(timeout);
+            let found = crate::long_poll::wait_until(until, |window| {
                 let found = remote.mail_inbox(&project, &filter, window)?;
                 Ok((!found.is_empty()).then_some(found))
             })?;
@@ -718,7 +719,19 @@ pub fn run(cwd: &Path, action: MailAction) -> Result<Vec<String>> {
                 return Err(Error::conflict(format!("no new mail in {timeout} seconds")));
             };
             let ids: Vec<i64> = found.iter().map(|i| i.message.id).collect();
-            remote.mail_delivered(&project, &ids, "pull")?;
+            // The mail is found, so a receipt the server cannot take in time
+            // does not keep it from the reader.
+            let marked = crate::long_poll::wait_until(until, |_| {
+                remote.mail_delivered(&project, &ids, "pull").map(Some)
+            });
+            match marked {
+                Err(e) if e.is_transient() => {
+                    eprintln!("ag: {e}; the mail is printed, but not marked as delivered")
+                }
+                marked => {
+                    marked?;
+                }
+            }
             found.iter().map(inbox_line).collect()
         }
         MailAction::Unread { project: named } => {
