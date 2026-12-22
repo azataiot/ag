@@ -398,6 +398,18 @@ pub fn secrets(cwd: &Path, action: SecretsAction) -> Result<Outcome> {
             import(&Vault::open(&remote)?, &layer, &entries, check)?
         }
         SecretsAction::Rotate => Vault::open(&remote)?.rotate(None)?.into(),
+        SecretsAction::CopyCheck { from } => {
+            let check = remote.copy_check(&Project::find(cwd)?.name, &from)?;
+            let ready = format!("ready to copy from {} to {}", check.from, check.to);
+            if check.problems.is_empty() {
+                vec![format!("{ready}: yes")].into()
+            } else {
+                Outcome {
+                    lines: vec![format!("{ready}: no: {}", check.problems.join("; "))],
+                    code: 1,
+                }
+            }
+        }
     })
 }
 

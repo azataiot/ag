@@ -468,3 +468,30 @@ fn secrets_on_the_server_carry_an_expiry_that_lists_and_runs_show() {
     ));
     assert!(still.contains("expires 2099-01-01"), "{still}");
 }
+
+#[test]
+fn a_machine_may_copy_secrets_to_a_new_name_only_once_the_server_staged_it() {
+    for staged in [false, true] {
+        let s = Sandbox::new();
+        let server = s.server_seeded(|data| {
+            std::fs::create_dir_all(data.join("projects/app/docs")).unwrap();
+            if staged {
+                assert_ok(&s.server_cmd(data, &["project", "stage", "app", "gamma"]));
+            }
+        });
+        s.machine(&server, "east");
+        let gamma = s.repo("gamma-east", "[project]\nname = \"gamma\"\n");
+        let checked = s.az("east", &gamma, &["secrets", "copy-check", "app"]);
+        let said = String::from_utf8_lossy(&checked.stdout).to_string();
+        if staged {
+            assert!(checked.status.success(), "{}", stderr(&checked));
+            assert_eq!(said.trim(), "ready to copy from app to gamma: yes");
+        } else {
+            assert_eq!(checked.status.code(), Some(1), "{}", stderr(&checked));
+            assert!(
+                said.starts_with("ready to copy from app to gamma: no: gamma is not staged"),
+                "{said}"
+            );
+        }
+    }
+}

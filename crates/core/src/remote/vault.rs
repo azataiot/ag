@@ -8,6 +8,7 @@ use crate::server::db::{
     AllowChange, AllowList, Device, ExpiryChange, NewDevice, NewSecretVersion, Recipients,
     Rotation, SecretRead, SecretVersion, SecretsOfEnv,
 };
+use crate::server::rename::CopyCheck;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -83,6 +84,14 @@ impl Remote {
 
     pub fn revoke_device(&self, id: i64) -> Result<Device> {
         self.call("DELETE", &format!("/devices/{id}"), None)
+    }
+
+    pub fn copy_check(&self, project: &str, from: &str) -> Result<CopyCheck> {
+        self.get(&format!(
+            "{}/secrets-copy?from={}",
+            scope_path(Some(project))?,
+            encode(from)
+        ))
     }
 
     // `project` None is the caller's own secrets.

@@ -7,11 +7,19 @@
 // commit with the rows, so that a rename that stopped finishes when it runs
 // again, and the server does not start until it does.
 
-use super::db::{Db, MoveFailure, RENAME_KEY, SecretScope};
-use super::{Server, history};
-use crate::{Error, Result};
+use super::db::{Db, Level, MoveFailure, RENAME_KEY, SecretScope};
+use super::{Actor, Server, history};
+use crate::{Error, Home, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CopyCheck {
+    pub from: String,
+    pub to: String,
+    pub problems: Vec<String>,
+}
 
 #[derive(Debug, Default)]
 pub struct Renamed {
@@ -197,7 +205,21 @@ pub fn stage_project(server: &Server, from: &str, to: &str) -> Result<Staged> {
 // Reads the server's state without its lock, so it runs while it serves.
 pub fn project_state(server: &Server, from: &str, to: &str) -> Result<State> {
     check_pair(from, to)?;
-    state_of(server, &server.open()?, from, to)
+    state_of(&server.home, &server.open()?, from, to)
+}
+
+// What stops a machine of `by` from copying the secrets of `from` into `to`,
+// read over the API. It needs write access to both names, as a read and a
+// write of their secrets do.
+pub fn copy_check(home: &Home, db: &Db, by: &Actor, from: &str, to: &str) -> Result<CopyCheck> {
+    check_pair(from, to)?;
+    db.check_access(by, from, Level::Write)?;
+    db.check_access(by, to, Level::Write)?;
+    Ok(CopyCheck {
+        from: from.to_string(),
+        to: to.to_string(),
+        problems: state_of(home, db, from, to)?.copy_problems(),
+    })
 }
 
 pub fn rename_project(server: &Server, from: &str, to: &str) -> Result<Renamed> {
@@ -236,7 +258,7 @@ pub fn rename_project(server: &Server, from: &str, to: &str) -> Result<Renamed> 
         .text()
     };
     if phase == Phase::Staged {
-        let state = state_of(server, &db, from, to)?;
+        let state = state_of(&server.home, &db, from, to)?;
         if !state.from_exists {
             return Err(Error::not_found(format!(
                 "no project {from} on this server"
@@ -303,7 +325,11 @@ pub fn check_settled(server: &Server) -> Result<()> {
 }
 
 pub fn pending(server: &Server) -> Result<Option<Pending>> {
-    let Some(text) = server.open()?.setting(RENAME_KEY)? else {
+    pending_in(&server.open()?)
+}
+
+fn pending_in(db: &Db) -> Result<Option<Pending>> {
+    let Some(text) = db.setting(RENAME_KEY)? else {
         return Ok(None);
     };
     let mut lines = text.lines();
@@ -382,8 +408,8 @@ fn check_pair(from: &str, to: &str) -> Result<()> {
     Ok(())
 }
 
-fn state_of(server: &Server, db: &Db, from: &str, to: &str) -> Result<State> {
-    let folders = folders(&server.home.projects())?;
+fn state_of(home: &Home, db: &Db, from: &str, to: &str) -> Result<State> {
+    let folders = folders(&home.projects())?;
     let mut names = folders.clone();
     names.extend(db.row_project_names()?);
     let grants_old = db.grant_rows(from)?;
@@ -394,7 +420,7 @@ fn state_of(server: &Server, db: &Db, from: &str, to: &str) -> Result<State> {
     Ok(State {
         from: from.to_string(),
         to: to.to_string(),
-        pending: pending(server)?,
+        pending: pending_in(db)?,
         from_exists: names.contains(from),
         folder_at_old: folders.contains(from),
         folder_at_new: folders.contains(to),
@@ -849,6 +875,31 @@ mod tests {
             drifted.copy_problems().iter().any(|p| p.contains("grants")),
             "{drifted:?}"
         );
+    }
+
+    #[test]
+    fn a_machine_reads_whether_it_may_copy_with_write_access_to_both_names() {
+        let (_tmp, server) = server_with_alpha();
+        let db = server.open().unwrap();
+        let ana = actor(&db, "Ana");
+        let bo = actor(&db, "Bo");
+        db.grant("Ana", "alpha", Level::Write).unwrap();
+        let unstaged = copy_check(&server.home, &db, &ana, "alpha", "gamma").unwrap();
+        assert_eq!(
+            (unstaged.from.as_str(), unstaged.to.as_str()),
+            ("alpha", "gamma")
+        );
+        assert!(
+            unstaged.problems.iter().any(|p| p.contains("not staged")),
+            "{:?}",
+            unstaged.problems
+        );
+        drop(db);
+        stage_project(&server, "alpha", "gamma").unwrap();
+        let db = server.open().unwrap();
+        let staged = copy_check(&server.home, &db, &ana, "alpha", "gamma").unwrap();
+        assert!(staged.problems.is_empty(), "{:?}", staged.problems);
+        assert!(copy_check(&server.home, &db, &bo, "alpha", "gamma").is_err());
     }
 
     #[test]
