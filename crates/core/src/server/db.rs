@@ -777,18 +777,20 @@ const STEPS: [&str; 22] = [
 
 pub struct Db {
     conn: Connection,
+    // The writes that change nothing a page has to fetch again.
+    unseen: std::cell::Cell<u64>,
 }
 
 impl Db {
     /// Moves whenever anything writes to the database, through this
     /// connection or another one: a console's live stream looks again only
-    /// when it moves.
+    /// when it moves. That a runner was seen again does not move it.
     pub fn generation(&self) -> Result<(u64, i64)> {
         let version: i64 = self
             .conn
             .query_row("PRAGMA data_version", [], |row| row.get(0))
             .map_err(sql)?;
-        Ok((self.conn.total_changes(), version))
+        Ok((self.conn.total_changes() - self.unseen.get(), version))
     }
 }
 
@@ -906,7 +908,10 @@ impl Db {
             .map_err(sql)?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(sql)?;
-        let db = Db { conn };
+        let db = Db {
+            conn,
+            unseen: Default::default(),
+        };
         db.migrate()?;
         restrict(path);
         Ok(db)
@@ -916,7 +921,10 @@ impl Db {
     pub(crate) fn in_memory() -> Db {
         let conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
-        let db = Db { conn };
+        let db = Db {
+            conn,
+            unseen: Default::default(),
+        };
         db.migrate().unwrap();
         db
     }

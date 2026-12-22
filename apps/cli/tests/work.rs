@@ -697,6 +697,41 @@ fn a_question_that_lapses_reaches_only_those_who_may_answer_it() {
     assert!(!heard.iter().any(|l| l == "event: changed"), "{heard:?}");
 }
 
+// A runner says that it is there every half minute, and an open page has
+// nothing to fetch for that.
+#[test]
+fn a_runner_that_only_says_it_is_there_moves_no_page() {
+    let store = Store::new();
+    let nav = |token: &str| store.get("/nav", token).1;
+    let quiet = || store.sql("UPDATE runners SET last_seen_at = last_seen_at - 60");
+    let seen = || {
+        let all = store.call("GET", "/runners", &store.ana, json!({}));
+        all[0]["last_seen_at"].as_i64().unwrap()
+    };
+    store.runner(&store.ana, "laptop");
+    let run = store.run("Fix the export");
+    let claim = "/runners/laptop/claim?wait=0";
+    store.call("POST", claim, &store.ana, json!({}));
+    let output = format!("/runs/{run}/output");
+    for path in [output.as_str(), claim] {
+        quiet();
+        let (before, at) = ([nav(&store.ana), nav(&store.sam)], seen());
+        let pushed = http()
+            .post(&format!("{}/api/v1{path}", store.server.base))
+            .header("Authorization", &format!("Bearer {}", store.ana))
+            .send_empty()
+            .unwrap();
+        assert!(pushed.status().is_success(), "{path}: {}", pushed.status());
+        assert!(seen() > at, "{path}");
+        assert_eq!(before, [nav(&store.ana), nav(&store.sam)], "{path}");
+    }
+
+    let before = nav(&store.ana);
+    let ended = json!({"exit_code": 0});
+    store.call("POST", &format!("/runs/{run}/end"), &store.ana, ended);
+    assert_ne!(before, nav(&store.ana));
+}
+
 // A wake run needs no project of its runner, so one that a reader may not
 // know of keeps the red line away until it stops.
 #[test]

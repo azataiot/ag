@@ -92,6 +92,17 @@ impl RunFilter {
         }
     }
 
+    // Few runs still go on, so the index on the state finds them. The ended
+    // ones are read from the newest, and a list of them stops early.
+    fn narrowed(self) -> &'static str {
+        match self {
+            RunFilter::Active => "WHERE r.state IN ('queued', 'running')",
+            RunFilter::Only(RunState::Queued) => "WHERE r.state = 'queued'",
+            RunFilter::Only(RunState::Running) => "WHERE r.state = 'running'",
+            _ => "",
+        }
+    }
+
     fn admits(self, state: RunState) -> bool {
         match self {
             RunFilter::Active => !state.ended(),
@@ -594,7 +605,10 @@ impl Db {
     ) -> Result<Vec<Run>> {
         let mut stmt = self
             .conn
-            .prepare(&format!("{RUN_SELECT} ORDER BY r.id DESC"))
+            .prepare(&format!(
+                "{RUN_SELECT} {} ORDER BY r.id DESC",
+                filter.narrowed()
+            ))
             .map_err(sql)?;
         let rows = stmt.query_map([], run_row).map_err(sql)?;
         let mut found = Vec::new();
@@ -632,17 +646,26 @@ impl Db {
         Ok(found)
     }
 
+    // A runner is there. It is marked when the last mark is older than `after`
+    // seconds, and the mark alone gives no page anything to fetch.
+    fn runner_seen(&self, id: i64, after: i64) -> Result<()> {
+        let marked = self
+            .conn
+            .execute(
+                "UPDATE runners SET last_seen_at = ?2 WHERE id = ?1 AND last_seen_at < ?2 - ?3",
+                params![id, now(), after],
+            )
+            .map_err(sql)?;
+        self.unseen.set(self.unseen.get() + marked as u64);
+        Ok(())
+    }
+
     // A runner takes the oldest run it can do, if any. The run gets an agent
     // session, started by the runner's person, and claims its task with it.
     pub fn claim_run(&self, by: &Actor, runner: &str) -> Result<Option<Claimed>> {
         person_only(by, "a runner")?;
         let runner = self.own_runner(by, runner)?;
-        self.conn
-            .execute(
-                "UPDATE runners SET last_seen_at = ?2 WHERE id = ?1",
-                params![runner.id, now()],
-            )
-            .map_err(sql)?;
+        self.runner_seen(runner.id, 0)?;
         for run in self.waiting_for(&runner, by.person_id)? {
             let resume = run.wake.as_ref().and_then(|w| w.resume.clone());
             let (session, token) = self.start_session(
@@ -742,13 +765,15 @@ impl Db {
             )));
         }
         // A runner with no free slot asks for no run, and is there all the same.
-        self.conn
-            .execute(
-                "UPDATE runners SET last_seen_at = ?2 WHERE last_seen_at < ?2 - ?3
-                 AND id = (SELECT runner_id FROM runs WHERE id = ?1)",
-                params![id, now(), SEEN_EVERY],
-            )
+        let runner: Option<i64> = self
+            .conn
+            .query_row("SELECT runner_id FROM runs WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
             .map_err(sql)?;
+        if let Some(runner) = runner {
+            self.runner_seen(runner, SEEN_EVERY)?;
+        }
         if !chunk.is_empty() {
             let mut kept: Vec<u8> = self
                 .conn
