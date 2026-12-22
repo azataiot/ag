@@ -5599,6 +5599,24 @@ fn docs_that_the_server_cannot_read_keep_their_copies_on_every_machine() {
         }
     }
 
+    // Another version of ag on this folder leaves an index with no docs.
+    rusqlite::Connection::open(server.data.join("index.sqlite"))
+        .unwrap()
+        .execute_batch("PRAGMA user_version = 10")
+        .unwrap();
+    let before = fetched();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let listed = list();
+    assert!(held("plan") && held("notes"), "a copy is gone");
+    assert!(!listed.status.success());
+    assert_eq!(fetched(), before);
+    for path in ["/", "/p/demo"] {
+        let (_, page) = server.get(path);
+        assert!(page.contains("could not be read"), "{path}: {page}");
+    }
+    reindex();
+    assert!(text(&list()).contains("plan"));
+
     std::fs::remove_dir_all(docs.join("plan")).unwrap();
     reindex();
     assert!(!text(&list()).contains("plan"));

@@ -6,7 +6,7 @@
 
 use super::{DocRow, ROW_COLUMNS, db_error, doc_row, open};
 use crate::docs::{FINISHED, FINISHED_DISPOSITIONS, FINISHED_WORK, Scope};
-use crate::{Home, Result};
+use crate::{Error, Home, Result};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
 use std::collections::HashMap;
@@ -323,6 +323,12 @@ impl Catalog {
     }
 
     fn unread_where(&self, w: &Where) -> Result<Vec<Unread>> {
+        // Another version of ag that opens the index empties it.
+        if self.state("catalog")?.is_none() {
+            return Err(Error::new(
+                "the doc index is empty until `ag server reindex` or the next start of the server fills it",
+            ));
+        }
         let sql = format!(
             "SELECT folder, why, {HIDES} FROM doc_unread {} ORDER BY folder",
             w.sql()
@@ -343,16 +349,19 @@ impl Catalog {
     /// When a rebuild last filled the catalog, in milliseconds since the
     /// epoch.
     pub fn built_at(&self) -> Result<i64> {
-        let value: Option<String> = self
-            .db
+        let value = self.state("built_at")?;
+        Ok(value.and_then(|v| v.parse().ok()).unwrap_or(0))
+    }
+
+    fn state(&self, key: &str) -> Result<Option<String>> {
+        self.db
             .query_row(
-                "SELECT value FROM catalog_state WHERE key = 'built_at'",
-                [],
+                "SELECT value FROM catalog_state WHERE key = ?1",
+                [key],
                 |row| row.get(0),
             )
             .optional()
-            .map_err(db_error)?;
-        Ok(value.and_then(|v| v.parse().ok()).unwrap_or(0))
+            .map_err(db_error)
     }
 
     fn rows(&self, w: &Where, tail: &str) -> Result<Vec<DocRow>> {
