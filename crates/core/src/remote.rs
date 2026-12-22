@@ -13,6 +13,7 @@
 
 use crate::agent::Detected;
 use crate::comments::{QuestionAnswer, Round, Thread};
+use crate::memory::files;
 use crate::server::db::{
     Approval, Claimed, Feedback, NewApproval, NewFeedback, NewRun, NewRunner, Place, Run, RunEnd,
     RunLog, Runner, Task, TaskStep,
@@ -907,7 +908,24 @@ impl Remote {
             .run(request)
             .map_err(|e| send_error(&e, size, &self.url))?;
         let status = response.status().as_u16();
-        let text = response.body_mut().read_to_string().map_err(|e| {
+        let body = response.body_mut();
+        let text = match (method, path) {
+            ("GET", "/u/memory") => {
+                // The user list includes both files alongside the usual 10 MiB.
+                let limit = 10 * 1024 * 1024 + 2 * files::CODEX_FILE_BODY_LIMIT;
+                body.with_config().limit(limit).read_to_string()
+            }
+            ("GET", p)
+                if p.strip_prefix("/u/memory/")
+                    .is_some_and(files::large_codex_file) =>
+            {
+                body.with_config()
+                    .limit(files::CODEX_FILE_BODY_LIMIT)
+                    .read_to_string()
+            }
+            _ => body.read_to_string(),
+        }
+        .map_err(|e| {
             // The connection dropped mid-answer, as when a proxy gives
             // up on a long poll: asking again may well work.
             Error::transient(format!("cannot read the answer of {}: {e}", self.url))

@@ -8,6 +8,7 @@
 use super::identity::ServerMode;
 use super::{App, Shared, Viewer};
 use ag_core::docs::{self, Base, Scope};
+use ag_core::memory::files;
 use ag_core::server::Actor;
 use ag_core::server::db::{DEFAULT_AGENT_TTL, Level, NewSession, Place, Session};
 use ag_core::{ErrorKind, search};
@@ -105,12 +106,20 @@ pub(super) fn mount(router: Router<Arc<App>>) -> Router<Arc<App>> {
 }
 
 // The most an API route takes in one request body.
-fn body_limit_of(route: &str) -> usize {
+fn body_limit_of(route: &str, path: &str) -> usize {
     match route.strip_prefix(PREFIX) {
         Some("/p/{project}/secrets-rotate" | "/u/secrets-rotate") => vault::ROTATE_BODY_LIMIT,
         Some("/p/{project}/pages/{page}") => data::PAGE_BODY_LIMIT,
         Some("/p/{project}/skills/{name}" | "/u/skills/{name}") => hub::SKILL_BODY_LIMIT,
         Some("/p/{project}/docs/{doc}/files" | "/u/docs/{doc}/files") => DOC_FILES_BODY_LIMIT,
+        Some("/u/memory/{*path}")
+            if path
+                .strip_prefix(PREFIX)
+                .and_then(|p| p.strip_prefix("/u/memory/"))
+                .is_some_and(files::large_codex_file) =>
+        {
+            files::CODEX_FILE_BODY_LIMIT as usize
+        }
         _ => BODY_LIMIT,
     }
 }
@@ -128,7 +137,7 @@ async fn limit_body(
     let Some(limit) = matched
         .as_ref()
         .filter(|m| m.as_str().starts_with(PREFIX))
-        .map(|m| body_limit_of(m.as_str()))
+        .map(|m| body_limit_of(m.as_str(), req.uri().path()))
     else {
         return next.run(req).await;
     };

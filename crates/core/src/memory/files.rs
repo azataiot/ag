@@ -8,7 +8,10 @@ use crate::{Error, Home, Result};
 use std::path::{Path, PathBuf};
 
 // A memory file is read whole, so one large file cannot fill an answer.
-pub(crate) const MAX_FILE: u64 = 256 * 1024;
+const MAX_FILE: u64 = 256 * 1024;
+const MAX_CODEX_FILE: u64 = 2 * 1024 * 1024;
+// A control byte can take six JSON bytes, plus the envelope around the file.
+pub const CODEX_FILE_BODY_LIMIT: u64 = 6 * MAX_CODEX_FILE + 1024;
 pub(crate) const MAX_FILES: usize = 500;
 const MAX_DEPTH: usize = 6;
 
@@ -37,6 +40,21 @@ pub struct Written {
     pub created: bool,
     pub changed: bool,
     pub revision: String,
+}
+
+pub fn large_codex_file(path: &str) -> bool {
+    matches!(
+        path.strip_prefix("codex/").and_then(|p| p.split_once('/')),
+        Some((machine, "MEMORY.md" | "raw_memories.md")) if check_part(machine).is_ok()
+    )
+}
+
+pub(crate) fn file_limit(scope: Scope, path: &str) -> u64 {
+    if matches!(scope, Scope::User) && large_codex_file(path) {
+        MAX_CODEX_FILE
+    } else {
+        MAX_FILE
+    }
 }
 
 fn memory_dir(home: &Home, scope: Scope) -> Result<PathBuf> {
@@ -94,12 +112,12 @@ pub fn list(home: &Home, scope: Scope) -> Result<MemoryFiles> {
     if !crate::docs::real_dir(&root)? {
         return Ok(found);
     }
-    walk(&root, &root, 0, &mut found)?;
+    walk(scope, &root, &root, 0, &mut found)?;
     found.files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(found)
 }
 
-fn walk(root: &Path, dir: &Path, depth: usize, out: &mut MemoryFiles) -> Result<()> {
+fn walk(scope: Scope, root: &Path, dir: &Path, depth: usize, out: &mut MemoryFiles) -> Result<()> {
     let shown = |path: &Path| {
         path.strip_prefix(root)
             .unwrap_or(path)
@@ -123,40 +141,39 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut MemoryFiles) -> Result<
         }
         if kind.is_dir() {
             if depth + 1 < MAX_DEPTH {
-                walk(root, &path, depth + 1, out)?;
+                walk(scope, root, &path, depth + 1, out)?;
             }
             continue;
         }
         if !kind.is_file() || !name.ends_with(".md") {
             continue;
         }
+        let relative = shown(&path);
         if out.files.len() >= MAX_FILES {
             out.skipped
-                .push(format!("{}: past {MAX_FILES} memory files", shown(&path)));
+                .push(format!("{}: past {MAX_FILES} memory files", relative));
             continue;
         }
+        let limit = file_limit(scope, &relative);
         match entry.metadata() {
-            Ok(m) if m.len() > MAX_FILE => {
-                out.skipped.push(format!(
-                    "{}: larger than {} KiB",
-                    shown(&path),
-                    MAX_FILE / 1024
-                ));
+            Ok(m) if m.len() > limit => {
+                out.skipped
+                    .push(format!("{}: larger than {} KiB", relative, limit / 1024));
                 continue;
             }
             Err(_) => {
-                out.skipped.push(format!("{}: unreadable", shown(&path)));
+                out.skipped.push(format!("{}: unreadable", relative));
                 continue;
             }
             _ => {}
         }
         match std::fs::read_to_string(&path) {
             Ok(text) => out.files.push(MemoryFile {
-                path: shown(&path),
+                path: relative,
                 revision: revision(&text),
                 text,
             }),
-            Err(_) => out.skipped.push(format!("{}: unreadable", shown(&path))),
+            Err(_) => out.skipped.push(format!("{}: unreadable", relative)),
         }
     }
     Ok(())
@@ -203,10 +220,11 @@ fn resolve(root: &Path, parts: &[&str]) -> Result<PathBuf> {
 
 pub fn put(home: &Home, scope: Scope, path: &str, text: &str, base: Base) -> Result<Written> {
     let parts = file_path(path)?;
-    if text.len() as u64 > MAX_FILE {
+    let limit = file_limit(scope, path);
+    if text.len() as u64 > limit {
         return Err(Error::invalid(format!(
             "a memory file holds at most {} KiB",
-            MAX_FILE / 1024
+            limit / 1024
         )));
     }
     let file = resolve(&memory_dir(home, scope)?, &parts)?;
@@ -391,6 +409,44 @@ mod tests {
         assert_eq!(
             read(&home, scope, "claude/plan.md").unwrap().revision,
             second.revision
+        );
+    }
+
+    #[test]
+    fn only_two_user_files_per_codex_machine_can_exceed_256_kib() {
+        let (_tmp, home) = home();
+        let large = "a".repeat(2 * 1024 * 1024);
+        let too_large = format!("{large}x");
+        for path in ["codex/one/MEMORY.md", "codex/two/raw_memories.md"] {
+            assert!(put(&home, Scope::User, path, &too_large, Base::New).is_err());
+            put(&home, Scope::User, path, &large, Base::New).unwrap();
+            assert!(put(&home, Scope::Project("demo"), path, &large, Base::New).is_err());
+        }
+        let normal = &large[..256 * 1024];
+        for path in [
+            "codex/one/memory_summary.md",
+            "codex/three/memory.md",
+            "codex/one/notes/MEMORY.md",
+            "codex/MEMORY.md",
+            "grok/one/raw_memories.md",
+        ] {
+            let over = &large[..normal.len() + 1];
+            assert!(
+                put(&home, Scope::User, path, over, Base::New).is_err(),
+                "{path}"
+            );
+        }
+        put(&home, Scope::User, "plan.md", normal, Base::New).unwrap();
+        std::fs::write(
+            home.root.join("memory/codex/one/raw_memories.md"),
+            too_large,
+        )
+        .unwrap();
+        let listed = list(&home, Scope::User).unwrap();
+        assert_eq!(listed.files.len(), 3);
+        assert_eq!(
+            listed.skipped,
+            ["codex/one/raw_memories.md: larger than 2048 KiB"]
         );
     }
 
