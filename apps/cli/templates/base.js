@@ -157,7 +157,7 @@
   // look the same as fresh ones. A short cut, as a server that starts again,
   // stays quiet. The server says something every 15 seconds, so a longer
   // silence is a cut that the browser did not see.
-  var GRACE = 4000, SILENCE = 45000;
+  var GRACE = 4000, SILENCE = 45000, DEADLINE = 8000;
   var lostLine = document.getElementById("ag_lost"), lost = false, graceTimer = 0, silenceTimer = 0, retryTimer = 0;
   function lose() {
     if (!lost && !graceTimer) graceTimer = setTimeout(function () { lost = true; if (lostLine) lostLine.hidden = false; }, GRACE);
@@ -327,7 +327,7 @@
     if (busy()) return wait();
     var next = state;
     patching = true;
-    fetch(location.href, { headers: { Accept: "text/html" }, cache: "no-store" })
+    fetch(location.href, { headers: { Accept: "text/html" }, cache: "no-store", signal: AbortSignal.timeout(DEADLINE) })
       .then(function (r) { if (!r.ok) throw new Error(); return r.text(); })
       .then(function (html) {
         var page = new DOMParser().parseFromString(html, "text/html").querySelector("main[data-live]");
@@ -342,8 +342,8 @@
         shown = next;
         patch();
       })
-      // The stream is up but the page did not come: it is old until it does,
-      // and the next event asks for it again.
+      // The stream is up but the page did not come, whole and in time: it is
+      // old until it does, and the next event asks for it again.
       .catch(function () { patching = false; lose(); });
   }
 

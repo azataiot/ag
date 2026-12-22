@@ -1,11 +1,12 @@
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
+const http = require("node:http");
 
 // What the Inbox says when its live line starts late or not at all. The
 // page was laid out before something came to wait, and the first event is
 // the only one that tells of it. Mode "partial" opens a server that cannot
 // read its approvals. Mode "draft" is what a live page does with news while
-// a person is in the middle of something.
+// a person is in the middle of something, and when its rows do not come.
 async function check() {
   const [base, token, agent, mode] = process.argv.slice(2);
   const launchOpts = process.env.CHROME_CHANNEL === "bundled"
@@ -223,6 +224,66 @@ async function check() {
     assert.equal(new Set(names).size, 130);
     await page.close();
   };
+  // A proxy that holds the first refresh of the Inbox, before its headers
+  // or in the middle of its body. The live line and the rest pass.
+  const stalling = async (inBody) => {
+    const seen = { refreshes: 0, release: () => {} };
+    const server = http.createServer((req, res) => {
+      const refresh = req.url === "/" && req.headers["sec-fetch-dest"] === "empty";
+      const held = refresh && ++seen.refreshes === 1;
+      const up = http.request(base + req.url, { method: req.method, headers: { ...req.headers, host: new URL(base).host } }, (from) => {
+        if (!held) {
+          res.writeHead(from.statusCode, from.headers);
+          from.pipe(res);
+          return;
+        }
+        const parts = [];
+        from.on("data", (part) => parts.push(part));
+        from.on("end", () => {
+          const body = Buffer.concat(parts), half = inBody ? body.length >> 1 : 0;
+          const head = () => res.writeHead(from.statusCode, from.headers);
+          if (inBody) { head(); res.write(body.subarray(0, half)); }
+          seen.release = () => { if (!inBody) head(); res.end(body.subarray(half)); };
+        });
+      });
+      up.on("error", () => res.destroy());
+      res.on("error", () => {});
+      res.on("close", () => up.destroy());
+      req.pipe(up);
+    });
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    seen.base = "http://127.0.0.1:" + server.address().port;
+    seen.close = () => { server.closeAllConnections(); server.close(); };
+    return seen;
+  };
+  const stalled = (inBody) => async () => {
+    const proxy = await stalling(inBody);
+    try {
+      const page = await open();
+      await page.goto(proxy.base + "/?ag_token=" + token);
+      await page.goto(proxy.base + "/");
+      await page.waitForFunction(() => window.agConsole.nav.counts);
+      await page.evaluate(() => { window.__sameLoad = true; });
+      const id = await ask("deploy the site");
+      const lost = page.locator("#ag_lost"), row = page.locator("main .need", { hasText: "deploy the site" });
+      await lost.waitFor({ state: "visible", timeout: 20000 });
+      assert.equal(proxy.refreshes, 1);
+      assert.equal(await row.count(), 0);
+      // The next word of the live line, with no write, brings the rows.
+      await row.waitFor({ timeout: 20000 });
+      assert.equal(await lost.isVisible(), false);
+      proxy.release();
+      // The line speaks each 15 seconds.
+      await page.waitForTimeout(17000);
+      assert.equal(await row.count(), 1);
+      assert.equal(proxy.refreshes, 2);
+      assert.equal(await page.evaluate(() => window.__sameLoad), true, "the page reloaded");
+      await page.close();
+      await deny(id);
+    } finally {
+      proxy.close();
+    }
+  };
   const parts = {
     late: { calm, fragment, silent, stream, asking },
     partial: { partial },
@@ -235,6 +296,8 @@ async function check() {
       swap: swap(false),
       "swap bare": swap(true),
       older,
+      "stalled head": stalled(false),
+      "stalled body": stalled(true),
     },
   }[mode];
   try {
