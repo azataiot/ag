@@ -76,6 +76,18 @@ pub(crate) fn file_path(path: &str) -> Result<Vec<&str>> {
     Ok(parts)
 }
 
+// The name of a copy that ag up to 0.25 made when two machines changed one
+// memory file: `plan.conflict-<who>-20261221T120000000Z.md`.
+pub(crate) fn is_conflict_copy(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    name.strip_suffix("Z.md")
+        .and_then(|name| name.rsplit_once(".conflict-"))
+        .and_then(|(_, tail)| tail.rsplit_once('-'))
+        .and_then(|(_, stamp)| stamp.split_once('T'))
+        .is_some_and(|(day, time)| day.len() == 8 && digits(day) && digits(time))
+}
+
 pub fn list(home: &Home, scope: Scope) -> Result<MemoryFiles> {
     let root = memory_dir(home, scope)?;
     let mut found = MemoryFiles::default();
@@ -206,6 +218,11 @@ pub fn put(home: &Home, scope: Scope, path: &str, text: &str, base: Base) -> Res
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(Error::io(&file, e)),
     };
+    if current.is_none() && is_conflict_copy(path) {
+        return Err(Error::invalid(format!(
+            "{path} is a conflict copy of an older ag, which the server no longer takes: update ag on this machine"
+        )));
+    }
     let new_revision = revision(text);
     match (&current, base) {
         (None, Base::Revision(_)) => {
@@ -381,6 +398,36 @@ mod tests {
             assert_eq!(refused.unwrap_err().kind(), crate::ErrorKind::Permission);
             assert!(!outside.join("x.md").exists());
             assert!(list(&home, Scope::User).unwrap().files.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_new_conflict_copy_is_refused_and_an_old_one_is_kept() {
+        let (_tmp, home) = home();
+        let scope = Scope::Project("demo");
+        let copy = "claude/plan.conflict-dev-20261221T120000000Z.md";
+        let refused = put(&home, scope, copy, "One.\n", Base::New).unwrap_err();
+        assert_eq!(refused.kind(), crate::ErrorKind::Invalid);
+        assert_eq!(
+            put(&home, scope, copy, "One.\n", Base::Any)
+                .unwrap_err()
+                .kind(),
+            crate::ErrorKind::Invalid
+        );
+
+        let file = home.project("demo").join("memory").join(copy);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "One.\n").unwrap();
+        let held = read(&home, scope, copy).unwrap();
+        assert_eq!(list(&home, scope).unwrap().files.len(), 1);
+        put(&home, scope, copy, "Two.\n", Base::Revision(&held.revision)).unwrap();
+
+        for plain in [
+            "plan.conflict-notes.md",
+            "plan.conflict-dev-2026.md",
+            "conflict-dev-20261221T120000000Z.md",
+        ] {
+            put(&home, scope, plain, "One.\n", Base::New).unwrap();
         }
     }
 
