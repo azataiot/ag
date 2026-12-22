@@ -7,7 +7,7 @@ use ag_core::memory::files;
 use ag_core::remote::MemoryWritten;
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -19,8 +19,14 @@ pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Ro
     router
         .route(&at("/p/{project}/memory"), get(list))
         .route(&at("/u/memory"), get(list))
-        .route(&at("/p/{project}/memory/{*path}"), get(read).put(write))
-        .route(&at("/u/memory/{*path}"), get(read).put(write))
+        .route(
+            &at("/p/{project}/memory/{*path}"),
+            get(read).put(write).delete(remove),
+        )
+        .route(
+            &at("/u/memory/{*path}"),
+            get(read).put(write).delete(remove),
+        )
 }
 
 type Parts = Path<BTreeMap<String, String>>;
@@ -115,6 +121,43 @@ async fn write(
                     StatusCode::OK
                 };
                 (status, Json(written)).into_response()
+            }
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct BaseQuery {
+    #[serde(default)]
+    base: Option<String>,
+}
+
+async fn remove(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(parts): Parts,
+    Query(q): Query<BaseQuery>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let project = parts.get("project").map(String::as_str);
+        let path = parts.get("path").map(String::as_str).unwrap_or_default();
+        match files::remove(
+            &app.home,
+            scope_of(project),
+            path,
+            base_of(q.base.as_deref()),
+        ) {
+            Ok(file) => {
+                app.wrote(&Viewer(Some(actor)), "memory.delete", &file);
+                StatusCode::NO_CONTENT.into_response()
             }
             Err(e) => failed(&app, &e),
         }

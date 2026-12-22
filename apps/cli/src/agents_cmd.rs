@@ -97,6 +97,20 @@ pub enum MemoryAction {
         #[arg(long)]
         project: Option<String>,
     },
+    /// Delete one memory file on the ag server; its history keeps the text, and
+    /// each machine drops its unchanged copy at its next session start
+    Rm {
+        /// As `ag memory list` prints it, such as `claude/plan.md`
+        path: String,
+        /// Delete only this revision, the SHA-256 of the text you read; by
+        /// default the one the server holds now
+        #[arg(long)]
+        base: Option<String>,
+        #[arg(long, conflicts_with = "project")]
+        user: bool,
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// Copy a machine's Codex memory files from the ag server into an empty Codex folder
     Restore {
         agent: String,

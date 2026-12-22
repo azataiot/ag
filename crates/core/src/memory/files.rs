@@ -108,8 +108,8 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut MemoryFiles) -> Result<
     };
     let mut entries: Vec<_> = std::fs::read_dir(dir)
         .map_err(|e| Error::io(dir, e))?
-        .filter_map(|e| e.ok())
-        .collect();
+        .collect::<std::io::Result<_>>()
+        .map_err(|e| Error::io(dir, e))?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let path = entry.path();
@@ -117,10 +117,7 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut MemoryFiles) -> Result<
         if name.starts_with('.') {
             continue;
         }
-        let Ok(kind) = entry.file_type() else {
-            out.skipped.push(format!("{}: unreadable", shown(&path)));
-            continue;
-        };
+        let kind = entry.file_type().map_err(|e| Error::io(&path, e))?;
         if kind.is_symlink() {
             continue;
         }
@@ -258,6 +255,32 @@ pub fn put(home: &Home, scope: Scope, path: &str, text: &str, base: Base) -> Res
         changed: true,
         revision: new_revision,
     })
+}
+
+// Deletes a memory file at the revision its deleter read, when the last commit
+// of the server's git history holds that text.
+pub fn remove(home: &Home, scope: Scope, path: &str, base: Base) -> Result<PathBuf> {
+    let parts = file_path(path)?;
+    let Base::Revision(want) = base else {
+        return Err(Error::invalid(format!(
+            "deleting {path} needs the revision you read as its base"
+        )));
+    };
+    let current = read(home, scope, path)?;
+    if current.revision != want {
+        return Err(Error::conflict(format!(
+            "{path} changed since you read it: read it again"
+        )));
+    }
+    let recorded = crate::git::blob(&home.root, "HEAD", &relative(home, scope, path)?)?;
+    if recorded.as_deref() != Some(current.text.as_bytes()) {
+        return Err(Error::conflict(format!(
+            "{path} was not deleted: the server's git history does not hold its text"
+        )));
+    }
+    let file = resolve(&memory_dir(home, scope)?, &parts)?;
+    std::fs::remove_file(&file).map_err(|e| Error::io(&file, e))?;
+    Ok(file)
 }
 
 // A memory file's path from the store's root, as git names it.
@@ -429,6 +452,54 @@ mod tests {
         ] {
             put(&home, scope, plain, "One.\n", Base::New).unwrap();
         }
+    }
+
+    #[test]
+    fn a_memory_file_is_removed_only_against_its_revision() {
+        let (_tmp, home) = home();
+        let scope = Scope::Project("demo");
+        let written = put(&home, scope, "plan.md", "One.\n", Base::New).unwrap();
+        record(&home, &written.file);
+        let kind = |base| remove(&home, scope, "plan.md", base).unwrap_err().kind();
+        assert_eq!(kind(Base::Any), crate::ErrorKind::Invalid);
+        assert_eq!(kind(Base::New), crate::ErrorKind::Invalid);
+        assert_eq!(kind(Base::Revision("x")), crate::ErrorKind::Conflict);
+        assert!(remove(&home, scope, "../x.md", Base::Revision("x")).is_err());
+        let held = Base::Revision(&written.revision);
+        assert_eq!(remove(&home, scope, "plan.md", held).unwrap(), written.file);
+        assert!(!written.file.exists());
+        assert_eq!(kind(held), crate::ErrorKind::NotFound);
+    }
+
+    // Commits one file, also where this machine's own git ignores it.
+    fn record(home: &Home, file: &Path) {
+        let file = file.to_string_lossy();
+        crate::git::run(&home.root, &["init", "--quiet"]).unwrap();
+        crate::git::run(&home.root, &["add", "--force", &file]).unwrap();
+        crate::server::history::commit(&home.root, &crate::server::history::Author::Server, "x")
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    fn a_text_the_history_does_not_hold_is_not_removed() {
+        let (_tmp, home) = home();
+        let scope = Scope::Project("demo");
+        let refused = |written: &Written, text: &str| {
+            let held = Base::Revision(&written.revision);
+            let refused = remove(&home, scope, "plan.md", held).unwrap_err();
+            assert_eq!(refused.kind(), crate::ErrorKind::Conflict);
+            assert_eq!(std::fs::read_to_string(&written.file).unwrap(), text);
+        };
+        // No history at all, then one that holds an earlier text.
+        let first = put(&home, scope, "plan.md", "One.\n", Base::New).unwrap();
+        refused(&first, "One.\n");
+        record(&home, &first.file);
+        let second = put(&home, scope, "plan.md", "Two.\n", Base::Any).unwrap();
+        refused(&second, "Two.\n");
+        record(&home, &second.file);
+        remove(&home, scope, "plan.md", Base::Revision(&second.revision)).unwrap();
+        assert!(!second.file.exists());
     }
 
     #[test]

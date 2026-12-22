@@ -27,15 +27,18 @@
 // revisions, the texts last seen and the waiting files live beside the cache
 // folder, outside the folder the agent sees.
 //
-// The API has no delete, so a memory file removed on this machine stays on the
-// server, and is not fetched again until it changes there.
+// A memory file removed on this machine stays on the server, and is not fetched
+// again until it changes there. One deleted on the server (`ag memory rm`)
+// leaves this machine's cache at the next session start, unless it changed here.
 
 use super::{Agent, COPY_SKIP, LinkState, is_link, link_state, native, store_dir};
 use crate::docs::revision;
-use crate::memory::files::{MAX_FILE, MAX_FILES, MemoryFile, file_path, is_conflict_copy};
+use crate::memory::files::{
+    MAX_FILE, MAX_FILES, MemoryFile, MemoryFiles, file_path, is_conflict_copy,
+};
 use crate::remote::Remote;
 use crate::{Error, ErrorKind, Home, Project, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -486,25 +489,17 @@ fn waiting_files(target: &Target) -> Vec<PathBuf> {
 
 // The line that names the texts waiting to be settled, the first few by name.
 fn waiting(target: &Target) -> Option<String> {
-    const NAMED: usize = 5;
     let files = waiting_files(target);
     if files.is_empty() {
         return None;
     }
-    let mut named: Vec<String> = files
-        .iter()
-        .take(NAMED)
-        .map(|f| f.display().to_string())
-        .collect();
-    if files.len() > NAMED {
-        named.push(format!("{} more", files.len() - NAMED));
-    }
+    let named: Vec<&str> = files.iter().filter_map(|f| f.to_str()).collect();
     Some(format!(
         "ag: {} memory: {} text(s) that both sides changed wait in {}: {}. Bring what still holds into the memory file, then move the waiting file to the trash",
         target.name(),
         files.len(),
         target.conflicts.display(),
-        named.join(", ")
+        first_few(&named)
     ))
 }
 
@@ -1012,7 +1007,90 @@ fn pull(
             }
         }
     }
+    drop_deleted(target, &listed, revisions, lines)
+}
+
+// Takes the memory files that were deleted on the server out of the cache, when
+// they still are as the server last held them. Their last texts stay with the
+// texts last seen. A file the server only left out of its answer stays, and an
+// answer with none at all, as from a new server, takes nothing away.
+fn drop_deleted(
+    target: &Target,
+    listed: &MemoryFiles,
+    revisions: &mut Revisions,
+    lines: &mut Vec<String>,
+) -> Result<()> {
+    let start = format!("{}/", target.prefix);
+    let sent_any = listed.files.iter().any(|f| f.path.starts_with(&start));
+    let skipped = listed.skipped.iter().filter_map(|s| s.split(": ").next());
+    let there: BTreeSet<&str> = listed
+        .files
+        .iter()
+        .map(|f| f.path.as_str())
+        .chain(skipped)
+        .filter_map(|path| path.strip_prefix(&start))
+        .collect();
+    let mut gone = Vec::new();
+    for rel in local_files(target)? {
+        let Some(known) = revisions.get(&rel) else {
+            continue;
+        };
+        let file = inside(&target.dir, &rel)?;
+        if there.contains(rel.as_str()) {
+            continue;
+        }
+        if let Some(text) = target.last_seen(&rel, known)
+            && holds(&file, Some(&text))?
+        {
+            gone.push((rel, file, text));
+        }
+    }
+    if gone.is_empty() {
+        return Ok(());
+    }
+    if !sent_any {
+        lines.push(format!(
+            "ag: {} memory: the server sent none of this project's or machine's memory files, so the {} here stay",
+            target.name(),
+            gone.len()
+        ));
+        return Ok(());
+    }
+    let mut named = Vec::new();
+    for (rel, file, text) in &gone {
+        let moved = beside(target, rel, text)?;
+        before_last_step();
+        match std::fs::rename(file, &moved) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(Error::io(file, e)),
+        }
+        revisions.remove(rel);
+        if left_as(target, rel, &moved, lines) {
+            named.push(rel.as_str());
+        }
+    }
+    if named.is_empty() {
+        return Ok(());
+    }
+    lines.push(format!(
+        "ag: {} memory: {} memory file(s) deleted on the server left this machine: {}. Their last texts are in {}",
+        target.name(),
+        named.len(),
+        first_few(&named),
+        target.seen.display()
+    ));
     Ok(())
+}
+
+// The first few names, and how many more there are.
+fn first_few(names: &[&str]) -> String {
+    const NAMED: usize = 5;
+    let mut out = names[..names.len().min(NAMED)].join(", ");
+    if names.len() > NAMED {
+        out.push_str(&format!(", {} more", names.len() - NAMED));
+    }
+    out
 }
 
 // Stop fires after every answer, so it writes each project's memory files back at
@@ -1189,6 +1267,29 @@ mod tests {
     }
 
     #[test]
+    fn a_text_written_after_a_delete_through_an_open_file_waits() {
+        use std::io::Write;
+        let (_tmp, target) = cache();
+        let file = target.dir.join("plan.md");
+        std::fs::write(&file, "Ship Friday.\n").unwrap();
+        let (mut revisions, mut lines) = (Revisions::new(), Vec::new());
+        target
+            .saw(&mut revisions, "plan.md", "Ship Friday.\n")
+            .unwrap();
+        let mut listed = MemoryFiles::default();
+        listed.files.push(MemoryFile {
+            path: "claude/other.md".to_string(),
+            ..theirs("Other.\n")
+        });
+        let mut open = appender(&file);
+        drop_deleted(&target, &listed, &mut revisions, &mut lines).unwrap();
+        open.write_all(b"Tell Ana.\n").unwrap();
+        drop(open);
+        assert!(!file.exists());
+        assert_eq!(waiting_texts(&target), ["Ship Friday.\nTell Ana.\n"]);
+    }
+
+    #[test]
     fn a_replaced_file_that_nobody_changed_goes_at_a_later_round() {
         let (_tmp, target) = cache();
         std::fs::write(target.dir.join("plan.md"), "One.\n").unwrap();
@@ -1208,6 +1309,31 @@ mod tests {
         assert_eq!(kept(), 1);
         sweep_left(&target, now() + LEFT_KEPT + 60);
         assert_eq!(kept(), 0);
+    }
+
+    #[test]
+    fn a_text_saved_at_the_last_step_of_a_delete_waits() {
+        for renamed in [false, true] {
+            let (_tmp, target) = cache();
+            let file = target.dir.join("plan.md");
+            std::fs::write(&file, "Ship Friday.\n").unwrap();
+            let (mut revisions, mut lines) = (Revisions::new(), Vec::new());
+            target
+                .saw(&mut revisions, "plan.md", "Ship Friday.\n")
+                .unwrap();
+            let mut listed = MemoryFiles::default();
+            listed.files.push(MemoryFile {
+                path: "claude/other.md".to_string(),
+                ..theirs("Other.\n")
+            });
+            save_at_the_last_step(&file, "Ship Sunday.\n", renamed);
+            drop_deleted(&target, &listed, &mut revisions, &mut lines).unwrap();
+            assert!(!file.exists());
+            assert_eq!(waiting_texts(&target), ["Ship Sunday.\n"]);
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(lines[0].contains("another session saved"), "{lines:?}");
+            assert!(revisions.is_empty());
+        }
     }
 
     #[test]

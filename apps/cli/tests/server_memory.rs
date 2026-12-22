@@ -551,6 +551,213 @@ fn codex_text_from_the_server_waits_on_this_machine() {
     assert_eq!(read(&waiting.join(&kept[0])), "# Codex\n");
 }
 
+fn rm(sb: &Sandbox, repo: &Path, args: &[&str]) -> std::process::Output {
+    sb.az("dev", repo, &[&["memory", "rm"], args].concat())
+}
+
+#[test]
+fn a_memory_file_deleted_on_the_server_leaves_every_machine() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev", "lab"]);
+    let (dev, lab) = (&repos[0], &repos[1]);
+    let stored = server.data.join("projects/app/memory/claude");
+    write(&claude_dir(&sb, dev).join("old.md"), "Old.\n");
+    write(&claude_dir(&sb, dev).join("edited.md"), "Before.\n");
+    share_plan(&sb, dev, lab, "Ship Friday.\n");
+    write(&claude_dir(&sb, lab).join("edited.md"), "After.\n");
+
+    for path in ["claude/old.md", "claude/edited.md"] {
+        let said = ok(&rm(&sb, dev, &[path]));
+        assert!(said.contains(&format!("deleted {path} of app")), "{said}");
+    }
+    assert_eq!(names(&stored), ["plan.md"]);
+
+    // The unchanged file goes, and its last text stays on the machine. The
+    // file that lab changed meanwhile is lab's to keep, and goes back.
+    let said = hook(&sb, "lab", lab, "session-start");
+    assert!(
+        said.contains("1 memory file(s) deleted on the server") && said.contains("old.md"),
+        "{said}"
+    );
+    assert_eq!(names(&claude_dir(&sb, lab)), ["edited.md", "plan.md"]);
+    let seen = sb
+        .cache_home("lab")
+        .join("projects/app/memory/.claude.seen/old.md");
+    assert_eq!(read(&seen), "Old.\n");
+    assert_eq!(read(&stored.join("edited.md")), "After.\n");
+    let said = hook(&sb, "lab", lab, "session-start");
+    assert!(!said.contains("claude memory"), "{said}");
+
+    // dev, which deleted them, drops its own copy and fetches lab's.
+    hook(&sb, "dev", dev, "session-start");
+    assert_eq!(names(&claude_dir(&sb, dev)), ["edited.md", "plan.md"]);
+    assert_eq!(read(&claude_dir(&sb, dev).join("edited.md")), "After.\n");
+
+    // The history keeps the delete and the text.
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&server.data)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    let path = "projects/app/memory/claude/old.md";
+    let log = git(&["log", "--format=%an|%s"]);
+    assert!(log.contains(&format!("Ana|memory.delete {path}")), "{log}");
+    let commit = git(&["log", "--format=%H", "--diff-filter=D", "--", path]);
+    assert_eq!(
+        git(&["show", &format!("{}^:{path}", commit.trim())]),
+        "Old.\n"
+    );
+}
+
+#[test]
+fn an_old_conflict_copy_the_server_holds_can_be_deleted() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev", "lab"]);
+    let (dev, lab) = (&repos[0], &repos[1]);
+    let stored = server.data.join("projects/app/memory/claude");
+    let copy = "plan.conflict-dev-20261221T120000000Z.md";
+    write(&stored.join(copy), "Ship Tuesday.\n");
+    share_plan(&sb, dev, lab, "Ship Friday.\n");
+    let said = hook(&sb, "lab", lab, "session-start");
+    assert_eq!(names(&claude_dir(&sb, lab)), [copy, "plan.md"]);
+    assert!(!said.contains("old conflict copies"), "{said}");
+
+    ok(&rm(&sb, dev, &[&format!("claude/{copy}")]));
+    for (machine, repo) in [("dev", dev), ("lab", lab)] {
+        hook(&sb, machine, repo, "session-start");
+        assert_eq!(names(&claude_dir(&sb, repo)), ["plan.md"]);
+    }
+    assert_eq!(names(&stored), ["plan.md"]);
+}
+
+#[test]
+fn a_memory_file_is_deleted_only_at_the_revision_that_was_read() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev", "lab"]);
+    let (dev, lab) = (&repos[0], &repos[1]);
+    let stored = server.data.join("projects/app/memory/claude/plan.md");
+    share_plan(&sb, dev, lab, "Ship Friday.\n");
+    let read_then = sha256_hex(b"Ship Friday.\n");
+    write(&claude_dir(&sb, lab).join("plan.md"), "Ship Monday.\n");
+    hook(&sb, "lab", lab, "stop");
+
+    let out = rm(&sb, dev, &["claude/plan.md", "--base", &read_then]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("changed since"), "{}", stderr(&out));
+    assert_eq!(read(&stored), "Ship Monday.\n");
+    let out = rm(&sb, dev, &["claude/none.md"]);
+    assert!(!out.status.success());
+
+    let now = sha256_hex(b"Ship Monday.\n");
+    ok(&rm(&sb, dev, &["claude/plan.md", "--base", &now]));
+    assert!(!stored.exists());
+}
+
+#[test]
+fn a_memory_file_the_server_only_leaves_out_stays() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    let stored = server.data.join("projects/app/memory/claude");
+    write(&claude_dir(&sb, dev).join("plan.md"), "Ship Friday.\n");
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    for i in 0..500 {
+        write(&stored.join(format!("a{i:03}.md")), "A.\n");
+    }
+    let said = hook(&sb, "dev", dev, "session-start");
+    assert!(
+        said.contains("left out the memory file claude/plan.md"),
+        "{said}"
+    );
+    assert!(!said.contains("deleted on the server"), "{said}");
+    assert_eq!(
+        read(&claude_dir(&sb, dev).join("plan.md")),
+        "Ship Friday.\n"
+    );
+}
+
+#[test]
+fn a_memory_file_the_history_does_not_hold_is_not_deleted() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    let folder = claude_dir(&sb, dev);
+    let stored = server.data.join("projects/app/memory/claude");
+    let refused = |path: &str| {
+        let out = rm(&sb, dev, &[path]);
+        assert!(!out.status.success(), "{path}");
+        assert!(stderr(&out).contains("history"), "{}", stderr(&out));
+    };
+    write(&folder.join("plan.md"), "Ship Friday.\n");
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+
+    // Git ignores the file, so no commit ever took it. The server's own
+    // rules take in every memory file, so only a nearer rule can hide one.
+    write(&stored.join(".gitignore"), "hidden.md\n");
+    write(&folder.join("hidden.md"), "Hidden.\n");
+    hook(&sb, "dev", dev, "session-start");
+    refused("claude/hidden.md");
+    assert_eq!(read(&stored.join("hidden.md")), "Hidden.\n");
+
+    // The commit of the last write failed.
+    let lock = server.data.join(".git/index.lock");
+    write(&lock, "");
+    write(&folder.join("plan.md"), "Ship Monday.\n");
+    hook(&sb, "dev", dev, "session-start");
+    std::fs::remove_file(&lock).unwrap();
+    refused("claude/plan.md");
+    assert_eq!(read(&stored.join("plan.md")), "Ship Monday.\n");
+
+    // The next write commits both, and then it can go.
+    write(&folder.join("other.md"), "Other.\n");
+    hook(&sb, "dev", dev, "session-start");
+    ok(&rm(&sb, dev, &["claude/plan.md"]));
+    assert!(!stored.join("plan.md").exists());
+}
+
+#[test]
+fn a_server_that_only_names_files_takes_no_memory_away() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    let stored = server.data.join("projects/app/memory/claude");
+    write(&claude_dir(&sb, dev).join("plan.md"), "Ship Friday.\n");
+    write(&claude_dir(&sb, dev).join("old.md"), "Old.\n");
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    std::fs::remove_file(stored.join("old.md")).unwrap();
+    write(&stored.join("plan.md"), &"A".repeat(300 * 1024));
+
+    let said = hook(&sb, "dev", dev, "session-start");
+    assert!(
+        said.contains("left out the memory file claude/plan.md"),
+        "{said}"
+    );
+    assert_eq!(names(&claude_dir(&sb, dev)), ["old.md", "plan.md"]);
+    assert!(
+        said.contains("sent none of this project's or machine's memory files"),
+        "{said}"
+    );
+}
+
+#[test]
+fn an_empty_server_takes_no_memory_away() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    write(&claude_dir(&sb, dev).join("plan.md"), "Ship Friday.\n");
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    std::fs::remove_dir_all(server.data.join("projects/app/memory")).unwrap();
+    let said = hook(&sb, "dev", dev, "session-start");
+    assert!(
+        said.contains("sent none of this project's or machine's memory files"),
+        "{said}"
+    );
+    assert_eq!(names(&claude_dir(&sb, dev)), ["plan.md"]);
+}
+
 #[test]
 fn a_memory_file_with_a_credential_is_not_sent() {
     let sb = Sandbox::new();

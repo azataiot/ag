@@ -722,6 +722,21 @@ pub fn memory(remote: &Remote, cwd: &Path, action: MemoryAction) -> Result<Vec<S
             print!("{}", file.text);
             Ok(Vec::new())
         }
+        MemoryAction::Rm {
+            path,
+            base,
+            user,
+            project,
+        } => {
+            let project = doc_project(cwd, user, project.as_deref())?;
+            let base = match base {
+                Some(base) => base,
+                None => remote.memory_file(project.as_deref(), &path)?.revision,
+            };
+            remote.delete_memory_file(project.as_deref(), &path, &base)?;
+            let place = project.as_deref().unwrap_or("your own memory");
+            Ok(vec![format!("deleted {path} of {place}")])
+        }
         MemoryAction::Show { .. } => Err(Error::invalid(
             "the ag server keeps memory as files, not per agent folder: list them with `ag memory list` and print one with `ag memory read <path>`",
         )),
