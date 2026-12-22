@@ -506,6 +506,10 @@ mod tests {
     fn a_memory_file_has_a_history_and_old_versions_from_git() {
         let (tmp, home) = home();
         let root = home.root.clone();
+        let scope = Scope::Project("demo");
+        crate::git::run(&root, &["init", "--quiet"]).unwrap();
+        // A repo with no commit yet has an empty history.
+        assert!(history(&home, scope, "plan.md", 10).unwrap().is_empty());
         crate::server::Server { home: home.clone() }.init().unwrap();
         // A global gitignore can name a memory file. The server's own ignore
         // rules must still keep it in the history.
@@ -516,7 +520,6 @@ mod tests {
             &["config", "core.excludesFile", excludes.to_str().unwrap()],
         )
         .unwrap();
-        let scope = Scope::Project("demo");
         assert!(history(&home, scope, "plan.md", 10).unwrap().is_empty());
         let commit = |subject: &str| {
             crate::server::history::commit(&root, &crate::server::history::Author::Server, subject)
