@@ -299,9 +299,15 @@ mod tests {
     fn a_folder_is_there_at_every_moment_of_its_replacement() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let tmp = tempfile::tempdir().unwrap();
-        let [target, staging, backup] =
-            ["target", "staging", "backup"].map(|name| tmp.path().join(name));
-        std::fs::create_dir(&target).unwrap();
+        let target = tmp.path().join("target");
+        // A look that began on the old folder misses when that folder is
+        // removed before it ends. Nobody can remove these, so a miss is a gap.
+        let kept = |dir: &std::path::Path| {
+            std::fs::create_dir_all(dir.join("kept/file")).unwrap();
+            let mode = std::fs::Permissions::from_mode(0o500);
+            std::fs::set_permissions(dir.join("kept"), mode).unwrap();
+        };
+        kept(&target);
         let done = AtomicBool::new(false);
         let gone = std::thread::scope(|scope| {
             let watch = scope.spawn(|| {
@@ -311,13 +317,19 @@ mod tests {
                 }
                 gone
             });
-            for _ in 0..500 {
-                std::fs::create_dir(&staging).unwrap();
+            for round in 0..500 {
+                let [staging, backup] =
+                    ["staging", "backup"].map(|name| tmp.path().join(format!("{name}-{round}")));
+                kept(&staging);
                 replace_dir_atomic(&staging, &target, &backup).unwrap();
             }
             done.store(true, Ordering::Relaxed);
             watch.join().unwrap()
         });
+        for dir in std::fs::read_dir(tmp.path()).unwrap() {
+            let mode = std::fs::Permissions::from_mode(0o700);
+            std::fs::set_permissions(dir.unwrap().path().join("kept"), mode).unwrap();
+        }
         assert_eq!(gone, 0);
     }
 
