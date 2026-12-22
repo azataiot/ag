@@ -68,6 +68,11 @@ pub enum ServerAction {
         #[command(subcommand)]
         action: AdminAction,
     },
+    /// A project on this server: give it a new name, with the server stopped
+    Project {
+        #[command(subcommand)]
+        action: ProjectAction,
+    },
     /// The agent sessions that have not ended
     Sessions,
     /// The shared browser pool that runs use: its address, with no secret
@@ -80,6 +85,12 @@ pub enum ServerAction {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+}
+
+#[derive(Subcommand)]
+pub enum ProjectAction {
+    /// Move a project's folder and every row that names it to a new name. It waits until a machine has copied the project's secrets
+    Rename { old: String, new: String },
 }
 
 #[derive(Subcommand)]
@@ -260,6 +271,13 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
             lines.push(format!("indexed {notes} notes"));
             lines
         }
+        ServerAction::Project {
+            action: ProjectAction::Rename { old, new },
+        } => renamed_lines(
+            &old,
+            &new,
+            &server::rename::rename_project(&server, &old, &new)?,
+        ),
         ServerAction::Browser { action } => {
             let db = server.open()?;
             match action {
@@ -495,6 +513,36 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
             .collect(),
     };
     Ok(lines.into())
+}
+
+fn renamed_lines(old: &str, new: &str, renamed: &server::rename::Renamed) -> Vec<String> {
+    let counts = |list: &[(String, usize)]| {
+        list.iter()
+            .map(|(column, n)| format!("{column} {n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let rows: usize = renamed.rows.iter().map(|(_, n)| n).sum();
+    let folder = if renamed.folder {
+        "its folder and "
+    } else {
+        ""
+    };
+    let mut first = format!("renamed project {old} to {new}: {folder}{rows} rows");
+    if !renamed.rows.is_empty() {
+        first.push_str(&format!(" ({})", counts(&renamed.rows)));
+    }
+    let mut lines = vec![first];
+    if !renamed.mentions.is_empty() {
+        lines.push(format!(
+            "text that still names {old} inside a longer value, left as it is: {}",
+            counts(&renamed.mentions)
+        ));
+    }
+    lines.push(format!(
+        "start the server again, and set [project] name = \"{new}\" in the ag.toml of the project's repo"
+    ));
+    lines
 }
 
 // The token goes to standard output alone on its line, so a script can take

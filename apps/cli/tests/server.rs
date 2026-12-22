@@ -12,6 +12,34 @@ fn text(out: &std::process::Output) -> String {
 }
 
 #[test]
+fn a_project_gets_a_new_name_on_the_server() {
+    let sb = Sandbox::new();
+    let data = sb.root.join("server-data");
+    let ag = |args: &[&str]| {
+        let mut all = vec!["server", "--data", data.to_str().unwrap()];
+        all.extend_from_slice(args);
+        sb.az("host", &sb.root, &all)
+    };
+    text(&ag(&["init"]));
+    let plan = data.join("projects/alpha/docs/plan");
+    std::fs::create_dir_all(&plan).unwrap();
+    std::fs::write(plan.join("index.md"), "# Plan\n").unwrap();
+
+    let missing = ag(&["project", "rename", "delta", "gamma"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no project delta"));
+
+    let renamed = text(&ag(&["project", "rename", "alpha", "gamma"]));
+    assert!(
+        renamed.starts_with("renamed project alpha to gamma: its folder and 0 rows"),
+        "{renamed}"
+    );
+    assert!(renamed.contains("name = \"gamma\""), "{renamed}");
+    assert!(data.join("projects/gamma/docs/plan/index.md").is_file());
+    assert!(!data.join("projects/alpha").exists());
+}
+
+#[test]
 fn a_server_gets_people_and_tokens() {
     let sb = Sandbox::new();
     let data = sb.root.join("server-data");

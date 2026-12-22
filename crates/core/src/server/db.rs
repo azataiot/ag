@@ -15,6 +15,7 @@ mod note_grants;
 mod note_proposals;
 mod notify;
 mod place;
+mod project_names;
 mod runs;
 mod secrets;
 mod skill_syncs;

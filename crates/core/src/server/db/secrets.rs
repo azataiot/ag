@@ -595,6 +595,23 @@ impl Db {
             .collect())
     }
 
+    // The secrets of a scope that a delete did not end, as env/name.
+    pub(super) fn live_secrets(&self, scope: &SecretScope) -> Result<Vec<String>> {
+        let mut by_name: std::collections::BTreeMap<(String, String), Vec<SecretVersion>> =
+            std::collections::BTreeMap::new();
+        for version in self.versions_of(scope, &[], false)? {
+            by_name
+                .entry((version.env.clone(), version.name.clone()))
+                .or_default()
+                .push(version);
+        }
+        Ok(by_name
+            .into_iter()
+            .filter(|(_, versions)| in_use(versions).is_some_and(|v| v.kind != SecretKind::Deleted))
+            .map(|((env, name), _)| format!("{env}/{name}"))
+            .collect())
+    }
+
     // Names, versions, writers and times of a scope, or of one layer of
     // it. No ciphertext, so no read is logged.
     pub fn list_secrets(
