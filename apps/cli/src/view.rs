@@ -39,6 +39,10 @@ pub struct Layout {
     pub section: &'static str,
     // An ag server that mounts old stores read-only has a Legacy entry.
     pub legacy: bool,
+    pub side: std::sync::Arc<crate::serve::side::Side>,
+    // The sidebar's Inbox count on the page that knows it, and empty when
+    // nothing waits.
+    pub inbox: Option<String>,
 }
 
 // Set once when `ag server start` starts, before any page.
@@ -61,6 +65,8 @@ impl Layout {
             shell_script_href: &assets::SHELL_JS.href,
             section: "",
             legacy: LEGACY_MODE.load(std::sync::atomic::Ordering::Relaxed),
+            side: crate::serve::side::current(),
+            inbox: None,
         }
     }
 
@@ -71,6 +77,24 @@ impl Layout {
 
     pub fn with_agent_prompt(mut self, prompt: String) -> Self {
         self.agent_prompt = Some(prompt);
+        self
+    }
+
+    // The count of what waits for the viewer, in the title and the sidebar.
+    // A `partial` one says that more may wait. base.js writes it the same.
+    pub fn with_inbox(mut self, count: usize, partial: bool) -> Self {
+        self.title_prefix = match (count, partial) {
+            (0, _) => String::new(),
+            (n, false) => format!("({n}) "),
+            (n, true) => format!("({n}+) "),
+        };
+        self.inbox = Some(match (count, partial) {
+            (0, false) => String::new(),
+            (0, true) => "!".to_string(),
+            (n, _) if n > 99 => "99+".to_string(),
+            (n, false) => n.to_string(),
+            (n, true) => format!("{n}+"),
+        });
         self
     }
 
@@ -293,6 +317,35 @@ pub struct Row {
     pub disposition: Option<String>,
     pub open: usize,
     pub when: Ago,
+    // Links of their own under the row.
+    pub also: Vec<Also>,
+}
+
+pub struct Also {
+    pub href: String,
+    pub label: String,
+}
+
+impl Row {
+    // A row with a title and a time, for what is not a doc.
+    pub fn plain(href: String, title: String, when: Ago) -> Row {
+        Row {
+            href,
+            title,
+            kind: kind(""),
+            tags: Vec::new(),
+            status: None,
+            work: None,
+            context: None,
+            reason: None,
+            reason_kind: "",
+            linked: false,
+            disposition: None,
+            open: 0,
+            when,
+            also: Vec::new(),
+        }
+    }
 }
 
 pub struct Person {

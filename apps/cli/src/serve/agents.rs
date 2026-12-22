@@ -107,6 +107,37 @@ fn badge(working: bool, session: &Session, name: Option<&AgentName>) -> Badge {
     }
 }
 
+// The name a session goes by: the one it holds in the project it works in,
+// else any it holds.
+fn main_name<'a>(own: &[&'a AgentName], session: &Session) -> Option<&'a AgentName> {
+    own.iter()
+        .find(|n| Some(&n.project) == session.project.as_ref())
+        .or(own.first())
+        .copied()
+}
+
+// How many of the sessions that the page lists as working say they are
+// blocked.
+pub(super) fn blocked(app: &App, viewer: &Viewer) -> ag_core::Result<usize> {
+    let reach = app.reach(viewer)?;
+    let (sessions, names) = {
+        let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
+        (db.working_sessions()?, db.held_agent_names()?)
+    };
+    let hidden = reach.hidden();
+    Ok(sessions
+        .iter()
+        .filter(|s| s.project.as_ref().is_none_or(|p| !hidden.contains(p)))
+        .filter(|s| {
+            let own: Vec<&AgentName> = names
+                .iter()
+                .filter(|n| n.session.as_deref() == Some(s.id.as_str()) && reach.reads(&n.project))
+                .collect();
+            main_name(&own, s).is_some_and(|n| n.state.as_deref() == Some("blocked"))
+        })
+        .count())
+}
+
 fn render_agents(app: &App, viewer: &Viewer, project: Option<String>) -> Response {
     let mode = &app.server;
     let reach = match app.reach(viewer) {
@@ -160,12 +191,7 @@ fn render_agents(app: &App, viewer: &Viewer, project: Option<String>) -> Respons
     }
     let row = |s: &Session, is_working: bool| {
         let own = held.get(s.id.as_str()).cloned().unwrap_or_default();
-        // The name it holds in the project it works in, else any it holds.
-        let main = own
-            .iter()
-            .find(|n| Some(&n.project) == s.project.as_ref())
-            .or(own.first())
-            .copied();
+        let main = main_name(&own, s);
         let rooms = own
             .iter()
             .filter_map(|n| {

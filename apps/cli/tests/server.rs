@@ -4153,7 +4153,7 @@ fn a_person_answers_an_agent_in_the_web_view() {
         board.contains(r#"<h2 id="approvals">Waiting for a yes</h2>"#),
         "{board}"
     );
-    assert!(page("/").contains("agent question waits for your yes"));
+    assert!(page("/").contains("asks for your yes"));
 
     // A post from another site is refused.
     let foreign = http

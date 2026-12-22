@@ -3,14 +3,16 @@
 // sends a short mail with the doc's link; the inbox then counts that doc's
 // open questions as the mail's own.
 
-use ag_core::docs::{self, Scope};
-use ag_core::{Home, comments};
+use ag_core::docs::Scope;
+use ag_core::search::{self, Catalog};
+use ag_core::{ErrorKind, Home};
 use std::collections::HashMap;
 
 // A doc a mail links, with the questions in it and how many still wait on
 // an answer.
 #[derive(Clone)]
 pub(in crate::serve) struct DocAsk {
+    pub(in crate::serve) name: String,
     pub(in crate::serve) href: String,
     pub(in crate::serve) title: String,
     pub(in crate::serve) asked: i64,
@@ -49,17 +51,28 @@ pub(in crate::serve) fn linked_docs(body: &str, project: &str) -> Vec<String> {
     names
 }
 
-// The questions in the docs a mail links, each doc read once per page.
+// The questions in the docs a mail links, as the catalog counts them: old
+// mail links many docs, and a page cannot open them all. Each is looked up
+// once per page.
 pub(in crate::serve) struct DocAsks<'a> {
     home: &'a Home,
+    catalog: Option<Catalog>,
     seen: HashMap<(String, String), Option<DocAsk>>,
+    // Linked docs that are there and could not be read, with why.
+    pub(in crate::serve) unread: Vec<String>,
 }
 
 impl<'a> DocAsks<'a> {
     pub(in crate::serve) fn new(home: &'a Home) -> Self {
+        let (catalog, unread) = match Catalog::open(home) {
+            Ok(catalog) => (Some(catalog), Vec::new()),
+            Err(e) => (None, vec![format!("the docs that mail links: {e}")]),
+        };
         DocAsks {
             home,
+            catalog,
             seen: HashMap::new(),
+            unread,
         }
     }
 
@@ -71,7 +84,15 @@ impl<'a> DocAsks<'a> {
             .filter_map(|name| {
                 let key = (project.to_string(), name);
                 if !self.seen.contains_key(&key) {
-                    let found = read(self.home, &key.0, &key.1);
+                    let found = match &self.catalog {
+                        Some(catalog) => read(self.home, catalog, &key.0, &key.1),
+                        None => Ok(None),
+                    };
+                    let found = found.unwrap_or_else(|e| {
+                        self.unread
+                            .push(format!("the linked doc {}/{}: {e}", key.0, key.1));
+                        None
+                    });
                     self.seen.insert(key.clone(), found);
                 }
                 self.seen[&key].clone()
@@ -80,34 +101,34 @@ impl<'a> DocAsks<'a> {
     }
 }
 
-fn read(home: &Home, project: &str, name: &str) -> Option<DocAsk> {
-    let doc = docs::find(home, Scope::Project(project), name).ok()?;
-    let text = docs::read(&doc).ok()?;
-    let keys: Vec<String> = docs::document_questions(&text)
-        .blocks
-        .into_iter()
-        .map(|q| q.key)
-        .collect();
-    if keys.is_empty() {
-        return None;
+fn read(
+    home: &Home,
+    catalog: &Catalog,
+    project: &str,
+    name: &str,
+) -> ag_core::Result<Option<DocAsk>> {
+    let doc = match catalog.doc(project, name)? {
+        Some(doc) if !doc.revision.is_empty() => doc,
+        _ => match search::read_row(home, project, name) {
+            Ok(doc) => doc,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        },
+    };
+    if doc.asked == 0 {
+        return Ok(None);
     }
-    let answered = comments::load(&doc.comments_dir())
-        .map(|l| l.questions)
-        .unwrap_or_default();
-    let open = keys
-        .iter()
-        .filter(|k| !answered.iter().any(|a| &a.question == *k))
-        .count();
-    Some(DocAsk {
+    Ok(Some(DocAsk {
         href: format!(
             "{}/{}",
             Scope::Project(project).web_path(),
             crate::serve::docs::href_path(&doc.name)
         ),
-        title: doc.title(),
-        asked: keys.len() as i64,
-        open: open as i64,
-    })
+        name: doc.name,
+        title: doc.title,
+        asked: doc.asked as i64,
+        open: doc.unanswered as i64,
+    }))
 }
 
 #[cfg(test)]

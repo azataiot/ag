@@ -1,4 +1,5 @@
 use super::in_store;
+use crate::serve::inbox::{self, Failure, Item};
 use crate::serve::pages::pages_origin;
 use crate::serve::{App, Shared, Viewer, blocking, home_crumb, project_crumb, query_value, render};
 use crate::view::{self, Ago, Chip, Crumb, Layout, Row};
@@ -30,9 +31,9 @@ fn listed<T>(
 
 // One doc in a listing, as the catalog has it, without opening a file.
 #[derive(Clone)]
-struct Entry {
-    project: Option<String>,
-    name: String,
+pub(in crate::serve) struct Entry {
+    pub(in crate::serve) project: Option<String>,
+    pub(in crate::serve) name: String,
     title: String,
     kind: String,
     status: String,
@@ -40,13 +41,13 @@ struct Entry {
     disposition: String,
     linked: Vec<String>,
     open: usize,
-    waiting: usize,
-    at: i64,
+    pub(in crate::serve) waiting: usize,
+    pub(in crate::serve) at: i64,
     tags: Vec<String>,
 }
 
 impl Entry {
-    fn of_row(row: search::DocRow) -> Entry {
+    pub(in crate::serve) fn of_row(row: search::DocRow) -> Entry {
         Entry {
             project: row.project,
             name: row.name,
@@ -75,7 +76,13 @@ impl Entry {
         }
     }
 
-    fn row(&self, now: i64, context: Option<String>, needs: bool, look: &view::TagLook) -> Row {
+    pub(in crate::serve) fn row(
+        &self,
+        now: i64,
+        context: Option<String>,
+        needs: bool,
+        look: &view::TagLook,
+    ) -> Row {
         let (reason, reason_kind) = match (needs, self.waiting) {
             (false, _) => (None, ""),
             (true, 0) => (Some("awaiting approval".to_string()), "approval"),
@@ -96,10 +103,11 @@ impl Entry {
             disposition: Some(self.disposition.clone()).filter(|d| !d.is_empty()),
             open: self.open,
             when: view::ago(now, self.at),
+            also: Vec::new(),
         }
     }
 
-    fn context(&self) -> String {
+    pub(in crate::serve) fn context(&self) -> String {
         match &self.project {
             Some(p) => p.clone(),
             None => "your docs".to_string(),
@@ -149,10 +157,9 @@ impl Window {
     }
 }
 
-// What the inbox shows, from the catalog or from the doc folders.
+// The doc lists of the start page, from the catalog.
 #[derive(Default)]
-struct Inbox {
-    needs: Vec<Entry>,
+struct DocLists {
     cards: Vec<ProjectCard>,
     user: Vec<Entry>,
     total: usize,
@@ -164,10 +171,15 @@ struct Inbox {
 #[template(path = "index.html")]
 struct IndexPage {
     layout: Layout,
-    // Agents' questions that this viewer may answer.
-    to_answer: usize,
+    // What waits for the viewer, with the docs no one wrote to lately apart.
     needs: Vec<Row>,
-    needs_filters: bool,
+    still: Vec<Row>,
+    // The sources of it that could not be read, and why.
+    failed: Vec<Failure>,
+    needs_filters: Vec<(&'static str, &'static str)>,
+    // Agent sessions that say they are blocked, or none when that could not
+    // be read.
+    blocked: Option<usize>,
     recent: Vec<Row>,
     // "Load older" after the recent docs, and the place of the last one.
     older: Option<String>,
@@ -178,6 +190,14 @@ struct IndexPage {
     empty_store: bool,
     unread: Vec<String>,
 }
+
+// The filters over what waits, by the reason a row carries.
+const NEEDS_FILTERS: [(&str, &str); 4] = [
+    ("approval", "Awaiting approval"),
+    ("agent", "Agent replied"),
+    ("yes", "Approvals"),
+    ("mail", "Mail"),
+];
 
 pub(in crate::serve) async fn index(
     State(app): Shared,
@@ -199,14 +219,9 @@ fn render_index(app: &App, viewer: &Viewer, query: &HashMap<String, String>) -> 
     };
     let now = view::now();
     let mut unread = Vec::new();
-    for p in docs::unservable_projects(&app.home).unwrap_or_default() {
-        unread.push(format!(
-            "project {p:?}: a project name with characters other than letters, digits, `.`, `_` and `-` has no page"
-        ));
-    }
-    let inbox = inbox_of_catalog(app, &projects, &window, now, &mut unread);
+    let lists = lists_of_catalog(app, &projects, &window, now, &mut unread);
     let look = app.tag_look();
-    let user_docs = inbox
+    let user_docs = lists
         .user
         .iter()
         .map(|e| {
@@ -219,56 +234,79 @@ fn render_index(app: &App, viewer: &Viewer, query: &HashMap<String, String>) -> 
             )
         })
         .collect();
-    let needs: Vec<Row> = inbox
-        .needs
-        .iter()
-        .map(|e| e.row(now, Some(e.context()), true, &look))
+    let inbox = inbox::find(app, viewer, &projects);
+    let (still, needs): (Vec<&Item>, Vec<&Item>) = inbox.items.iter().partition(|i| i.folds(now));
+    let rows =
+        |items: Vec<&Item>| -> Vec<Row> { items.iter().map(|i| i.row(now, &look)).collect() };
+    let (needs, still) = (rows(needs), rows(still));
+    let mut needs_filters: Vec<(&str, &str)> = NEEDS_FILTERS
+        .into_iter()
+        .filter(|(kind, _)| {
+            needs
+                .iter()
+                .chain(&still)
+                .any(|r| r.reason_kind == *kind || *kind == "mail" && !r.also.is_empty())
+        })
         .collect();
-    let has_approval = needs.iter().any(|r| r.reason_kind == "approval");
-    let has_agent = needs.iter().any(|r| r.reason_kind == "agent");
-    let needs_filters = has_approval && has_agent;
-    let recent = inbox
+    if needs_filters.len() < 2 {
+        needs_filters.clear();
+    }
+    let layout = Layout::new("Inbox", vec![Crumb::here("ag")])
+        .with_inbox(inbox.items.len(), inbox.partial())
+        .with_section("inbox");
+    let failed: Vec<Failure> = inbox
+        .failed
+        .into_iter()
+        .map(|f| Failure {
+            why: in_store(&app.home, f.why),
+            ..f
+        })
+        .collect();
+    let blocked = crate::serve::agents::blocked(app, viewer)
+        .inspect_err(|e| eprintln!("ag: cannot count the blocked sessions: {e}"))
+        .ok();
+    let recent = lists
         .page
         .iter()
         .map(|e| e.row(now, Some(e.context()), false, &look))
         .collect();
     render(IndexPage {
-        layout: Layout::new("Inbox", vec![Crumb::here("ag")])
-            .with_badge(needs.len())
-            .with_section("inbox"),
-        to_answer: crate::serve::approvals::rows(app, viewer, None)
-            .map(|(open, _)| open.iter().filter(|a| a.may_decide).count())
-            .unwrap_or_default(),
+        layout,
         needs,
+        still,
+        blocked,
         needs_filters,
         recent,
-        older: inbox
+        older: lists
             .older
             .map(|c| format!("?before={}", query_value(&c.to_string()))),
-        last: inbox
+        last: lists
             .page
             .last()
             .map(|e| e.cursor().to_string())
             .unwrap_or_default(),
-        empty_store: inbox.total == 0 && inbox.cards.is_empty() && unread.is_empty(),
-        doc_total: inbox.total,
-        projects: inbox.cards,
+        empty_store: lists.total == 0
+            && lists.cards.is_empty()
+            && unread.is_empty()
+            && failed.is_empty(),
+        failed,
+        doc_total: lists.total,
+        projects: lists.cards,
         user_docs,
         unread: in_store(&app.home, unread),
     })
 }
 
-// The inbox comes from the catalog: the docs that wait on
-// someone, a count for each project and one page of the newest docs, and
-// never every row.
-fn inbox_of_catalog(
+// The lists come from the catalog: a count for each project and one page of
+// the newest docs, and never every row.
+fn lists_of_catalog(
     app: &App,
     projects: &[String],
     window: &Window,
     now: i64,
     unread: &mut Vec<String>,
-) -> Inbox {
-    let read = || -> ag_core::Result<Inbox> {
+) -> DocLists {
+    let read = || -> ag_core::Result<DocLists> {
         let catalog = search::Catalog::open(&app.home)?;
         let listing = search::Listing::Inbox(projects);
         let counts = catalog.by_project(projects)?;
@@ -296,12 +334,7 @@ fn inbox_of_catalog(
             .map(Entry::of_row)
             .collect();
         newest_first(&mut user);
-        Ok(Inbox {
-            needs: catalog
-                .needs(listing)?
-                .into_iter()
-                .map(Entry::of_row)
-                .collect(),
+        Ok(DocLists {
             cards,
             user,
             total: catalog.count(listing, &search::ListFilter::default())?.docs,
@@ -311,7 +344,7 @@ fn inbox_of_catalog(
     };
     read().unwrap_or_else(|e| {
         unread.push(format!("the doc list: {e}"));
-        Inbox::default()
+        DocLists::default()
     })
 }
 

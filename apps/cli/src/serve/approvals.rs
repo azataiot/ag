@@ -263,7 +263,13 @@ pub(super) fn rows(
     let mode = &app.server;
     let reach = app.reach(viewer)?;
     let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
-    let found = db.approvals(None, ApprovalFilter::All)?;
+    // All of the open ones, and the newest of those that are over.
+    let mut found = db.approvals(None, ApprovalFilter::Open)?;
+    found.extend(
+        db.approvals(None, ApprovalFilter::All)?
+            .into_iter()
+            .filter(|a| a.state.is_final()),
+    );
     let now = view::now();
     let shown: Vec<&Approval> = found
         .iter()
@@ -292,6 +298,25 @@ pub(super) fn rows(
         row.note = note_change(app, viewer, row.id);
     }
     Ok((open, answered))
+}
+
+// The questions that wait for this viewer's yes or no, newest first.
+pub(super) fn to_decide(app: &App, viewer: &Viewer) -> ag_core::Result<Vec<Approval>> {
+    let Some(by) = &viewer.0 else {
+        return Ok(Vec::new());
+    };
+    let reach = app.reach(viewer)?;
+    let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
+    let mut found = Vec::new();
+    for approval in db.approvals(None, ApprovalFilter::Open)? {
+        if reach.can(&approval.project, Level::Read)
+            && super::api::approvals::may_see(&db, Some(by), &approval)
+            && db.decides_approval(by, &approval)?
+        {
+            found.push(approval);
+        }
+    }
+    Ok(found)
 }
 
 // The approval rules of every project the viewer reads. Only a person, never

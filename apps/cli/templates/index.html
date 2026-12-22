@@ -4,7 +4,7 @@
 {% block content %}
 <div class="head">
 <h1>Inbox</h1>
-<p class="sub">{% if needs.is_empty() && !unread.is_empty() %}Some docs could not be read.{% else if needs.is_empty() %}Nothing waits on you.{% else %}<b>{{ needs.len() }}</b> {% if needs.len() == 1 %}doc waits{% else %}docs wait{% endif %} on you.{% endif %} {{ doc_total }} docs in {{ projects.len() }} {% if projects.len() == 1 %}project{% else %}projects{% endif %}.{% if to_answer > 0 %} <a href="/approvals"><b>{{ to_answer }}</b> {% if to_answer == 1 %}agent question waits{% else %}agent questions wait{% endif %} for your yes</a>.{% endif %} <a href="/board">See who works on what</a>.</p>
+<p class="sub">{% let waiting = needs.len() + still.len() %}{% if waiting > 0 %}<b>{{ waiting }}</b> {% if waiting == 1 %}item waits{% else %}items wait{% endif %} for you. {% endif %}{{ doc_total }} docs in {{ projects.len() }} {% if projects.len() == 1 %}project{% else %}projects{% endif %}. <a href="/board">See who works on what</a>.</p>
 </div>
 
 <form class="find-field" action="/search" role="search">
@@ -13,31 +13,45 @@
 </form>
 
 {% call m::unread(unread, "this list") %}{% endcall %}
+<section aria-labelledby="needs" data-needs>
+<div class="sec">
+<h2 id="needs">Needs you</h2>{% if waiting > 0 %}<span class="count hot">{{ waiting }}</span>{% endif %}
+{% if !needs_filters.is_empty() %}
+<div class="needs-tabs" role="group" aria-label="Filter needs you">
+<button type="button" class="needs-tab on" data-needs-filter="all" aria-pressed="true">All</button>
+{%- for (kind, label) in needs_filters %}
+<button type="button" class="needs-tab" data-needs-filter="{{ kind }}" aria-pressed="false">{{ label }}</button>
+{%- endfor %}
+</div>
+{% endif %}
+</div>
+{% for f in failed %}
+<div class="alert" role="alert"><p>{{ f.source }} could not be read, so this list may be incomplete:</p><ul>{% for w in f.why %}<li>{{ w }}</li>{% endfor %}</ul></div>
+{% endfor %}
+{% if waiting == 0 && failed.is_empty() %}
+<div class="calm"><span aria-hidden="true">✓</span> Nothing waits for you. Docs, approvals and mail that need you show here.</div>
+{% endif %}
+{% if !needs.is_empty() %}
+<ul class="list" id="needs-list">{% for r in needs %}{% call m::row(r) %}{% endcall %}{% endfor %}</ul>
+{% endif %}
+{% if !still.is_empty() %}
+<details class="needs-still" id="needs-still">
+<summary>{{ still.len() }} {% if still.len() == 1 %}doc{% else %}docs{% endif %} not changed for more than 7 days</summary>
+<ul class="list">{% for r in still %}{% call m::row(r) %}{% endcall %}{% endfor %}</ul>
+</details>
+{% endif %}
+{% if let Some(n) = blocked %}{% if *n > 0 %}
+<p class="needs-blocked"><a href="/agents#working">{{ n }} {% if *n == 1 %}agent session is{% else %}agent sessions are{% endif %} blocked</a></p>
+{% endif %}{% else %}
+<p class="needs-blocked">The blocked agent sessions could not be counted. <a href="/agents#working">See the agents</a></p>
+{% endif %}
+</section>
+
 {% if empty_store %}
 <section>
 {% call m::empty("No docs yet. Link a repo to the store and write a doc in its a3t folder.", "ag init") %}{% endcall %}
 </section>
 {% else %}
-
-<section aria-labelledby="needs">
-<div class="sec">
-<h2 id="needs">Needs you</h2>{% if !needs.is_empty() %}<span class="count hot">{{ needs.len() }}</span>{% endif %}
-{% if needs_filters %}
-<div class="needs-tabs" role="tablist" aria-label="Filter needs you">
-<button type="button" class="needs-tab on" data-needs-filter="all" aria-selected="true">All</button>
-<button type="button" class="needs-tab" data-needs-filter="approval" aria-selected="false">Awaiting approval</button>
-<button type="button" class="needs-tab" data-needs-filter="agent" aria-selected="false">Agent replied</button>
-</div>
-{% endif %}
-</div>
-{% if needs.is_empty() && unread.is_empty() %}
-<div class="calm"><span aria-hidden="true">✓</span> You are all caught up. Plans that await approval and agent replies show here.</div>
-{% else if needs.is_empty() %}
-<p class="calm">Nothing found in the docs that could be read.</p>
-{% else %}
-<ul class="list" id="needs-list">{% for r in needs %}{% call m::row(r) %}{% endcall %}{% endfor %}</ul>
-{% endif %}
-</section>
 
 {% if !recent.is_empty() %}
 <section aria-labelledby="recent">

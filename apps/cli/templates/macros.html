@@ -1,7 +1,7 @@
 {% macro badge(b) %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endmacro %}
 
 {% macro row(r) %}
-<li{% if !r.reason_kind.is_empty() %} data-reason="{{ r.reason_kind }}"{% endif %}><a class="row" data-ui-key="doc-row" data-ui-item="{{ r.href }}" data-ui-label="{{ r.title }}" href="{{ r.href }}">
+<li{% if !r.reason_kind.is_empty() %} data-reason="{{ r.reason_kind }}{% if !r.also.is_empty() %} mail{% endif %}"{% endif %}><a class="row" data-ui-key="doc-row" data-ui-item="{{ r.href }}" data-ui-label="{{ r.title }}" href="{{ r.href }}">
 <span class="kind {{ r.kind.class }}" title="{{ r.kind.label }}" aria-hidden="true">{{ r.kind.letter }}</span>
 <span class="row-main">
 <span class="row-title" dir="auto">{{ r.title }}</span>
@@ -17,7 +17,8 @@
 </span>
 </span>
 <span class="row-side"><time title="{{ r.when.full }}">{{ r.when.short }}</time><span class="chev" aria-hidden="true"></span></span>
-</a></li>
+</a>
+{%- for a in r.also %}<a class="row-also" href="{{ a.href }}" dir="auto">{{ a.label }}</a>{% endfor %}</li>
 {% endmacro %}
 
 {# A row is one link, so its tag chips are spans that base.js opens as a

@@ -7,6 +7,7 @@ mod docs;
 mod feedback;
 mod grants;
 mod identity;
+mod inbox;
 mod inspector;
 mod legacy;
 mod mail;
@@ -19,6 +20,7 @@ mod pages;
 mod push;
 mod runs;
 mod search;
+pub(crate) mod side;
 mod sign_in;
 mod skills;
 mod tags_page;
@@ -182,12 +184,13 @@ pub(crate) fn serve(
         }
         let routes = routes.with_state(app.clone());
         let listen: Arc<str> = Arc::from(app.listen.as_str());
+        let home = Arc::new(app.home.clone());
         let grant_mode = server.clone();
         let require_pages_host = pages_host_mw.clone();
         let routes = routes.layer(axum::middleware::from_fn(move |req, next| {
-            let (mode, listen) = (server.clone(), listen.clone());
+            let (mode, home, listen) = (server.clone(), home.clone(), listen.clone());
             let pages_host = require_pages_host.clone();
-            async move { identity::require(mode, listen, pages_host, req, next).await }
+            async move { identity::require(mode, home, listen, pages_host, req, next).await }
         }));
         let app = routes
             .layer(axum::middleware::from_fn(move |req, next| {
@@ -450,7 +453,7 @@ async fn blocking<F>(work: F) -> Response
 where
     F: FnOnce() -> Response + Send + 'static,
 {
-    tokio::task::spawn_blocking(work)
+    tokio::task::spawn_blocking(side::carry(work))
         .await
         .unwrap_or_else(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))
 }

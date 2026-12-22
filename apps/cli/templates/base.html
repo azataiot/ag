@@ -20,10 +20,11 @@
 <div class="side-head">
 <a class="side-brand" href="/" aria-label="ag home"><span class="side-mark" aria-hidden="true">ag</span><span class="side-name">ag<small>server</small></span></a>
 <button type="button" id="ag_side-toggle" class="side-icon" aria-controls="ag_side" aria-label="Collapse sidebar" aria-keyshortcuts="\" title="Collapse sidebar (\)"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2.5" y="3.5" width="15" height="13" rx="3"/><path d="M7.5 3.5v13"/></svg></button>
+<noscript><a class="side-close" href="#">Close</a></noscript>
 </div>
 <button type="button" class="side-find" data-find aria-keyshortcuts="Meta+K Control+K /"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m13 13 4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="side-text">Search or jump to</span><kbd>⌘K</kbd></button>
 <div class="side-nav" role="navigation" aria-label="Sections">
-<a class="side-link" href="/" title="Inbox (G I)"{% if layout.section == "inbox" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 11.5 5 4.5h10l2 7v4H3z"/><path d="M3 11.5h4l1 2h4l1-2h4"/></svg><span class="side-text">Inbox</span><kbd class="side-key">G I</kbd></a>
+<a class="side-link" href="/" title="Inbox (G I)"{% if layout.section == "inbox" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 11.5 5 4.5h10l2 7v4H3z"/><path d="M3 11.5h4l1 2h4l1-2h4"/></svg><span class="side-text">Inbox</span><span class="side-count attn" data-count="inbox" title="What waits for you"{% if let Some(n) = layout.inbox %} data-now{% if n.is_empty() %} hidden{% endif %}>{{ n }}{% else %} hidden>{% endif %}</span><kbd class="side-key">G I</kbd></a>
 <a class="side-link" href="/board" title="Board (G B)"{% if layout.section == "board" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3.5" width="4" height="13" rx="1.5"/><rect x="8" y="3.5" width="4" height="9" rx="1.5"/><rect x="13" y="3.5" width="4" height="11" rx="1.5"/></svg><span class="side-text">Board</span><span class="side-count" data-count="working" title="Agent sessions working now" hidden></span><kbd class="side-key">G B</kbd></a>
 <a class="side-link" href="/tasks" title="Tasks (G T)"{% if layout.section == "tasks" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="14" height="13" rx="2.5"/><path d="m6.5 8 1.5 1.5 2.5-2.5M12 8.5h2M6.5 13h7.5"/></svg><span class="side-text">Tasks</span><span class="side-count" data-count="open" title="Tasks that wait for someone" hidden></span><kbd class="side-key">G T</kbd></a>
 <a class="side-link" href="/runs" title="Runs (G R)"{% if layout.section == "runs" %} aria-current="page"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="15" height="12" rx="2.5"/><path d="m6 8.5 2 1.5-2 1.5M10 12h4"/></svg><span class="side-text">Runs</span><span class="side-count" data-count="runs" title="Runs queued or going" hidden></span><kbd class="side-key">G R</kbd></a>
@@ -45,7 +46,10 @@
 </div>
 <div class="side-group">
 <p class="side-label">Projects</p>
-<ul id="ag_side-projects" class="side-projects" aria-label="Projects"></ul>
+<ul id="ag_side-projects" class="side-projects" aria-label="Projects">
+{%- for p in layout.side.projects %}<li><a class="side-link side-project" href="/p/{{ p.name }}" title="{{ p.title }}"{% if p.here %} aria-current="page"{% endif %}><span class="side-dot {{ p.tone }}" aria-hidden="true">{{ p.initial }}</span><span class="side-text" dir="auto">{{ p.name }}</span></a></li>{% endfor %}
+{%- if layout.side.failed %}<li class="side-none">The projects could not be read</li>{% else if layout.side.known && layout.side.projects.is_empty() %}<li class="side-none">No projects yet</li>{% endif -%}
+</ul>
 </div>
 <div class="side-foot">
 <button type="button" id="ag_theme" class="side-icon" aria-label="Theme: follows the system" title="Theme: follows the system"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="6.5"/><path d="M10 3.5v13a6.5 6.5 0 0 0 0-13z" fill="currentColor"/></svg></button>
@@ -56,7 +60,7 @@
 <div id="ag_side-scrim" class="side-scrim" hidden></div>
 {% endblock %}
 <header class="top"><div class="top-in">
-<button type="button" id="ag_side-open" class="hdr-btn hdr-icon side-open" aria-controls="ag_side" aria-expanded="false" aria-label="Open sidebar" title="Open sidebar (\)"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3.5 6h13M3.5 10h13M3.5 14h13"/></svg></button>
+<a id="ag_side-open" class="hdr-btn hdr-icon side-open" href="#ag_side" aria-label="Open sidebar" title="Open sidebar (\)"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3.5 6h13M3.5 10h13M3.5 14h13"/></svg></a>
 <a class="mark" href="/" aria-label="ag home">ag</a>
 <nav class="crumbs" aria-label="Breadcrumb">
 {%- for c in layout.crumbs %}

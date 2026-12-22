@@ -695,7 +695,7 @@ fn initial(author: &str) -> String {
 }
 
 // The same colour for a name everywhere, as the sidebar gives projects.
-fn tone(name: &str) -> &'static str {
+pub(super) fn tone(name: &str) -> &'static str {
     const TONES: [&str; 7] = ["k0", "k1", "k2", "k3", "k4", "k5", "k6"];
     let mut h: i32 = 0;
     for unit in name.encode_utf16() {
@@ -718,6 +718,126 @@ pub(super) fn unread_total(app: &App, viewer: &Viewer) -> ag_core::Result<i64> {
         total += db.unread_mail(by, &project).unwrap_or(0);
     }
     Ok(total)
+}
+
+// A conversation with mail that waits on the viewer.
+#[derive(Clone)]
+pub(super) struct Waiting {
+    pub(super) project: String,
+    pub(super) room: String,
+    pub(super) subject: String,
+    // Its oldest message that waits, and who wrote the newest of them, when.
+    pub(super) first: i64,
+    pub(super) author: String,
+    pub(super) at: i64,
+    // Questions in it that wait on the viewer's answers.
+    pub(super) questions: i64,
+    pub(super) unread: bool,
+    pub(super) task: bool,
+    pub(super) messages: Vec<Pointer>,
+}
+
+// What one waiting message points at.
+#[derive(Clone)]
+pub(super) struct Pointer {
+    // It asks the viewer something in its own text.
+    pub(super) asks: bool,
+    // The docs of its project it links, and those that ask the viewer.
+    pub(super) docs: Vec<String>,
+    pub(super) asking: Vec<String>,
+    pub(super) approvals: Vec<i64>,
+}
+
+impl Waiting {
+    pub(super) fn href(&self) -> String {
+        let (project, id) = (&self.project, self.first);
+        format!("/p/{project}/mail?m={id}#m{id}")
+    }
+}
+
+// The approvals a mail links by their place on the Approvals page.
+fn linked_approvals(body: &str) -> Vec<i64> {
+    body.split("/approvals#a")
+        .skip(1)
+        .filter_map(|rest| {
+            let digits = rest.find(|c: char| !c.is_ascii_digit());
+            rest[..digits.unwrap_or(rest.len())].parse().ok()
+        })
+        .collect()
+}
+
+// The conversations that wait on the viewer, by the same rule as the page's
+// Needs you, over all of their mail, and what could not be read. Only a
+// person has mail that waits here.
+pub(super) fn waiting(app: &App, viewer: &Viewer) -> (Vec<Waiting>, Vec<String>) {
+    let Ok(by) = person(viewer) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut failed = Vec::new();
+    let mut asks = DocAsks::new(&app.home);
+    let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
+    let open = |m: &Message| asks.of(&m.body, &m.project).iter().any(|d| d.open > 0);
+    let found = match db.waiting_mail(by, open) {
+        Ok(found) => found,
+        Err(e) => return (Vec::new(), vec![e.to_string()]),
+    };
+    let now = view::now();
+    let mut waits: Vec<Waiting> = Vec::new();
+    let mut slot: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+    for (m, first) in &found {
+        let row = match message_row(&db, &mut asks, now, &by.person, m, false) {
+            Ok(row) => row,
+            Err(e) => {
+                failed.push(format!("{} #{}: {e}", m.project, m.id));
+                continue;
+            }
+        };
+        let mut row = [row];
+        mark_needs(&mut row);
+        let [row] = row;
+        if !row.needs {
+            continue;
+        }
+        let pointer = Pointer {
+            asks: !row.answered && row.questions > 0,
+            docs: doc_asks::linked_docs(&m.body, &m.project),
+            asking: row
+                .docs
+                .iter()
+                .filter(|d| d.open > 0)
+                .map(|d| d.name.clone())
+                .collect(),
+            approvals: linked_approvals(&m.body),
+        };
+        let at = *slot.entry(first.id).or_insert_with(|| {
+            waits.push(Waiting {
+                project: m.project.clone(),
+                room: m.room.clone(),
+                subject: threads::subject(&first.body),
+                first: m.id,
+                author: String::new(),
+                at: 0,
+                questions: 0,
+                unread: false,
+                task: false,
+                messages: Vec::new(),
+            });
+            waits.len() - 1
+        });
+        let thread = &mut waits[at];
+        // A doc that more than one message links asks once.
+        let known = |name: &String| thread.messages.iter().any(|p| p.asking.contains(name));
+        let in_docs = row.docs.iter().filter(|d| !known(&d.name)).map(|d| d.open);
+        let asked = in_docs.sum::<i64>() + if pointer.asks { row.questions } else { 0 };
+        thread.author = m.author.clone();
+        thread.at = m.created_at;
+        thread.questions += asked;
+        thread.unread |= row.unread;
+        thread.task |= row.unread && row.task.is_some();
+        thread.messages.push(pointer);
+    }
+    failed.append(&mut asks.unread);
+    (waits, failed)
 }
 
 // The most messages the inbox of every project reads, newest kept.
@@ -923,7 +1043,7 @@ fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) 
                 .find(|r| r.name == name)
                 .is_none_or(|r| matches!(r.state, RoomState::Archived | RoomState::Deleted))
         };
-        let (place, found): (&'static str, Vec<Message>) = match here {
+        let (place, mut found): (&'static str, Vec<Message>) = match here {
             Some(src) => {
                 let project = src.name.as_str();
                 if let (Some(room), Some(channel)) = (picked, &channel) {
@@ -956,6 +1076,22 @@ fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) 
                 ("all", all)
             }
         };
+        // A conversation the address names is read whole when it is older
+        // than the messages the list goes back to.
+        if let Some(id) = shown.m.filter(|_| picked.is_none())
+            && !found.iter().any(|m| m.id == id)
+        {
+            let read = sources
+                .iter()
+                .filter(|s| scope.as_deref().is_none_or(|p| p == s.name))
+                .map(|s| db.conversation(&by, &s.name, id))
+                .find(|read| !matches!(read, Err(e) if e.kind() == ErrorKind::NotFound));
+            if let Some(read) = read {
+                let have: std::collections::HashSet<i64> = found.iter().map(|m| m.id).collect();
+                found.extend(read?.into_iter().filter(|m| !have.contains(&m.id)));
+                found.sort_by_key(|m| m.id);
+            }
+        }
         let view = shown.showing().unwrap_or(place);
         let mut rows = Vec::new();
         let mut asks = DocAsks::new(&app.home);
