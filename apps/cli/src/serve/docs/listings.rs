@@ -256,7 +256,7 @@ fn render_index(app: &App, viewer: &Viewer, query: &HashMap<String, String>) -> 
     };
     let mut inbox = match inbox::find(app, viewer, &window) {
         Ok(inbox) => inbox,
-        Err(e) => return app.fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => return app.fail_error(&e),
     };
     let now = view::now();
     let listed = inbox.lists.is_some();

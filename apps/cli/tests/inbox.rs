@@ -566,9 +566,10 @@ fn a_comment_that_cannot_be_read_makes_the_page_partial_and_keeps_its_doc_in_sig
     };
     let store = Store::new(|data| {
         doc(data, "demo", "quiet", "draft", "Text.");
+        doc(data, "demo", "other", "draft", "Text.");
         doc(data, "demo", "old", "awaiting_approval", "Text.");
         age(data, "demo", "old", 30 * DAY);
-        for name in ["quiet", "old"] {
+        for name in ["quiet", "other", "old"] {
             write(&broken(data, name), "{ not json");
         }
     });
@@ -593,7 +594,7 @@ fn a_comment_that_cannot_be_read_makes_the_page_partial_and_keeps_its_doc_in_sig
     assert!(partial, "{}", needs(&html));
     assert!(needs(&html).contains("<details"), "{}", needs(&html));
 
-    // A write of one doc reads that doc again.
+    // A write of one doc reads that doc again, and no other.
     let write_quiet = |text: &str| {
         let at = "/p/demo/docs/quiet";
         let held = ok(&store.server, "GET", at, &store.ana, json!({}));
@@ -606,7 +607,11 @@ fn a_comment_that_cannot_be_read_makes_the_page_partial_and_keeps_its_doc_in_sig
     std::fs::remove_file(broken(&store.server.data, "quiet")).unwrap();
     write_quiet("# Quiet\n\nWhole again.\n");
     let (html, partial) = store.partial(&store.ana);
-    assert!(!partial, "{}", needs(&html));
+    assert!(partial && !needs(&html).contains("docs/quiet/"));
+    assert!(needs(&html).contains("docs/other/"), "{}", needs(&html));
+    std::fs::remove_file(broken(&store.server.data, "other")).unwrap();
+    store.reindex();
+    assert!(!store.partial(&store.ana).1);
 }
 
 // A doc that nothing links and that the server may not open, and a docs
@@ -784,6 +789,21 @@ fn a_linked_doc_that_cannot_be_read_is_named_and_one_that_is_gone_is_not() {
     );
     locked(0o644);
     assert_eq!(rows(&store.inbox()).len(), 1);
+}
+
+// A doc put in the data folder by hand has no row until the next reindex.
+#[test]
+fn a_linked_doc_that_the_index_does_not_have_makes_the_page_partial_until_a_reindex() {
+    let store = Store::new(|_| ());
+    doc(&store.server.data, "demo", "asks", "draft", QUESTION);
+    store.read(store.mail("Answer in /p/demo/docs/asks"));
+    let (html, partial) = store.partial(&store.ana);
+    assert!(partial && needs(&html).contains("ag server reindex"));
+    assert!(row(&html, "Answer in").contains("asks you a question"));
+    store.reindex();
+    let (html, partial) = store.partial(&store.ana);
+    assert!(!partial, "{}", needs(&html));
+    assert_eq!(rows(&html).len(), 1, "{}", needs(&html));
 }
 
 #[test]
