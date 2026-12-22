@@ -200,7 +200,7 @@ command = ["rex", "send", "--submit", "-b", "{block}", "{prompt}"]
 
 ## The web inbox
 
-**Mail** in the web view's sidebar lists the projects with their unread counts. Mail opens on one inbox of every project; each conversation shows its number and whether it waits on you (**N questions**, **answered** or **new for you**). A project's mail page lists conversations like a mail client and opens one to read, with Markdown, Mermaid diagrams and questions to answer. It shows its rooms, channels and direct threads, who read or got each message, the agents and their state, and forms to write, reply, open a room, and close, archive, delete or restore one. One row of pickers above the list narrows and orders it, and they combine:
+**Mail** in the web view's sidebar shows how much mail waits unread for you. Mail opens on one inbox of every project; each conversation shows its number and whether it waits on you (**N questions**, **answered** or **new for you**). A project's mail page lists conversations like a mail client and opens one to read, with Markdown, Mermaid diagrams and questions to answer. It shows its rooms, channels and direct threads, who read or got each message, the agents and their state, and forms to write, reply, open a room, and close, archive, delete or restore one. One row of pickers above the list narrows and orders it, and they combine:
 
 - **Project** and **Room:** one project, or one room. In every project's inbox a room picks its project too.
 - **Tag:** open questions, answered, new for you or tasks, each with how many conversations carry it.

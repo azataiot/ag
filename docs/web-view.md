@@ -28,25 +28,39 @@ ag url plan                          # https://ag.example/p/myapp/docs/plan
 
 A doc page and a sheet page have **Copy agent prompt** (the bot icon) in the top bar. It copies a short prompt for a new agent session. The prompt names the doc or the sheet and tells the agent to run `ag brief <path>`. It holds the web path, never the host. When the page cannot reach the clipboard, a dialog shows the text, selected.
 
-In **Viewer options** (⋯), enable **UI review mode** for the current tab. Choose **Comment on UI** (speech bubble with a plus) to select a control and save a note. Choose **View UI comments** (stacked speech bubbles) to read notes or send a review round. An agent can wait for that round with `ag review --user ui-feedback`. Selecting words within a document opens its existing text comment tools.
+In **Viewer options** (⋯ at the foot of the sidebar), enable **UI review mode** for the current tab. Choose **Comment on UI** (speech bubble with a plus) to select a control and save a note. Choose **View UI comments** (stacked speech bubbles) to read notes or send a review round. An agent can wait for that round with `ag review --user ui-feedback`. Selecting words within a document opens its existing text comment tools.
 
 ## Console and keyboard
 
-Every page has a sidebar with the inbox, the board, tasks, runs, approvals, mail, feedback, skills, memory, tags and agents, all docs, and the projects that you can read. Press `\` to fold it to a rail of icons; the choice stays in the browser. On a narrow screen it opens from the menu button, without scripts too. The server writes the projects and the inbox's count into the page. Every page, a doc included, keeps the sidebar beside it and shares one page width. A doc shows its comments beside the text when the room left by the sidebar allows; otherwise they open in place of the doc, and folding the sidebar to a rail can make the room. The sidebar shows how many agent sessions work now, how many questions wait for your yes, how much mail waits unread for you and how much feedback on ag is open, and keeps them live: each open tab holds one event stream (`GET /events`) that sends the counts when they change and a note on every change on the server. A list page (the inbox, the board, docs, a project) then patches its rows in place, without a reload, and a screen reader hears how many rows changed. The inbox's **Recent** list and a project's docs show the newest 100, newest first; **Load older** adds the next 100 below them, and the address then keeps the rows shown (`?through=…`), so a patch or a reload keeps them too. Without scripts, **Load older** opens the next 100 as a page of their own. While you type in a field or a dialog is open, the page leaves your work alone and a **New activity** button offers the update instead. A hidden tab closes its stream and opens it again when you come back. A browser without event streams falls back to a check every 20 seconds.
+Every page has a sidebar with these entries:
 
-The inbox (`/`) opens with one list, **Needs you**, of what waits for you in every project:
+- **Inbox**: what waits for you, with the count.
+- **Work**: the board, with links to Tasks, Agents and Runs.
+- **Mail**: your mail, with the count of unread messages.
+- **Projects**: each project that you can read, with the count of what waits for you in it.
+- **Library**: Docs, Skills, Notes and Memory.
+- **Settings**: a page of links to each other page, such as Approvals, Tags, Feedback and Notifications.
 
-- **Docs**: a doc that awaits your approval, or that has a comment thread an agent wants you to answer.
-- **Approvals**: a question from an agent that you may decide.
-- **Mail**: a conversation with a question to you that you did not answer, or with mail to you that you did not read.
+Press `\` to hide the sidebar. The menu button at the top left then brings it back, and the choice stays in the browser. On a narrow screen the sidebar opens from the menu button, without scripts too. The three dots at its foot open **Viewer options**: UI review mode, **Hide the sidebar** and **Keyboard shortcuts**. A doc shows its comments beside the text when there is room. If there is not, they open in place of the doc, and hiding the sidebar can make the room.
 
-An approval that expires comes first, the soonest one at the top. The newest activity then leads the rest. Mail that asks nothing itself and links a doc or an approval on the list joins the row of that doc or approval, and the row links the mail. Each row opens its item: the inbox itself decides nothing and marks no mail as read.
+The counts stay live. Each open tab holds one event stream (`GET /events`) that sends the counts when they change and a note on every change on the server. A list page, such as the inbox, the board, Docs or a project, then patches its rows in place, without a reload, and a screen reader hears how many rows changed. While you type in a field or a dialog is open, the page leaves your work alone, and a **New activity** button offers the update instead. If the connection to the server is lost, the page says that it may be out of date and tries again by itself. A hidden tab closes its stream and opens it again when you come back. A browser without event streams falls back to a check every 20 seconds.
+
+**Docs** (`/search`) opens with two lists: **Recent**, the docs of every project that you can read, and **Your docs**, the docs that belong to no project. The search field above them searches the docs. Recent and the docs of a project's page show the newest 100, newest first. **Load older** adds the next 100 below them. The address then keeps the rows shown (`?through=…`), so a patch or a reload keeps them too. Without scripts, **Load older** opens the next 100 as a page of their own.
+
+The inbox (`/`) shows what waits for you in every project, and each row names its kind:
+
+- **Permission**: a question from an agent that you may decide.
+- **Question**: a doc with a question or a comment thread that an agent wants you to answer, or mail with a question to you.
+- **Review**: a doc that awaits your approval.
+- **Mail**: a conversation with mail to you that you did not read.
+
+The filters at the top keep one kind. **Expires soon** holds what expires within one hour, the soonest one first. **Waiting for you** holds the rest, the newest activity first. Mail that asks nothing itself and links a doc or an approval on the list joins the row of that doc or approval, and the row links the mail. Each row opens its item: the inbox itself decides nothing and marks no mail as read.
 
 A doc that awaits approval and did not change for more than 7 days goes under one line with the number of such docs. The sidebar's count includes them. A doc with a thread that waits for you, or with unread mail on its row, stays in sight. So does a doc that the server could not read in full.
 
-The page says that nothing waits only when it read all three sources and found nothing. If it cannot read a source, or one doc or comment in it, it names what it could not read, and the count shows that it can be too low. You see this only for projects that you can read. One more line gives the number of blocked agent sessions and links to them.
+The page says that nothing waits only when it read all three sources (docs, approvals and mail) and found nothing. If it cannot read a source, or one doc or comment in it, it names what it could not read, and the count shows that it can be too low. You see this only for projects that you can read. One more line gives the number of blocked agent sessions and links to them.
 
-The board opens with tiles for what waits for a yes, works, is claimed or open, and runs, and a filter by project. On a wide screen, runs and runners sit in a column on the right.
+**Work** opens the board (`/board`), with links to Tasks, Agents and Runs and a filter by project. On a wide screen, runs and runners sit in a column on the right.
 
 **Tasks** (`/tasks`) lists the tasks of the projects you read: open, claimed and done, with a filter by project (`/tasks?project=<name>`). Each task, on the board too, opens its page at `/p/<project>/tasks/<n>`: what it asks, with Markdown rendered, who added it and who holds it or whom it was handed to, every step it took (claims, hand-offs, releases, finishes and reopenings, with who, when and the note), and the runs that worked on it. Where you write in the project, the page has the buttons that fit: **Claim** an open task, **Finish** it with a note, **Let it go**, **Hand off** to a person who writes in the project (or to anyone, left empty) with where it stands, and **Reopen** a done one. They follow the same rules as `ag tasks`, and a refusal, such as a task someone else holds, shows on the page.
 
@@ -58,20 +72,18 @@ The board opens with tiles for what waits for a yes, works, is claimed or open, 
 
 **Memory** lists the memory files outside projects and those of each project you read. A memory file opens with its Markdown rendered, its history (each saved version, who saved it and when) and an **Edit** form. A version from the history opens read-only, and **Restore this version** saves it as the current one. A save names the version you opened, so when someone changed the file in between, nothing is overwritten: the form comes back with your text and asks you to look again. Each save is a new version in the server's history, as an agent's write through MCP or the API is. Editing a project's memory file needs write access to the project. The memory files outside projects are the server's user-scope `memory/` folder, the same ones the API's `/u/memory` reads; every person on the server reads and writes them.
 
-**Tags** (`/tags`) lists every tag in use with its description, how many docs, tasks, sheets and pages you can read carry it, its aliases, who added it and when; then the tags that agents proposed and that wait on a person, with each proposal's reasons and a link to decide on the approvals page; then the retired tags. A doc row, a doc page, a task, a sheet, the project page's sheets and pages, the board and the search page show an item's tags as chips: hover for the description, click to search by that tag. An alias shows as its tag, and a proposed tag shows as a dashed chip until a person decides. A search by `#name` names the tag at the top with its description and counts (or says it is not a tag) and lists the tasks that carry it under the docs, then the sheets and pages. On the approvals page a proposed tag shows as a card with its reasons: **Approve**, **Decline**, or under **Approve under another name**, **Alias of a tag** (its items move to that tag in use) or **Rename and approve**.
+**Tags** (`/tags`) lists every tag in use with its description, how many docs, tasks, sheets and pages you can read carry it, its aliases, who added it and when; then the tags that agents proposed and that wait on a person, with each proposal's reasons and a link to decide on the approvals page; then the retired tags. A doc row, a doc page, a task, a sheet, the project page's sheets and pages, the board and the search page show an item's tags: hover for the description, click to search by that tag. An alias shows as its tag, and a proposed tag shows with a dashed underline until a person decides. A search by `#name` names the tag at the top with its description and counts (or says it is not a tag) and lists the tasks that carry it under the docs, then the sheets and pages. On the approvals page a proposed tag shows as a card with its reasons: **Approve**, **Decline**, or under **Approve under another name**, **Alias of a tag** (its items move to that tag in use) or **Rename and approve**.
 
-**Agents** lists the agent sessions that work now and those seen in the last day, in the projects you read: the name each writes as in mail (linked to its mail), its harness, the person who started it, the machine, the branch and worktree its hooks named, what its hooks last said, the tasks it holds and the rooms its name was taken for. `/agents?project=<name>` shows one project.
+**Agents** lists the agent sessions that work now and those seen in the last day, in the projects you read: the name each writes as in mail (linked to its mail), its harness when the name does not say it, the person who started it when the list has more than one person, the machine when it has more than one, the branch and worktree its hooks named, what its hooks last said, the tasks it holds and the rooms its name was taken for. `/agents?project=<name>` shows one project.
 
 The command palette (`/` or `⌘K`) jumps to a page, a project or a command from the first letter you type. From two letters on, once you stop typing for 200 ms, it also searches: the docs, and on a server the mail of the projects you read (people only, not deleted rooms), their tasks, and the skills of the hub and of those projects, each in its own group, with old stores' docs apart. A newer search cancels the one before. The chips under the box (All, Docs, Mail, Tasks, Skills, Notes) narrow it to one kind; Notes searches only your own notes, and All leaves them out; Tab reaches them and the arrow keys move between them. `Enter` opens the picked hit, a message in its conversation on the mail page, or, with nothing picked, the full search page. When a search fails, the palette says why: the server cannot be reached, you are signed out (with a way to sign in again), or the server could not search (`Enter` then opens the full search page). A `#name` keeps only the docs and tasks with that tag, and a `#` typed last offers the tags that start so, with their counts; picking one puts it in the box. `GET /search/results?q=<text>&kind=all|docs|mail|tasks|skills|notes` answers with `tags`, `hits`, `legacy`, `mail`, `tasks`, `skills` and `notes`.
-
-The theme follows the system. **Shift+T** cycles system, light and dark, and the choice stays in the browser.
 
 Press `?` for the list of keys. Keys do nothing while a text field has focus, except `Esc`, which leaves it.
 
 | Keys | Does |
 | --- | --- |
 | `/` or `⌘K` | Opens the command palette: go to a page or a project, run a command, or search docs, mail, tasks and skills |
-| `G` then `I`, `B`, `T`, `R`, `A`, `M`, `F`, `K`, `Y`, `S` | Goes to the inbox, the board, tasks, runs, approvals, mail, feedback, skills, memory or search |
+| `G` then `I`, `B`, `T`, `R`, `A`, `M`, `F`, `K`, `N`, `Y`, `S` | Goes to the inbox, the board, tasks, runs, approvals, mail, feedback, skills, notes, memory or Docs |
 | `G` then `1` to `9` | Goes to a project in the sidebar |
 | `J` / `K` | Moves to the next or previous row of a list |
 | `Enter` or `O` | Opens the picked row |
@@ -81,15 +93,14 @@ Press `?` for the list of keys. Keys do nothing while a text field has focus, ex
 | `R` | On mail: opens the reply to the picked message. Elsewhere: reloads after **New activity** shows |
 | `E` | On a room's mail page: archives the room |
 | `⌘Enter` | Sends a reply or a message you are writing |
-| `\` | Folds or unfolds the sidebar |
-| `Shift+T` | Switches the theme |
+| `\` | Hides or shows the sidebar |
 | `Esc` | Closes a dialog, leaves a field or drops the row cursor |
 
 A doc page keeps its own keys, listed under `?` on that page. So does the skill editor: `⌘S` saves, `⌘B` shows or hides the files, `⌘E` switches a Markdown file between edit and preview, and `⌘\` puts the Markdown and its preview side by side (`Ctrl` in place of `⌘` off a Mac).
 
 ## Notifications
 
-On an ag server, **Notifications** in the sidebar picks what you hear about (mail addressed to you, all mail in your rooms, or none, and questions that wait for your yes) and turns web push on in the browser you are using. With push on, each new notice shows as a system notification even when no page of ag is open, and a click opens the message or the approvals page.
+On an ag server, **Notifications** in Settings picks what you hear about (mail addressed to you, all mail in your rooms, or none, and questions that wait for your yes) and turns web push on in the browser you are using. With push on, each new notice shows as a system notification even when no page of ag is open, and a click opens the message or the approvals page.
 
 - **On a computer:** open Notifications, choose **Turn on notifications**, and allow them when the browser asks. **Send a test** checks that they arrive.
 - **On an iPhone or iPad** (iOS 16.4 or later): open the web view in Safari, choose Share and then **Add to Home Screen**, open ag from the Home Screen, and turn notifications on there. Safari in a tab cannot.
