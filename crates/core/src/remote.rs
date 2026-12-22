@@ -575,7 +575,8 @@ impl Remote {
     // Fetches the user scope's rules and skills, and a project's when one
     // is named, into the mirror. A server that keeps an index of its skills
     // sends only the skills that changed since the mirror last held them.
-    // The lines name skill files the server left out.
+    // The lines name skill files the server left out, and a scope whose
+    // skills could not be fetched, which keeps its copies.
     pub fn fetch_kit(&self, project: Option<&str>) -> Result<Vec<String>> {
         let mirror = self.mirror();
         let mut lines = Vec::new();
@@ -589,34 +590,18 @@ impl Remote {
                 Some(p) => crate::docs::Scope::Project(p),
                 None => crate::docs::Scope::User,
             };
-            let (skills, listed) = match self.skill_index(scope) {
-                Ok(index) => {
-                    let held = crate::kit::read_skills(&mirror, at)
-                        .map(|s| s.skills)
-                        .unwrap_or_default();
-                    let mut skills = Vec::new();
-                    for entry in &index.skills {
-                        let same = held.iter().find(|h| {
-                            h.name == entry.name
-                                && h.revision.as_deref() == Some(entry.revision.as_str())
-                        });
-                        match same {
-                            Some(held) => skills.push(held.clone()),
-                            None => skills.push(self.skill(scope, &entry.name)?),
-                        }
-                    }
-                    let listed = match scope {
-                        None => index.global.clone(),
-                        Some(_) => Some(index.installed.clone()),
-                    };
-                    let found = crate::kit::Skills {
-                        skills,
-                        skipped: index.skipped,
-                    };
-                    (found, Some(listed))
+            let (skills, listed) = match self.changed_skills(&mirror, scope, at) {
+                Ok(found) => found,
+                // The rules do not wait for a skill that the server cannot read.
+                Err(e) => {
+                    crate::kit::mirror_rules_files(&mirror, at, &rules)?;
+                    let whose = scope.map_or("hub".to_string(), |p| format!("{p}'s"));
+                    lines.push(format!(
+                        "ag: cannot fetch the {whose} skills from {}, so the copies here stay: {e}",
+                        self.url
+                    ));
+                    continue;
                 }
-                // An older server has no index: take every skill whole.
-                Err(_) => (self.skills(scope)?, None),
             };
             for skipped in &skills.skipped {
                 lines.push(format!("ag: the server left out the skill file {skipped}"));
@@ -640,6 +625,42 @@ impl Remote {
             let _ = self.report_synced(scope, &held);
         }
         Ok(lines)
+    }
+
+    // A scope's skills, of which only those that differ from the mirror's are
+    // fetched, and its list of hub skills when the server sends one.
+    fn changed_skills(
+        &self,
+        mirror: &Home,
+        scope: Option<&str>,
+        at: crate::docs::Scope,
+    ) -> Result<(crate::kit::Skills, Option<Option<Vec<String>>>)> {
+        let Ok(index) = self.skill_index(scope) else {
+            // An older server has no index: take every skill whole.
+            return Ok((self.skills(scope)?, None));
+        };
+        let held = crate::kit::scan_skills(mirror, at, u64::MAX)
+            .map(|s| s.skills)
+            .unwrap_or_default();
+        let mut skills = Vec::new();
+        for entry in &index.skills {
+            let same = held.iter().find(|h| {
+                h.name == entry.name && h.revision.as_deref() == Some(entry.revision.as_str())
+            });
+            match same {
+                Some(held) => skills.push(held.clone()),
+                None => skills.push(self.skill(scope, &entry.name)?),
+            }
+        }
+        let listed = match scope {
+            None => index.global,
+            Some(_) => Some(index.installed),
+        };
+        let found = crate::kit::Skills {
+            skills,
+            skipped: index.skipped,
+        };
+        Ok((found, Some(listed)))
     }
 
     // Each skill of a scope with its revision, and the hub's lists.

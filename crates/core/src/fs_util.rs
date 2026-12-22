@@ -133,6 +133,24 @@ pub(crate) fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
     }
 }
 
+// Whether a path that was not found lies behind a link whose target is
+// missing, such as a folder on a disk that is not mounted. What it holds is
+// then not known, rather than gone.
+pub(crate) fn leads_nowhere(path: &Path) -> bool {
+    path.ancestors()
+        .find_map(|p| Some((p, std::fs::symlink_metadata(p).ok()?)))
+        .is_some_and(|(p, meta)| meta.file_type().is_symlink() && !p.exists())
+}
+
+// The text of a file, or None when there is no such file.
+pub(crate) fn read_if_there(path: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !leads_nowhere(path) => Ok(None),
+        Err(e) => Err(Error::new(format!("cannot read {}: {e}", path.display()))),
+    }
+}
+
 pub(crate) fn ensure_private_dir(dir: &Path) -> Result<()> {
     let normalized: PathBuf = dir.components().collect();
     if std::fs::symlink_metadata(&normalized).is_ok_and(|m| m.file_type().is_symlink()) {

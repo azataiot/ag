@@ -656,7 +656,7 @@ fn skills(app: &App, viewer: &Viewer, text: &str, limit: usize) -> ag_core::Resu
             None => Scope::User,
         };
         let dir = kit::skills_dir(&app.home, scope);
-        for name in ag_core::skills::names(&dir) {
+        for name in ag_core::skills::listed(&dir).unwrap_or_default().names {
             let about = description(&dir, &name);
             if !holds_all(&format!("{name} {about}"), &words) {
                 continue;

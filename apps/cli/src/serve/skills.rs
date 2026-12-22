@@ -180,15 +180,15 @@ fn found(
     unread: &mut Vec<String>,
 ) -> (Vec<Found>, BTreeMap<String, String>) {
     let mut revisions = BTreeMap::new();
-    let read = match ag_core::kit::read_skills(&app.home, scope) {
+    let read = match ag_core::kit::scan_skills(&app.home, scope, u64::MAX) {
         Ok(read) => read,
         Err(e) => {
             unread.push(super::shown(&app.home, &e.to_string()));
             return (Vec::new(), revisions);
         }
     };
-    for skipped in read.skipped {
-        unread.push(super::shown(&app.home, &skipped));
+    for why in read.unreadable.iter().chain(&read.skipped) {
+        unread.push(super::shown(&app.home, why));
     }
     let rows = read
         .skills
