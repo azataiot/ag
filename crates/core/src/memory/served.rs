@@ -32,9 +32,9 @@
 // leaves this machine's cache at the next session start, unless it changed here.
 
 use super::{Agent, COPY_SKIP, LinkState, is_link, link_state, native, store_dir};
-use crate::docs::revision;
+use crate::docs::{Scope, revision};
 use crate::memory::files::{
-    MAX_FILE, MAX_FILES, MemoryFile, MemoryFiles, file_path, is_conflict_copy,
+    MAX_FILES, MemoryFile, MemoryFiles, file_limit, file_path, is_conflict_copy,
 };
 use crate::remote::Remote;
 use crate::{Error, ErrorKind, Home, Project, Result};
@@ -579,13 +579,15 @@ fn pending(target: &Target, revisions: &Revisions) -> bool {
 
 // A memory file as this machine holds it, or why it cannot go to the server.
 fn sendable(target: &Target, rel: &str) -> std::result::Result<String, String> {
-    file_path(&target.full(rel)).map_err(|e| e.to_string())?;
+    let full = target.full(rel);
+    file_path(&full).map_err(|e| e.to_string())?;
+    let limit = file_limit(target.project().map_or(Scope::User, Scope::Project), &full);
     let file = target.dir.join(rel);
     let size = std::fs::metadata(&file).map_err(|e| e.to_string())?.len();
-    if size > MAX_FILE {
+    if size > limit {
         return Err(format!(
             "it is larger than the server's {} KiB",
-            MAX_FILE / 1024
+            limit / 1024
         ));
     }
     std::fs::read_to_string(&file).map_err(|_| "it is not UTF-8 text".to_string())

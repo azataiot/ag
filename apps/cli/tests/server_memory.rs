@@ -527,6 +527,45 @@ fn conflict_copies_from_before_the_merge_are_not_sent() {
 }
 
 #[test]
+fn codex_restores_both_large_files_byte_for_byte() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev", "lab"]);
+    let codex = sb.root.join("home/.codex/memories");
+    let stored = server.data.join("memory/codex/dev");
+    let files = [
+        ("MEMORY.md", "index: \n".repeat(256 * 1024)),
+        ("raw_memories.md", "\u{1}".repeat(2 * 1024 * 1024)),
+    ];
+    for (name, text) in &files {
+        write(&codex.join(name), text);
+    }
+    write(
+        &codex.join("memory_summary.md"),
+        &"s".repeat(256 * 1024 + 1),
+    );
+    let said = ok(&sb.az("dev", &repos[0], &["memory", "link", "codex"]));
+    assert!(said.contains("2 file(s) written"), "{said}");
+    assert!(!stored.join("memory_summary.md").exists());
+    let raw = sb.az(
+        "dev",
+        &repos[0],
+        &["memory", "read", "--user", "codex/dev/raw_memories.md"],
+    );
+    assert_ok(&raw);
+    assert!(raw.stdout == files[1].1.as_bytes());
+
+    std::fs::rename(&codex, sb.root.join("original")).unwrap();
+    ok(&sb.az(
+        "lab",
+        &repos[1],
+        &["memory", "restore", "codex", "--machine", "dev"],
+    ));
+    for (name, text) in files {
+        assert!(read(&codex.join(name)) == text, "{name}");
+    }
+}
+
+#[test]
 fn codex_text_from_the_server_waits_on_this_machine() {
     let sb = Sandbox::new();
     let (server, repos) = setup(&sb, &["dev"]);
