@@ -196,7 +196,7 @@ impl DocLists {
         Ok(DocLists {
             cards,
             user: catalog
-                .user_docs()?
+                .scope_rows(docs::Scope::User)?
                 .into_iter()
                 .map(Entry::of_row)
                 .collect(),
@@ -498,6 +498,7 @@ pub(in crate::serve) async fn project(
 // the docs that the filters choose, newest first.
 #[derive(Default)]
 struct ProjectDocs {
+    unread: Vec<String>,
     total: usize,
     open: usize,
     type_chips: Vec<Chip>,
@@ -532,6 +533,11 @@ fn project_of_catalog(
         .iter()
         .any(|(s, w, d)| docs::is_finished(s, w, d));
     Ok(ProjectDocs {
+        unread: catalog
+            .unread(listing)?
+            .into_iter()
+            .map(|u| u.why)
+            .collect(),
         total: all.docs,
         open: all.open,
         type_chips: chips(
@@ -610,10 +616,12 @@ fn render_project(
     };
     let now = view::now();
     let mut unread = Vec::new();
-    let listed_docs = project_of_catalog(app, &project, &filter, &window).unwrap_or_else(|e| {
+    let listed_docs = project_of_catalog(app, &project, &filter, &window);
+    let listed_docs = listed_docs.unwrap_or_else(|e| {
         unread.push(format!("the doc list: {e}"));
         ProjectDocs::default()
     });
+    unread.extend(listed_docs.unread);
     let look = app.tag_look();
     let rows: Vec<Row> = listed_docs
         .page

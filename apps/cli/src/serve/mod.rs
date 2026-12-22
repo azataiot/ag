@@ -373,6 +373,14 @@ impl App {
         }
     }
 
+    // The docs that the index may lack, by their folder. Asked before the
+    // first read of a catalog: a doc leaves here when the index has it, and
+    // the catalog may be older than that.
+    fn missed(&self) -> Vec<(String, Unindexed)> {
+        let missed = self.unindexed.lock().unwrap_or_else(|e| e.into_inner());
+        missed.clone().into_iter().collect()
+    }
+
     // The projects this request may see.
     fn reach(&self, viewer: &Viewer) -> ag_core::Result<ag_core::server::db::Reach> {
         match &viewer.0 {

@@ -5537,6 +5537,74 @@ fn a_person_writes_skills_in_the_web_view() {
     assert_eq!(status, 404);
 }
 
+// A list that leaves out a doc makes each machine delete its copy, so a
+// server that cannot see every doc says so and lists none.
+#[test]
+fn docs_that_the_server_cannot_read_keep_their_copies_on_every_machine() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new();
+    let data = sb.server_data();
+    let docs = data.data.join("projects/demo/docs");
+    for name in ["plan", "notes"] {
+        std::fs::create_dir_all(docs.join(name)).unwrap();
+        let body = format!("---\ntitle: {name}\nstatus: draft\n---\n\nThe word {name}flower.\n");
+        std::fs::write(docs.join(name).join("index.md"), body).unwrap();
+    }
+    let server = data.start(&sb);
+    sb.connect(&server, "dev");
+    let list = || sb.az("dev", &sb.root, &["docs", "list", "--project", "demo"]);
+    assert!(text(&list()).contains("plan"));
+    let copy = find_file(&sb.root, "mirror/docs/projects/demo/docs/plan/index.md").unwrap();
+    let copies = copy.parent().unwrap().parent().unwrap().to_path_buf();
+    let fetched = || std::fs::read_to_string(copies.join(".fetched")).unwrap();
+    let held = |name: &str| copies.join(name).join("index.md").is_file();
+    let reindex = || text(&sb.server_cmd(&server.data, &["reindex"]));
+    let mode = |path: &std::path::Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+
+    // The whole folder, one doc's folder and one doc's text, with an index
+    // that knew the docs and with one that never did.
+    std::fs::write(copies.join(".fetched"), "1").ok();
+    for path in [docs.clone(), docs.join("plan"), docs.join("plan/index.md")] {
+        for known in [true, false] {
+            if !known {
+                rusqlite::Connection::open(server.data.join("index.sqlite"))
+                    .unwrap()
+                    .execute_batch("DELETE FROM doc_rows; DELETE FROM files; DELETE FROM docs")
+                    .unwrap();
+            }
+            let before = fetched();
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+            mode(&path, 0o000);
+            let said = reindex();
+            let listed = list();
+            let (_, page) = server.get("/p/demo");
+            let found = text(&sb.az("dev", &sb.root, &["search", "planflower"]));
+            mode(&path, if path.is_file() { 0o644 } else { 0o755 });
+            let case = format!("{} known: {known}", path.display());
+            assert!(said.contains("cannot read"), "{case}: {said}");
+            assert!(held("plan") && held("notes"), "{case}: a copy is gone");
+            assert!(page.contains("could not be read"), "{case}: {page}");
+            if known {
+                assert!(page.contains("/p/demo/docs/plan"), "{case}: {page}");
+                assert!(found.contains("plan"), "{case}: {found}");
+            }
+            // Only a list with every name in it dates the copies.
+            let complete = listed.status.success() && !text(&listed).contains("was not updated");
+            assert_eq!(fetched() != before, complete, "{case}");
+            assert!(!complete || known && path != docs, "{case}");
+            reindex();
+            assert!(text(&list()).contains("plan"), "{case}");
+        }
+    }
+
+    std::fs::remove_dir_all(docs.join("plan")).unwrap();
+    reindex();
+    assert!(!text(&list()).contains("plan"));
+    assert!(!held("plan") && held("notes"));
+}
+
 // A machine with a store that also uses an ag server: the store's project
 // rules, a server with the same project, and this machine logged in to it.
 // Returns the running server, the repo and the mirror folder.

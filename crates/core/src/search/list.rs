@@ -5,7 +5,7 @@
 // row nor skips one.
 
 use super::{DocRow, ROW_COLUMNS, db_error, doc_row, open};
-use crate::docs::{FINISHED, FINISHED_DISPOSITIONS, FINISHED_WORK};
+use crate::docs::{FINISHED, FINISHED_DISPOSITIONS, FINISHED_WORK, Scope};
 use crate::{Home, Result};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
@@ -108,6 +108,8 @@ pub struct Page {
 pub struct Unread {
     pub folder: String,
     pub why: String,
+    /// Docs of it may have no row, so a list may leave them out.
+    pub hides: bool,
 }
 
 /// How many docs a list holds, their open threads and the newest change.
@@ -274,6 +276,18 @@ fn up_to(w: &mut Where, cursor: &Cursor) {
     );
 }
 
+// Of a folder in `doc_unread`: it is a docs folder, or a doc with no row.
+const HIDES: &str = "NOT EXISTS (SELECT 1 FROM doc_rows WHERE doc_rows.folder = doc_unread.folder)";
+
+fn of_scope(scope: Scope) -> Where {
+    let mut w = Where::default();
+    match scope {
+        Scope::Project(p) => w.and("project = ?", [text(p)]),
+        Scope::User => w.and("project IS NULL", []),
+    }
+    w
+}
+
 impl Catalog {
     /// Every read of one catalog sees the docs in one state, that of its
     /// first read.
@@ -287,9 +301,30 @@ impl Catalog {
     /// folder of it: its rows may be old or missing.
     pub fn unread(&self, listing: Listing) -> Result<Vec<Unread>> {
         let mut w = Where::default();
-        listing.whole(&mut w);
+        match listing {
+            Listing::Inbox(_) => listing.whole(&mut w),
+            // Which projects a user doc names is not known without its row.
+            Listing::Project(p) => w.and(
+                &format!("(project = ? OR project IS NULL AND {HIDES})"),
+                [text(p)],
+            ),
+        }
+        self.unread_where(&w)
+    }
+
+    /// The same for the docs that `scope_rows` lists.
+    pub fn scope_unread(&self, scope: Scope) -> Result<Vec<Unread>> {
+        self.unread_where(&of_scope(scope))
+    }
+
+    /// The docs of one scope and of no other.
+    pub fn scope_rows(&self, scope: Scope) -> Result<Vec<DocRow>> {
+        self.rows(&of_scope(scope), "ORDER BY changed_at DESC, name")
+    }
+
+    fn unread_where(&self, w: &Where) -> Result<Vec<Unread>> {
         let sql = format!(
-            "SELECT folder, why FROM doc_unread {} ORDER BY folder",
+            "SELECT folder, why, {HIDES} FROM doc_unread {} ORDER BY folder",
             w.sql()
         );
         let mut statement = self.db.prepare(&sql).map_err(db_error)?;
@@ -298,6 +333,7 @@ impl Catalog {
                 Ok(Unread {
                     folder: row.get(0)?,
                     why: row.get(1)?,
+                    hides: row.get(2)?,
                 })
             })
             .map_err(db_error)?;
@@ -392,13 +428,6 @@ impl Catalog {
             [text(&format!("projects/{project}/docs/{name}"))],
         );
         Ok(self.rows(&w, "")?.into_iter().next())
-    }
-
-    /// The docs that belong to the user and to no project, newest first.
-    pub fn user_docs(&self) -> Result<Vec<DocRow>> {
-        let mut w = Where::default();
-        w.and("project IS NULL", []);
-        self.rows(&w, "ORDER BY changed_at DESC, name")
     }
 
     /// How many docs a list holds, as a filter chooses them.

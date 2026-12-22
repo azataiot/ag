@@ -93,7 +93,7 @@ pub fn search(home: &Home, text: &str, limit: usize, filter: &Filter) -> Result<
         return Ok(Vec::new());
     }
     let mut db = open(home)?;
-    refresh(home, &mut db, None)?;
+    refresh(home, &mut db)?;
     query(&db, text, limit, filter)
 }
 
@@ -131,7 +131,7 @@ pub fn search_outside(
             .ok_or_else(|| Error::new(format!("{} has no file name", index.display())))?,
     );
     let mut db = open_file(&file)?;
-    refresh(home, &mut db, None)?;
+    refresh(home, &mut db)?;
     query(&db, text, limit, filter)
 }
 
@@ -492,8 +492,9 @@ fn file_stamp(meta: &std::fs::Metadata) -> FileStamp {
     (mtime, ctime, meta.len() as i64)
 }
 
-// `lost` takes the docs folders that cannot be listed, whose docs are then
-// left out. Without it such a folder is an error.
+// `lost` takes the docs folders that cannot be listed and the doc folders
+// that cannot be looked into, whose docs are then left out. Without it a
+// docs folder that cannot be listed is an error.
 fn scan_current(home: &Home, mut lost: Option<&mut Vec<Lost>>) -> Result<HashMap<String, Current>> {
     let mut current: HashMap<String, Current> = HashMap::new();
     let mut scopes: Vec<Option<String>> = vec![None];
@@ -504,7 +505,14 @@ fn scan_current(home: &Home, mut lost: Option<&mut Vec<Lost>>) -> Result<HashMap
             None => Scope::User,
         };
         let files = match (docs::doc_files(home, scope), &mut lost) {
-            (Ok(files), _) => files.items,
+            (Ok(files), lost) => {
+                if let Some(lost) = lost {
+                    for (path, why) in &files.unreadable {
+                        lost.push(Lost::of(home, project.clone(), path, why));
+                    }
+                }
+                files.items
+            }
             (Err(e), None) => return Err(e),
             (Err(e), Some(lost)) => {
                 lost.push(Lost::of(home, project.clone(), &scope_dir(home, scope), &e));
@@ -564,8 +572,8 @@ fn up_to_date(current: &HashMap<String, Current>, indexed: &HashMap<String, Inde
 // index, so a search after a pull sees every changed doc and reads no other.
 // A clean check skips the write lock altogether; when anything differs, the
 // scan runs again under the write lock so a concurrent writer is never lost.
-fn refresh(home: &Home, db: &mut Connection, mut lost: Option<&mut Vec<Lost>>) -> Result<()> {
-    let quick_current = scan_current(home, lost.as_deref_mut())?;
+fn refresh(home: &Home, db: &mut Connection) -> Result<()> {
+    let quick_current = scan_current(home, None)?;
     let quick_indexed = read_indexed(db)?;
     if up_to_date(&quick_current, &quick_indexed) {
         return Ok(());
@@ -573,26 +581,41 @@ fn refresh(home: &Home, db: &mut Connection, mut lost: Option<&mut Vec<Lost>>) -
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error)?;
-    if let Some(lost) = &mut lost {
-        lost.clear();
-    }
-    let current = scan_current(home, lost)?;
-    let indexed = read_indexed(&tx)?;
-    let mut unchanged = std::collections::HashSet::with_capacity(indexed.len());
+    let current = scan_current(home, None)?;
+    index_texts(&tx, &current, &HashSet::new())?;
+    tx.commit().map_err(db_error)
+}
+
+// Whether `path` is one of these folders or inside one.
+fn within(folders: &HashSet<String>, path: &str) -> bool {
+    std::path::Path::new(path)
+        .ancestors()
+        .any(|p| p.to_str().is_some_and(|p| folders.contains(p)))
+}
+
+// Brings the search text to what `current` holds. What is known of the docs
+// in the `kept` folders stays, since they cannot be read now.
+fn index_texts(
+    tx: &rusqlite::Transaction,
+    current: &HashMap<String, Current>,
+    kept: &HashSet<String>,
+) -> Result<()> {
+    let indexed = read_indexed(tx)?;
+    let mut unchanged = HashSet::with_capacity(indexed.len());
     for (path, entry) in &indexed {
-        if current.get(path).is_some_and(|c| c.stamp == entry.stamp) {
+        if current.get(path).is_some_and(|c| c.stamp == entry.stamp) || within(kept, path) {
             unchanged.insert(path.as_str());
         } else {
-            forget(&tx, path, entry.doc_rowid)?;
+            forget(tx, path, entry.doc_rowid)?;
         }
     }
-    for (path, doc) in &current {
+    for (path, doc) in current {
         if unchanged.contains(path.as_str()) {
             continue;
         }
         let doc_rowid = match std::fs::read_to_string(&doc.path) {
             Ok(text) => Some(insert_text(
-                &tx,
+                tx,
                 path,
                 doc.project.as_deref(),
                 &doc.name,
@@ -607,7 +630,7 @@ fn refresh(home: &Home, db: &mut Connection, mut lost: Option<&mut Vec<Lost>>) -
         )
         .map_err(db_error)?;
     }
-    tx.commit().map_err(db_error)
+    Ok(())
 }
 
 // One doc's row in the full-text table, from its text.
@@ -745,16 +768,26 @@ const READY: &str = "ready";
 
 /// Walks every doc once: brings the search index up to date and writes
 /// every catalog row again. An ag server runs it at its start and on
-/// `ag server reindex`, for files changed by hand. What it cannot read it
-/// keeps in the catalog, so a list can say that it may be incomplete.
+/// `ag server reindex`, for files changed by hand. Of what it cannot read it
+/// keeps the rows it has, and marks them so a list can say that it may be
+/// incomplete.
 pub fn rebuild(home: &Home) -> Result<Rebuilt> {
+    rebuild_then(home, || ())
+}
+
+// `read` runs once the docs are read and before their rows are written.
+//
+// The docs are read under the write lock. A write changes the files and the
+// history first and then indexes, so one that this misses comes after it.
+fn rebuild_then(home: &Home, read: impl FnOnce()) -> Result<Rebuilt> {
+    let mut db = open(home)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error)?;
     let started = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    let mut db = open(home)?;
-    let mut lost = Vec::new();
-    refresh(home, &mut db, Some(&mut lost))?;
     let mut out = Rebuilt::default();
     let times = match docs::commit_times(home) {
         Ok(times) => times,
@@ -765,56 +798,46 @@ pub fn rebuild(home: &Home) -> Result<Rebuilt> {
             HashMap::new()
         }
     };
-    let mut scopes: Vec<Option<String>> = vec![None];
-    scopes.extend(docs::projects(home)?.into_iter().map(Some));
+    let mut lost = Vec::new();
+    let current = scan_current(home, Some(&mut lost))?;
+    let mut kept: HashSet<String> = lost.iter().map(|l| l.folder.clone()).collect();
+    let known = known_folders(&tx)?;
     let mut rows = Vec::new();
-    for project in &scopes {
-        let scope = match project {
-            Some(p) => Scope::Project(p),
-            None => Scope::User,
+    for file in current.values() {
+        let text = std::fs::read_to_string(&file.path);
+        let doc = Doc {
+            name: file.name.clone(),
+            path: file.path.clone(),
+            meta: docs::frontmatter(text.as_deref().unwrap_or_default()),
         };
-        let files = match docs::doc_files(home, scope) {
-            Ok(files) => files,
-            Err(e) => {
-                let found = Lost::of(home, project.clone(), &scope_dir(home, scope), &e);
-                if lost.iter().all(|l| l.folder != found.folder) {
-                    lost.push(found);
-                }
-                continue;
-            }
-        };
-        for (path, why) in &files.unreadable {
-            lost.push(Lost::of(home, project.clone(), path, why));
+        let at = docs::changed_at(home, &doc, &times);
+        let folder = folder_of(home, &doc);
+        let mut unread = Vec::new();
+        let row = row_of(file.project.clone(), &doc, at, &mut unread);
+        if !unread.is_empty() {
+            lost.push(Lost {
+                folder: folder.clone(),
+                project: file.project.clone(),
+                why: unread.join("; "),
+            });
         }
-        for file in files.items {
-            let text = std::fs::read_to_string(&file.path).unwrap_or_default();
-            let doc = Doc {
-                name: file.name,
-                path: file.path,
-                meta: docs::frontmatter(&text),
-            };
-            let at = docs::changed_at(home, &doc, &times);
-            let folder = folder_of(home, &doc);
-            let mut unread = Vec::new();
-            rows.push((
-                folder.clone(),
-                row_of(project.clone(), &doc, at, &mut unread),
-            ));
-            if !unread.is_empty() {
-                lost.push(Lost {
-                    folder,
-                    project: project.clone(),
-                    why: unread.join("; "),
-                });
-            }
+        if row.revision.is_empty() && known.contains(&folder) {
+            kept.insert(folder);
+        } else {
+            rows.push((folder, row));
         }
     }
+    read();
+    index_texts(&tx, &current, &kept)?;
+    lost.sort_by(|a, b| a.folder.cmp(&b.folder));
     out.unreadable.extend(lost.iter().map(|l| l.why.clone()));
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(db_error)?;
-    tx.execute("DELETE FROM doc_rows", []).map_err(db_error)?;
-    tx.execute("DELETE FROM doc_tags", []).map_err(db_error)?;
+    for folder in known.iter().filter(|f| !within(&kept, f)) {
+        for table in ["doc_rows", "doc_tags"] {
+            tx.prepare_cached(&format!("DELETE FROM {table} WHERE folder = ?1"))
+                .and_then(|mut s| s.execute([folder]))
+                .map_err(db_error)?;
+        }
+    }
     tx.execute("DELETE FROM doc_unread", []).map_err(db_error)?;
     for (folder, row) in &rows {
         put_row(&tx, folder, row)?;
@@ -831,6 +854,17 @@ pub fn rebuild(home: &Home) -> Result<Rebuilt> {
     tx.commit().map_err(db_error)?;
     out.docs = rows.len();
     Ok(out)
+}
+
+// The folders that have a row.
+fn known_folders(tx: &rusqlite::Transaction) -> Result<HashSet<String>> {
+    let mut statement = tx
+        .prepare("SELECT folder FROM doc_rows")
+        .map_err(db_error)?;
+    let folders = statement
+        .query_map([], |row| row.get(0))
+        .map_err(db_error)?;
+    folders.collect::<rusqlite::Result<_>>().map_err(db_error)
 }
 
 /// After a write under the data folder: when `path` is inside a doc's
@@ -867,12 +901,12 @@ fn index_doc(home: &Home, project: Option<&str>, name: &str, folder: &str, at: i
         Some(p) => Scope::Project(p),
         None => Scope::User,
     };
-    let found = docs::find(home, scope, name);
     let mut db = open(home)?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error)?;
-    let found = match found {
+    // Read under the lock, so the last to index a doc has its last text.
+    let found = match docs::find(home, scope, name) {
         Ok(doc) => Some(doc),
         Err(e) if e.kind() == crate::ErrorKind::NotFound => None,
         // Its row stays as it was, which may no longer be so.
@@ -966,16 +1000,6 @@ pub fn is_built(home: &Home) -> Result<bool> {
     Ok(value.as_deref() == Some(READY))
 }
 
-/// The catalog rows of one scope: a project's own docs, or the user docs.
-pub fn rows(home: &Home, scope: Scope) -> Result<Vec<DocRow>> {
-    let db = open(home)?;
-    let (sql, project) = match scope {
-        Scope::Project(p) => ("WHERE project = ?1", Some(p)),
-        Scope::User => ("WHERE project IS NULL AND ?1 IS NULL", None),
-    };
-    select_rows(&db, sql, params![project])
-}
-
 /// Every catalog row, of every project and of the user docs.
 pub fn all_rows(home: &Home) -> Result<Vec<DocRow>> {
     let db = open(home)?;
@@ -995,12 +1019,14 @@ pub fn row(home: &Home, scope: Scope, name: &str) -> Result<Option<DocRow>> {
 }
 
 /// The row of one doc of a project made from its files, for a doc that was
-/// put there by hand and that the catalog does not have yet.
+/// put there by hand and that the catalog does not have yet, under its name
+/// as stored, which a disk may also open in another case.
 pub fn read_row(home: &Home, project: &str, name: &str) -> Result<DocRow> {
     let doc = docs::find(home, Scope::Project(project), name)?;
     let at = docs::changed_at(home, &doc, &HashMap::new());
     let mut unread = Vec::new();
-    let row = row_of(Some(project.to_string()), &doc, at, &mut unread);
+    let mut row = row_of(Some(project.to_string()), &doc, at, &mut unread);
+    row.name = docs::stored_names(home, &doc).1;
     match unread.is_empty() {
         true => Ok(row),
         false => Err(Error::new(unread.join("; "))),
@@ -1291,7 +1317,8 @@ mod tests {
         let rebuilt = rebuild(&home).unwrap();
         assert_eq!(rebuilt.docs, 1);
         assert!(is_built(&home).unwrap());
-        let rows = rows(&home, Scope::Project("alpha")).unwrap();
+        let catalog = Catalog::open(&home).unwrap();
+        let rows = catalog.scope_rows(Scope::Project("alpha")).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "plan");
         assert_eq!(rows[0].title, "Plan");
@@ -1503,6 +1530,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    // Two requests write one doc, and the first waits for its turn to index.
+    #[test]
+    fn a_doc_is_indexed_as_it_is_when_its_turn_comes() {
+        let root =
+            std::env::temp_dir().join(format!("a3t-search-turn-{}", crate::fs_util::unique_tag()));
+        let plan = root.join("projects/alpha/docs/plan/index.md");
+        std::fs::create_dir_all(plan.parent().unwrap()).unwrap();
+        std::fs::write(&plan, "---\nstatus: draft\n---\n\nText.\n").unwrap();
+        let home = Home { root: root.clone() };
+        rebuild(&home).unwrap();
+        let other = open(&home).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        std::thread::scope(|threads| {
+            let first = threads.spawn(|| index_written(&home, &plan).unwrap());
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::write(&plan, "---\nstatus: awaiting_approval\n---\n\nText.\n").unwrap();
+            other.execute_batch("COMMIT").unwrap();
+            assert!(first.join().unwrap());
+        });
+        assert_eq!(all_rows(&home).unwrap()[0].status, "awaiting_approval");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // A server writes while `ag server reindex` runs beside it.
+    #[test]
+    fn a_rebuild_never_puts_back_a_doc_that_was_written_meanwhile() {
+        let root =
+            std::env::temp_dir().join(format!("a3t-search-race-{}", crate::fs_util::unique_tag()));
+        let plan = root.join("projects/alpha/docs/plan/index.md");
+        std::fs::create_dir_all(plan.parent().unwrap()).unwrap();
+        std::fs::write(&plan, "---\nstatus: draft\n---\n\nText.\n").unwrap();
+        let home = Home { root: root.clone() };
+        rebuild(&home).unwrap();
+        std::thread::scope(|threads| {
+            let mut write = None;
+            rebuild_then(&home, || {
+                let (done, written) = std::sync::mpsc::channel();
+                let (home, plan) = (&home, &plan);
+                write = Some(threads.spawn(move || {
+                    let text = "---\nstatus: awaiting_approval\n---\n\nText.\n";
+                    std::fs::write(plan, text).unwrap();
+                    assert!(index_written(home, plan).unwrap());
+                    let _ = done.send(());
+                }));
+                // It ends now, or it waits for this rebuild to end.
+                let _ = written.recv_timeout(Duration::from_millis(500));
+            })
+            .unwrap();
+            write.unwrap().join().unwrap();
+        });
+        assert_eq!(all_rows(&home).unwrap()[0].status, "awaiting_approval");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn concurrent_cold_opens_enable_wal_without_busy_failure() {
         let root = std::env::temp_dir().join(format!(
@@ -1602,7 +1683,8 @@ mod tests {
         let hit = search(&home, "#rust", 1, &all).unwrap().remove(0);
         assert_eq!(hit.tags, ["macos", "rust"]);
         rebuild(&home).unwrap();
-        let rows = rows(&home, Scope::Project("alpha")).unwrap();
+        let catalog = Catalog::open(&home).unwrap();
+        let rows = catalog.scope_rows(Scope::Project("alpha")).unwrap();
         let dock = rows.iter().find(|r| r.name == "dock").unwrap();
         assert_eq!(dock.tags, ["macos", "rust"]);
         let mut counts = tag_counts(&home).unwrap();
