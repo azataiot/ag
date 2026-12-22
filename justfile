@@ -1,7 +1,8 @@
 default:
     @just --list
 
-# On macOS, AG_CODESIGN_IDENTITY names the certificate that signs the build.
+# On macOS, AG_CODESIGN_IDENTITY names the certificate that signs the build,
+# and APPLE_TEAM_ID the team that it must belong to.
 # Build ag and link it as `ag`, and as the former names `az` and `a3t`, in ~/.local/bin
 install:
     # The package was a3t-cli before the rename: its old az would stay in ~/.cargo/bin.

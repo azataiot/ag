@@ -42,11 +42,12 @@ fn install() -> Install {
 }
 
 impl Install {
-    fn sign(&self, identity: &str, path: &str) -> Output {
+    fn sign(&self, identity: &str, team: &str, path: &str) -> Output {
         Command::new(script("sign-macos.sh"))
             .arg(&self.built)
             .arg(&self.installed)
             .env("AG_CODESIGN_IDENTITY", identity)
+            .env("APPLE_TEAM_ID", team)
             .env("PATH", path)
             .output()
             .unwrap()
@@ -61,9 +62,11 @@ impl Install {
     }
 }
 
-// Stands in for codesign: it logs each call and says what a signed file
-// says. `verify` is the exit code of the requirement check.
-fn fake_codesign(s: &Sandbox, verify: i32) -> (String, PathBuf) {
+const TEAM: &str = "ABCDE12345";
+
+// Stands in for codesign with a certificate of `team`: it logs each call,
+// and a requirement that names another team fails.
+fn fake_codesign(s: &Sandbox, team: &str) -> (String, PathBuf) {
     let log = s.root.join("codesign.log");
     let bin = s.root.join("fake");
     write(
@@ -73,8 +76,8 @@ fn fake_codesign(s: &Sandbox, verify: i32) -> (String, PathBuf) {
 echo "$*" >> '{}'
 case "$1" in
     --force) for last; do :; done; printf ' signed' >> "$last" ;;
-    --verify) exit {verify} ;;
-    -d*) printf '%s\n' 'Identifier=ag-cli' 'flags=0x10000(runtime)' 'Timestamp=now' 'TeamIdentifier=ABCDE12345' >&2 ;;
+    --verify) case "$*" in *'subject.OU] = "{team}"'*) exit 0 ;; *) exit 3 ;; esac ;;
+    -d*) printf '%s\n' 'Identifier=ag-cli' 'flags=0x10000(runtime)' 'Timestamp=now' 'TeamIdentifier={team}' >&2 ;;
 esac
 "#,
             log.display()
@@ -92,8 +95,8 @@ esac
 #[test]
 fn a_signed_build_replaces_the_installed_one() {
     let i = install();
-    let (path, log) = fake_codesign(&i.s, 0);
-    let out = i.sign("0123ABCD", &path);
+    let (path, log) = fake_codesign(&i.s, TEAM);
+    let out = i.sign("0123ABCD", TEAM, &path);
     assert_ok(&out);
     assert_eq!(
         std::fs::read_to_string(&i.installed).unwrap(),
@@ -114,10 +117,10 @@ fn a_signed_build_replaces_the_installed_one() {
 }
 
 #[test]
-fn a_build_that_fails_the_check_is_not_installed() {
+fn a_build_signed_by_another_team_is_not_installed() {
     let i = install();
-    let (path, _) = fake_codesign(&i.s, 3);
-    let out = i.sign("0123ABCD", &path);
+    let (path, _) = fake_codesign(&i.s, "ZYXWV98765");
+    let out = i.sign("0123ABCD", TEAM, &path);
     assert!(!out.status.success());
     assert!(stderr(&out).contains("FAIL"), "{}", stderr(&out));
     i.assert_unchanged();
@@ -126,14 +129,25 @@ fn a_build_that_fails_the_check_is_not_installed() {
 #[test]
 fn signing_needs_an_identity() {
     let i = install();
-    let (path, log) = fake_codesign(&i.s, 0);
-    let out = i.sign("", &path);
+    let (path, log) = fake_codesign(&i.s, TEAM);
+    let out = i.sign("", TEAM, &path);
     assert!(!out.status.success());
     assert!(
         stderr(&out).contains("AG_CODESIGN_IDENTITY"),
         "{}",
         stderr(&out)
     );
+    assert!(!log.exists());
+    i.assert_unchanged();
+}
+
+#[test]
+fn signing_needs_the_expected_team() {
+    let i = install();
+    let (path, log) = fake_codesign(&i.s, TEAM);
+    let out = i.sign("0123ABCD", "", &path);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("APPLE_TEAM_ID"), "{}", stderr(&out));
     assert!(!log.exists());
     i.assert_unchanged();
 }
@@ -149,7 +163,7 @@ mod real_codesign {
     fn check(file: &Path) -> Output {
         Command::new(script("check-signature.sh"))
             .arg(file)
-            .args(["ag-cli", "ABCDE12345"])
+            .args(["ag-cli", TEAM])
             .env("PATH", PATH)
             .output()
             .unwrap()
@@ -166,7 +180,7 @@ mod real_codesign {
     fn an_ad_hoc_signature_with_the_right_name_is_not_enough() {
         let i = install();
         std::fs::copy(env!("CARGO_BIN_EXE_ag"), &i.built).unwrap();
-        let out = i.sign("-", PATH);
+        let out = i.sign("-", TEAM, PATH);
         assert!(!out.status.success());
         assert!(stderr(&out).contains("FAIL"), "{}", stderr(&out));
         i.assert_unchanged();
@@ -176,7 +190,7 @@ mod real_codesign {
     fn an_unknown_identity_leaves_the_installed_ag() {
         let i = install();
         std::fs::copy(env!("CARGO_BIN_EXE_ag"), &i.built).unwrap();
-        let out = i.sign("0000000000000000000000000000000000000000", PATH);
+        let out = i.sign("0000000000000000000000000000000000000000", TEAM, PATH);
         assert!(!out.status.success());
         assert!(
             stderr(&out).contains("no identity found"),
