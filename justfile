@@ -1,12 +1,21 @@
 default:
     @just --list
 
+# On macOS, AG_CODESIGN_IDENTITY names the certificate that signs the build.
 # Build ag and link it as `ag`, and as the former names `az` and `a3t`, in ~/.local/bin
 install:
     # The package was a3t-cli before the rename: its old az would stay in ~/.cargo/bin.
     -cargo uninstall --quiet a3t-cli 2>/dev/null
     @echo "Building ag into ${CARGO_TARGET_DIR:-target}/local (only changed code is recompiled)"
-    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}" cargo install --locked --path apps/cli --profile local
+    @if [ "$(uname)" = Darwin ] && [ -n "${AG_CODESIGN_IDENTITY:-}" ]; then \
+        export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}" && \
+        cargo install --locked --path apps/cli --profile local --no-track --force --root "$CARGO_TARGET_DIR/unsigned" && \
+        mkdir -p ~/.cargo/bin && \
+        .github/scripts/sign-macos.sh "$CARGO_TARGET_DIR/unsigned/bin/ag" ~/.cargo/bin/ag; \
+    else \
+        CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}" cargo install --locked --path apps/cli --profile local && \
+        if [ "$(uname)" = Darwin ]; then echo "This build has no stable signature, so macOS asks for the machine key again. Set AG_CODESIGN_IDENTITY to sign it"; fi; \
+    fi
     mkdir -p ~/.local/bin
     ln -sf ~/.cargo/bin/ag ~/.local/bin/ag
     ln -sf ~/.cargo/bin/ag ~/.local/bin/az
