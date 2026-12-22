@@ -15,6 +15,7 @@ struct Session {
     sb: Sandbox,
     server: Option<TestServer>,
     folder: PathBuf,
+    id: &'static str,
     // The process of Claude Code, which each hook gets in CLAUDE_PID.
     pid: Option<u32>,
 }
@@ -33,6 +34,7 @@ impl Session {
             sb,
             server: Some(server),
             folder,
+            id: "c-1",
             pid: Some(std::process::id()),
         };
         assert_ok(&session.ag(&["mail", "name", "worker"], &json!({})));
@@ -45,7 +47,7 @@ impl Session {
         let mut command = self.sb.command(bin, "dev", &self.folder, args);
         command
             .env("CLAUDECODE", "1")
-            .env("CLAUDE_CODE_SESSION_ID", "c-1")
+            .env("CLAUDE_CODE_SESSION_ID", self.id)
             .env_remove("CLAUDE_PID");
         if let Some(pid) = self.pid {
             command.env("CLAUDE_PID", pid.to_string());
@@ -318,4 +320,30 @@ fn an_ordinary_step_asks_no_server() {
     s.answered(Some(SUB));
     let out = s.ag(&["mail", "hook", "prompt"], &json!({}));
     assert_ne!(stderr(&out), "", "the server still answers");
+}
+
+// Only the first session with no name can take the name of its harness. The
+// next one has no mail to read, and a state all the same.
+#[test]
+fn a_session_with_no_name_to_take_is_idle_too() {
+    let mut s = Session::new();
+    s.id = "c-2";
+    assert_ok(&s.ag(&["mail", "name", "claude"], &json!({})));
+    s.id = "c-3";
+    s.prompt("go");
+    let idle = || {
+        let (_, page) = s.server.as_ref().unwrap().get("/work/sessions");
+        page.matches(">idle</span>").count()
+    };
+    assert_eq!(idle(), 0);
+    let input = json!({"cwd": s.folder});
+    let out = s.ag(&["mail", "hook", "stop"], &input);
+    assert_ok(&out);
+    assert!(stderr(&out).contains("has no name"), "{out:?}");
+    assert_eq!(idle(), 1);
+    s.prompt("go");
+    assert_eq!(idle(), 0);
+    let input = json!({"cwd": s.folder, "source": "resume"});
+    assert_ok(&s.ag(&["mail", "hook", "session-start"], &input));
+    assert_eq!(idle(), 1);
 }

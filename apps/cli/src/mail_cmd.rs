@@ -1387,19 +1387,21 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
         }
         HookEvent::SessionStart => waits.sweep(),
     }
+    // A session with no name in the project reads no mail there, and has a
+    // state all the same.
     let lines = match here(folder) {
-        Some(project) => handed(remote, &project, event)?,
-        None => Vec::new(),
+        Some(project) => handed(remote, &project, event),
+        None => Ok(Vec::new()),
     };
     // After the mail, so that none of it wakes an agent that just got it.
     let idle = match event {
-        HookEvent::Stop => lines.is_empty(),
+        HookEvent::Stop => lines.as_ref().map_or(true, Vec::is_empty),
         _ => starts(input),
     };
     if idle {
         unblocked(remote, &waits, "idle", at)?;
     }
-    Ok(lines)
+    lines
 }
 
 // Whether the session is at its start. After a compaction or a reload it goes
