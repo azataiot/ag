@@ -68,7 +68,7 @@ pub enum ServerAction {
         #[command(subcommand)]
         action: AdminAction,
     },
-    /// A project on this server: give it a new name, with the server stopped
+    /// A project on this server: stage a new name, see where a rename stands, and rename it with the server stopped
     Project {
         #[command(subcommand)]
         action: ProjectAction,
@@ -89,7 +89,11 @@ pub enum ServerAction {
 
 #[derive(Subcommand)]
 pub enum ProjectAction {
-    /// Move a project's folder and every row that names it to a new name. It waits until a machine has copied the project's secrets
+    /// Close a new name to the people of a project before its secrets are copied there: copy its grants and approval rules
+    Stage { old: String, new: String },
+    /// Where each part of a rename is, and what still stops it. Needs no stop of the server
+    State { old: String, new: String },
+    /// Move a staged project's folder and every row that names it to the new name. It waits until a machine has copied the project's secrets
     Rename { old: String, new: String },
 }
 
@@ -175,6 +179,7 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
             pages_host,
         } => {
             let _lock = server.take_lock()?;
+            server::rename::check_settled(&server)?;
             let home = server.home.clone();
             crate::serve::serve(home, &listen, &allow_hosts, pages_host.as_deref(), server)?;
             vec![]
@@ -271,13 +276,33 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
             lines.push(format!("indexed {notes} notes"));
             lines
         }
-        ServerAction::Project {
-            action: ProjectAction::Rename { old, new },
-        } => renamed_lines(
-            &old,
-            &new,
-            &server::rename::rename_project(&server, &old, &new)?,
-        ),
+        ServerAction::Project { action } => match action {
+            ProjectAction::Stage { old, new } => {
+                let staged = server::rename::stage_project(&server, &old, &new)?;
+                let rules = if staged.rules {
+                    " and its approval rules"
+                } else {
+                    ""
+                };
+                vec![
+                    format!(
+                        "staged {new} for {old}: {} grants{rules} copied, so {new} is closed to the people of {old}",
+                        staged.grants
+                    ),
+                    format!(
+                        "copy the secrets of {old} into {new} from a machine, delete them in {old}, then stop the server and run `ag server project rename {old} {new}`"
+                    ),
+                ]
+            }
+            ProjectAction::State { old, new } => {
+                state_lines(&server::rename::project_state(&server, &old, &new)?)
+            }
+            ProjectAction::Rename { old, new } => renamed_lines(
+                &old,
+                &new,
+                &server::rename::rename_project(&server, &old, &new)?,
+            ),
+        },
         ServerAction::Browser { action } => {
             let db = server.open()?;
             match action {
@@ -539,9 +564,84 @@ fn renamed_lines(old: &str, new: &str, renamed: &server::rename::Renamed) -> Vec
             counts(&renamed.mentions)
         ));
     }
+    if renamed.kept_grants > 0 {
+        lines.push(format!(
+            "{old} keeps its {} grants and its approval rules, so its old secret versions stay closed to the same people",
+            renamed.kept_grants
+        ));
+    }
     lines.push(format!(
         "start the server again, and set [project] name = \"{new}\" in the ag.toml of the project's repo"
     ));
+    lines
+}
+
+fn state_lines(state: &server::rename::State) -> Vec<String> {
+    use server::rename::Phase;
+    let (old, new) = (&state.from, &state.to);
+    let same = |yes: bool| if yes { "the same" } else { "different" };
+    let list = |items: &[String]| {
+        if items.is_empty() {
+            "none".to_string()
+        } else {
+            items.join(", ")
+        }
+    };
+    let phase = match &state.pending {
+        Some(p) if p.from == *old && p.to == *new => p.phase.word().to_string(),
+        Some(p) => format!(
+            "not staged (a rename of {} to {} is {})",
+            p.from,
+            p.to,
+            p.phase.word()
+        ),
+        None => "not staged".to_string(),
+    };
+    let folder = match (state.folder_at_old, state.folder_at_new) {
+        (true, true) => format!("at {old} and at {new}"),
+        (true, false) => format!("at {old}"),
+        (false, true) => format!("at {new}"),
+        (false, false) => "none".to_string(),
+    };
+    let mut lines = vec![
+        format!("rename {old} to {new}: {phase}"),
+        format!("folder: {folder}"),
+        format!(
+            "rows that move: {old} {}, {new} {}",
+            state.rows_at_old, state.rows_at_new
+        ),
+        format!(
+            "grants: {old} {}, {new} {}, {}",
+            state.grants_old,
+            state.grants_new,
+            same(state.same_grants)
+        ),
+        format!("approval rules: {}", same(state.same_rules)),
+        format!(
+            "devices that secrets are sealed to: {old} {}, {new} {}, {}",
+            state.recipients_old.len(),
+            state.recipients_new.len(),
+            same(state.recipients_old == state.recipients_new)
+        ),
+        format!("live secrets of {old}: {}", list(&state.live_old)),
+        format!("secrets of {new}: {}", list(&state.secrets_new)),
+        format!("stale secret versions of {new}: {}", state.stale_new),
+    ];
+    match &state.pending {
+        Some(p) if p.phase == Phase::Moving => lines.push(format!(
+            "the rename is moving: run `ag server project rename {} {}` to finish it",
+            p.from, p.to
+        )),
+        Some(p) if p.from == *old && p.to == *new => {
+            let problems = state.problems();
+            lines.push(if problems.is_empty() {
+                "ready to rename: yes".to_string()
+            } else {
+                format!("ready to rename: no: {}", problems.join("; "))
+            });
+        }
+        _ => {}
+    }
     lines
 }
 

@@ -5,11 +5,15 @@
 //
 // A project's secrets never move here: each version is signed over its
 // scope `p/<project>` by the device that wrote it, and the server cannot sign
-// again. A machine copies them, and a rename waits until none is live.
+// again. A machine copies them, and a rename waits until none is live. The
+// grants and the approval rules of the old name stay where they are: a stage
+// copies them to the new name before any secret lands there, and the old
+// scope keeps its version history closed to the same people.
 
 use super::{Db, SecretScope, sql};
-use crate::Result;
+use crate::{Error, Result};
 use rusqlite::params;
+use std::collections::BTreeSet;
 
 // Columns that hold a project's name under another name.
 const OTHER_COLUMNS: [(&str, &str); 1] = [("skill_syncs", "scope")];
@@ -19,6 +23,19 @@ const RULES_PREFIX: &str = "approvals.rules.";
 const ALLOW_PREFIX: &str = "secrets.allow.";
 // A runner's projects: names joined by commas.
 const RUNNER_LISTS: (&str, &str) = ("runners", "projects");
+// The table that a stage copies and a rename leaves on the old name.
+const KEPT_TABLE: &str = "access";
+// The tables that a session fills when an agent works in a checkout of the
+// new name before the rename: a stage lets the new name hold these alone.
+const PRESENCE: [&str; 2] = ["sessions", "agent_names"];
+
+// Why a rename of the rows failed: before its commit, so that nothing
+// changed, or with the files moved and the rows not, so that it is halfway.
+#[derive(Debug)]
+pub enum MoveFailure {
+    NothingChanged(Error),
+    Halfway(Error),
+}
 
 impl Db {
     // Every (table, column) that holds a project's name as its whole value.
@@ -138,28 +155,199 @@ impl Db {
         self.live_secrets(&SecretScope::project(project)?)
     }
 
-    // Moves every row that names `from` to `to` in one transaction, and calls
-    // `move_files` before the commit. When `move_files` fails, no row moves.
-    // When the commit fails, `move_back` undoes what `move_files` did.
+    // How many rows a rename moves: those that name the project, its grants
+    // and its approval rules left out.
+    pub fn moved_rows(&self, project: &str) -> Result<usize> {
+        let mut count = 0;
+        for (table, column) in self.moved_columns()? {
+            count += self.count(
+                &format!("SELECT COUNT(*) FROM {table} WHERE {column} = ?1"),
+                project,
+            )?;
+        }
+        count += self.moved_settings(project)?.len();
+        count += self.runners_of(project)?.len();
+        Ok(count)
+    }
+
+    // How many rows name the project, the presence of agents left out: a
+    // stage refuses a new name that holds any.
+    pub fn held_rows(&self, project: &str) -> Result<usize> {
+        let mut count = 0;
+        for (table, column) in self.project_columns()? {
+            if PRESENCE.contains(&table.as_str()) {
+                continue;
+            }
+            count += self.count(
+                &format!("SELECT COUNT(*) FROM {table} WHERE {column} = ?1"),
+                project,
+            )?;
+        }
+        count += self.project_settings(project)?.len();
+        count += self.runners_of(project)?.len();
+        Ok(count)
+    }
+
+    fn moved_columns(&self) -> Result<Vec<(String, String)>> {
+        Ok(self
+            .project_columns()?
+            .into_iter()
+            .filter(|(table, _)| table != KEPT_TABLE)
+            .collect())
+    }
+
+    fn moved_settings(&self, project: &str) -> Result<Vec<String>> {
+        Ok(self
+            .project_settings(project)?
+            .into_iter()
+            .filter(|key| !key.starts_with(RULES_PREFIX))
+            .collect())
+    }
+
+    // Every project name that a row holds, the scopes of secrets included.
+    pub fn row_project_names(&self) -> Result<BTreeSet<String>> {
+        let mut names = BTreeSet::new();
+        for (table, column) in self.project_columns()? {
+            names.extend(self.strings(&format!(
+                "SELECT DISTINCT {column} FROM {table} WHERE {column} IS NOT NULL"
+            ))?);
+        }
+        for key in self.strings("SELECT key FROM settings")? {
+            if let Some(project) = setting_project(&key) {
+                names.insert(project.to_string());
+            }
+        }
+        let (table, column) = RUNNER_LISTS;
+        for list in self.strings(&format!("SELECT {column} FROM {table}"))? {
+            names.extend(list.split(',').filter(|p| !p.is_empty()).map(String::from));
+        }
+        let scopes = "SELECT scope FROM secret_versions UNION SELECT scope FROM secret_scopes";
+        for scope in self.strings(scopes)? {
+            if let Some(project) = scope.strip_prefix("p/") {
+                names.insert(project.to_string());
+            }
+        }
+        Ok(names)
+    }
+
+    fn strings(&self, query: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(query).map_err(sql)?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(sql)?
+            .collect::<rusqlite::Result<Vec<String>>>()
+            .map_err(sql)?;
+        Ok(rows)
+    }
+
+    // The grants of a project as (person id, level), removed people included:
+    // their grants close a project too.
+    pub fn grant_rows(&self, project: &str) -> Result<BTreeSet<(i64, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT person_id, level FROM {KEPT_TABLE} WHERE project = ?1"
+            ))
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([project], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(sql)?
+            .collect::<rusqlite::Result<BTreeSet<(i64, String)>>>()
+            .map_err(sql)?;
+        Ok(rows)
+    }
+
+    pub fn approval_rules_of(&self, project: &str) -> Result<Option<String>> {
+        self.setting(&format!("{RULES_PREFIX}{project}"))
+    }
+
+    // Copies the grants and the approval rules of `from` to `to` in one
+    // transaction, and gives the count of grants.
+    pub fn stage_project_rows(&self, from: &str, to: &str) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction().map_err(sql)?;
+        let grants = tx
+            .execute(
+                &format!(
+                    "INSERT INTO {KEPT_TABLE} (project, person_id, level, granted_at)
+                     SELECT ?2, person_id, level, granted_at FROM {KEPT_TABLE} WHERE project = ?1"
+                ),
+                params![from, to],
+            )
+            .map_err(sql)?;
+        tx.execute(
+            "INSERT INTO settings (key, value) SELECT ?2, value FROM settings WHERE key = ?1",
+            params![
+                format!("{RULES_PREFIX}{from}"),
+                format!("{RULES_PREFIX}{to}")
+            ],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        Ok(grants)
+    }
+
+    // Every secret of the project with a version, live or not, as env/name.
+    pub fn project_secret_names(&self, project: &str) -> Result<BTreeSet<String>> {
+        let scope = SecretScope::project(project)?.to_string();
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT env, name FROM secret_versions WHERE scope = ?1")
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([scope], |row| {
+                Ok(format!(
+                    "{}/{}",
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?
+                ))
+            })
+            .map_err(sql)?
+            .collect::<rusqlite::Result<BTreeSet<String>>>()
+            .map_err(sql)?;
+        Ok(rows)
+    }
+
+    // Moves every row that names `from` to `to` in one transaction, its
+    // grants and approval rules left on `from`, and calls `move_files` before
+    // the commit. An agent name that both hold stays the one of `from`: the
+    // one of `to` was taken in a checkout of the new name before the rename,
+    // and its session takes it again. When `move_files` fails, no row
+    // moves. When the commit
+    // fails, `move_back` undoes what `move_files` did. When that fails too,
+    // the files are at `to` and the rows at `from`: halfway.
     pub fn rename_project_rows(
         &self,
         from: &str,
         to: &str,
         move_files: impl FnOnce() -> Result<()>,
         move_back: impl FnOnce() -> Result<()>,
-    ) -> Result<Vec<(String, usize)>> {
-        let columns = self.project_columns()?;
-        let settings = self.project_settings(from)?;
-        let runners = self.runners_of(from)?;
-        let tx = self.conn.unchecked_transaction().map_err(sql)?;
+    ) -> std::result::Result<Vec<(String, usize)>, MoveFailure> {
+        let unchanged = MoveFailure::NothingChanged;
+        let columns = self.moved_columns().map_err(unchanged)?;
+        let settings = self.moved_settings(from).map_err(unchanged)?;
+        let runners = self.runners_of(from).map_err(unchanged)?;
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| unchanged(sql(e)))?;
         let mut moved = Vec::new();
+        let dropped = tx
+            .execute(
+                "DELETE FROM agent_names WHERE project = ?2 AND (room_id, name) IN
+                   (SELECT room_id, name FROM agent_names WHERE project = ?1)",
+                params![from, to],
+            )
+            .map_err(|e| unchanged(sql(e)))?;
+        if dropped > 0 {
+            moved.push(("agent_names of the new name dropped".to_string(), dropped));
+        }
         for (table, column) in columns {
             let n = tx
                 .execute(
                     &format!("UPDATE {table} SET {column} = ?2 WHERE {column} = ?1"),
                     params![from, to],
                 )
-                .map_err(sql)?;
+                .map_err(|e| unchanged(sql(e)))?;
             if n > 0 {
                 moved.push((format!("{table}.{column}"), n));
             }
@@ -170,7 +358,7 @@ impl Db {
                 "UPDATE settings SET key = ?2 WHERE key = ?1",
                 params![key, new_key],
             )
-            .map_err(sql)?;
+            .map_err(|e| unchanged(sql(e)))?;
         }
         if !settings.is_empty() {
             moved.push(("settings.key".to_string(), settings.len()));
@@ -181,20 +369,20 @@ impl Db {
                 &format!("UPDATE {table} SET {column} = ?2 WHERE id = ?1"),
                 params![id, renamed_list(list, from, to)],
             )
-            .map_err(sql)?;
+            .map_err(|e| unchanged(sql(e)))?;
         }
         if !runners.is_empty() {
             moved.push((format!("{table}.{column}"), runners.len()));
         }
-        move_files()?;
+        move_files().map_err(unchanged)?;
         if let Err(e) = tx.commit() {
             let failed = sql(e);
-            return match move_back() {
-                Ok(()) => Err(failed),
-                Err(back) => Err(crate::Error::new(format!(
+            return Err(match move_back() {
+                Ok(()) => unchanged(failed),
+                Err(back) => MoveFailure::Halfway(Error::new(format!(
                     "{failed}, and the files did not move back: {back}"
                 ))),
-            };
+            });
         }
         Ok(moved)
     }
@@ -374,12 +562,12 @@ mod tests {
     #[test]
     fn a_rename_moves_every_row_and_never_a_secret() {
         let (db, ana) = seeded();
+        let grants = db.grant_rows("alpha").unwrap();
         let moved = db
             .rename_project_rows("alpha", "gamma", || Ok(()), || Ok(()))
             .unwrap();
         let names: Vec<&str> = moved.iter().map(|(c, _)| c.as_str()).collect();
         for column in [
-            "access.project",
             "skill_syncs.scope",
             "tasks.project",
             "settings.key",
@@ -387,14 +575,17 @@ mod tests {
         ] {
             assert!(names.contains(&column), "{column} in {moved:?}");
         }
-        assert_eq!(db.project_rows("alpha").unwrap(), 0);
+        assert!(!names.contains(&"access.project"), "{moved:?}");
+        assert_eq!(db.moved_rows("alpha").unwrap(), 0);
+        assert_eq!(db.grant_rows("alpha").unwrap(), grants);
+        assert!(db.grant_rows("gamma").unwrap().is_empty());
         assert_eq!(
             db.project_live_secrets("alpha").unwrap(),
             ["base/DEPLOY_KEY"]
         );
         assert!(db.project_live_secrets("gamma").unwrap().is_empty());
-        assert!(db.setting("approvals.rules.gamma").unwrap().is_some());
-        assert!(db.setting("approvals.rules.alpha").unwrap().is_none());
+        assert!(db.approval_rules_of("alpha").unwrap().is_some());
+        assert!(db.approval_rules_of("gamma").unwrap().is_none());
         let allow = format!("secrets.allow.{}.gamma", ana.person_id);
         assert!(db.setting(&allow).unwrap().is_some());
         let lists: String = db
@@ -410,20 +601,184 @@ mod tests {
     }
 
     #[test]
+    fn a_stage_copies_the_grants_by_person_and_the_rules() {
+        let (db, _) = seeded();
+        db.add_person("Bo").unwrap();
+        db.grant("Bo", "alpha", super::super::Level::Write).unwrap();
+        db.remove_person("Bo").unwrap();
+        assert_eq!(db.stage_project_rows("alpha", "gamma").unwrap(), 2);
+        let grants = db.grant_rows("gamma").unwrap();
+        assert_eq!(grants.len(), 2, "{grants:?}");
+        assert_eq!(grants, db.grant_rows("alpha").unwrap());
+        assert_eq!(
+            db.approval_rules_of("gamma").unwrap(),
+            db.approval_rules_of("alpha").unwrap()
+        );
+        assert_eq!(
+            db.scope_recipients(&SecretScope::project("gamma").unwrap())
+                .unwrap(),
+            db.scope_recipients(&SecretScope::project("alpha").unwrap())
+                .unwrap()
+        );
+        assert_eq!(db.moved_rows("gamma").unwrap(), 0);
+    }
+
+    #[test]
+    fn every_name_in_a_row_or_a_secret_scope_is_a_project_name() {
+        let (db, ana) = seeded();
+        db.add_task(&ana, "Delta", "Only a row", "").unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO secret_versions (scope, env, name, version, kind, signature, device_id,
+                   person_id, revision, created_at)
+                 VALUES ('p/Gamma', 'base', 'TOKEN', 'v1', 'value', 'sig', 1, 1, 1, 0)",
+                [],
+            )
+            .unwrap();
+        let names = db.row_project_names().unwrap();
+        for name in ["alpha", "beta", "Delta", "Gamma"] {
+            assert!(names.contains(name), "{name} in {names:?}");
+        }
+        assert_eq!(
+            db.project_secret_names("Gamma").unwrap(),
+            BTreeSet::from(["base/TOKEN".to_string()])
+        );
+    }
+
+    #[test]
     fn a_failed_file_move_moves_no_row() {
         let (db, _) = seeded();
-        let before = db.project_rows("alpha").unwrap();
-        let err = db
-            .rename_project_rows(
-                "alpha",
-                "gamma",
-                || Err(crate::Error::new("the folder did not move")),
-                || Ok(()),
+        let before = db.moved_rows("alpha").unwrap();
+        let failed = db.rename_project_rows(
+            "alpha",
+            "gamma",
+            || Err(crate::Error::new("the folder did not move")),
+            || Ok(()),
+        );
+        match failed {
+            Err(MoveFailure::NothingChanged(e)) => {
+                assert!(e.to_string().contains("did not move"), "{e}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(db.moved_rows("alpha").unwrap(), before);
+        assert_eq!(db.moved_rows("gamma").unwrap(), 0);
+    }
+
+    fn take_name(db: &Db, project: &str, name: &str, created_at: i64) {
+        db.conn
+            .execute(
+                "INSERT INTO agent_names (project, room_id, name, person_id, created_at, bound_at)
+                 VALUES (?1, 0, ?2, 1, ?3, ?3)",
+                params![project, name, created_at],
             )
-            .unwrap_err();
-        assert!(err.to_string().contains("did not move"), "{err}");
-        assert_eq!(db.project_rows("alpha").unwrap(), before);
-        assert_eq!(db.project_rows("gamma").unwrap(), 0);
+            .unwrap();
+    }
+
+    #[test]
+    fn a_new_name_may_hold_the_presence_of_agents_alone() {
+        let (db, ana) = seeded();
+        take_name(&db, "gamma", "claude", 9);
+        assert_eq!(db.held_rows("gamma").unwrap(), 0);
+        db.add_task(&ana, "gamma", "A task", "").unwrap();
+        assert_eq!(db.held_rows("gamma").unwrap(), 1);
+    }
+
+    #[test]
+    fn a_rename_drops_the_agent_names_that_the_new_name_also_holds() {
+        let (db, _) = seeded();
+        take_name(&db, "alpha", "claude", 5);
+        take_name(&db, "alpha", "codex", 5);
+        take_name(&db, "gamma", "claude", 9);
+        take_name(&db, "gamma", "opus", 9);
+        let moved = db
+            .rename_project_rows("alpha", "gamma", || Ok(()), || Ok(()))
+            .unwrap();
+        assert!(
+            moved
+                .iter()
+                .any(|(c, n)| c == "agent_names of the new name dropped" && *n == 1),
+            "{moved:?}"
+        );
+        let names: Vec<(String, i64)> = db
+            .conn
+            .prepare(
+                "SELECT name, created_at FROM agent_names WHERE project = 'gamma' ORDER BY name",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            names,
+            [
+                ("claude".to_string(), 5),
+                ("codex".to_string(), 5),
+                ("opus".to_string(), 9)
+            ]
+        );
+    }
+
+    // A deferred foreign key is checked at the commit, so the commit fails.
+    fn failing_commit(db: &Db) {
+        db.conn
+            .execute_batch(
+                "CREATE TABLE owners (name TEXT PRIMARY KEY);
+                 CREATE TABLE ledger (project TEXT REFERENCES owners(name)
+                   DEFERRABLE INITIALLY DEFERRED);
+                 INSERT INTO owners VALUES ('alpha');
+                 INSERT INTO ledger VALUES ('alpha');",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_failed_commit_moves_the_files_back_and_no_row() {
+        let (db, _) = seeded();
+        failing_commit(&db);
+        let before = db.moved_rows("alpha").unwrap();
+        let back = std::cell::Cell::new(false);
+        let failed = db.rename_project_rows(
+            "alpha",
+            "gamma",
+            || Ok(()),
+            || {
+                back.set(true);
+                Ok(())
+            },
+        );
+        match failed {
+            Err(MoveFailure::NothingChanged(e)) => {
+                assert!(e.to_string().contains("FOREIGN KEY"), "{e}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(back.get());
+        assert_eq!(db.moved_rows("alpha").unwrap(), before);
+        assert_eq!(db.moved_rows("gamma").unwrap(), 0);
+    }
+
+    #[test]
+    fn a_failed_commit_and_a_failed_move_back_leave_it_halfway() {
+        let (db, _) = seeded();
+        failing_commit(&db);
+        let before = db.moved_rows("alpha").unwrap();
+        let failed = db.rename_project_rows(
+            "alpha",
+            "gamma",
+            || Ok(()),
+            || Err(crate::Error::new("the folder stayed")),
+        );
+        match failed {
+            Err(MoveFailure::Halfway(e)) => {
+                let text = e.to_string();
+                assert!(text.contains("FOREIGN KEY"), "{text}");
+                assert!(text.contains("the folder stayed"), "{text}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(db.moved_rows("alpha").unwrap(), before);
     }
 
     #[test]
