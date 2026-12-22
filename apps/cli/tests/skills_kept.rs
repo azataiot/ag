@@ -440,3 +440,135 @@ fn a_session_waits_only_so_long_for_another_fetch() {
     kit.session();
     assert!(!kit.held("hub-one"));
 }
+
+// Passes each request on to a server, and holds the reply to one path back
+// until the test lets it go.
+struct Gate {
+    base: String,
+    reached: std::sync::mpsc::Receiver<()>,
+    open: std::sync::mpsc::Sender<()>,
+}
+
+fn gate(server: &str, held: &'static str) -> Gate {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::{Arc, Mutex, mpsc};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let upstream = server.strip_prefix("http://").unwrap().to_string();
+    let (tell, reached) = mpsc::channel();
+    let (open, wait) = mpsc::channel();
+    let once = Arc::new(Mutex::new(Some((tell, wait))));
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let (mut client, upstream, once) = (client.unwrap(), upstream.clone(), once.clone());
+            std::thread::spawn(move || {
+                let mut request = Vec::new();
+                let mut byte = [0];
+                while !request.ends_with(b"\r\n\r\n") {
+                    if client.read(&mut byte).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    request.push(byte[0]);
+                }
+                let head = String::from_utf8(request).unwrap();
+                let size = head
+                    .lines()
+                    .find_map(|l| {
+                        let (name, value) = l.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse().unwrap())
+                    })
+                    .unwrap_or(0);
+                let mut body = vec![0; size];
+                client.read_exact(&mut body).unwrap();
+                let mut lines: Vec<&str> = head
+                    .trim_end()
+                    .split("\r\n")
+                    .filter(|l| !l.to_ascii_lowercase().starts_with("host:"))
+                    .collect();
+                let host = format!("Host: {upstream}");
+                lines.extend([host.as_str(), "Connection: close", "\r\n"]);
+                let head = lines.join("\r\n");
+                let mut to = TcpStream::connect(&upstream).unwrap();
+                to.write_all(head.as_bytes()).unwrap();
+                to.write_all(&body).unwrap();
+                let mut reply = Vec::new();
+                to.read_to_end(&mut reply).unwrap();
+                if head.lines().next().unwrap().contains(held)
+                    && let Some((tell, wait)) = once.lock().unwrap().take()
+                {
+                    tell.send(()).unwrap();
+                    wait.recv().ok();
+                }
+                client.write_all(&reply).ok();
+            });
+        }
+    });
+    Gate {
+        base,
+        reached,
+        open,
+    }
+}
+
+// A session reads that the project has no rules, then waits for its skills
+// while someone on this machine writes the first ones.
+#[test]
+fn a_session_never_puts_an_old_answer_over_rules_written_meanwhile() {
+    for broken in [false, true] {
+        let mut kit = Kit::new();
+        std::fs::remove_file(kit.server.data.join("projects/myapp/AGENTS.md")).unwrap();
+        kit.session();
+        let link = kit.repo.join("AGENTS.md");
+        assert!(std::fs::symlink_metadata(&link).is_err());
+
+        let gate = gate(&kit.server.base, "/p/myapp/skills?index=true");
+        let direct = std::mem::replace(&mut kit.server.base, gate.base.clone());
+        kit.s.connect(&kit.server, "east");
+        kit.server.base = direct;
+        let one = kit.server.data.join("projects/myapp/skills/own-one");
+        if broken {
+            mode(&one, 0o000);
+        }
+        let file = kit.s.root.join("rules.md");
+        write(&file, "Be kind.\n");
+        let args = ["rules", "put", file.to_str().unwrap(), "--base", "new"];
+        let (said, put) = std::thread::scope(|scope| {
+            let session = scope.spawn(|| kit.session());
+            let limit = std::time::Duration::from_secs(20);
+            gate.reached.recv_timeout(limit).unwrap();
+            let put = scope.spawn(|| kit_put(&kit, &args));
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            gate.open.send(()).unwrap();
+            (session.join().unwrap(), put.join().unwrap())
+        });
+        if broken {
+            mode(&one, 0o755);
+        }
+        assert_eq!(
+            std::fs::read_to_string(&link).ok().as_deref(),
+            Some("Be kind.\n"),
+            "broken: {broken}\nsession: {said}\nput: {put}"
+        );
+    }
+}
+
+fn kit_put(kit: &Kit, args: &[&str]) -> String {
+    let out = kit.s.az("east", &kit.repo, args);
+    assert_ok(&out);
+    format!("{}{}", stdout(&out), stderr(&out))
+}
+
+#[test]
+fn a_first_session_that_cannot_fetch_says_that_it_has_no_rules_and_no_skills() {
+    let kit = Kit::new();
+    let mirror = kit.s.root.join("home/ag-east/mirror");
+    std::fs::remove_dir_all(&mirror).unwrap();
+    std::fs::create_dir_all(&mirror).unwrap();
+    let lock = std::fs::File::create(mirror.join(".lock")).unwrap();
+    lock.lock().unwrap();
+    let said = kit.session();
+    assert!(said.contains("no rules and no skills"), "{said}");
+    assert!(said.contains("myapp"), "{said}");
+}

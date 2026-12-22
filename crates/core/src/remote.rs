@@ -575,6 +575,13 @@ impl Remote {
         }
     }
 
+    // Held by all that writes the mirror, from the read of the server's answer
+    // until it is published: an answer that is older than the lock could undo
+    // a newer one. None when another ag holds it for too long.
+    pub fn lock_mirror(&self) -> Result<Option<std::fs::File>> {
+        crate::kit::lock_mirror(&self.mirror(), MIRROR_WAIT)
+    }
+
     // Fetches the user scope's rules and skills, and a project's when one
     // is named, into the mirror. A server that keeps an index of its skills
     // sends only the skills that changed since the mirror last held them.
@@ -583,17 +590,26 @@ impl Remote {
     pub fn fetch_kit(&self, project: Option<&str>) -> Result<Vec<String>> {
         let mirror = self.mirror();
         let mut lines = Vec::new();
-        let Some(_lock) = crate::kit::lock_mirror(&mirror, MIRROR_WAIT)? else {
-            lines.push(format!(
-                "ag: another ag still fetches the rules and skills from {}, so the copies here stay as they are",
-                self.url
-            ));
-            return Ok(lines);
-        };
         let mut scopes = vec![None];
         if project.is_some() {
             scopes.push(project);
         }
+        let Some(_lock) = self.lock_mirror()? else {
+            lines.push(format!(
+                "ag: another ag still fetches the rules and skills from {}, so the copies here stay as they are",
+                self.url
+            ));
+            for scope in scopes {
+                let at = scope.map_or(crate::docs::Scope::User, crate::docs::Scope::Project);
+                if crate::kit::holds_nothing(&mirror, at) {
+                    lines.push(format!(
+                        "ag: this machine has no copy yet, so no rules and no skills {} are available in this session",
+                        scope.map_or("for every project".to_string(), |p| format!("of {p}"))
+                    ));
+                }
+            }
+            return Ok(lines);
+        };
         for scope in scopes {
             let rules = self.rules(scope)?;
             let at = match scope {

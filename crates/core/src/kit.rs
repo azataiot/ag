@@ -478,6 +478,13 @@ fn sweep_staged(dir: &Path) {
     }
 }
 
+// Whether the mirror has no rules and no skill of a scope. A copy that cannot
+// be read is there.
+pub fn holds_nothing(mirror: &Home, scope: Scope) -> bool {
+    read_rules(mirror, scope).is_ok_and(|r| r.text.is_none())
+        && skills::names(&skills_dir(mirror, scope)).is_ok_and(|names| names.is_empty())
+}
+
 // Held while this machine fetches into its mirror and publishes there, so
 // two sessions that start together do not work on the same copies. None when
 // another fetch holds it for longer than `wait`.
