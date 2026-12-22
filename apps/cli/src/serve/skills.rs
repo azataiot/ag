@@ -180,15 +180,15 @@ fn found(
     unread: &mut Vec<String>,
 ) -> (Vec<Found>, BTreeMap<String, String>) {
     let mut revisions = BTreeMap::new();
-    let read = match ag_core::kit::read_skills(&app.home, scope) {
+    let read = match ag_core::kit::scan_skills(&app.home, scope, u64::MAX) {
         Ok(read) => read,
         Err(e) => {
             unread.push(super::shown(&app.home, &e.to_string()));
             return (Vec::new(), revisions);
         }
     };
-    for skipped in read.skipped {
-        unread.push(super::shown(&app.home, &skipped));
+    for why in read.unreadable.iter().chain(&read.skipped) {
+        unread.push(super::shown(&app.home, why));
     }
     let rows = read
         .skills
@@ -242,10 +242,11 @@ fn listing(
     for name in &names {
         let scope = Scope::Project(name);
         let (rows, mut project_revisions) = found(app, scope, &mut unread);
-        let installed = hub::read_manifest(&app.home, scope)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+        let installed = hub::read_manifest(&app.home, scope).unwrap_or_else(|e| {
+            unread.push(super::shown(&app.home, &e.to_string()));
+            None
+        });
+        let installed = installed.unwrap_or_default();
         for n in &installed {
             if let Some(rev) = hub_revisions.get(n) {
                 project_revisions

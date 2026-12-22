@@ -86,7 +86,8 @@ fn check_name(name: &str) -> Result<()> {
 
 // A scope's skills, each with its revision.
 pub fn read_index(home: &Home, scope: Scope) -> Result<Index> {
-    let found = kit::read_skills(home, scope)?;
+    // An index holds no file, so the size of the kit does not limit it.
+    let found = kit::scan_skills(home, scope, u64::MAX)?.whole()?;
     let mut index = Index {
         skills: found
             .skills
@@ -109,15 +110,25 @@ pub fn read_index(home: &Home, scope: Scope) -> Result<Index> {
     Ok(index)
 }
 
-// One skill with its files and revision.
+// One skill with its files and revision. Another skill that cannot be read
+// does not stop it.
 pub fn read_skill(home: &Home, scope: Scope, name: &str) -> Result<Skill> {
     crate::docs::check_part(name)?;
-    let found = kit::read_skills(home, scope)?;
-    found
-        .skills
-        .into_iter()
-        .find(|s| s.name == name)
-        .ok_or_else(|| Error::not_found(format!("no skill named {name}")))
+    let dir = kit::skills_dir(home, scope);
+    let listed = skills::listed(&dir)?;
+    if let Some((_, why)) = listed.unreadable.iter().find(|(n, _)| n == name) {
+        return Err(Error::new(format!(
+            "the skill {name} cannot be read: {why}"
+        )));
+    }
+    if !listed.names.iter().any(|n| n == name) {
+        return Err(Error::not_found(format!("no skill named {name}")));
+    }
+    // Not found here would say that there is no such skill.
+    let mut room = u64::MAX;
+    kit::read_one(&dir, name, &mut room)
+        .map(|(skill, _)| skill)
+        .map_err(|e| Error::new(format!("the skill {name} cannot be read: {e}")))
 }
 
 fn current_revision(home: &Home, scope: Scope, name: &str) -> Result<Option<String>> {
@@ -258,8 +269,12 @@ pub fn write_skill(
             warnings,
         });
     }
-    if let Some(other) = skills::names(&dir)
+    let listed = skills::listed(&dir)?;
+    let unreadable = listed.unreadable.into_iter().map(|(name, _)| name);
+    if let Some(other) = listed
+        .names
         .into_iter()
+        .chain(unreadable)
         .find(|n| n != name && n.eq_ignore_ascii_case(name))
     {
         return Err(Error::conflict(format!(
@@ -312,6 +327,8 @@ pub fn delete_skill(home: &Home, scope: Scope, name: &str, base: Base) -> Result
     }
     check_base(Some(&current), base, name)?;
     let at = kit::skills_dir(home, scope).join(name);
+    // First, or a backup that a write left would pass for the skill's last copy.
+    remove_dir(&at.with_file_name(format!(".{name}.old")))?;
     remove_dir(&at)?;
     if matches!(scope, Scope::User) {
         if let Some(mut global) = read_manifest(home, Scope::User)? {
@@ -367,10 +384,8 @@ pub fn manifest_file(home: &Home, scope: Scope) -> PathBuf {
 // all of them); for a project, those it installs (None: no file yet).
 pub fn read_manifest(home: &Home, scope: Scope) -> Result<Option<Vec<String>>> {
     let file = manifest_file(home, scope);
-    let text = match std::fs::read_to_string(&file) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(Error::io(&file, e)),
+    let Some(text) = crate::fs_util::read_if_there(&file)? else {
+        return Ok(None);
     };
     let names = match scope {
         Scope::User => {
@@ -444,8 +459,8 @@ pub struct Installed {
 pub fn install(home: &Home, scope: Scope, name: &str, yes: bool) -> Result<Installed> {
     check_scope(home, scope)?;
     crate::docs::check_part(name)?;
-    let hub = skills::names(&kit::skills_dir(home, Scope::User));
-    if yes && !hub.iter().any(|n| n == name) {
+    let hub = skills::listed(&kit::skills_dir(home, Scope::User))?;
+    if yes && !hub.names.iter().any(|n| n == name) {
         return Err(Error::not_found(format!(
             "the hub has no skill named {name}"
         )));
@@ -453,7 +468,7 @@ pub fn install(home: &Home, scope: Scope, name: &str, yes: bool) -> Result<Insta
     let mut names = match (scope, read_manifest(home, scope)?) {
         (_, Some(names)) => names,
         // No list yet: every hub skill is global.
-        (Scope::User, None) => hub.clone(),
+        (Scope::User, None) => hub.whole()?,
         (Scope::Project(_), None) => Vec::new(),
     };
     let had = names.iter().any(|n| n == name);
@@ -477,7 +492,7 @@ pub fn install(home: &Home, scope: Scope, name: &str, yes: bool) -> Result<Insta
 
 // The hub skills that every agent gets.
 pub fn global_names(home: &Home) -> Result<Vec<String>> {
-    let hub = skills::names(&kit::skills_dir(home, Scope::User));
+    let hub = skills::names(&kit::skills_dir(home, Scope::User))?;
     Ok(match read_manifest(home, Scope::User)? {
         Some(global) => hub.into_iter().filter(|n| global.contains(n)).collect(),
         None => hub,
@@ -738,6 +753,18 @@ mod tests {
                 executable: true,
             },
         ]
+    }
+
+    #[test]
+    fn a_deleted_skill_leaves_no_backup_that_passes_for_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = home(tmp.path());
+        let text = files("Reviews a diff for bugs when asked.");
+        let made = write_skill(&store, Scope::User, "review", &text, Base::New).unwrap();
+        std::fs::create_dir(tmp.path().join("skills/.review.old")).unwrap();
+        let base = Base::Revision(&made.revision);
+        delete_skill(&store, Scope::User, "review", base).unwrap();
+        assert!(read_index(&store, Scope::User).unwrap().skills.is_empty());
     }
 
     #[test]

@@ -1,6 +1,9 @@
 use crate::{Home, Project, Store, init, skills};
 use std::path::{Path, PathBuf};
 
+// The fetch before the links has waited for the same lock already.
+const LINK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 // A hook never fails a session: each problem becomes one line for the agent
 // to pass on, and the session goes on. The server is the source of truth:
 // the rules and skill links come from its copy, which `server_links` links,
@@ -53,6 +56,9 @@ pub fn server_links(remote: &crate::remote::Remote, cwd: &Path) -> Vec<String> {
         }
     }
     let mirror = remote.mirror();
+    // A link goes when its copy is absent, so no one may write one meanwhile.
+    // Without the lock, the links are made all the same.
+    let _lock = crate::kit::lock_mirror(&mirror, LINK_WAIT);
     if let Some(project) = &project {
         match crate::kit::link_project(&mirror, project) {
             Ok(found) => lines.extend(found.into_iter().map(|l| format!("ag: {l}"))),

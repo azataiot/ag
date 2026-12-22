@@ -77,9 +77,13 @@ pub fn remote(remote: &Remote, cwd: &Path, action: RulesAction) -> Result<Vec<St
             let flag = flag(global, project.as_deref());
             let project = rules_project(cwd, global, project.as_deref())?;
             let at = scope(project.as_deref());
+            let lock = lock(remote);
             let rules = match remote.rules(project.as_deref()) {
                 Ok(rules) => {
-                    if let Err(e) = kit::mirror_rules(&remote.mirror(), at, rules.text.as_deref()) {
+                    let copied = lock.and_then(|_lock| {
+                        kit::mirror_rules(&remote.mirror(), at, rules.text.as_deref())
+                    });
+                    if let Err(e) = copied {
                         eprintln!(
                             "ag: this machine's copy of {} was not updated: {e}",
                             label(project.as_deref())
@@ -115,23 +119,38 @@ pub fn remote(remote: &Remote, cwd: &Path, action: RulesAction) -> Result<Vec<St
                 answer.changed,
                 answer.revision.as_deref().unwrap_or("unknown"),
             )];
-            lines.extend(refresh(remote, cwd, project.as_deref(), &text));
+            lines.extend(refresh(remote, cwd, project.as_deref()));
             Ok(lines)
         }
     }
 }
 
-// After a write, this machine's copy takes the new text at once, so the
+fn lock(remote: &Remote) -> Result<std::fs::File> {
+    remote.lock_mirror()?.ok_or_else(|| {
+        Error::new("another ag still fetches the rules and skills, so the next session updates it")
+    })
+}
+
+// After a write, this machine's copy takes the server's text at once, so the
 // AGENTS.md linked from it shows it; and a project's first rules get their
-// link in the checkout they were written from.
-fn refresh(remote: &Remote, cwd: &Path, project: Option<&str>, text: &str) -> Vec<String> {
+// link in the checkout they were written from. The text is read again under
+// the lock, since another write can come first.
+fn refresh(remote: &Remote, cwd: &Path, project: Option<&str>) -> Vec<String> {
     let mirror = remote.mirror();
-    if let Err(e) = kit::mirror_rules(&mirror, scope(project), Some(text)) {
-        return vec![format!(
-            "ag: this machine's copy of {} was not updated: {e}",
-            label(project)
-        )];
-    }
+    let copied = lock(remote).and_then(|lock| {
+        let rules = remote.rules(project)?;
+        kit::mirror_rules(&mirror, scope(project), rules.text.as_deref())?;
+        Ok(lock)
+    });
+    let _lock = match copied {
+        Ok(lock) => lock,
+        Err(e) => {
+            return vec![format!(
+                "ag: this machine's copy of {} was not updated: {e}",
+                label(project)
+            )];
+        }
+    };
     let Some(project) = project else {
         return Vec::new();
     };

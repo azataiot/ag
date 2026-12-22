@@ -473,7 +473,8 @@ fn init_kit(project: &Project, remote: &ag_core::remote::Remote) -> Vec<String> 
     let mut lines = Vec::new();
     let mirror = remote.mirror();
     let linked = match remote.fetch_kit(Some(&project.name)) {
-        Ok(_) => {
+        Ok(said) => {
+            lines.extend(said);
             lines.extend(init_server_links(&mirror, project));
             ag_core::skills::link(&mirror, &project.name, &project.root)
         }

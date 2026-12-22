@@ -6,33 +6,113 @@ use std::path::{Path, PathBuf};
 pub const AGENT_DIRS: [&str; 2] = [".claude/skills", ".agents/skills"];
 
 // The skills of a folder: each folder in it that holds a SKILL.md.
-pub fn names(dir: &Path) -> Vec<String> {
-    skill_names(dir)
+#[derive(Debug, Default)]
+pub struct Listed {
+    pub names: Vec<String>,
+    // The entries that may be a skill and cannot be looked into, with why.
+    pub unreadable: Vec<(String, String)>,
 }
 
-fn skill_names(dir: &Path) -> Vec<String> {
-    let mut out: Vec<String> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().join("SKILL.md").is_file())
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| crate::docs::check_part(n).is_ok())
-        .collect();
-    out.sort();
-    out
+impl Listed {
+    // Every skill, for a caller that takes a name that is not here as gone.
+    pub fn whole(self) -> Result<Vec<String>> {
+        refuse_partial(self.unreadable.iter().map(|(_, why)| why.as_str()))?;
+        Ok(self.names)
+    }
+}
+
+// A list that may miss a skill is an error: a machine removes its copy of
+// each skill that a list leaves out.
+pub(crate) fn refuse_partial<'a>(unreadable: impl Iterator<Item = &'a str>) -> Result<()> {
+    let why: Vec<&str> = unreadable.collect();
+    if why.is_empty() {
+        return Ok(());
+    }
+    Err(crate::Error::new(format!(
+        "some skills cannot be read, so they cannot all be listed: {}",
+        why.join("; ")
+    )))
+}
+
+pub fn listed(dir: &Path) -> Result<Listed> {
+    let unlisted = |e: std::io::Error| {
+        crate::Error::new(format!("cannot list the skills in {}: {e}", dir.display()))
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound && !crate::fs_util::leads_nowhere(dir) =>
+        {
+            return Ok(Listed::default());
+        }
+        Err(e) => return Err(unlisted(e)),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        found.extend(entry.map_err(unlisted)?.file_name().into_string());
+    }
+    let mut out = Listed::default();
+    for name in &found {
+        // A replacement that was cut off: the skill is only in its backup.
+        if let Some(cut) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".old"))
+            && crate::docs::check_part(cut).is_ok()
+            && !found.iter().any(|n| n == cut)
+        {
+            let why = format!(
+                "{} is gone, and its last copy is {name}: a replacement was cut off",
+                dir.join(cut).display()
+            );
+            out.unreadable.push((cut.to_string(), why));
+        }
+    }
+    for name in found {
+        if crate::docs::check_part(&name).is_err() {
+            continue;
+        }
+        let main = dir.join(&name).join("SKILL.md");
+        match std::fs::metadata(&main) {
+            Ok(meta) if meta.is_file() => out.names.push(name),
+            Ok(_) => out
+                .unreadable
+                .push((name, format!("{} is not a file", main.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => {}
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && !crate::fs_util::leads_nowhere(&main) => {}
+            Err(e) => out
+                .unreadable
+                .push((name, format!("{}: {e}", main.display()))),
+        }
+    }
+    out.names.sort();
+    out.unreadable.sort();
+    Ok(out)
+}
+
+// Every skill of a folder by name, or an error when one may be missing.
+pub fn names(dir: &Path) -> Result<Vec<String>> {
+    listed(dir)?.whole()
 }
 
 pub fn list(home: &Home, project: &str) -> Vec<String> {
-    let mut lines: Vec<String> = skill_names(&home.root.join("skills"))
-        .into_iter()
-        .map(|s| format!("hub: {s}"))
-        .collect();
-    lines.extend(
-        skill_names(&home.project(project).join("skills"))
-            .into_iter()
-            .map(|s| format!("{project}: {s}")),
-    );
+    let mut lines = Vec::new();
+    for (label, dir) in [
+        ("hub", hub(home)),
+        (project, home.project(project).join("skills")),
+    ] {
+        match listed(&dir) {
+            Ok(found) => {
+                lines.extend(found.names.iter().map(|s| format!("{label}: {s}")));
+                lines.extend(
+                    found
+                        .unreadable
+                        .iter()
+                        .map(|(s, why)| format!("{label}: {s}  cannot be read: {why}")),
+                );
+            }
+            Err(e) => lines.push(format!("{label}: {e}")),
+        }
+    }
     lines
 }
 
@@ -151,7 +231,7 @@ fn link_into(
             continue;
         };
         let name = entry.file_name().to_string_lossy().to_string();
-        let gone = matches!(t.try_exists(), Ok(false));
+        let gone = matches!(t.try_exists(), Ok(false)) && !crate::fs_util::leads_nowhere(&t);
         let unwanted = t.parent() == Some(source) && !wanted.contains(&name);
         let old = former.is_some_and(|f| t.starts_with(f)) && !wanted.contains(&name);
         if (t.starts_with(source) && (gone || unwanted)) || (old && gone) {
@@ -205,7 +285,7 @@ fn link_in(home: &Home, project: &str, repo: &Path, former: Option<&Path>) -> Re
             report.push(format!("{base}: a symlink, so no skill is linked there"));
             continue;
         }
-        let own = skill_names(&source);
+        let own = names(&source)?;
         let mut states = link_into(&source, &own, &dir, former)?;
         // Hub skills the project installs, unless it has its own by the
         // same name.
@@ -277,7 +357,7 @@ fn hub(home: &Home) -> PathBuf {
 fn installed_hub(home: &Home, project: &str) -> Result<Vec<String>> {
     let listed =
         crate::hub::read_manifest(home, crate::docs::Scope::Project(project))?.unwrap_or_default();
-    let have = skill_names(&hub(home));
+    let have = names(&hub(home))?;
     Ok(listed.into_iter().filter(|n| have.contains(n)).collect())
 }
 
@@ -332,7 +412,9 @@ pub fn install_global(home: &Home, agents: &[Agent], user_home: &Path) -> Result
 pub fn global_status(home: &Home, user_home: &Path) -> Vec<String> {
     let former = user_home.join(crate::home::LEGACY_FOLDER);
     let source = hub(home);
-    let skills = crate::hub::global_names(home).unwrap_or_else(|_| skill_names(&source));
+    let skills = crate::hub::global_names(home)
+        .or_else(|_| listed(&source).map(|found| found.names))
+        .unwrap_or_default();
     if skills.is_empty() {
         return Vec::new();
     }
