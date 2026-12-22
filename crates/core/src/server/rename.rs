@@ -982,7 +982,9 @@ mod tests {
             };
             let err = db.put_secret(&ana, &scope, &new).unwrap_err();
             assert!(
-                err.to_string().contains("write it to gamma"),
+                err.to_string()
+                    .contains("takes only a delete until the rename ends")
+                    && !err.to_string().contains("write it to"),
                 "{kind:?}: {err}"
             );
         }

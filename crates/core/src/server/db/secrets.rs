@@ -445,7 +445,7 @@ impl Db {
             && let Some(to) = crate::server::rename::renamed_to(self, project)?
         {
             return Err(Error::conflict(format!(
-                "{project} is being renamed to {to}, so it takes no new value or pin, only a delete: write it to {to}"
+                "{project} has a staged rename to {to}, so it takes only a delete until the rename ends: write the value after the rename ends"
             )));
         }
         let kind = self.check_new(scope, new)?;

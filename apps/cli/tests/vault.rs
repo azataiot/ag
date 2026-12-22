@@ -523,7 +523,9 @@ fn the_old_name_takes_only_deletes_once_a_rename_is_staged() {
     );
     assert!(!changed.status.success());
     assert!(
-        stderr(&changed).contains("app is being renamed to gamma"),
+        stderr(&changed).contains(
+            "app has a staged rename to gamma, so it takes only a delete until the rename ends: write the value after the rename ends"
+        ),
         "{}",
         stderr(&changed)
     );
