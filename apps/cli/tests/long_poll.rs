@@ -432,9 +432,10 @@ fn a_mail_wait_prints_the_mail_when_the_receipt_is_refused() {
 
 #[test]
 fn a_mail_wait_tries_a_receipt_no_more_than_twice() {
-    let fails = [Fail::Status(502), Fail::Status(500), Fail::Status(500)];
+    // A third try would pass, so only the limit keeps it from being made.
+    let fails = [Fail::Status(502), Fail::Status(502)];
     let (err, answers) = waits_with_receipts(&fails, "600");
-    assert_eq!(answers, [502, 500]);
+    assert_eq!(answers, [502, 502]);
     assert!(err.contains(UNCONFIRMED), "{err}");
 }
 

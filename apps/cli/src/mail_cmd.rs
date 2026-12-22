@@ -152,7 +152,7 @@ pub enum MailAction {
     },
     /// Wait for unread mail, and print it when it comes
     Wait {
-        /// Seconds to wait at most
+        /// Seconds to wait for mail at most, not counting the receipt after it
         #[arg(long, default_value_t = 600)]
         timeout: u64,
         #[arg(long)]
