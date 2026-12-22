@@ -154,7 +154,7 @@ fn the_same_harness_session_takes_its_name_back() {
     // on another machine, is another agent: it does not take the name.
     let other = harness_agent(&db, &ana, "max", "h-2");
     assert!(db.name_agent(&other, "demo", "captain").is_err());
-    let elsewhere = harness_agent(&db, &ana, "studio", "h-1");
+    let elsewhere = harness_agent(&db, &ana, "dev", "h-1");
     assert!(db.name_agent(&elsewhere, "demo", "captain").is_err());
 
     // The same harness session, resumed or with a renewed token, does.

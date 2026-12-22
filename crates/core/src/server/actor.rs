@@ -176,7 +176,7 @@ mod tests {
         }
         check_agent_name("claude").unwrap();
         assert!(check_agent_name("Claude").is_err());
-        check_machine_name("mac-studio.local").unwrap();
+        check_machine_name("dev-box.local").unwrap();
         assert!(check_machine_name("a b").is_err());
         check_harness_session("0199-ab:c_d.e").unwrap();
         assert!(check_harness_session("a/b").is_err());

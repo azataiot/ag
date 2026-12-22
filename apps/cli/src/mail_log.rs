@@ -275,7 +275,7 @@ pub fn log_lines(log: &RoomLog, all: bool) -> Vec<String> {
     lines
 }
 
-// "L17  rule, pinned  Azat  Never deploy on Fridays  (#412)", then the
+// "L17  rule, pinned  Ana  Never deploy on Fridays  (#412)", then the
 // rest of the text indented.
 pub fn entry_lines(entry: &LogEntry) -> Vec<String> {
     let mut label = entry.kind.as_str().to_string();

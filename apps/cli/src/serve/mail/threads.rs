@@ -329,9 +329,9 @@ mod tests {
 
     #[test]
     fn a_subject_is_the_first_line_of_text_without_markdown() {
-        let body = "## Review request: the **plan**\n\n```rust\nfn x() {}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- See [the doc](https://x.example/a) and `main`\n---\n> Azat said";
+        let body = "## Review request: the **plan**\n\n```rust\nfn x() {}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- See [the doc](https://x.example/a) and `main`\n---\n> Ana said";
         assert_eq!(subject(body), "Review request: the plan");
-        assert_eq!(snippet(body, true), "See the doc and main Azat said");
+        assert_eq!(snippet(body, true), "See the doc and main Ana said");
         assert_eq!(subject("\n\n"), "(no text)");
         assert_eq!(subject("1. First step"), "First step");
         let long = "word ".repeat(60);
