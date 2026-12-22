@@ -20,6 +20,7 @@ mod pages;
 mod push;
 mod runs;
 mod search;
+mod settings;
 pub(crate) mod side;
 mod sign_in;
 mod skills;
@@ -149,6 +150,7 @@ pub(crate) fn serve(
             .route("/agents/{id}/end", post(agents::end))
             .route("/secrets", get(vault_pages::secrets))
             .route("/admin", get(vault_pages::admin))
+            .route("/settings", get(settings::page))
             .route("/skills", get(skills::page))
             .route("/skills/new", get(skills::start))
             .route("/u/skills/{name}", get(skills::editor).post(skills::save))

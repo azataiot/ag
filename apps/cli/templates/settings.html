@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block content %}
+<ul class="list">
+{%- for (href, name, about) in links %}
+<li><a class="row" href="{{ href }}"><span class="row-main"><span class="row-title">{{ name }}</span><span class="row-meta"><span>{{ about }}</span></span></span></a></li>
+{%- endfor %}
+</ul>
+{% endblock %}

@@ -1,10 +1,7 @@
 {% extends "base.html" %}
 {% block main_class %} class="console memory-page"{% endblock %}
 {% block content %}
-<div class="head">
-<h1>Memory</h1>
 <p class="sub">The files agents keep as Markdown: yours, and each project's you can read. Open one to read it, see who changed it and when, or edit it.</p>
-</div>
 {%- if !unread.is_empty() %}
 <p class="calm">Left out, since it could not be read: {% for u in unread %}{% if !loop.first %}; {% endif %}{{ u }}{% endfor %}.</p>
 {%- endif %}

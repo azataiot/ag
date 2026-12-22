@@ -1,8 +1,6 @@
 <div class="sk-list" data-sk-list>
 <div class="sk-list-head">
-{%- if heading %}
-<h1>Skills</h1>
-{%- else %}
+{%- if !heading %}
 <p class="sk-list-title"><a href="{{ list.back_href() }}">Skills</a></p>
 {%- endif %}
 <span class="count">{{ list.items.len() }}</span>

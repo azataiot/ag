@@ -440,8 +440,9 @@ fn render_hub(
         Ok(list) => list,
         Err(response) => return response,
     };
-    let layout =
-        Layout::new("Skills", vec![home_crumb(), Crumb::here("Skills")]).with_section("skills");
+    let layout = Layout::new("Skills", vec![home_crumb(), Crumb::here("Skills")])
+        .headed()
+        .with_section("skills");
     let mut response = render(SkillsPage {
         layout,
         list,

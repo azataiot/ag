@@ -315,6 +315,15 @@ pub(super) fn to_decide(db: &Db, reach: &Reach, by: &Actor) -> ag_core::Result<V
     Ok(found)
 }
 
+// The agent that asks, by its name in the project's crew, or else by its
+// harness.
+pub(super) fn asker(db: &Db, a: &Approval) -> String {
+    match db.session_agent_name(&a.session, &a.project) {
+        Ok(Some(own)) => format!("@{}", own.name),
+        _ => a.asked_by.split(',').next().unwrap_or_default().to_string(),
+    }
+}
+
 // The approval rules of every project the viewer reads. Only a person, never
 // an agent's session, gets a form, and only where they write.
 fn rules_rows(app: &App, viewer: &Viewer) -> ag_core::Result<Vec<RulesRow>> {
@@ -363,7 +372,8 @@ fn render_page(app: &App, viewer: &Viewer, error: Option<String>) -> Response {
     let waiting = open.iter().filter(|r| r.may_decide).count();
     let layout = Layout::new("Approvals", vec![home_crumb(), Crumb::here("Approvals")])
         .with_badge(waiting)
-        .with_section("approvals");
+        .with_section("approvals")
+        .headed();
     let mut response = render(ApprovalsPage {
         layout,
         open,

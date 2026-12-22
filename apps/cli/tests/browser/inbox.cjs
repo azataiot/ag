@@ -38,7 +38,8 @@ async function check() {
     await plain.waitForTimeout(300);
     await shot(plain, "phone-no-scripts-menu");
     assert.equal(await menu.locator('[data-count="inbox"]').innerText(), "4");
-    await menu.locator(".side-close").click();
+    assert.equal(await menu.locator("#ag_side-close").isVisible(), false, "a button that needs scripts does not show without them");
+    await menu.locator("a.side-close").click();
     await menu.waitFor({ state: "hidden" });
     const old = plain.locator('#needs-still a.row[href="/p/demo/docs/old"]');
     assert.equal(await old.isVisible(), false);
@@ -63,7 +64,7 @@ async function check() {
     await small.locator("#ag_side-open").focus();
     await small.keyboard.press("Space");
     assert.equal(await drawer(), true);
-    await small.locator("#ag_side-toggle").click();
+    await small.locator("#ag_side-close").click();
     assert.equal(await drawer(), false);
 
     const page = await open({ viewport: { width: 1280, height: 900 } });
@@ -73,23 +74,26 @@ async function check() {
     assert.equal(await count.innerText(), "4");
     assert.equal(await page.locator("#ag_side-projects li").count(), 1);
     await page.keyboard.press("\\");
-    assert.equal(await page.evaluate(() => document.documentElement.getAttribute("data-side")), "rail");
+    assert.equal(await page.evaluate(() => document.documentElement.getAttribute("data-side")), "hidden");
+    await page.locator("#ag_side").waitFor({ state: "hidden" });
     await page.keyboard.press("\\");
+    await page.locator("#ag_side").waitFor({ state: "visible" });
 
-    // The keys go from the last row in sight past the fold to the next list.
-    const seen = page.locator("#needs-list > li");
-    assert.equal(await seen.count(), 3);
+    // The keys stop at the last row in sight and leave out the fold.
+    assert.equal(await page.locator("#needs-soon > li").count(), 1);
+    assert.equal(await page.locator("#needs-list > li").count(), 2);
     for (let i = 0; i < 4; i++) await page.keyboard.press("j");
     assert.equal(await page.locator("#needs-still .is-cursor").count(), 0, "a folded row takes no cursor");
-    assert.equal(await page.locator("#docs-list .is-cursor").count(), 1);
+    assert.equal(await page.locator("#needs-list > li:last-child .is-cursor").count(), 1);
 
-    // Mail alone, with the doc that a mail points at, and the fold open once all show again.
+    // A type alone leaves only its rows, and the fold opens once all show again.
     await page.locator('[data-needs-filter="mail"]').click();
-    assert.equal(await page.locator("#needs-list > li:visible").count(), 2);
+    assert.equal(await page.locator("#needs-list > li:visible").count(), 1);
+    assert.equal(await page.locator("#needs-soon").isVisible(), false);
     assert.equal(await page.locator("#needs-still").isVisible(), false);
     await page.locator('[data-needs-filter="all"]').click();
     await page.locator("#needs-still > summary").click();
-    await page.locator('[data-needs-filter="doc"]').click();
+    await page.locator('[data-needs-filter="review"]').click();
     assert.equal(await page.locator("#needs-list > li:visible").count(), 1);
     await shot(page, "wide-filtered");
 
@@ -104,7 +108,7 @@ async function check() {
     await page.waitForFunction(() => document.querySelector('#ag_side [data-count="inbox"]').textContent === "5");
     assert.equal(await page.evaluate(() => window.__sameLoad), true, "the page reloaded");
     assert.equal(await page.locator("#needs-list > li:visible").count(), 2, "the filter holds");
-    assert.equal(await page.locator('[data-needs-filter="doc"]').getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator('[data-needs-filter="review"]').getAttribute("aria-pressed"), "true");
     assert.equal(await page.locator("#needs-still").evaluate((d) => d.open), true, "the fold stays open");
 
     // Another person signs in in this tab while the counts are held back:
@@ -114,7 +118,7 @@ async function check() {
     await page.route("**/nav", () => {});
     await page.goto(base + "/?ag_token=" + other);
     const counts = page.locator("#ag_side [data-count]:visible");
-    assert.deepEqual(await counts.allInnerTexts(), [await page.locator("[data-needs] .count").innerText()]);
+    assert.deepEqual(await counts.allInnerTexts(), [(await page.locator("#needs").innerText()).match(/\d+/)[0]]);
     await page.goto(base + "/tasks");
     assert.deepEqual(await counts.allInnerTexts(), []);
     assert.equal(await page.evaluate(() => sessionStorage.length), 0, "the tab keeps no counts");

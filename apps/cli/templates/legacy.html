@@ -1,10 +1,7 @@
 {% extends "base.html" %}
 {% import "macros.html" as m %}
 {% block content %}
-<div class="head">
-<h1>Legacy</h1>
 <p class="sub">Old stores, read only. Their docs never stand in for this server's docs; import one to make it a server doc.</p>
-</div>
 {% for s in stores %}
 <section class="legacy-store" data-ui-key="legacy-store" data-ui-item="{{ s.label }}">
 <div class="sec"><h2>{{ s.label }}</h2><span class="count">{{ s.path }}</span></div>
@@ -17,26 +14,20 @@
 <ul class="list">
 {% for r in g.docs %}
 <li><a class="row" href="{{ r.href }}" data-ui-key="legacy-doc-row" data-ui-item="{{ r.href }}" data-ui-label="{{ r.title }}">
-<span class="kind k2" aria-hidden="true">D</span>
 <span class="row-main"><span class="row-title" dir="auto">{{ r.title }}</span><span class="row-meta">
 {%- if r.imported %}<span class="badge linked">imported</span>{% endif %}
 {%- if let Some(b) = r.status %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}
 <span>{{ r.meta }}</span><span class="dot-sep">read only</span></span></span>
-<span class="row-side"><span class="chev" aria-hidden="true"></span></span>
 </a></li>
 {% endfor %}
 {% for r in g.sheets %}
 <li><a class="row" href="{{ r.href }}" data-ui-key="legacy-sheet-row" data-ui-item="{{ r.href }}" data-ui-label="{{ r.title }}">
-<span class="kind k1" aria-hidden="true">▦</span>
 <span class="row-main"><span class="row-title" dir="auto">{{ r.title }}</span><span class="row-meta"><span>{{ r.meta }}</span><span class="dot-sep">read only</span></span></span>
-<span class="row-side"><span class="chev" aria-hidden="true"></span></span>
 </a></li>
 {% endfor %}
 {% for r in g.pages %}
 <li><a class="row" href="{{ r.href }}" data-ui-key="legacy-page-row" data-ui-item="{{ r.href }}" data-ui-label="{{ r.title }}">
-<span class="kind k4" aria-hidden="true">◳</span>
 <span class="row-main"><span class="row-title">{{ r.title }}</span><span class="row-meta"><span>{{ r.meta }}</span><span class="dot-sep">read only</span></span></span>
-<span class="row-side"><span class="chev" aria-hidden="true"></span></span>
 </a></li>
 {% endfor %}
 </ul>

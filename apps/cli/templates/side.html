@@ -1,0 +1,36 @@
+<aside id="ag_side" class="side" aria-label="Console">
+<div class="side-head">
+<a class="side-brand" href="/" aria-label="ag home">ag</a>
+<button type="button" id="ag_side-close" class="side-close" aria-controls="ag_side">Close</button>
+<noscript><a class="side-close" href="#">Close</a></noscript>
+</div>
+<div class="side-nav" role="navigation" aria-label="Sections">
+<a class="side-link" href="/" title="Inbox (G I)"{% if let Some(c) = layout.current("inbox") %} aria-current="{{ c }}"{% endif %}><span class="side-text">Inbox</span><span class="side-count attn" data-count="inbox" title="What waits for you"{% if let Some(n) = layout.inbox %}{% if n.is_empty() %} hidden{% endif %}>{{ n }}{% else %} hidden>{% endif %}</span><kbd class="side-key">I</kbd></a>
+<a class="side-link" href="/board" title="Work (G B)"{% if let Some(c) = layout.current("board") %} aria-current="{{ c }}"{% endif %}><span class="side-text">Work</span><kbd class="side-key">B</kbd></a>
+<a class="side-link" href="/mail" title="Mail (G M)"{% if let Some(c) = layout.current("mail") %} aria-current="{{ c }}"{% endif %}><span class="side-text">Mail</span><span class="side-count" data-count="mail" title="Mail unread for you" hidden></span><kbd class="side-key">M</kbd></a>
+</div>
+<div class="side-group">
+<p class="side-label">Projects</p>
+<ul id="ag_side-projects" class="side-projects" aria-label="Projects">
+{%- for p in layout.side.projects %}<li><a class="side-link" href="/p/{{ p.name }}" title="{{ p.title }}"{% if p.here %} aria-current="page"{% endif %}><span class="side-text" dir="auto">{{ p.name }}</span><span class="side-count attn" title="What waits for you in this project" hidden></span></a></li>{% endfor %}
+{%- if layout.side.failed %}<li class="side-none">The projects could not be read</li>{% else if layout.side.known && layout.side.projects.is_empty() %}<li class="side-none">No projects yet</li>{% endif -%}
+</ul>
+</div>
+<div class="side-group" role="navigation" aria-label="Library">
+<p class="side-label">Library</p>
+<a class="side-link" href="/search" title="Docs (G S)"{% if let Some(c) = layout.current("search") %} aria-current="{{ c }}"{% endif %}><span class="side-text">Docs</span><kbd class="side-key">S</kbd></a>
+<a class="side-link" href="/skills" title="Skills (G K)"{% if let Some(c) = layout.current("skills") %} aria-current="{{ c }}"{% endif %}><span class="side-text">Skills</span><kbd class="side-key">K</kbd></a>
+<a class="side-link" href="/notes" title="Notes (G N)"{% if let Some(c) = layout.current("notes") %} aria-current="{{ c }}"{% endif %}><span class="side-text">Notes</span><kbd class="side-key">N</kbd></a>
+<a class="side-link" href="/memory" title="Memory (G Y)"{% if let Some(c) = layout.current("memory") %} aria-current="{{ c }}"{% endif %}><span class="side-text">Memory</span><kbd class="side-key">Y</kbd></a>
+</div>
+<div class="side-foot">
+<a class="side-link" href="/settings" title="Settings"{% if let Some(c) = layout.current("settings") %} aria-current="{{ c }}"{% endif %}><span class="side-text">Settings</span></a>
+<button type="button" id="a3t_viewer-options-button" class="side-more" aria-label="Viewer options" title="Viewer options" popovertarget="a3t_viewer-options"><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>
+<div id="a3t_viewer-options" popover>
+<label hidden><input type="checkbox" id="a3t_ui-review-mode" aria-controls="a3t_ui-review-tools" autocomplete="off"> UI review mode</label>
+<button type="button" id="ag_side-hide" aria-keyshortcuts="\">Hide the sidebar<kbd>\</kbd></button>
+<button type="button" id="ag_keys" aria-keyshortcuts="?">Keyboard shortcuts<kbd>?</kbd></button>
+</div>
+</div>
+</aside>
+<div id="ag_side-scrim" class="side-scrim" hidden></div>

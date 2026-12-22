@@ -1117,7 +1117,7 @@ fn a_user_doc_takes_comments_on_the_web_and_the_cli() {
 }
 
 #[test]
-fn the_index_lists_user_docs_and_each_named_project_links_them() {
+fn the_docs_page_lists_user_docs_and_each_named_project_links_them() {
     let s = Sandbox::new();
     let data = s.server_data();
     let home = data.data.clone();
@@ -1126,7 +1126,7 @@ fn the_index_lists_user_docs_and_each_named_project_links_them() {
     user_doc(&home, "handoff", "[myapp, ghost]", "Across repos.");
     user_doc(&home, "solo", "gamma", "One project.");
     let server = on_server(&s, &data);
-    let (_, index) = get(&server, "/");
+    let (_, index) = get(&server, "/search");
     assert!(
         index.contains("Your docs")
             && index.contains("/u/docs/handoff")
@@ -1135,7 +1135,7 @@ fn the_index_lists_user_docs_and_each_named_project_links_them() {
     );
     let (_, myapp) = get(&server, "/p/myapp");
     assert!(
-        myapp.contains("badge linked") && myapp.contains("/u/docs/handoff"),
+        myapp.contains("<span>linked</span>") && myapp.contains("/u/docs/handoff"),
         "{myapp}"
     );
     assert!(!myapp.contains("/u/docs/solo"), "{myapp}");
@@ -1370,7 +1370,8 @@ fn needs_you_lists_plans_awaiting_approval_and_threads_where_an_agent_spoke_last
         !needs.contains("/docs/owner-said") && !needs.contains("/docs/closed"),
         "{needs}"
     );
-    assert!(section(&index, "recent").contains("/p/myapp/docs/owner-said"));
+    let (_, docs) = get(&server, "/search");
+    assert!(section(&docs, "recent").contains("/p/myapp/docs/owner-said"));
 }
 
 #[test]
@@ -1396,7 +1397,7 @@ fn recent_orders_docs_by_their_last_commit_not_by_updated_at() {
         "2026-06-01T00:00:00+0000",
     );
     let server = on_server(&s, &data);
-    let (_, index) = get(&server, "/");
+    let (_, index) = get(&server, "/search");
     let recent = section(&index, "recent");
     let new = recent.find("/docs/new\"").expect(recent);
     let old = recent.find("/docs/old\"").expect(recent);
@@ -1408,7 +1409,7 @@ fn an_empty_store_says_how_to_start_and_shows_no_tables() {
     let s = Sandbox::new();
     let data = s.server_data();
     let server = on_server(&s, &data);
-    let (code, index) = get(&server, "/");
+    let (code, index) = get(&server, "/search");
     assert_eq!(code, 200);
     assert!(
         index.contains("No docs yet") && index.contains("<code>ag init</code>"),
@@ -1563,7 +1564,7 @@ fn recent_lists_the_newest_docs_first_and_keeps_those_that_need_you() {
         );
     }
     let server = on_server(&s, &data);
-    let (_, index) = get(&server, "/");
+    let (_, index) = get(&server, "/search");
     let recent = section(&index, "recent");
     assert_eq!(recent.matches("class=\"row\"").count(), 11, "{recent}");
     let (newest, oldest) = (
@@ -1585,7 +1586,7 @@ fn the_web_view_pages_its_docs_100_at_a_time() {
     commit_at(&s, &home, "projects/myapp", "2026-01-01T00:00:00+0000");
     let server = on_server(&s, &data);
     let rows = |page: &str| page.matches("class=\"row\"").count();
-    let (_, index) = get(&server, "/");
+    let (_, index) = get(&server, "/search");
     // One commit gives every doc one time, so they follow by name.
     assert_eq!(rows(section(&index, "recent")), 100);
     assert!(index.contains("/docs/d099\"") && !index.contains("/docs/d100\""));
@@ -1595,7 +1596,7 @@ fn the_web_view_pages_its_docs_100_at_a_time() {
         .and_then(|href| href.split('"').next())
         .unwrap()
         .replace("&#38;", "&");
-    let (status, next) = get(&server, &format!("/{older}"));
+    let (status, next) = get(&server, &format!("/search{older}"));
     assert_eq!(status, 200, "{older}");
     assert_eq!(rows(section(&next, "recent")), 5);
     assert!(next.contains("/docs/d100\"") && !next.contains("/docs/d099\""));
@@ -1633,7 +1634,7 @@ fn a_conflict_fixed_in_a_merge_counts_as_a_change() {
         "2026-06-01T00:00:00+0000",
     );
     let server = on_server(&s, &data);
-    let (_, index) = get(&server, "/");
+    let (_, index) = get(&server, "/search");
     let recent = section(&index, "recent");
     let b = recent.find("/docs/b\"").expect(recent);
     let other = recent.find("/docs/other\"").expect(recent);
@@ -1670,7 +1671,7 @@ fn a_doc_folder_that_loses_a_file_to_a_rename_counts_as_changed() {
     ));
     assert!(git_at(&s, &home, aug, &["commit", "-q", "-m", "mv"]));
     let server = on_server(&s, &data);
-    let (_, index) = get(&server, "/");
+    let (_, index) = get(&server, "/search");
     let recent = section(&index, "recent");
     let fa = recent.find("/docs/fa\"").expect(recent);
     let mid = recent.find("/docs/mid\"").expect(recent);
@@ -1678,7 +1679,7 @@ fn a_doc_folder_that_loses_a_file_to_a_rename_counts_as_changed() {
 }
 
 #[test]
-fn a_project_card_counts_the_user_docs_linked_to_it() {
+fn a_project_page_counts_the_user_docs_linked_to_it() {
     let s = Sandbox::new();
     let data = s.server_data();
     let home = data.data.clone();
@@ -1689,9 +1690,11 @@ fn a_project_card_counts_the_user_docs_linked_to_it() {
         r#"{"kind":"comment","id":"c1","at":"20261201T090000.000Z","author":"sam","quote":"","body":"Why?"}"#,
     );
     let server = on_server(&s, &data);
-    let (_, index) = get(&server, "/");
-    let card = section(&index, "projects");
-    assert!(card.contains("2 docs") && card.contains("1 open"), "{card}");
+    let (_, page) = get(&server, "/p/myapp");
+    assert!(
+        page.contains("2 docs") && page.contains("<b>1</b> open"),
+        "{page}"
+    );
 }
 
 #[test]
@@ -2433,7 +2436,10 @@ fn the_logo_names_ag_and_keeps_its_colour_on_hover() {
     let css_href = asset_href(&page, "/assets/style-");
     let (status, css) = get(&server, &css_href);
     assert_eq!(status, 200);
-    assert!(css.contains(".mark:hover { color: #fff;"), "{css}");
+    assert!(
+        css.contains(".side-brand:hover { color: var(--ink); }"),
+        "{css}"
+    );
 }
 
 #[test]
@@ -3768,8 +3774,6 @@ fn a_doc_page_carries_the_agent_prompt_of_its_doc() {
     let button = header
         .find(PROMPT_BUTTON)
         .expect("the button in the top bar");
-    let options = header.find("id=\"a3t_viewer-options-button\"").unwrap();
-    assert!(button < options, "the button sits left of Viewer options");
     let tag = &header[button..button + header[button..].find('>').unwrap()];
     assert!(!tag.contains('\n') && !tag.contains("ag brief"), "{tag}");
     assert_eq!(
@@ -5015,14 +5019,13 @@ fn the_header_names_ag_as_the_start_page() {
     let server = on_server(&s, &data);
     let (status, start) = get(&server, "/");
     assert_eq!(status, 200);
-    assert!(
-        start.contains(r#"aria-current="page" dir="auto">ag</span>"#),
-        "{start}"
-    );
     let (status, project) = get(&server, "/p/myapp");
     assert_eq!(status, 200);
-    assert!(project.contains(r#"<a href="/">ag</a>"#), "{project}");
     for page in [&start, &project] {
+        assert!(
+            page.contains(r#"href="/" aria-label="ag home">ag</a>"#),
+            "{page}"
+        );
         assert!(
             !page.contains(">a3t</a>") && !page.contains(">a3t</span>"),
             "{page}"

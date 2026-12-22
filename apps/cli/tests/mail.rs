@@ -3211,7 +3211,7 @@ fn a_person_reads_and_corrects_a_rooms_log_in_the_browser() {
 
 #[test]
 #[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
-fn a_rooms_log_reads_well_wide_and_narrow_light_and_dark_in_a_browser() {
+fn a_rooms_log_reads_well_wide_and_narrow_in_a_browser() {
     let sb = Sandbox::new();
     let data_dir = sb.root.join("server-data");
     let data = data_dir.to_str().unwrap();

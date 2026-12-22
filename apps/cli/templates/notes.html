@@ -2,10 +2,7 @@
 {% import "macros.html" as m %}
 {% block main_class %} class="console notes-page"{% endblock %}
 {% block content %}
-<div class="head">
-<h1>Notes</h1>
 <p class="sub">Text you keep and reuse, such as a good prompt or a passage from a book. Only you read your notes. Type <code>[[name]]</code> in a prompt or a message, and ag puts the note's text in beside it.</p>
-</div>
 
 <details class="note-new" id="new"{% if draft.error.is_some() %} open{% endif %}>
 <summary>New note</summary>
@@ -33,7 +30,7 @@
 {%- if let Some(t) = tag %}<input type="hidden" name="tag" value="{{ t }}">{% endif %}
 </form>
 {%- if !tags.is_empty() %}
-<nav class="chips filter-chips" aria-label="Tag">
+<nav class="chips" aria-label="Tag">
 {%- for t in tags %}
 <a class="chip{% if t.on %} on{% endif %}" href="{{ t.href }}"{% if t.on %} aria-current="page"{% endif %}>#{{ t.name }} <span class="count">{{ t.count }}</span></a>
 {%- endfor %}

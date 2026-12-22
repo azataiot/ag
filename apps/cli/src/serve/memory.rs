@@ -126,8 +126,9 @@ pub(super) async fn index(State(app): Shared, viewer: Viewer) -> Response {
                 projects.push(ProjectFiles { name, files });
             }
         }
-        let layout =
-            Layout::new("Memory", vec![home_crumb(), Crumb::here("Memory")]).with_section("memory");
+        let layout = Layout::new("Memory", vec![home_crumb(), Crumb::here("Memory")])
+            .headed()
+            .with_section("memory");
         render(MemoryPage {
             layout,
             own,

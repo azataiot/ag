@@ -7,20 +7,20 @@
 {%- if !writable.is_empty() %}<button type="button" data-dialog="ag_compose-dlg" title="Write (C)">Compose</button>{% endif %}
 {%- if may_write %}<button type="button" class="quiet" data-dialog="ag_room-dlg">Open a room</button>{% endif %}
 </div>
-<h1>{% if let Some(r) = room %}{{ r.name }}{% else if let Some(p) = scope %}Mail <span class="mail-muted">in {{ p }}</span>{% else %}Mail{% endif %}{% if let Some(c) = channel %} <span class="mail-muted">#{{ c }}</span>{% endif %}</h1>
+{% if !layout.headed %}<h1>{% if let Some(r) = room %}{{ r.name }}{% else if let Some(p) = scope %}Mail <span class="mail-muted">in {{ p }}</span>{% else %}Mail{% endif %}{% if let Some(c) = channel %} <span class="mail-muted">#{{ c }}</span>{% endif %}</h1>{% endif %}
 <p class="sub">{% if let Some(r) = room %}{% if !r.purpose.is_empty() %}<span dir="auto">{{ r.purpose }}</span> {% endif %}<span class="badge {{ r.badge.class }}">{{ r.badge.label }}</span> {{ r.members }}{% if r.open_tasks > 0 %}. {{ r.open_tasks }} {% if r.open_tasks == 1 %}task is{% else %}tasks are{% endif %} not done yet{% endif %}. <span title="{{ r.when.full }}">Changed {{ r.when.short }}</span>.{% else %}{% if needs > 0 %}{% if needs == 1 %}1 conversation waits on you{% else %}{{ needs }} conversations wait on you{% endif %}. {% endif %}{% if unread == 0 %}Nothing waits unread for you{% else if unread == 1 %}1 message waits unread for you{% else %}{{ unread }} messages wait unread for you{% endif %}{% if let Some(p) = scope %} in {{ p }}{% else %} in any project{% endif %}. You write as {{ me }}.{% endif %}</p>
 </div>
 {%- if let Some(r) = room %}{% if let Some(p) = scope %}{% if r.state != "deleted" %}
-<nav class="chips filter-chips mail-room-tabs" aria-label="Room"><a class="chip on" href="{{ r.href }}" aria-current="page">Mail</a><a class="chip" href="/p/{{ p }}/mail/rooms/{{ r.name }}/log" title="What this room decided, its rules and what it waits on">Log</a></nav>
+<nav class="tabs-line mail-room-tabs" aria-label="Room"><a class="on" href="{{ r.href }}" aria-current="page">Mail</a><a href="/p/{{ p }}/mail/rooms/{{ r.name }}/log" title="What this room decided, its rules and what it waits on">Log</a></nav>
 {%- endif %}{% endif %}{% endif %}
 {%- if let Some(error) = error %}
 <p class="sign-in-error" role="alert">{{ error }}</p>
 {%- endif %}
 
 <div class="mail-filters">
-<nav class="chips filter-chips mail-tabs" aria-label="Which mail">
+<nav class="tabs-line mail-tabs" aria-label="Which mail">
 {%- for t in tabs %}
-<a class="chip{% if t.on %} on{% endif %}" href="{{ t.href }}"{% if t.on %} aria-current="page"{% endif %}>{{ t.label }}{% if t.n > 0 %} <span class="chip-n">{{ t.n }}</span>{% endif %}</a>
+<a class="{% if t.on %}on{% endif %}" href="{{ t.href }}"{% if t.on %} aria-current="page"{% endif %}>{{ t.label }}{% if t.n > 0 %} <span class="tab-n">{{ t.n }}</span>{% endif %}</a>
 {%- endfor %}
 </nav>
 <form method="get" action="/mail" class="mail-view" aria-label="Filter, order and group the mail">

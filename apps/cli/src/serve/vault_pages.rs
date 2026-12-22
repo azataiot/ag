@@ -267,7 +267,8 @@ pub(super) async fn secrets(State(app): Shared, viewer: Viewer) -> Response {
             Err(e) => return app.fail_error(&e),
         };
         let layout = Layout::new("Secrets", vec![home_crumb(), Crumb::here("Secrets")])
-            .with_section("secrets");
+            .with_section("secrets")
+            .headed();
         render(SecretsPage { layout, scopes })
     })
     .await
@@ -402,7 +403,8 @@ fn admin_page(app: &App, viewer: &Viewer) -> ag_core::Result<AdminPage> {
         .collect();
     Ok(AdminPage {
         layout: Layout::new("Admin", vec![home_crumb(), Crumb::here("Admin")])
-            .with_section("admin"),
+            .with_section("admin")
+            .headed(),
         people,
         tokens: own_tokens,
         grants,

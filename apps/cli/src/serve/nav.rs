@@ -3,7 +3,6 @@
 // waits on it. Each tab then holds one event stream, which sends the
 // sidebar again when it changes and tells a live page to patch its rows.
 
-use super::docs::Window;
 use super::{App, Shared, Viewer, blocking, inbox};
 use ag_core::server::db::{Level, RunFilter, TaskFilter, TaskState};
 use axum::extract::State;
@@ -11,6 +10,7 @@ use axum::http::header;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,6 +24,8 @@ const SETTLE: Duration = Duration::from_millis(300);
 #[derive(Serialize, PartialEq)]
 struct Nav {
     projects: Vec<String>,
+    // How much waits for the viewer in each project that has some.
+    waits: BTreeMap<String, usize>,
     counts: Counts,
 }
 
@@ -55,7 +57,7 @@ pub(super) async fn nav(State(app): Shared, viewer: Viewer) -> Response {
 
 fn find(app: &App, viewer: &Viewer) -> ag_core::Result<Nav> {
     let reach = app.reach(viewer)?;
-    let inbox = inbox::find(app, viewer, &Window::default())?;
+    let inbox = inbox::find(app, viewer)?;
     let mut counts = Counts {
         inbox: inbox.items.len(),
         inbox_partial: inbox.partial(),
@@ -84,6 +86,7 @@ fn find(app: &App, viewer: &Viewer) -> ag_core::Result<Nav> {
         .filter(|r| reach.can(&r.project, Level::Read))
         .count();
     Ok(Nav {
+        waits: inbox.by_project(),
         projects: inbox.projects,
         counts,
     })
@@ -91,7 +94,9 @@ fn find(app: &App, viewer: &Viewer) -> ag_core::Result<Nav> {
 
 // One stream per tab: `nav` carries the sidebar whenever it differs from
 // what the tab has, and `changed` says that something was written, so a
-// live page fetches itself and patches the rows that differ.
+// live page fetches itself and patches the rows that differ. The id of both
+// is the state of the database, by which a tab that was away sees that it
+// missed a write.
 pub(super) async fn events(State(app): Shared, viewer: Viewer) -> Response {
     let mode = app.server.clone();
     let mut woken = mode.changed.subscribe();
@@ -108,8 +113,10 @@ pub(super) async fn events(State(app): Shared, viewer: Viewer) -> Response {
                 Ok(Ok(Some((generation, nav)))) => {
                     let first = seen.is_none();
                     seen = Some(generation);
+                    let id = format!("{}.{}", generation.0, generation.1);
                     if sent.as_ref() != Some(&nav) {
-                        let Ok(event) = Event::default().event("nav").json_data(&nav) else {
+                        let Ok(event) = Event::default().event("nav").id(&id).json_data(&nav)
+                        else {
                             return;
                         };
                         if send.send(event).await.is_err() {
@@ -118,15 +125,20 @@ pub(super) async fn events(State(app): Shared, viewer: Viewer) -> Response {
                         sent = Some(nav);
                     }
                     if !first {
-                        let event = Event::default()
-                            .event("changed")
-                            .data(format!("{}.{}", generation.0, generation.1));
+                        let event = Event::default().event("changed").id(&id).data(&id);
                         if send.send(event).await.is_err() {
                             return;
                         }
                     }
                 }
-                Ok(Ok(None)) => {}
+                // Nothing moved. The tab hears from the stream all the same, so
+                // one that hears nothing for long knows the line is cut.
+                Ok(Ok(None)) => {
+                    let event = Event::default().event("still").data("still");
+                    if send.send(event).await.is_err() {
+                        return;
+                    }
+                }
                 // A viewer who lost access, or a database that cannot
                 // answer: the tab falls back to what it has.
                 Ok(Err(_)) | Err(_) => return,

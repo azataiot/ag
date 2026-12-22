@@ -119,7 +119,7 @@ fn render_list(app: &App, viewer: &Viewer, project: Option<String>) -> Response 
     }
     crumbs.push(Crumb::here("Runs"));
     render(RunsPage {
-        layout: Layout::new("Runs", crumbs).with_section("runs"),
+        layout: Layout::new("Runs", crumbs).headed().with_section("runs"),
         project,
         projects,
         going: going.into_iter().map(|r| run_row(now, r)).collect(),

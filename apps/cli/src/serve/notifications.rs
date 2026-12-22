@@ -143,7 +143,8 @@ fn render_page(app: &App, viewer: &Viewer, saved: bool, error: Option<String>) -
         "Notifications",
         vec![home_crumb(), Crumb::here("Notifications")],
     )
-    .with_section("notifications");
+    .with_section("notifications")
+    .headed();
     let mut response = render(NotificationsPage {
         layout,
         mail: prefs.mail.as_str(),
@@ -362,8 +363,8 @@ pub(super) async fn manifest() -> Response {
         "start_url": "/",
         "scope": "/",
         "display": "standalone",
-        "background_color": "#111317",
-        "theme_color": "#111317",
+        "background_color": "#ffffff",
+        "theme_color": "#ffffff",
         "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
     });
     let mut response = body.to_string().into_response();

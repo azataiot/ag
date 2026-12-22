@@ -5,8 +5,8 @@ const path = require("node:path");
 // Signs in and looks at Mail with its pickers: a tag, a project, a room,
 // the order by mail number and groups by project and by room, and a
 // conversation open to read, whose header and Close stay in sight however
-// far it and the page scroll, at a desktop and a phone width, light and
-// dark. With AG_SCREENSHOTS set, it saves a picture of each.
+// far it and the page scroll, at a desktop and a phone width.
+// With AG_SCREENSHOTS set, it saves a picture of each.
 async function check() {
   const [base, token] = process.argv.slice(2);
   const shots = process.env.AG_SCREENSHOTS || "";
@@ -166,7 +166,8 @@ async function check() {
       await shot("filtered-" + suffix);
       await page.goto(base + "/mail");
       await shot("inbox-" + suffix);
-      // The pickers stay on one row and the page no wider than the screen.
+      // The pickers stay on one row, or on a phone in two columns that cut
+      // none off, and the page is no wider than the screen.
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       const wide = overflow <= 0 ? "" : await page.evaluate(() =>
         [...document.querySelectorAll("body *")]
@@ -175,16 +176,13 @@ async function check() {
           .map((e) => e.tagName + "." + e.className + " " + Math.round(e.getBoundingClientRect().right))
           .join(", "));
       assert.ok(overflow <= 0, suffix + ": the page is wider than the screen by " + overflow + ": " + wide);
-      const tops = await page.locator("form.mail-view select").evaluateAll((all) =>
-        all.map((s) => Math.round(s.getBoundingClientRect().top)));
-      assert.equal(new Set(tops).size, 1, suffix + ": pickers on one row " + tops);
+      const spots = await page.locator("form.mail-view select").evaluateAll((all) =>
+        all.map((s) => s.getBoundingClientRect()).map((r) => [Math.round(r.left), Math.round(r.top)]));
+      const lines = new Set(spots.map((s) => s[suffix === "phone" ? 0 : 1])).size;
+      assert.equal(lines, suffix === "phone" ? 2 : 1, suffix + ": where the pickers stand " + spots.join(" "));
     };
     await look("desktop");
-    await page.evaluate(() => localStorage.setItem("ag.theme", "dark"));
-    await look("desktop-dark");
     await page.setViewportSize({ width: 390, height: 844 });
-    await look("phone-dark");
-    await page.evaluate(() => localStorage.removeItem("ag.theme"));
     await look("phone");
 
     assert.deepEqual(failures, []);

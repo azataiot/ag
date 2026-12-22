@@ -1,28 +1,10 @@
 {% extends "base.html" %}
 {% import "work-rows.html" as w %}
+{% import "macros.html" as m %}
 {% block main_class %} class="console" data-live{% endblock %}
 {% block content %}
-<div class="head">
-<h1>Board</h1>
 <p class="sub">{% if working.len() == 1 %}1 agent session works{% else %}{{ working.len() }} agent sessions work{% endif %} now. {% if claimed.len() == 1 %}1 task is claimed{% else %}{{ claimed.len() }} tasks are claimed{% endif %} and {{ open.len() }} {% if open.len() == 1 %}waits{% else %}wait{% endif %} for someone{% if let Some(p) = project %} in {{ p }}{% endif %}.</p>
-</div>
-{%- if projects.len() > 1 || project.is_some() %}
-<nav class="chips filter-chips" aria-label="Project">
-<a class="chip{% if project.is_none() %} on{% endif %}" href="/board"{% if project.is_none() %} aria-current="page"{% endif %}>All projects</a>
-{%- for p in projects %}
-<a class="chip{% if project.as_deref() == Some(p.as_str()) %} on{% endif %}" href="/board?project={{ p }}"{% if project.as_deref() == Some(p.as_str()) %} aria-current="page"{% endif %}>{{ p }}</a>
-{%- endfor %}
-</nav>
-{%- endif %}
-
-<ul class="stats" aria-label="At a glance">
-<li><a class="stat{% if !approvals.is_empty() %} hot{% endif %}" href="{% if approvals.is_empty() %}/approvals{% else %}#approvals{% endif %}"><span class="stat-n">{{ approvals.len() }}</span><span class="stat-l">Waiting for a yes</span>{% if to_answer > 0 %}<span class="stat-x">{{ to_answer }} for you</span>{% endif %}</a></li>
-<li><a class="stat{% if !working.is_empty() %} live{% endif %}" href="#working"><span class="stat-n">{{ working.len() }}</span><span class="stat-l">Working now</span></a></li>
-<li><a class="stat" href="#claimed"><span class="stat-n">{{ claimed.len() }}</span><span class="stat-l">Claimed</span></a></li>
-<li><a class="stat" href="#open"><span class="stat-n">{{ open.len() }}</span><span class="stat-l">Open</span></a></li>
-<li><a class="stat" href="#runs-side"><span class="stat-n">{{ runs.len() }}</span><span class="stat-l">Runs going</span></a></li>
-<li><a class="stat" href="#runners-side"><span class="stat-n">{{ runners.len() }}</span><span class="stat-l">Runners</span></a></li>
-</ul>
+{% include "work-tabs.html" %}
 
 <div class="board-grid">
 <div class="board-main">
@@ -34,7 +16,7 @@
 <li><div class="row" data-ui-key="board-approval" data-ui-item="{{ a.id }}">
 <span class="row-main">
 <a class="row-title" dir="auto" href="/approvals#a{{ a.id }}">#{{ a.id }} {{ a.what }}</a>
-<span class="row-meta"><span class="badge {{ a.badge.class }}">{{ a.badge.label }}</span><a href="/p/{{ a.project }}">{{ a.project }}</a><span class="dot-sep" dir="auto">{{ a.asked_by }}</span><span class="dot-sep" title="{{ a.when.full }}">{{ a.when.short }}</span></span>
+<span class="row-meta"><span class="badge {{ a.badge.class }}">{{ a.badge.label }}</span><a href="/p/{{ a.project }}">{{ a.project }}</a>{% call m::by(a.asked_by) %}{% endcall %}<span class="dot-sep" title="{{ a.when.full }}">{{ a.when.short }}</span></span>
 </span>
 </div></li>
 {%- endfor %}
@@ -52,8 +34,8 @@
 {%- for s in working %}
 <li><div class="row" data-ui-key="board-session" data-ui-item="{{ s.id }}">
 <span class="row-main">
-<span class="row-title" dir="auto">{{ s.actor }}</span>
-<span class="row-meta">{% if let Some(p) = s.project %}<a href="/p/{{ p }}">{{ p }}</a>{% else %}<span>no project</span>{% endif %}{% if let Some(b) = s.branch %}<span class="dot-sep"><code>{{ b }}</code></span>{% endif %}{% if let Some(w) = s.worktree %}<span class="dot-sep" dir="auto">{{ w }}</span>{% endif %}<span class="dot-sep" title="{{ s.seen.full }}">seen {{ s.seen.short }}</span></span>
+<span class="row-title" dir="auto" title="{{ s.actor }}">{{ s.name }}</span>
+<span class="row-meta"><span class="badge {{ s.badge.class }}">{{ s.badge.label }}</span>{% if let Some(p) = s.project %}<a href="/p/{{ p }}">{{ p }}</a>{% else %}<span>no project</span>{% endif %}{% if let Some(b) = s.branch %}<span class="dot-sep"><code>{{ b }}</code></span>{% endif %}{% if let Some(w) = s.worktree %}<span class="dot-sep" dir="auto">{{ w }}</span>{% endif %}<span class="dot-sep" title="{{ s.seen.full }}">seen {{ s.seen.short }}</span></span>
 {%- if !s.tasks.is_empty() %}
 <span class="snippet" dir="auto">{% for t in s.tasks %}{% if !loop.first %} · {% endif %}<a href="/p/{{ t.project }}/tasks/{{ t.id }}">#{{ t.id }} {{ t.title }}</a>{% endfor %}</span>
 {%- endif %}

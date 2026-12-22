@@ -20,8 +20,6 @@ pub(crate) struct Side {
 pub(crate) struct SideProject {
     pub(crate) name: String,
     pub(crate) title: String,
-    pub(crate) initial: String,
-    pub(crate) tone: &'static str,
     // The page is one of this project's.
     pub(crate) here: bool,
 }
@@ -78,8 +76,6 @@ pub(super) fn of(home: &Home, mode: &ServerMode, actor: &Actor, uri: &Uri) -> Si
                 } else {
                     name.clone()
                 },
-                initial: name.chars().take(1).flat_map(char::to_uppercase).collect(),
-                tone: super::mail::tone(&name),
                 here: here.as_deref() == Some(name.as_str()),
                 name,
             })

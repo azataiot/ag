@@ -1,7 +1,7 @@
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
 
-// Signs in, opens the inbox, writes a doc through the API from outside the
+// Signs in, opens the docs page, writes a doc through the API from outside the
 // page, and sees the page take the new row from its event stream without
 // a reload, saying so to a screen reader.
 async function check() {
@@ -15,10 +15,10 @@ async function check() {
     const failures = [];
     page.on("pageerror", (e) => failures.push(e.message));
 
-    await page.goto(base + "/sign-in?next=/");
+    await page.goto(base + "/sign-in?next=/search");
     await page.locator("#ag_sign-in-token").fill(token);
     await page.locator("form.sign-in-form").evaluate((f) => f.requestSubmit());
-    await page.waitForURL(base + "/");
+    await page.waitForURL(base + "/search");
     await page.waitForSelector("main[data-live]");
     // The sidebar comes from the stream.
     await page.waitForFunction(() => window.agConsole && window.agConsole.nav && window.agConsole.nav.counts);

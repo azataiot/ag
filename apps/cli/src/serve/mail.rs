@@ -1388,7 +1388,7 @@ fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) 
                 &format!("Mail in {project}"),
                 vec![home_crumb(), project_crumb(project), Crumb::here("Mail")],
             ),
-            None => Layout::new("Mail", vec![home_crumb(), Crumb::here("Mail")]),
+            None => Layout::new("Mail", vec![home_crumb(), Crumb::here("Mail")]).headed(),
         }
         .with_section("mail");
         Ok(MailPage {

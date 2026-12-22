@@ -287,7 +287,9 @@ const QUESTION: &str =
 fn an_approval_and_mail_wait_in_a_store_with_no_docs() {
     let store = Store::new(|data| std::fs::remove_dir_all(data.join("projects/demo")).unwrap());
     let html = store.inbox();
-    assert!(html.contains("No docs yet"), "{html}");
+    assert!(html.contains(CLEAR), "{html}");
+    let docs = store.page("/search");
+    assert!(docs.contains("No docs yet"), "{docs}");
     let agent = session(&store.server, &store.ana, "claude");
     let id = store.ask(
         &agent,
@@ -298,12 +300,12 @@ fn an_approval_and_mail_wait_in_a_store_with_no_docs() {
     assert_eq!(rows(&html).len(), 2, "{html}");
     let open = store.page(&format!("/p/demo/mail?m={mail}"));
     assert!(open.contains(&format!(r#"id="m{mail}""#)), "{open}");
-    let row = row(&html, "deploy the site");
+    let row = row(&html, "Deploy the site");
     assert!(
         row.contains(&format!(r#"href="/approvals#a{id}""#)),
         "{row}"
     );
-    assert!(row.contains("expires in"), "{row}");
+    assert!(row.contains(" left</span>"), "{row}");
     let approvals = store.page("/approvals");
     assert!(approvals.contains(&format!(r#"id="a{id}""#)), "{approvals}");
 }
@@ -341,7 +343,7 @@ fn a_question_in_mail_waits_until_it_is_answered_and_its_row_says_how_many() {
     assert_eq!(status, 303);
     let html = store.inbox();
     let left = row(&html, "Two choices");
-    assert!(left.contains("asks you a question"), "{left}");
+    assert!(left.contains(r#"data-reason="question""#), "{left}");
     assert!(left.contains(&format!("#m{reply}")), "{left}");
     let status = store.form(
         &format!("/p/demo/mail/{reply}/answer"),
@@ -367,7 +369,7 @@ fn a_doc_linked_twice_in_a_conversation_asks_its_questions_once() {
     );
     let html = store.inbox();
     let asked = row(&html, "Answer in");
-    assert!(asked.contains("asks you a question"), "{asked}");
+    assert!(asked.contains(r#"data-reason="question""#), "{asked}");
 }
 
 // The page takes a doc's questions from the index, so an answer and a new
@@ -377,7 +379,7 @@ fn a_linked_doc_stops_and_starts_asking_as_it_is_answered_and_written() {
     let store = Store::new(|data| doc(data, "demo", "asks", "approved", QUESTION));
     store.read(store.mail("Answer in /p/demo/docs/asks"));
     let html = store.inbox();
-    assert!(row(&html, "Answer in").contains("asks you a question"));
+    assert!(row(&html, "Answer in").contains(r#"data-reason="question""#));
 
     let status = store.form(
         "/p/demo/docs/asks/question",
@@ -396,7 +398,7 @@ fn a_linked_doc_stops_and_starts_asking_as_it_is_answered_and_written() {
         &store.ana,
         json!({"text": format!("# Asks\n\n{QUESTION}\n\n{more}\n"), "base": held["revision"]}),
     );
-    assert!(row(&store.inbox(), "Answer in").contains("asks you a question"));
+    assert!(row(&store.inbox(), "Answer in").contains(r#"data-reason="question""#));
 }
 
 #[test]
@@ -579,7 +581,7 @@ fn a_comment_that_cannot_be_read_makes_the_page_partial_and_keeps_its_doc_in_sig
     for said in ["Docs could not be read", "docs/quiet/", "docs/old/"] {
         assert!(needs(&html).contains(said), "{said}: {}", needs(&html));
     }
-    assert!(row(&html, "old title").contains("awaiting approval"));
+    assert!(row(&html, "old title").contains(r#"data-reason="review""#));
     assert!(!needs(&html).contains("<details"), "{}", needs(&html));
 
     // Nothing of it reaches Sam, who does not read the project.
@@ -635,7 +637,7 @@ fn a_doc_or_a_folder_that_cannot_be_read_makes_the_page_partial_for_its_readers(
         std::fs::set_permissions(&path, open).unwrap();
         assert!(read, "{}", path.display());
         assert!(ana.1, "{}: {}", path.display(), needs(&ana.0));
-        assert!(row(&ana.0, "locked title").contains("awaiting approval"));
+        assert!(row(&ana.0, "locked title").contains(r#"data-reason="review""#));
         assert!(!sam.1 && sam.0.contains(CLEAR), "{}", needs(&sam.0));
         store.reindex();
         assert_eq!(rows(&store.inbox()).len(), 1);
@@ -676,31 +678,36 @@ fn a_write_that_the_index_did_not_take_makes_the_page_partial() {
     assert_eq!(list(&store.ana).0, 200);
 }
 
-// The names of the filters over what waits, in order.
+// The filters over what waits, in order, each with its count.
 fn filters(html: &str) -> Vec<&str> {
     let tabs = html.split("data-needs-filter=").skip(2);
     tabs.map(|t| &t[t.find('>').unwrap() + 1..t.find('<').unwrap()])
         .collect()
 }
 
-// "Docs" chooses every doc that waits, whatever it waits for.
+// Each thing that waits has one type, so the counts add up to all of them.
 #[test]
-fn the_docs_filter_chooses_every_doc_and_an_agents_reply_only_some() {
+fn each_filter_counts_one_type_and_the_counts_add_up() {
     let store = Store::new(|data| {
         doc(data, "demo", "talk", "draft", "Text.");
         agent_comment(data, "demo", "talk");
     });
     store.mail("The build is green");
     let html = store.inbox();
-    assert_eq!(filters(&html), ["Docs", "Mail"], "{}", needs(&html));
-    assert!(needs(&html).contains(r#"data-reason="doc agent""#));
+    assert_eq!(
+        filters(&html),
+        ["Questions 1", "Mail 1"],
+        "{}",
+        needs(&html)
+    );
 
     let text = "---\ntitle: Plan\ntype: plan\nstatus: awaiting_approval\n---\n\nText.\n";
     let body = json!({"text": text, "base": "new"});
     ok(&store.server, "PUT", "/p/demo/docs/plan", &store.ana, body);
     let html = store.inbox();
-    assert_eq!(filters(&html), ["Docs", "Agent replied", "Mail"]);
-    assert!(needs(&html).contains(r#"data-reason="doc""#));
+    assert_eq!(filters(&html), ["Questions 1", "Reviews 1", "Mail 1"]);
+    assert!(needs(&html).contains(">All 3</button>"), "{}", needs(&html));
+    assert_eq!(rows(&html).len(), 3);
 }
 
 // The lists of the page read more columns and rows than what waits does.
@@ -712,11 +719,8 @@ fn a_doc_list_that_cannot_be_read_is_a_docs_failure() {
         .unwrap()
         .execute("UPDATE doc_rows SET asked = 'many'", [])
         .unwrap();
-    let (html, partial) = store.partial(&store.ana);
-    assert!(
-        partial && needs(&html).contains("Docs could not be read"),
-        "{html}"
-    );
+    let (status, html) = page_as(&store.server, "/search", &store.ana);
+    assert_eq!(status, 500, "{html}");
     for said in ["0 docs", "No docs yet", "No projects yet"] {
         assert!(!html.contains(said), "{said}: {html}");
     }
@@ -789,7 +793,7 @@ fn a_linked_doc_that_cannot_be_read_is_named_and_one_that_is_gone_is_not() {
     store.read(store.mail("Answer in /p/demo/docs/asks"));
     let (html, partial) = store.partial(&store.ana);
     assert!(partial, "{}", needs(&html));
-    assert!(row(&html, "Answer in /p/demo/docs/asks").contains("asks you a question"));
+    assert!(row(&html, "Answer in /p/demo/docs/asks").contains(r#"data-reason="question""#));
 
     // Of one that was never read, nothing is known but its name.
     let index = store.server.data.join("index.sqlite");
@@ -830,7 +834,7 @@ fn a_link_in_another_case_is_the_doc_it_opens() {
     assert!(!partial, "{}", needs(&html));
     assert_eq!(rows(&html).len(), 2, "{}", needs(&html));
     assert!(row(&html, "plan title").contains("Mail #1 from Sam"));
-    assert!(row(&html, "Answer in").contains("asks you a question"));
+    assert!(row(&html, "Answer in").contains(r#"data-reason="question""#));
 }
 
 // A doc put in the data folder by hand has no row until the next reindex.
@@ -841,7 +845,7 @@ fn a_linked_doc_that_the_index_does_not_have_makes_the_page_partial_until_a_rein
     store.read(store.mail("Answer in /p/demo/docs/asks"));
     let (html, partial) = store.partial(&store.ana);
     assert!(partial && needs(&html).contains("ag server reindex"));
-    assert!(row(&html, "Answer in").contains("asks you a question"));
+    assert!(row(&html, "Answer in").contains(r#"data-reason="question""#));
     store.reindex();
     let (html, partial) = store.partial(&store.ana);
     assert!(!partial, "{}", needs(&html));
@@ -882,10 +886,7 @@ fn a_doc_unchanged_for_a_week_folds_under_a_line_that_counts_it() {
         assert!(!shown.contains(name), "{name}: {shown}");
     }
     let summary = &folded[..folded.find("</summary>").unwrap()];
-    assert!(
-        summary.contains("2 docs not changed for more than 7 days"),
-        "{summary}"
-    );
+    assert!(summary.contains("2 older than 7 days"), "{summary}");
     assert!(!summary.contains(" open"), "{summary}");
 }
 
@@ -959,7 +960,7 @@ fn a_mail_that_points_at_an_approval_here_joins_its_row() {
     ));
     let html = store.inbox();
     assert_eq!(rows(&html).len(), 1, "{html}");
-    let joined = row(&html, "deploy the site");
+    let joined = row(&html, "Deploy the site");
     assert!(joined.contains(&format!("#m{mail}\"")), "{joined}");
 
     // Another number that starts with the same digits is another approval,
@@ -991,9 +992,9 @@ fn what_expires_first_leads_and_the_newest_follows() {
     store.mail("Fresh news");
     let html = store.inbox();
     let order: Vec<usize> = [
-        "in an hour",
-        "in ten hours",
-        "in a day",
+        "In an hour",
+        "In ten hours",
+        "In a day",
         "Fresh news",
         "late title",
         "early title",
@@ -1024,11 +1025,9 @@ fn a_line_counts_the_blocked_sessions_and_links_to_them() {
         json!({"state": "blocked"}),
     );
     let html = store.inbox();
-    assert!(
-        needs(&html).contains(r#"<a href="/agents#working">1 agent session is blocked</a>"#),
-        "{}",
-        needs(&html)
-    );
+    let line = &needs(&html)[needs(&html).find("class=\"blocked\"").expect("the line")..];
+    assert!(line.contains("1 blocked"), "{line}");
+    assert!(line.contains(r#"<a href="/agents#working">"#), "{line}");
     let agents = store.page("/agents");
     assert!(agents.contains(r#"id="working""#), "{agents}");
 }

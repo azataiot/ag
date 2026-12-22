@@ -2821,7 +2821,6 @@ fn an_agent_hands_a_task_to_a_person() {
     assert!(page.contains("#2 Rotate the keys"), "{page}");
     assert!(page.contains("#1 Fix the login"), "{page}");
     assert!(page.contains("Working now"), "{page}");
-    assert!(page.contains("class=\"stats\""), "{page}");
     assert!(page.contains("href=\"/board?project=secret\""), "{page}");
     let (_, page) = board(&ana, "?project=demo");
     assert!(
@@ -4217,16 +4216,10 @@ fn a_person_answers_an_agent_in_the_web_view() {
     );
     let board = page("/board");
     assert!(
-        board.contains(
-            r#"<span class="stat-n">1</span><span class="stat-l">Waiting for a yes</span>"#
-        ),
-        "{board}"
-    );
-    assert!(
         board.contains(r#"<h2 id="approvals">Waiting for a yes</h2>"#),
         "{board}"
     );
-    assert!(page("/").contains("asks for your yes"));
+    assert!(page("/").contains(r#"<li data-reason="permission">"#));
 
     // A post from another site is refused.
     let foreign = http
@@ -4293,12 +4286,6 @@ fn a_person_answers_an_agent_in_the_web_view() {
     assert!(answered.contains("approved by Ana: ship it"), "{approvals}");
     assert!(!approvals.contains(r#"action="/approvals/1/approve""#));
     let board = page("/board");
-    assert!(
-        board.contains(
-            r#"<span class="stat-n">0</span><span class="stat-l">Waiting for a yes</span>"#
-        ),
-        "{board}"
-    );
     assert!(!board.contains(r#"<h2 id="approvals">"#), "{board}");
     let listed = call("list_approvals", serde_json::json!({"state": "pending"}));
     assert_eq!(
@@ -5619,7 +5606,7 @@ fn docs_that_the_server_cannot_read_keep_their_copies_on_every_machine() {
 
 #[test]
 fn user_docs_that_the_server_cannot_read_keep_their_copies_on_every_machine() {
-    copies_stay("user", &["--user"], "/");
+    copies_stay("user", &["--user"], "/search");
 }
 
 // The server may lose a folder after it listed the docs in it.
@@ -6161,10 +6148,11 @@ fn the_web_view_shows_an_old_stores_docs_apart_and_imports_one() {
         (status, got.body_mut().read_to_string().unwrap_or_default())
     };
 
-    // The nav has its own Legacy item, and the section lists the old docs.
+    // Settings links the old stores, and their page lists the old docs.
     let (status, home) = get("/");
     assert_eq!(status, 200);
-    assert!(home.contains(r#"href="/legacy""#), "{home}");
+    let (_, settings) = get("/settings");
+    assert!(settings.contains(r#"href="/legacy""#), "{settings}");
     assert!(!home.contains("Roadmap"), "the inbox shows an old doc");
     let (status, legacy) = get("/legacy");
     assert_eq!(status, 200, "{legacy}");
@@ -6989,10 +6977,7 @@ fn the_agents_page_shows_who_works_where_in_the_projects_one_reads() {
         working.contains(r#"<a href="/p/demo/mail">@scout</a>"#),
         "{working}"
     );
-    assert!(
-        working.contains("codex, started by Ana, on mac"),
-        "{working}"
-    );
+    assert!(working.contains(">codex, on mac</span>"), "{working}");
     assert!(working.contains("<code>lexer@abcdef1</code>"), "{working}");
     assert!(working.contains("/work/app"), "{working}");
     assert!(
@@ -7003,25 +6988,25 @@ fn the_agents_page_shows_who_works_where_in_the_projects_one_reads() {
         working.contains("#1 Fix the lexer · waiting on a review"),
         "{working}"
     );
-    assert!(
-        working.contains("claude, started by Ana, on dev"),
-        "{working}"
-    );
+    assert!(working.contains(">on dev</span>"), "{working}");
     assert!(!working.contains(&gone_id), "{working}");
     let lately = shown.split(r#"<h2 id="lately">"#).nth(1).unwrap();
     assert!(lately.contains(&gone_id), "{lately}");
-    assert!(lately.contains("grok, started by Ana, on lab"), "{lately}");
+    assert!(lately.contains(">on lab</span>"), "{lately}");
     assert!(
         lately.contains(r#"<span class="badge draft">ended</span>"#),
         "{lately}"
     );
     assert!(
-        shown.contains(r#"href="/agents" title="Agents""#),
+        shown.contains(r#"<a href="/agents" class="on" aria-current="page">Agents</a>"#),
         "{shown}"
     );
 
     let (_, shown) = page(&ana, "?project=secret");
-    assert!(shown.contains("claude, started by Ana, on dev"), "{shown}");
+    assert!(
+        shown.contains(r#">claude</a> <span class="row-meta-inline"></span>"#),
+        "one person and one machine need no name: {shown}"
+    );
     assert!(!shown.contains("@scout"), "{shown}");
     let (status, shown) = page(&sam, "");
     assert_eq!(status, 200);
@@ -7032,7 +7017,7 @@ fn the_agents_page_shows_who_works_where_in_the_projects_one_reads() {
 }
 
 // Whether a page names a project anywhere: a link to it, a filter by it, or
-// its name as the text of an element. The sidebar's Secrets page does not
+// its name as the text of an element. The Secrets page does not
 // count as naming a project called "secret".
 fn names_project(page: &str, project: &str) -> bool {
     let page = page
@@ -7091,7 +7076,7 @@ fn write_docs(data_dir: &std::path::Path, project: &str, names: &[String], first
 }
 
 #[test]
-fn the_inbox_and_a_project_list_docs_from_the_database_100_at_a_time() {
+fn the_docs_page_and_a_project_list_docs_from_the_database_100_at_a_time() {
     let sb = Sandbox::new();
     let data_dir = sb.root.join("server-data");
     let data = data_dir.to_str().unwrap();
@@ -7137,35 +7122,31 @@ fn the_inbox_and_a_project_list_docs_from_the_database_100_at_a_time() {
             .collect()
     };
 
-    let index = page("/", &ana);
+    let index = page("/search", &ana);
     let (rows, older) = listed_docs(&index);
     assert_eq!(rows, demo(150..250), "the newest 100, newest first");
     assert!(!index.contains("/p/team"), "a closed project stays hidden");
-    assert!(
-        index.contains("250 docs in 1 project"),
-        "the count is of all docs"
-    );
     let older = older.expect("a link to older docs");
     assert!(older.starts_with("?before="), "{older}");
 
-    let second = page(&format!("/{older}"), &ana);
+    let second = page(&format!("/search{older}"), &ana);
     let (rows, older) = listed_docs(&second);
     assert_eq!(rows, demo(50..150), "the next 100, with no overlap");
     let older = older.expect("one more page");
-    let (rows, older) = listed_docs(&page(&format!("/{older}"), &ana));
+    let (rows, older) = listed_docs(&page(&format!("/search{older}"), &ana));
     assert_eq!(rows, demo(0..50));
     assert_eq!(older, None, "the last page has no link");
 
     // A window that a script keeps after loading older rows: every row down
     // to the one it names, so a live patch keeps what was added.
-    let (rows, _) = listed_docs(&page("/?through=1:%2Fnone", &ana));
+    let (rows, _) = listed_docs(&page("/search?through=1:%2Fnone", &ana));
     assert_eq!(rows.len(), 250, "all of Ana's docs, under the cap");
     let through = format!("{}:demo%2Fdoc-150", first + 60 * 150);
-    let (rows, older) = listed_docs(&page(&format!("/?through={through}"), &ana));
+    let (rows, older) = listed_docs(&page(&format!("/search?through={through}"), &ana));
     assert_eq!(rows, demo(150..250));
     assert!(older.is_some_and(|o| o.contains("doc-150")));
     assert_eq!(
-        http.get(&format!("{}/?before=nonsense", server.base))
+        http.get(&format!("{}/search?before=nonsense", server.base))
             .header("Authorization", &ana)
             .call()
             .unwrap()
@@ -7174,7 +7155,7 @@ fn the_inbox_and_a_project_list_docs_from_the_database_100_at_a_time() {
         400
     );
 
-    let (rows, _) = listed_docs(&page("/", &sam));
+    let (rows, _) = listed_docs(&page("/search", &sam));
     assert_eq!(rows[0], "/p/team/docs/secret", "Sam reads the team");
 
     // A new write shows at the top of the first page at once.
@@ -7187,7 +7168,7 @@ fn the_inbox_and_a_project_list_docs_from_the_database_100_at_a_time() {
         .body(body.to_string())
         .unwrap();
     assert_eq!(http.run(request).unwrap().status().as_u16(), 201);
-    let (rows, _) = listed_docs(&page("/", &ana));
+    let (rows, _) = listed_docs(&page("/search", &ana));
     assert_eq!(rows[0], "/p/demo/docs/fresh");
     assert_eq!(rows[1..], demo(151..250)[..]);
 
@@ -7215,11 +7196,11 @@ fn the_inbox_and_a_project_list_docs_from_the_database_100_at_a_time() {
     );
 }
 
-// Milestone 7: the inbox answers in well under 100 ms at 20,000 docs in a
+// Milestone 7: the inbox and the docs page answer in well under 100 ms at 20,000 docs in a
 // release build. A debug build is slower, so the bound here is loose; it
 // fails when a page reads every doc again.
 #[test]
-fn the_inbox_stays_fast_at_20000_docs() {
+fn the_inbox_and_the_docs_page_stay_fast_at_20000_docs() {
     let sb = Sandbox::new();
     let data_dir = sb.root.join("server-data");
     let data = data_dir.to_str().unwrap();
@@ -7257,15 +7238,15 @@ fn the_inbox_stays_fast_at_20000_docs() {
         eprintln!("{path}: {took:?}");
         (page, took)
     };
-    let (index, first) = timed("/");
+    let (_, inbox) = timed("/");
+    let (index, first) = timed("/search");
     let (rows, older) = listed_docs(&index);
     assert_eq!(rows.len(), 100);
-    assert!(index.contains("20000 docs in 20 projects"));
-    let (_, again) = timed("/");
+    let (_, again) = timed("/search");
     let (project, in_project) = timed("/p/p3");
     assert_eq!(listed_docs(&project).0.len(), 100);
-    let (_, deep) = timed(&format!("/{}", older.unwrap()));
-    for took in [first, again, in_project, deep] {
+    let (_, deep) = timed(&format!("/search{}", older.unwrap()));
+    for took in [inbox, first, again, in_project, deep] {
         assert!(took < std::time::Duration::from_millis(1500), "{took:?}");
     }
 }

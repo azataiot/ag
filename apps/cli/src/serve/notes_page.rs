@@ -214,8 +214,9 @@ fn render_list(app: &App, actor: &Actor, query: ListQuery, draft: Draft) -> Resp
     } else {
         StatusCode::OK
     };
-    let layout =
-        Layout::new("Notes", vec![home_crumb(), Crumb::here("Notes")]).with_section("notes");
+    let layout = Layout::new("Notes", vec![home_crumb(), Crumb::here("Notes")])
+        .headed()
+        .with_section("notes");
     let mut response = render(NotesPage {
         layout,
         rows,

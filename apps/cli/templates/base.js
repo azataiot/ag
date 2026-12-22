@@ -1,12 +1,11 @@
-// The console around every page: the sidebar, its live counts, the theme,
-// the command palette and the keys that work anywhere.
+// The console around every page: the sidebar, its live counts, the command
+// palette and the keys that work anywhere.
 (function () {
   var root = document.documentElement, body = document.body;
   var side = document.getElementById("ag_side");
   var store = null;
   try { store = window.localStorage; } catch (e) { store = null; }
   function save(key, value) { try { if (store) { if (value == null) store.removeItem(key); else store.setItem(key, value); } } catch (e) { /* private mode */ } }
-  function load(key) { try { return store && store.getItem(key); } catch (e) { return null; } }
   var listeners = [];
   var ag = window.agConsole = { nav: null, carry: [], onNav: function (f) { listeners.push(f); if (ag.nav) f(ag.nav); } };
 
@@ -15,7 +14,6 @@
   var wide = window.matchMedia ? window.matchMedia("(min-width: 900px)") : { matches: true };
   function docked() { return !!side && wide.matches; }
   var opener = document.getElementById("ag_side-open"), scrim = document.getElementById("ag_side-scrim");
-  var toggle = document.getElementById("ag_side-toggle");
   function setDrawer(open) {
     if (!side) return;
     root.toggleAttribute("data-side-open", open);
@@ -24,58 +22,39 @@
     if (open) { var first = side.querySelector("[aria-current=page]") || side.querySelector(".side-link"); if (first) first.focus(); }
     else if (opener && side.contains(document.activeElement)) opener.focus();
   }
-  function setRail(rail) {
-    if (rail) root.setAttribute("data-side", "rail"); else root.removeAttribute("data-side");
-    save("ag.side", rail ? "rail" : null);
+  function setHidden(hidden) {
+    var inside = side.contains(document.activeElement), onOpener = opener === document.activeElement;
+    if (hidden) root.setAttribute("data-side", "hidden"); else root.removeAttribute("data-side");
+    save("ag.side", hidden ? "hidden" : null);
     if (window.agRoomy) window.agRoomy();
-    if (toggle) {
-      var label = rail ? "Expand sidebar" : "Collapse sidebar";
-      toggle.setAttribute("aria-label", label);
-      toggle.title = label + " (\\)";
+    if (opener) {
+      opener.setAttribute("aria-expanded", String(!hidden));
+      if (hidden && inside) opener.focus();
+      if (!hidden && onOpener) side.querySelector(".side-link").focus();
     }
   }
   ag.toggleSide = function () {
     if (!side) return;
-    if (docked()) setRail(root.getAttribute("data-side") !== "rail");
+    if (docked()) setHidden(root.getAttribute("data-side") !== "hidden");
     else setDrawer(!root.hasAttribute("data-side-open"));
   };
   if (side) {
-    setRail(root.getAttribute("data-side") === "rail");
-    if (toggle) toggle.addEventListener("click", function () { if (docked()) ag.toggleSide(); else setDrawer(false); });
+    var close = document.getElementById("ag_side-close"), hide = document.getElementById("ag_side-hide");
+    if (close) close.addEventListener("click", function () { setDrawer(false); });
+    if (hide) hide.addEventListener("click", function () { hide.closest("[popover]").hidePopover(); ag.toggleSide(); });
     // Without this script the opener is a link to the sidebar, which the
     // style then shows. With it, it is a button.
     if (opener) {
       opener.setAttribute("role", "button");
       opener.setAttribute("aria-controls", "ag_side");
       opener.setAttribute("aria-expanded", "false");
-      opener.addEventListener("click", function (e) { e.preventDefault(); setDrawer(true); });
-      opener.addEventListener("keydown", function (e) { if (e.key === " ") { e.preventDefault(); setDrawer(true); } });
+      opener.addEventListener("click", function (e) { e.preventDefault(); ag.toggleSide(); });
+      opener.addEventListener("keydown", function (e) { if (e.key === " ") { e.preventDefault(); ag.toggleSide(); } });
     }
     if (scrim) scrim.addEventListener("click", function () { setDrawer(false); });
     side.addEventListener("keydown", function (e) { if (e.key === "Escape" && root.hasAttribute("data-side-open")) { e.preventDefault(); setDrawer(false); } });
     if (wide.addEventListener) wide.addEventListener("change", function () { setDrawer(false); });
   }
-
-  // Theme: the system's, light or dark, in that order.
-  var themeBtn = document.getElementById("ag_theme");
-  var system = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
-  var names = { system: "follows the system", light: "light", dark: "dark" };
-  function applyTheme(pref) {
-    var dark = pref === "dark" || (pref === "system" && !!system && system.matches);
-    root.setAttribute("data-theme", dark ? "dark" : "light");
-    root.setAttribute("data-theme-pref", pref);
-    if (themeBtn) { themeBtn.setAttribute("aria-label", "Theme: " + names[pref]); themeBtn.title = "Theme: " + names[pref] + " (Shift T)"; }
-  }
-  ag.cycleTheme = function () {
-    var now = root.getAttribute("data-theme-pref") || "system";
-    var next = now === "system" ? "light" : now === "light" ? "dark" : "system";
-    save("ag.theme", next === "system" ? null : next);
-    applyTheme(next);
-    if (window.a3t) window.a3t.toast("Theme: " + names[next]);
-  };
-  applyTheme(root.getAttribute("data-theme-pref") || "system");
-  if (system && system.addEventListener) system.addEventListener("change", function () { applyTheme(root.getAttribute("data-theme-pref") || "system"); });
-  if (themeBtn) themeBtn.addEventListener("click", ag.cycleTheme);
 
   // Keyboard shortcuts help.
   var keysDlg = document.getElementById("ag_keys-dlg");
@@ -85,11 +64,11 @@
   };
   if (keysDlg) keysDlg.addEventListener("click", function (e) { if (e.target === keysDlg || e.target.closest("[data-keys-close]")) keysDlg.close(); });
   var keysBtn = document.getElementById("ag_keys");
-  if (keysBtn) keysBtn.addEventListener("click", ag.showKeys);
+  if (keysBtn) keysBtn.addEventListener("click", function () { keysBtn.closest("[popover]").hidePopover(); ag.showKeys(); });
 
   // Projects and live counts.
   var projectList = document.getElementById("ag_side-projects");
-  var fresh = document.getElementById("ag_fresh"), live = document.getElementById("ag_live");
+  var fresh = document.getElementById("ag_fresh");
   var first = null;
   function here(name) {
     var path = location.pathname, base = "/p/" + encodeURIComponent(name);
@@ -112,22 +91,30 @@
       return;
     }
     projects.forEach(function (name, i) {
-      var li = document.createElement("li"), a = document.createElement("a"), dot = document.createElement("span"), label = document.createElement("span");
-      a.className = "side-link side-project";
+      var li = document.createElement("li"), a = document.createElement("a"), label = document.createElement("span"), count = document.createElement("span");
+      a.className = "side-link";
       a.href = "/p/" + encodeURIComponent(name);
       a.title = i < 9 ? name + " (G " + (i + 1) + ")" : name;
       if (here(name)) a.setAttribute("aria-current", "page");
-      dot.className = "side-dot k" + (Math.abs(hash(name)) % 7);
-      dot.setAttribute("aria-hidden", "true");
-      dot.textContent = name.charAt(0).toUpperCase();
       label.className = "side-text";
       label.dir = "auto";
       label.textContent = name;
-      a.appendChild(dot); a.appendChild(label);
+      count.className = "side-count attn";
+      count.title = "What waits for you in this project";
+      count.hidden = true;
+      a.appendChild(label); a.appendChild(count);
       li.appendChild(a); projectList.appendChild(li);
     });
   }
-  function hash(text) { var h = 0; for (var i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) | 0; return h; }
+  // What waits in each project, in the order of the list.
+  function drawWaits(projects, waits) {
+    if (!projectList) return;
+    projectList.querySelectorAll(".side-count").forEach(function (el, i) {
+      var n = waits[projects[i]] || 0;
+      el.textContent = n > 99 ? "99+" : String(n);
+      el.hidden = n === 0;
+    });
+  }
   // A count that could not be read shows "!", and one that may be too low
   // ends in "+", as the server writes the Inbox count.
   function drawCounts(counts) {
@@ -138,7 +125,6 @@
       el.textContent = n > 99 ? "99+" : partial ? (n ? n + "+" : "!") : String(n);
       el.hidden = n === 0 && !partial;
     });
-    if (live) live.hidden = !counts;
   }
   function changed(a, b) {
     if (!a || !b) return false;
@@ -147,6 +133,7 @@
   function took(nav) {
     ag.nav = nav;
     drawProjects(nav.projects || []);
+    drawWaits(nav.projects || [], nav.waits || {});
     drawCounts(nav.counts);
     if (nav.counts) {
       if (!first) first = nav.counts;
@@ -161,8 +148,8 @@
     if (!window.fetch || !side) return;
     fetch("/nav", { headers: { Accept: "application/json" } })
       .then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
-      .then(took)
-      .catch(function () { /* the sidebar keeps what it has */ });
+      .then(function (nav) { took(nav); heard(); })
+      .catch(lose);
   }
   // Each visible tab holds one event stream: it sends the
   // sidebar when it changes, and says when something was written so a live
@@ -170,6 +157,36 @@
   // holds only a few connections to one server, and takes a fresh one when
   // it shows again. A browser with no streams falls back to asking.
   var stream = null, asking = 0;
+  // The page says when it hears nothing more from the server, since old rows
+  // look the same as fresh ones. A short cut, as a server that starts again,
+  // stays quiet. The server says something every 15 seconds, so a longer
+  // silence is a cut that the browser did not see.
+  var GRACE = 4000, SILENCE = 45000;
+  var lostLine = document.getElementById("ag_lost"), lost = false, graceTimer = 0, silenceTimer = 0, retryTimer = 0;
+  function lose() {
+    if (!lost && !graceTimer) graceTimer = setTimeout(function () { lost = true; if (lostLine) lostLine.hidden = false; }, GRACE);
+  }
+  function heard() {
+    if (behind) return;
+    clearTimeout(graceTimer); graceTimer = 0;
+    lost = false;
+    if (lostLine) lostLine.hidden = true;
+  }
+  function restart() { quiet(); listen(); }
+  // Each event names the state of the server it speaks of. One that is not
+  // the last one seen means that something was written, also while no stream
+  // was open. `behind` holds while a page could not be fetched again.
+  var state = "", behind = false;
+  function alive(e) {
+    clearTimeout(silenceTimer);
+    silenceTimer = setTimeout(function () { lose(); restart(); }, SILENCE);
+    var moved = !!state && !!e.lastEventId && e.lastEventId !== state;
+    state = e.lastEventId || state;
+    heard();
+    if (!moved && !behind) return;
+    patch();
+    if (moved) document.dispatchEvent(new CustomEvent("ag-changed"));
+  }
   function listen() {
     if (stream || document.hidden) return;
     if (!window.EventSource) {
@@ -181,14 +198,29 @@
       var nav;
       try { nav = JSON.parse(e.data); } catch (err) { return; }
       took(nav);
+      alive(e);
     });
-    stream.addEventListener("changed", function () { patch(); document.dispatchEvent(new CustomEvent("ag-changed")); });
+    stream.addEventListener("still", alive);
+    stream.addEventListener("changed", alive);
+    stream.addEventListener("error", function () {
+      lose();
+      // The browser tries again by itself, unless the server refused.
+      if (stream && stream.readyState === 2) {
+        quiet();
+        retryTimer = setTimeout(listen, 5000);
+      }
+    });
   }
-  function quiet() { if (stream) { stream.close(); stream = null; } }
+  function quiet() {
+    clearTimeout(silenceTimer); clearTimeout(retryTimer);
+    if (stream) { stream.close(); stream = null; }
+  }
+  window.addEventListener("offline", lose);
+  window.addEventListener("online", function () { if (side) restart(); });
   // Every page with the sidebar listens; the sign-in page has none.
   if (side) listen();
   document.addEventListener("visibilitychange", function () {
-    if (document.hidden) quiet();
+    if (document.hidden) { quiet(); clearTimeout(graceTimer); graceTimer = 0; }
     else if (side) listen();
   });
   window.addEventListener("pagehide", quiet);
@@ -270,6 +302,8 @@
       .then(function (r) { if (!r.ok) throw new Error(); return r.text(); })
       .then(function (html) {
         var next = new DOMParser().parseFromString(html, "text/html").querySelector("main[data-live]");
+        behind = false;
+        heard();
         if (!next || busy()) return;
         ag.carry.forEach(function (f) { f(main, next); });
         var count = patchInto(main, next);
@@ -277,7 +311,8 @@
         if (fresh) fresh.hidden = true;
         first = ag.nav && ag.nav.counts;
       })
-      .catch(function () { /* the page keeps what it has */ })
+      // The stream is up but the page did not come: it is old until it does.
+      .catch(function () { behind = true; lose(); })
       .then(function () { patching = false; if (again) { again = false; patch(); } });
   }
   ag.patch = patch;
@@ -394,7 +429,7 @@
       e.preventDefault(); e.stopImmediatePropagation();
       var lower = key.toLowerCase();
       // Legacy is there only when the server mounts old stores.
-      if (lower === "l") { if (document.querySelector('a.side-link[href="/legacy"]')) location.href = go.l; return; }
+      if (lower === "l") { if (root.hasAttribute("data-legacy")) location.href = go.l; return; }
       if (go[lower]) { location.href = go[lower]; return; }
       if (/^[1-9]$/.test(key)) {
         var target = document.querySelectorAll("#ag_side-projects a")[Number(key) - 1];
@@ -409,7 +444,6 @@
       chordTimer = setTimeout(function () { chord = 0; root.removeAttribute("data-chord"); }, 1200);
       e.preventDefault();
     } else if (key === "\\") { e.preventDefault(); ag.toggleSide(); }
-    else if (key === "T" && e.shiftKey) { e.preventDefault(); ag.cycleTheme(); }
     else if (key === "?" && !doc) { e.preventDefault(); ag.showKeys(); }
     else if (key === "/" && ag.find) { e.preventDefault(); ag.find(""); }
     else if (doc) { /* the reader's keys */ }
@@ -512,35 +546,38 @@
   function commands() {
     var nav = ag.nav || {};
     var out = [
-      { label: "Inbox", hint: "G I", icon: "→", href: "/", words: "home needs" },
-      { label: "Board", hint: "G B", icon: "→", href: "/board", words: "sessions tasks runs runners agents work" },
-      { label: "Tasks", hint: "G T", icon: "→", href: "/tasks", words: "tasks claim hand off finish work" },
-      { label: "Runs", hint: "G R", icon: "→", href: "/runs", words: "runs runners output log agents" },
-      { label: "Approvals", hint: "G A", icon: "→", href: "/approvals", words: "questions yes deny approve" },
-      { label: "Mail", hint: "G M", icon: "→", href: "/mail", words: "mail rooms channels messages inbox agents" },
-      { label: "Feedback", hint: "G F", icon: "→", href: "/feedback", words: "feedback reports bugs missing docs agents ag" },
-      { label: "Skills", hint: "G K", icon: "→", href: "/skills", words: "skills hub global install edit" },
-      { label: "Notes", hint: "G N", icon: "→", href: "/notes", words: "notes snippets prompts quotes saved text" },
-      { label: "New note", sub: "Save a prompt or a passage", icon: "+", href: "/notes#new", words: "note add capture save snippet prompt quote" },
-      { label: "Memory", hint: "G Y", icon: "→", href: "/memory", words: "memory files agents history edit" },
-      { label: "Tags", icon: "→", href: "/tags", words: "tags labels hashtag proposals aliases" },
-      { label: "Agents", icon: "→", href: "/agents", words: "agents sessions working machines harness" },
-      { label: "All docs", hint: "G S", icon: "→", href: "/search", words: "search find" }
+      { label: "Inbox", hint: "G I", href: "/", words: "home needs" },
+      { label: "Work", hint: "G B", href: "/board", words: "board sessions tasks runs runners agents" },
+      { label: "Tasks", hint: "G T", href: "/tasks", words: "tasks claim hand off finish work" },
+      { label: "Runs", hint: "G R", href: "/runs", words: "runs runners output log agents" },
+      { label: "Approvals", hint: "G A", href: "/approvals", words: "questions yes deny approve" },
+      { label: "Mail", hint: "G M", href: "/mail", words: "mail rooms channels messages inbox agents" },
+      { label: "Feedback", hint: "G F", href: "/feedback", words: "feedback reports bugs missing docs agents ag" },
+      { label: "Skills", hint: "G K", href: "/skills", words: "skills hub global install edit" },
+      { label: "Notes", hint: "G N", href: "/notes", words: "notes snippets prompts quotes saved text" },
+      { label: "New note", sub: "Save a prompt or a passage", href: "/notes#new", words: "note add capture save snippet prompt quote" },
+      { label: "Memory", hint: "G Y", href: "/memory", words: "memory files agents history edit" },
+      { label: "Tags", href: "/tags", words: "tags labels hashtag proposals aliases" },
+      { label: "Agents", href: "/agents", words: "agents sessions working machines harness" },
+      { label: "Docs", hint: "G S", href: "/search", words: "all docs search find" },
+      { label: "Settings", href: "/settings", words: "settings options" },
+      { label: "Secrets", href: "/secrets", words: "secrets keys names" },
+      { label: "Notifications", href: "/notifications", words: "notifications push devices" },
+      { label: "Admin", href: "/admin", words: "admin people tokens access devices" }
     ];
-    if (document.querySelector('a.side-link[href="/legacy"]')) {
-      out.push({ label: "Legacy", hint: "G L", icon: "→", href: "/legacy", words: "old store a3t read-only import" });
+    if (document.documentElement.hasAttribute("data-legacy")) {
+      out.push({ label: "Legacy", hint: "G L", href: "/legacy", words: "old store a3t read-only import" });
     }
     (nav.projects || []).forEach(function (p, i) {
-      out.push({ label: p, sub: "Project", hint: i < 9 ? "G " + (i + 1) : "", icon: "#", href: "/p/" + encodeURIComponent(p), words: "project open" });
-      out.push({ label: p + " on the board", sub: "Board", icon: "→", href: "/board?project=" + encodeURIComponent(p), words: "project board tasks" });
+      out.push({ label: p, sub: "Project", hint: i < 9 ? "G " + (i + 1) : "", href: "/p/" + encodeURIComponent(p), words: "project open" });
+      out.push({ label: p + " on the board", sub: "Board", href: "/board?project=" + encodeURIComponent(p), words: "project board tasks" });
     });
     out.push(
-      { label: "Switch theme", sub: "Light, dark or system", hint: "⇧ T", icon: "◐", run: function () { ag.cycleTheme && ag.cycleTheme(); }, words: "dark light mode appearance" },
-      { label: "Show or hide the sidebar", hint: "\\", icon: "▤", run: function () { ag.toggleSide && ag.toggleSide(); }, words: "collapse expand navigation" },
-      { label: "Keyboard shortcuts", hint: "?", icon: "⌨", run: function () { ag.showKeys && ag.showKeys(); }, words: "keys help" },
-      { label: "Reload this page", icon: "↻", run: function () { location.reload(); }, words: "refresh" }
+      { label: "Show or hide the sidebar", hint: "\\", run: function () { ag.toggleSide && ag.toggleSide(); }, words: "collapse expand navigation" },
+      { label: "Keyboard shortcuts", hint: "?", run: function () { ag.showKeys && ag.showKeys(); }, words: "keys help" },
+      { label: "Reload this page", run: function () { location.reload(); }, words: "refresh" }
     );
-    if (document.getElementById("a3t_agent-prompt")) out.push({ label: "Copy agent prompt", icon: "⧉", run: function () { document.getElementById("a3t_agent-prompt").click(); }, words: "agent clipboard" });
+    if (document.getElementById("a3t_agent-prompt")) out.push({ label: "Copy agent prompt", run: function () { document.getElementById("a3t_agent-prompt").click(); }, words: "agent clipboard" });
     return out;
   }
   function matches(c, q) {
@@ -562,7 +599,6 @@
     a.tabIndex = -1;
     if (entry.hit) {
       var h = entry.hit, main = el("span", "find-main"), meta = el("span", "find-meta"), snip = el("span", "snippet");
-      a.appendChild(el("span", "kind sm " + h.kind_class, h.kind_letter));
       var title = el("span", "find-title", h.title);
       title.dir = "auto";
       main.appendChild(title);
@@ -575,7 +611,6 @@
       if (h.snippet.length) main.appendChild(snip);
       a.appendChild(main);
     } else {
-      a.appendChild(el("span", "find-icon", entry.icon || "→"));
       var label = el("span", "find-main");
       var t = el("span", "find-title", entry.label);
       t.dir = "auto";
@@ -618,7 +653,7 @@
           if (t.docs) used.push(t.docs + (t.docs === 1 ? " doc" : " docs"));
           if (t.tasks) used.push(t.tasks + (t.tasks === 1 ? " task" : " tasks"));
           add({
-            label: "#" + t.name, icon: "#",
+            label: "#" + t.name,
             sub: [t.description].concat(used).filter(Boolean).join(" · "),
             fill: function () {
               var words = input.value.trim().split(/\s+/);
@@ -643,13 +678,13 @@
     } else if (found && found.error === "signed-out") {
       note("You are signed out, so the server cannot search. Sign in again, then search here.");
       lead = items.length;
-      add({ label: "Sign in again", sub: "Then come back to this page", icon: "→", href: signInHref() });
+      add({ label: "Sign in again", sub: "Then come back to this page", href: signInHref() });
     } else if (found && found.error === "offline") {
       note("The server cannot be reached: you may be offline. Check the connection, then type again to search.");
     } else if (found && found.error) {
       note("The server could not search just now. Press Enter to open the full search page.");
       lead = items.length;
-      add({ label: "Search for “" + q + "”", sub: "The full search page", icon: "⌕", href: "/search?q=" + encodeURIComponent(q) });
+      add({ label: "Search for “" + q + "”", sub: "The full search page", href: "/search?q=" + encodeURIComponent(q) });
     } else if (q && letters(q) < MIN && !cmds.length) {
       note("Type one more letter to search.");
     }
@@ -931,11 +966,12 @@
       b.classList.toggle("on", on);
       b.setAttribute("aria-pressed", String(on));
     });
+    needs.toggleAttribute("data-filtered", mode !== "all");
     needs.querySelectorAll("li[data-reason]").forEach(function (li) {
-      li.hidden = mode !== "all" && li.dataset.reason.split(" ").indexOf(mode) < 0;
+      li.hidden = mode !== "all" && li.dataset.reason !== mode;
     });
-    needs.querySelectorAll(".needs-still").forEach(function (fold) {
-      fold.hidden = !fold.querySelector("li:not([hidden])");
+    needs.querySelectorAll("[data-needs-group]").forEach(function (group) {
+      group.hidden = !group.querySelector("li:not([hidden])");
     });
   }
   document.addEventListener("click", function (e) {

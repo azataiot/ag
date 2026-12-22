@@ -23,6 +23,8 @@ pub(super) struct BoardQuery {
 
 struct SessionRow {
     id: String,
+    name: String,
+    badge: Badge,
     actor: String,
     project: Option<String>,
     branch: Option<String>,
@@ -122,6 +124,10 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
         Ok(found) => found,
         Err(e) => return app.fail_error(&e),
     };
+    let mut named = match super::agents::named(app, viewer) {
+        Ok(found) => found,
+        Err(e) => return app.fail_error(&e),
+    };
     let tasks = {
         let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
         db.tasks(None, TaskFilter::All)
@@ -156,27 +162,38 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
     let working = sessions
         .into_iter()
         .filter(|s| project.is_none() || s.project.as_deref().is_some_and(wanted))
-        .map(|s| SessionRow {
-            tasks: tasks
-                .iter()
-                .filter(|t| {
-                    t.state == TaskState::Claimed && t.holder_session.as_deref() == Some(&s.id)
-                })
-                .map(|t| TaskRef {
-                    id: t.id,
-                    title: t.title.clone(),
-                    project: t.project.clone(),
-                })
-                .collect(),
-            seen: view::ago(now, s.last_seen_at),
-            id: s.id,
-            actor: s.actor,
-            project: s.project,
-            branch: match (s.branch, s.head) {
-                (Some(b), Some(h)) => Some(format!("{b}@{}", h.get(..7).unwrap_or(&h))),
-                (b, h) => b.or(h),
-            },
-            worktree: s.worktree,
+        .map(|s| {
+            let (name, badge) = named.remove(&s.id).unwrap_or_else(|| {
+                let badge = Badge {
+                    label: "working".to_string(),
+                    class: "ok",
+                };
+                (view::brief(&s.actor).to_string(), badge)
+            });
+            SessionRow {
+                name,
+                badge,
+                tasks: tasks
+                    .iter()
+                    .filter(|t| {
+                        t.state == TaskState::Claimed && t.holder_session.as_deref() == Some(&s.id)
+                    })
+                    .map(|t| TaskRef {
+                        id: t.id,
+                        title: t.title.clone(),
+                        project: t.project.clone(),
+                    })
+                    .collect(),
+                seen: view::ago(now, s.last_seen_at),
+                id: s.id,
+                actor: s.actor,
+                project: s.project,
+                branch: match (s.branch, s.head) {
+                    (Some(b), Some(h)) => Some(format!("{b}@{}", h.get(..7).unwrap_or(&h))),
+                    (b, h) => b.or(h),
+                },
+                worktree: s.worktree,
+            }
         })
         .collect();
     let look = app.tag_look();
@@ -226,7 +243,7 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
     }
     crumbs.push(Crumb::here("Board"));
     render(BoardPage {
-        layout: Layout::new("Board", crumbs).with_section("board"),
+        layout: Layout::new("Board", crumbs).with_section("board").headed(),
         project,
         working,
         claimed,
@@ -244,9 +261,9 @@ fn render_board(app: &App, viewer: &Viewer, project: Option<String>) -> Response
 pub(super) fn run_badge(r: &Run) -> Badge {
     let class = match r.state {
         RunState::Queued => "attn",
-        RunState::Running => "draft",
+        RunState::Running | RunState::Stopped => "draft",
         RunState::Done => "ok",
-        RunState::Failed | RunState::Stopped => "no",
+        RunState::Failed => "no",
     };
     let label = match (r.state, r.exit_code) {
         (RunState::Failed, Some(code)) => format!("failed ({code})"),
@@ -279,7 +296,7 @@ pub(super) fn run_row(now: i64, r: &Run) -> RunRow {
 
 pub(super) fn task_badge(state: TaskState) -> Badge {
     let (label, class) = match state {
-        TaskState::Open => ("open", "attn"),
+        TaskState::Open => ("open", "draft"),
         TaskState::Claimed => ("claimed", "draft"),
         TaskState::Done => ("done", "ok"),
     };

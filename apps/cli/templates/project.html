@@ -2,10 +2,7 @@
 {% import "macros.html" as m %}
 {% block main_class %} data-live{% endblock %}
 {% block content %}
-<div class="head">
-<h1>{{ name }}</h1>
 <p class="sub">{{ doc_total }} {% if doc_total == 1 %}doc{% else %}docs{% endif %}{% if open > 0 %} · <b>{{ open }}</b> open {% if open == 1 %}thread{% else %}threads{% endif %}{% endif %}{% if !sheets.is_empty() %} · {{ sheets.len() }} {% if sheets.len() == 1 %}sheet{% else %}sheets{% endif %}{% endif %}{% if !pages.is_empty() %} · {{ pages.len() }} {% if pages.len() == 1 %}page{% else %}pages{% endif %}{% endif %}</p>
-</div>
 {% call m::unread(unread, "this list") %}{% endcall %}
 
 {% if !type_chips.is_empty() || !status_chips.is_empty() || !work_chips.is_empty() || !disposition_chips.is_empty() %}
@@ -37,9 +34,7 @@
 <ul class="list">
 {% for s in sheets %}
 <li><a class="row" href="/p/{{ name }}/sheets/{{ s.sheet.name }}" data-ui-key="sheet-row" data-ui-item="{{ s.sheet.name }}" data-ui-label="{{ s.sheet.title }}">
-<span class="kind k1" aria-hidden="true">▦</span>
 <span class="row-main"><span class="row-title">{{ s.sheet.title }}</span><span class="row-meta">{{ s.sheet.tabs.len() }} {% if s.sheet.tabs.len() == 1 %}tab{% else %}tabs{% endif %}<span class="dot-sep">{{ s.sheet.tabs.join(", ") }}</span>{% call m::tag_spans(s.tags) %}{% endcall %}</span></span>
-<span class="row-side"><span class="chev" aria-hidden="true"></span></span>
 </a></li>
 {% endfor %}
 </ul>
@@ -52,9 +47,7 @@
 <ul class="list">
 {% for p in pages %}
 <li><a class="row" href="{{ pages_base }}/p/{{ name }}/pages/{{ p.page.name }}/" data-ui-key="page-row" data-ui-item="{{ p.page.name }}" data-ui-label="{{ p.page.name }}">
-<span class="kind k4" aria-hidden="true">◳</span>
 <span class="row-main"><span class="row-title">{{ p.page.name }}</span><span class="row-meta">HTML page<span class="dot-sep">{{ p.page.bytes.div_ceil(1024) }} KB</span>{% call m::tag_spans(p.tags) %}{% endcall %}</span></span>
-<span class="row-side"><span class="chev" aria-hidden="true"></span></span>
 </a></li>
 {% endfor %}
 </ul>
@@ -67,7 +60,6 @@
 <ul class="list">
 {% for d in datasets %}
 <li id="data-{{ d.name }}"><div class="row">
-<span class="kind k2" aria-hidden="true">◫</span>
 <span class="row-main"><span class="row-title">{{ d.name }}</span><span class="row-meta"><span>{{ d.repo }}</span><span class="dot-sep mono">{{ d.revision }}</span></span></span>
 <span class="row-side">{% if let Some(w) = d.when %}<time title="{{ w.full }}">{{ w.short }}</time>{% endif %}</span>
 </div></li>

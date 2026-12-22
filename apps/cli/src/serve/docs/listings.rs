@@ -1,5 +1,5 @@
 use super::in_store;
-use crate::serve::inbox::{self, Failure, Item};
+use crate::serve::inbox::{self, Ask, Failure, Item, Need};
 use crate::serve::pages::pages_origin;
 use crate::serve::{App, Shared, Viewer, blocking, home_crumb, project_crumb, query_value, render};
 use crate::view::{self, Ago, Chip, Crumb, Layout, Row};
@@ -8,7 +8,7 @@ use ag_core::{Home, datasets, docs, pages, search, sheets};
 use askama::Template;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::response::Response;
+use axum::response::{IntoResponse, Redirect, Response};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 fn listed<T>(
@@ -33,8 +33,8 @@ fn listed<T>(
 pub(in crate::serve) struct Entry {
     pub(in crate::serve) project: Option<String>,
     pub(in crate::serve) name: String,
-    title: String,
-    kind: String,
+    pub(in crate::serve) title: String,
+    pub(in crate::serve) kind: String,
     status: String,
     work: String,
     disposition: String,
@@ -68,7 +68,7 @@ impl Entry {
         search::Cursor::of(self.project.as_deref(), &self.name, self.at)
     }
 
-    fn href(&self) -> String {
+    pub(in crate::serve) fn href(&self) -> String {
         match &self.project {
             Some(p) => format!("/p/{p}/docs/{}", self.name),
             None => format!("/u/docs/{}", self.name),
@@ -79,15 +79,8 @@ impl Entry {
         &self,
         now: i64,
         context: Option<String>,
-        needs: bool,
         look: &view::TagLook,
     ) -> Row {
-        let (reason, reason_kind) = match (needs, self.waiting) {
-            (false, _) => (None, ""),
-            (true, 0) => (Some("awaiting approval".to_string()), "doc"),
-            (true, 1) => (Some("agent waits on you".to_string()), "doc agent"),
-            (true, n) => (Some(format!("{n} agent threads wait on you")), "doc agent"),
-        };
         Row {
             href: self.href(),
             title: self.title.clone(),
@@ -96,13 +89,10 @@ impl Entry {
             status: view::doc_badge(&self.status),
             work: view::work_badge(&self.work),
             context,
-            reason,
-            reason_kind,
             linked: false,
             disposition: Some(self.disposition.clone()).filter(|d| !d.is_empty()),
             open: self.open,
             when: view::ago(now, self.at),
-            also: Vec::new(),
         }
     }
 
@@ -114,13 +104,6 @@ impl Entry {
     }
 }
 
-struct ProjectCard {
-    name: String,
-    docs: usize,
-    open: usize,
-    when: Option<Ago>,
-}
-
 // A list shows the newest PAGE docs, and "Load older" the next PAGE. A
 // window named by `through` (as the page's script keeps it in the address
 // after loading older rows) shows every row down to that one, up to WINDOW.
@@ -128,8 +111,7 @@ const PAGE: usize = 100;
 const WINDOW: usize = 1000;
 
 // The rows that a list page shows: after `before`, and down to `through`.
-#[derive(Default)]
-pub(in crate::serve) struct Window {
+struct Window {
     before: Option<search::Cursor>,
     through: Option<search::Cursor>,
 }
@@ -153,39 +135,41 @@ impl Window {
     }
 }
 
-// The doc lists of the start page, from the catalog.
-#[derive(Default)]
-pub(in crate::serve) struct DocLists {
-    cards: Vec<ProjectCard>,
-    user: Vec<Entry>,
-    total: usize,
-    page: Vec<Entry>,
-    older: Option<search::Cursor>,
+// The Docs page before a search: the newest docs, and the person's own.
+pub(in crate::serve) struct Shelf {
+    pub(in crate::serve) recent: Vec<Row>,
+    // "Load older" after the recent docs, and the place of the last one.
+    pub(in crate::serve) older: Option<String>,
+    pub(in crate::serve) last: String,
+    pub(in crate::serve) user_docs: Vec<Row>,
+    // What of the docs could not be read, so the lists may miss some.
+    pub(in crate::serve) unread: Vec<String>,
+    pub(in crate::serve) empty_store: bool,
 }
 
-impl DocLists {
-    // A count for each project and one page of the newest docs, and never
-    // every row.
-    pub(in crate::serve) fn of(
-        catalog: &search::Catalog,
-        projects: &[String],
-        window: &Window,
-        now: i64,
-    ) -> ag_core::Result<DocLists> {
-        let listing = search::Listing::Inbox(projects);
-        let counts = catalog.by_project(projects)?;
-        let cards = projects
-            .iter()
-            .map(|p| {
-                let count = counts.get(p).copied().unwrap_or_default();
-                ProjectCard {
-                    name: p.clone(),
-                    docs: count.docs,
-                    open: count.open,
-                    when: count.at.map(|t| view::ago(now, t)),
-                }
-            })
-            .collect();
+impl Shelf {
+    pub(in crate::serve) fn read(
+        app: &App,
+        viewer: &Viewer,
+        query: &HashMap<String, String>,
+    ) -> Result<Shelf, Response> {
+        let window = Window::of(query).map_err(|e| app.fail(StatusCode::BAD_REQUEST, &e))?;
+        Shelf::of(app, viewer, &window).map_err(|e| app.fail_error(&e))
+    }
+
+    fn of(app: &App, viewer: &Viewer, window: &Window) -> ag_core::Result<Shelf> {
+        let missed = app.missed();
+        let projects = app.reach(viewer)?.readable(docs::projects(&app.home)?);
+        let catalog = search::Catalog::open(&app.home)?;
+        let listing = search::Listing::Inbox(&projects);
+        let mut unread = Vec::new();
+        inbox::unsure(
+            &catalog,
+            catalog.unread(listing),
+            missed,
+            &projects,
+            &mut unread,
+        );
         let page = catalog.page(
             listing,
             &search::ListFilter::default(),
@@ -193,16 +177,35 @@ impl DocLists {
             window.through.as_ref(),
             window.limit(),
         )?;
-        Ok(DocLists {
-            cards,
-            user: catalog
-                .scope_rows(docs::Scope::User)?
-                .into_iter()
-                .map(Entry::of_row)
+        let (now, look) = (view::now(), app.tag_look());
+        let entries: Vec<Entry> = page.rows.into_iter().map(Entry::of_row).collect();
+        let user_docs: Vec<Row> = catalog
+            .scope_rows(docs::Scope::User)?
+            .into_iter()
+            .map(Entry::of_row)
+            .map(|e| {
+                let linked = &e.linked;
+                e.row(now, (!linked.is_empty()).then(|| linked.join(", ")), &look)
+            })
+            .collect();
+        Ok(Shelf {
+            empty_store: projects.is_empty()
+                && entries.is_empty()
+                && user_docs.is_empty()
+                && unread.is_empty(),
+            recent: entries
+                .iter()
+                .map(|e| e.row(now, Some(e.context()), &look))
                 .collect(),
-            total: catalog.count(listing, &search::ListFilter::default())?.docs,
-            page: page.rows.into_iter().map(Entry::of_row).collect(),
-            older: page.older,
+            older: page
+                .older
+                .map(|c| format!("?before={}", query_value(&c.to_string()))),
+            last: entries
+                .last()
+                .map(|e| e.cursor().to_string())
+                .unwrap_or_default(),
+            user_docs,
+            unread: in_store(&app.home, unread),
         })
     }
 }
@@ -211,96 +214,59 @@ impl DocLists {
 #[template(path = "index.html")]
 struct IndexPage {
     layout: Layout,
-    // What waits for the viewer, with the docs no one wrote to lately apart.
-    needs: Vec<Row>,
-    still: Vec<Row>,
+    // What waits for the viewer: what expires soon, the rest, and the docs
+    // no one wrote to lately.
+    soon: Vec<Need>,
+    needs: Vec<Need>,
+    still: Vec<Need>,
+    waiting: usize,
     // The sources of it that could not be read, and why.
     failed: Vec<Failure>,
-    needs_filters: Vec<(&'static str, &'static str)>,
+    // The kinds of item that wait, with how many of each, when there are
+    // two or more.
+    asks: Vec<(Ask, usize)>,
     // Agent sessions that say they are blocked, or none when that could not
     // be read.
     blocked: Option<usize>,
-    recent: Vec<Row>,
-    // "Load older" after the recent docs, and the place of the last one.
-    older: Option<String>,
-    last: String,
-    projects: Vec<ProjectCard>,
-    user_docs: Vec<Row>,
-    doc_total: usize,
-    // The doc lists could be read, so an empty one means no docs.
-    listed: bool,
-    empty_store: bool,
 }
-
-// The filters over what waits, by the words of a row's `reason_kind`. The
-// docs where an agent replied are docs too.
-const NEEDS_FILTERS: [(&str, &str); 4] = [
-    ("doc", "Docs"),
-    ("agent", "Agent replied"),
-    ("yes", "Approvals"),
-    ("mail", "Mail"),
-];
 
 pub(in crate::serve) async fn index(
     State(app): Shared,
     viewer: Viewer,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    blocking(move || render_index(&app, &viewer, &query)).await
+    // An address of the doc list that was here goes where the list is.
+    let list: Vec<String> = ["before", "through"]
+        .iter()
+        .filter_map(|k| Some(format!("{k}={}", query_value(query.get(*k)?))))
+        .collect();
+    if !list.is_empty() {
+        return Redirect::to(&format!("/search?{}", list.join("&"))).into_response();
+    }
+    blocking(move || render_index(&app, &viewer)).await
 }
 
-fn render_index(app: &App, viewer: &Viewer, query: &HashMap<String, String>) -> Response {
-    let window = match Window::of(query) {
-        Ok(window) => window,
-        Err(e) => return app.fail(StatusCode::BAD_REQUEST, &e),
-    };
-    let mut inbox = match inbox::find(app, viewer, &window) {
+fn render_index(app: &App, viewer: &Viewer) -> Response {
+    let inbox = match inbox::find(app, viewer) {
         Ok(inbox) => inbox,
         Err(e) => return app.fail_error(&e),
     };
     let now = view::now();
-    let listed = inbox.lists.is_some();
-    let lists = inbox.lists.take().unwrap_or_default();
-    let look = app.tag_look();
-    let user_docs = lists
-        .user
-        .iter()
-        .map(|e| {
-            let linked = &e.linked;
-            e.row(
-                now,
-                (!linked.is_empty()).then(|| linked.join(", ")),
-                false,
-                &look,
-            )
-        })
-        .collect();
-    let (still, needs): (Vec<&Item>, Vec<&Item>) = inbox.items.iter().partition(|i| i.folds(now));
-    let rows =
-        |items: Vec<&Item>| -> Vec<Row> { items.iter().map(|i| i.row(now, &look)).collect() };
-    let (needs, still) = (rows(needs), rows(still));
-    let chosen = |kind: &str| {
-        needs
-            .iter()
-            .chain(&still)
-            .filter(|r| {
-                r.reason_kind.split(' ').any(|word| word == kind)
-                    || kind == "mail" && !r.also.is_empty()
-            })
-            .count()
-    };
-    let mut needs_filters: Vec<(&str, &str)> = NEEDS_FILTERS
+    let (still, rest): (Vec<&Item>, Vec<&Item>) = inbox.items.iter().partition(|i| i.folds(now));
+    let (soon, rest): (Vec<&Item>, Vec<&Item>) = rest.into_iter().partition(|i| i.is_soon(now));
+    let rows = |items: Vec<&Item>| -> Vec<Need> { items.iter().map(|i| i.need(now)).collect() };
+    let (soon, needs, still) = (rows(soon), rows(rest), rows(still));
+    let all = || soon.iter().chain(&needs).chain(&still);
+    let mut asks: Vec<(Ask, usize)> = Ask::ALL
         .into_iter()
-        .filter(|(kind, _)| match *kind {
-            // The same rows under two names would tell nothing.
-            "agent" => chosen("agent") > 0 && chosen("agent") < chosen("doc"),
-            kind => chosen(kind) > 0,
-        })
+        .map(|ask| (ask, all().filter(|n| n.ask == ask).count()))
+        .filter(|(_, n)| *n > 0)
         .collect();
-    if needs_filters.len() < 2 {
-        needs_filters.clear();
+    if asks.len() < 2 {
+        asks.clear();
     }
-    let layout = Layout::new("Inbox", vec![Crumb::here("ag")])
+    let layout = Layout::new("Inbox", vec![Crumb::here("Inbox")])
+        .headed()
         .with_inbox(inbox.items.len(), inbox.partial())
         .with_section("inbox");
     let failed: Vec<Failure> = inbox
@@ -314,32 +280,15 @@ fn render_index(app: &App, viewer: &Viewer, query: &HashMap<String, String>) -> 
     let blocked = crate::serve::agents::blocked(app, viewer)
         .inspect_err(|e| eprintln!("ag: cannot count the blocked sessions: {e}"))
         .ok();
-    let recent = lists
-        .page
-        .iter()
-        .map(|e| e.row(now, Some(e.context()), false, &look))
-        .collect();
     render(IndexPage {
         layout,
+        waiting: inbox.items.len(),
+        soon,
         needs,
         still,
         blocked,
-        needs_filters,
-        recent,
-        older: lists
-            .older
-            .map(|c| format!("?before={}", query_value(&c.to_string()))),
-        last: lists
-            .page
-            .last()
-            .map(|e| e.cursor().to_string())
-            .unwrap_or_default(),
-        listed,
-        empty_store: lists.total == 0 && lists.cards.is_empty() && failed.is_empty(),
+        asks,
         failed,
-        doc_total: lists.total,
-        projects: lists.cards,
-        user_docs,
     })
 }
 
@@ -627,7 +576,7 @@ fn render_project(
         .page
         .iter()
         .map(|e| {
-            let mut row = e.row(now, None, false, &look);
+            let mut row = e.row(now, None, &look);
             row.linked = e.project.is_none();
             row
         })
@@ -676,7 +625,7 @@ fn render_project(
         }
     };
     render(ProjectPage {
-        layout: Layout::new(&project, vec![home_crumb(), Crumb::here(&project)]),
+        layout: Layout::new(&project, vec![home_crumb(), Crumb::here(&project)]).headed(),
         secret_names,
         filtered: listed_docs.total > 0
             && (filter.contains_key("type")

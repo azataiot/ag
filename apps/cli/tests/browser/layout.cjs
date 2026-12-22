@@ -6,10 +6,9 @@ const path = require("node:path");
 // beside each page, docs included, and the main column and the top bar
 // share one width. Then it checks the doc's comments: one header row with
 // its own close button, an empty list that says how to start, cards beside
-// the doc once there are comments, the dark theme, and the narrow reader
-// beside a docked sidebar, and the mail inbox wide and narrow, light and
-// dark. With AG_SCREENSHOTS set, it saves a picture of
-// each step there.
+// the doc once there are comments, and the narrow reader beside a docked
+// sidebar, and the mail inbox wide and narrow. With AG_SCREENSHOTS set, it
+// saves a picture of each step there.
 async function check() {
   const [base, token, docPath] = process.argv.slice(2);
   const shots = process.env.AG_SCREENSHOTS || "";
@@ -89,19 +88,13 @@ async function check() {
     assert.ok(order, "the header comes before the cards");
     await shot("doc-comments");
 
-    // Dark: the panel takes the page's colours, no white box.
-    await page.evaluate(() => localStorage.setItem("ag.theme", "dark"));
-    await page.reload();
-    if (await comments.isHidden()) await tab.click();
-    await comments.locator(".thread").first().waitFor();
+    // The panel takes the page's colours, no box of its own.
     const colours = await page.evaluate(() => {
       const bg = (el) => getComputedStyle(el).backgroundColor;
       return { body: bg(document.body), head: bg(document.querySelector("#a3t_comments .col-head")), inspector: bg(document.getElementById("a3t_inspector")) };
     });
     assert.equal(colours.head, colours.body, "the header takes the page colour, " + JSON.stringify(colours));
-    assert.notEqual(colours.inspector, "rgb(255, 255, 255)", "no white box in the dark");
-    await shot("doc-comments-dark");
-    await page.evaluate(() => localStorage.removeItem("ag.theme"));
+    assert.equal(colours.inspector, "rgba(0, 0, 0, 0)", "the panel has no ground of its own");
 
     // The close button in the header closes the panel.
     await comments.locator(".col-close").click();
@@ -133,10 +126,6 @@ async function check() {
     assert.ok(readPane >= listPane, "the conversation opens beside the list");
     assert.ok(await page.locator(".mail-row.is-on").isVisible(), "the open conversation is marked in the list");
     await shot("mail-reading");
-    await page.evaluate(() => localStorage.setItem("ag.theme", "dark"));
-    await page.reload();
-    await shot("mail-reading-dark");
-    await page.evaluate(() => localStorage.removeItem("ag.theme"));
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(base + "/mail");
     await shot("mail-phone-inbox");
@@ -144,10 +133,6 @@ async function check() {
     await page.waitForURL(/\/mail\?m=/);
     assert.equal(await page.locator(".mail-list-pane").isVisible(), false, "on a phone the conversation takes the screen");
     await shot("mail-phone-reading");
-    await page.evaluate(() => localStorage.setItem("ag.theme", "dark"));
-    await page.goto(base + "/mail");
-    await shot("mail-phone-inbox-dark");
-    await page.evaluate(() => localStorage.removeItem("ag.theme"));
 
     assert.deepEqual(failures, []);
   } finally {

@@ -140,7 +140,7 @@ fn render_list(app: &App, viewer: &Viewer, project: Option<String>) -> Response 
     }
     crumbs.push(Crumb::here("Tasks"));
     render(TasksPage {
-        layout: Layout::new("Tasks", crumbs).with_section("tasks"),
+        layout: Layout::new("Tasks", crumbs).headed().with_section("tasks"),
         project,
         projects,
         claimed,

@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 
 // Signs in, writes a few hub skills and project skills, and looks at the
-// Skills page and a skill at a desktop and a phone width, light and dark.
+// Skills page and a skill at a desktop and a phone width.
 // With AG_SCREENSHOTS set, it saves a picture of each.
 async function check() {
   const [base, token] = process.argv.slice(2);
@@ -96,11 +96,7 @@ async function check() {
       "true",
     );
     await look("desktop", true);
-    await page.evaluate(() => localStorage.setItem("ag.theme", "dark"));
-    await look("desktop-dark", true);
     await page.setViewportSize({ width: 390, height: 844 });
-    await look("phone-dark", false);
-    await page.evaluate(() => localStorage.removeItem("ag.theme"));
     await look("phone", false);
 
     assert.deepEqual(failures, []);

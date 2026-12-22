@@ -1,3 +1,4 @@
+use super::docs::Shelf;
 use super::{App, Shared, Viewer, home_crumb, render, shown};
 use crate::view::{self, Crumb, Layout};
 use ag_core::docs::Scope;
@@ -8,6 +9,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 const SEARCH_LIMIT: usize = 20;
@@ -89,6 +91,8 @@ struct SearchPage {
     tasks: Vec<super::board::TaskRow>,
     // The sheets and pages that carry the tags, for a search of tags alone.
     items: Vec<SearchRow>,
+    // What the page lists before a search.
+    shelf: Option<Shelf>,
 }
 
 // A `#name` of the search, as the head of the results says it.
@@ -222,9 +226,21 @@ pub(super) async fn search_page(
     State(app): Shared,
     viewer: Viewer,
     Query(query): Query<SearchQuery>,
+    Query(place): Query<HashMap<String, String>>,
 ) -> Response {
     let q = query.q.trim().to_string();
     let legacy_only = query.within == "legacy";
+    let shelf = if q.is_empty() && !legacy_only {
+        let (held, viewer) = (app.clone(), viewer.clone());
+        let read = move || Shelf::read(&held, &viewer, &place);
+        match tokio::task::spawn_blocking(read).await {
+            Ok(Ok(shelf)) => Some(shelf),
+            Ok(Err(refused)) => return refused,
+            Err(e) => return app.fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        }
+    } else {
+        None
+    };
     let found = match find(&app, viewer.clone(), &q, legacy_only).await {
         Ok(found) => found,
         Err(e) => return app.fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
@@ -248,7 +264,8 @@ pub(super) async fn search_page(
         .unwrap_or_default()
     };
     render(SearchPage {
-        layout: Layout::new("Search", vec![home_crumb(), Crumb::here("Search")])
+        layout: Layout::new("Docs", vec![home_crumb(), Crumb::here("Docs")])
+            .headed()
             .with_section("search"),
         q,
         hits: found.hits.into_iter().map(|h| row(h, &look)).collect(),
@@ -258,6 +275,7 @@ pub(super) async fn search_page(
         named,
         tasks,
         items,
+        shelf,
     })
 }
 

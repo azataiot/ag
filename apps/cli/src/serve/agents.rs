@@ -58,6 +58,18 @@ struct AgentRow {
     may_end: bool,
 }
 
+impl AgentRow {
+    // What its name leaves out: the harness, and the person and the machine
+    // where a page has several.
+    fn about(&self, people: &bool, machines: &bool) -> String {
+        let harness = (self.name != self.harness).then(|| self.harness.clone());
+        let person = people.then(|| format!("started by {}", self.person));
+        let machine = machines.then(|| format!("on {}", self.machine));
+        let said: Vec<String> = [harness, person, machine].into_iter().flatten().collect();
+        said.join(", ")
+    }
+}
+
 #[derive(Template)]
 #[template(path = "agents.html")]
 struct AgentsPage {
@@ -66,6 +78,9 @@ struct AgentsPage {
     working: Vec<AgentRow>,
     lately: Vec<AgentRow>,
     projects: Vec<String>,
+    // A row names its person or its machine only when the rows differ in it.
+    several_people: bool,
+    several_machines: bool,
 }
 
 pub(super) async fn page(
@@ -116,9 +131,11 @@ fn main_name<'a>(own: &[&'a AgentName], session: &Session) -> Option<&'a AgentNa
         .copied()
 }
 
-// How many of the sessions that the page lists as working say they are
-// blocked.
-pub(super) fn blocked(app: &App, viewer: &Viewer) -> ag_core::Result<usize> {
+// The name of each session that works now, and what its hooks last said.
+pub(super) fn named(
+    app: &App,
+    viewer: &Viewer,
+) -> ag_core::Result<HashMap<String, (String, Badge)>> {
     let reach = app.reach(viewer)?;
     let (sessions, names) = {
         let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -128,14 +145,29 @@ pub(super) fn blocked(app: &App, viewer: &Viewer) -> ag_core::Result<usize> {
     Ok(sessions
         .iter()
         .filter(|s| s.project.as_ref().is_none_or(|p| !hidden.contains(p)))
-        .filter(|s| {
+        .map(|s| {
             let own: Vec<&AgentName> = names
                 .iter()
                 .filter(|n| n.session.as_deref() == Some(s.id.as_str()) && reach.reads(&n.project))
                 .collect();
-            main_name(&own, s).is_some_and(|n| n.state.as_deref() == Some("blocked"))
+            let main = main_name(&own, s);
+            (s.id.clone(), (shown_name(main, s), badge(true, s, main)))
         })
-        .count())
+        .collect())
+}
+
+// How many of the sessions that the page lists as working say they are
+// blocked.
+pub(super) fn blocked(app: &App, viewer: &Viewer) -> ag_core::Result<usize> {
+    let named = named(app, viewer)?;
+    Ok(named.values().filter(|(_, b)| b.label == "blocked").count())
+}
+
+fn shown_name(main: Option<&AgentName>, session: &Session) -> String {
+    match main {
+        Some(n) => format!("@{}", n.name),
+        None => session.agent.clone(),
+    }
 }
 
 fn render_agents(app: &App, viewer: &Viewer, project: Option<String>) -> Response {
@@ -203,10 +235,7 @@ fn render_agents(app: &App, viewer: &Viewer, project: Option<String>) -> Respons
             .collect();
         AgentRow {
             id: s.id.clone(),
-            name: match main {
-                Some(n) => format!("@{}", n.name),
-                None => s.agent.clone(),
-            },
+            name: shown_name(main, s),
             harness: s.agent.clone(),
             person: s.person.clone(),
             machine: s.machine.clone(),
@@ -244,23 +273,32 @@ fn render_agents(app: &App, viewer: &Viewer, project: Option<String>) -> Respons
         .iter()
         .filter(|s| visible(s) && wanted(s))
         .map(|s| row(s, true))
-        .collect();
+        .collect::<Vec<_>>();
     let lately = recent
         .iter()
         .filter(|s| !working_ids.contains(s.id.as_str()) && visible(s) && wanted(s))
         .map(|s| row(s, false))
-        .collect();
+        .collect::<Vec<_>>();
+    let several = |of: fn(&AgentRow) -> &str| {
+        let all: HashSet<&str> = working_rows.iter().chain(&lately).map(of).collect();
+        all.len() > 1
+    };
+    let (several_people, several_machines) = (several(|a| &a.person), several(|a| &a.machine));
     let mut crumbs = vec![home_crumb()];
     if let Some(p) = &project {
         crumbs.push(project_crumb(p));
     }
     crumbs.push(Crumb::here("Agents"));
     render(AgentsPage {
-        layout: Layout::new("Agents", crumbs).with_section("agents"),
+        layout: Layout::new("Agents", crumbs)
+            .with_section("agents")
+            .headed(),
         project,
         working: working_rows,
         lately,
         projects,
+        several_people,
+        several_machines,
     })
 }
 

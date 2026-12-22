@@ -215,6 +215,7 @@
     }
   }
 
+  toggle.closest("label").hidden = false;
   function restoreMode() {
     try { setReviewMode(sessionStorage.getItem(storageKey) === "on"); }
     catch (_) { setReviewMode(false); }

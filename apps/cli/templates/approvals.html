@@ -2,10 +2,7 @@
 {% import "macros.html" as m %}
 {% block main_class %} class="console approvals-page" data-live{% endblock %}
 {% block content %}
-<div class="head">
-<h1>Approvals</h1>
 <p class="sub">{% if open.is_empty() %}No agent waits for a yes.{% else if open.len() == 1 %}1 question is open.{% else %}{{ open.len() }} questions are open.{% endif %} Agents ask before a risky step, a merge into a protected branch, the use of guarded secrets, or opening a mail room they may not open on their own. A yes is good once, for 30 minutes.</p>
-</div>
 {%- if let Some(error) = error %}
 <p class="sign-in-error" role="alert">{{ error }}</p>
 {%- endif %}
@@ -71,7 +68,7 @@
 <li id="a{{ a.id }}"><div class="row" data-ui-key="approval" data-ui-item="{{ a.id }}">
 <span class="row-main">
 <span class="row-title" dir="auto">#{{ a.id }} {{ a.what }}</span>
-<span class="row-meta"><span class="badge {{ a.badge.class }}">{{ a.badge.label }}</span><span>{{ a.kind }}</span><a class="dot-sep" href="/p/{{ a.project }}">{{ a.project }}</a><span class="dot-sep" dir="auto">{{ a.asked_by }}</span><span class="dot-sep" title="{{ a.when.full }}">{{ a.when.short }}</span></span>
+<span class="row-meta"><span class="badge {{ a.badge.class }}">{{ a.badge.label }}</span><span>{{ a.kind }}</span><a class="dot-sep" href="/p/{{ a.project }}">{{ a.project }}</a>{% call m::by(a.asked_by) %}{% endcall %}<span class="dot-sep" title="{{ a.when.full }}">{{ a.when.short }}</span></span>
 {%- if let Some(more) = a.more %}
 <pre class="approval-subject"><code>{{ more }}</code></pre>
 {%- endif %}

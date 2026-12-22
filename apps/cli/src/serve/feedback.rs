@@ -21,7 +21,9 @@ pub(super) async fn index(State(app): Shared) -> Response {
             layout: Layout::new(
                 "UI feedback",
                 vec![home_crumb(), Crumb::here("UI feedback")],
-            ),
+            )
+            .with_section("ui-feedback")
+            .headed(),
         }),
         Err(e) => app.fail_error(&e),
     })

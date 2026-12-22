@@ -236,7 +236,8 @@ fn render_page(app: &App, viewer: &Viewer, query: &ListQuery, error: Option<Stri
     let may_change = viewer.0.as_ref().is_some_and(|by| by.agent.is_none());
     let layout = Layout::new("Feedback", vec![home_crumb(), Crumb::here("Feedback")])
         .with_badge(open_total)
-        .with_section("feedback");
+        .with_section("feedback")
+        .headed();
     let mut response = render(FeedbackPage {
         layout,
         items,

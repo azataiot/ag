@@ -3,7 +3,6 @@
 {% import "work-rows.html" as w %}
 {% macro hit(h) %}
 <li><a class="row" href="{{ h.href }}" data-ui-key="search-result" data-ui-item="{{ h.href }}" data-ui-label="{{ h.title }}">
-<span class="kind {{ h.kind.class }}" title="{{ h.kind.label }}" aria-hidden="true">{{ h.kind.letter }}</span>
 <span class="row-main">
 <span class="row-title" dir="auto">{{ h.title }}</span>
 <span class="row-meta">{% if let Some(b) = h.status %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}{% if let Some(b) = h.work %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}<span>{{ h.kind.label }}</span><span class="dot-sep">{{ h.place }}</span>{% call m::tag_spans(h.tags) %}{% endcall %}</span>
@@ -13,16 +12,37 @@
 </span>
 </a></li>
 {% endmacro %}
+{% block main_class %}{% if shelf.is_some() %} data-live{% endif %}{% endblock %}
+{% block find %}{% endblock %}
 {% block content %}
-<div class="head">
-<h1>Search</h1>
-</div>
 <form class="find-field" action="/search" role="search">
 <input type="search" name="q" dir="auto" value="{{ q }}" placeholder="Search docs" aria-label="Search docs" autocomplete="off">
 {% if legacy_only %}<input type="hidden" name="in" value="legacy">{% endif %}
 </form>
 {% if has_legacy %}
 <nav class="chips" aria-label="Where to search"><a class="chip{% if !legacy_only %} on{% endif %}" href="/search?q={{ q|urlencode }}"{% if !legacy_only %} aria-current="true"{% endif %}>This server</a><a class="chip{% if legacy_only %} on{% endif %}" href="/search?in=legacy&amp;q={{ q|urlencode }}"{% if legacy_only %} aria-current="true"{% endif %} data-ui-key="search-legacy">Old stores only</a></nav>
+{% endif %}
+{% if let Some(s) = shelf.as_ref() %}
+{% call m::unread(&s.unread, "this list") %}{% endcall %}
+{% if s.empty_store %}
+<section>{% call m::empty("No docs yet. Link a repo to the store and write a doc in its a3t folder.", "ag init") %}{% endcall %}</section>
+{% else %}
+{% if !s.recent.is_empty() %}
+<section aria-labelledby="recent">
+<h2 class="sec-title" id="recent">Recent</h2>
+<ul class="list" id="docs-list">{% for r in s.recent %}{% call m::row(r) %}{% endcall %}{% endfor %}</ul>
+</section>
+{% call m::older(s.older, s.last) %}{% endcall %}
+{% endif %}
+<section aria-labelledby="yours">
+<h2 class="sec-title" id="yours">Your docs</h2>
+{% if s.user_docs.is_empty() %}
+{% call m::empty("Docs that span projects, such as handoffs, live here.", "ag path --user") %}{% endcall %}
+{% else %}
+<ul class="list">{% for r in s.user_docs %}{% call m::row(r) %}{% endcall %}{% endfor %}</ul>
+{% endif %}
+</section>
+{% endif %}
 {% endif %}
 {% if !q.is_empty() %}
 {% if !named.is_empty() %}

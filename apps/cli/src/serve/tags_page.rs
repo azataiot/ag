@@ -122,7 +122,9 @@ fn render_page(app: &App, viewer: &Viewer) -> Response {
         })
         .collect();
     render(TagsPage {
-        layout: Layout::new("Tags", vec![home_crumb(), Crumb::here("Tags")]).with_section("tags"),
+        layout: Layout::new("Tags", vec![home_crumb(), Crumb::here("Tags")])
+            .with_section("tags")
+            .headed(),
         tags,
         proposals,
         retired,
