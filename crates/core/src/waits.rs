@@ -13,6 +13,8 @@
 // All of it is best effort: where the folder takes no file, nobody is known
 // to wait, and a block ends with the turn or the next prompt. A hook that
 // does not get the lock in time cannot know who waits, so it ends no block.
+// Only the last process to leave says so without the lock: no hook comes after
+// it, and a process that comes later takes a higher number.
 
 use std::collections::HashMap;
 use std::fs::TryLockError;
@@ -30,6 +32,8 @@ const HERE: &str = "here";
 // `ps` gives whole seconds, and a clock can be set.
 const SLACK: Duration = Duration::from_secs(5);
 const LOCK_WAIT: Duration = Duration::from_secs(2);
+// The end of a session holds no agent, and its hook may take 15 s.
+const LAST_LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// What to tell the server, why when it is a block, and the number of the
 /// report.
@@ -54,7 +58,7 @@ struct Session {
 type State = (&'static str, Option<String>);
 
 impl Session {
-    fn lock(&self) -> Lock {
+    fn lock(&self, wait: Duration) -> Lock {
         let file = crate::fs_util::ensure_private_dir(&self.all).and_then(|()| {
             Ok(std::fs::OpenOptions::new()
                 .read(true)
@@ -64,7 +68,7 @@ impl Session {
                 .open(self.all.join(LAST))?)
         });
         let Ok(file) = file else { return Lock::None };
-        let until = Instant::now() + LOCK_WAIT;
+        let until = Instant::now() + wait;
         loop {
             match file.try_lock() {
                 Ok(()) => return Lock::Taken(file),
@@ -162,15 +166,16 @@ impl Waits {
     /// The process leaves the session, which is gone when no other has it
     /// open.
     pub fn leave(&self) -> Option<Report> {
-        self.turn(
-            |held| held.leave(),
-            |held, ()| {
-                Some(match held.others() {
-                    None => ("gone", None),
-                    Some(state) => held.all(state),
-                })
-            },
-        )
+        let session = self.session.as_ref();
+        let held = Held { session };
+        let lock = session.map_or(Lock::None, |s| s.lock(LAST_LOCK_WAIT));
+        held.leave();
+        let (state, note) = match held.others() {
+            None => ("gone", None),
+            Some(_) if matches!(lock, Lock::Busy) => return None,
+            Some(state) => held.all(state),
+        };
+        self.report(lock, state, note)
     }
 
     fn turn<T>(
@@ -180,15 +185,19 @@ impl Waits {
     ) -> Option<Report> {
         let session = self.session.as_ref();
         let held = Held { session };
-        let lock = session.map_or(Lock::None, Session::lock);
+        let lock = session.map_or(Lock::None, |s| s.lock(LOCK_WAIT));
         let changed = change(&held);
         if matches!(lock, Lock::Busy) {
             return None;
         }
         let (state, note) = decide(&held, changed)?;
+        self.report(lock, state, note)
+    }
+
+    fn report(&self, lock: Lock, state: &'static str, note: Option<String>) -> Option<Report> {
         let order = match lock {
             Lock::Taken(file) => next(file),
-            _ => session.and_then(|_| clock()),
+            _ => self.session.as_ref().and_then(|_| clock()),
         };
         Some(Report { state, note, order })
     }

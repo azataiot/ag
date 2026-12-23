@@ -215,6 +215,41 @@ impl Gate {
     }
 }
 
+// An address of the server where only the report of a state goes wrong: it
+// fails, or gets no answer.
+fn no_states(server: &str, hangs: bool) -> String {
+    let to = server.trim_start_matches("http://").to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let own = listener.local_addr().unwrap().to_string();
+    let base = format!("http://{own}");
+    std::thread::spawn(move || {
+        let mut open = Vec::new();
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            let request = whole_request(&mut client);
+            if request.contains("/agents/state") {
+                if hangs {
+                    open.push(client);
+                } else {
+                    let answer = "HTTP/1.1 500 Internal Server Error\r\n\
+                                  Connection: close\r\nContent-Length: 0\r\n\r\n";
+                    client.write_all(answer.as_bytes()).unwrap();
+                }
+                continue;
+            }
+            let mut server = TcpStream::connect(&to).unwrap();
+            let request = request
+                .replacen("\r\n", "\r\nConnection: close\r\n", 1)
+                .replace(&own, &to);
+            server.write_all(request.as_bytes()).unwrap();
+            let mut answer = Vec::new();
+            server.read_to_end(&mut answer).unwrap();
+            client.write_all(&answer).unwrap();
+        }
+    });
+    base
+}
+
 fn whole_request(client: &mut TcpStream) -> String {
     let mut read = Vec::new();
     let mut part = [0; 4096];
@@ -717,6 +752,91 @@ fn a_hook_that_cannot_look_ends_no_block() {
     s.prompt("and this");
     assert_eq!(s.state(), "working");
     assert_eq!(s.kept(), 0);
+}
+
+// The server marks mail as read when a hook collects it, so no later hook
+// hands it out again.
+#[test]
+fn mail_reaches_the_agent_when_its_state_does_not_reach_the_server() {
+    for event in ["stop", "session-start"] {
+        for hangs in [false, true] {
+            let s = Session::new();
+            for args in [
+                &["mail", "room", "open", "builds", "--member", "@worker"][..],
+                &["mail", "send", "--to", "@worker", "Try the cache"][..],
+            ] {
+                let bin = env!("CARGO_BIN_EXE_ag");
+                assert_ok(&s.sb.command(bin, "dev", &s.folder, args).output().unwrap());
+            }
+            let base = no_states(&s.server.as_ref().unwrap().base, hangs);
+            let began = Instant::now();
+            let input = json!({"source": "startup"});
+            let out = s.through(&base, event, input).wait_with_output().unwrap();
+            let took = began.elapsed();
+            let case = format!("{event}, hangs: {hangs}, {took:?}: {out:?}");
+            assert_ok(&out);
+            assert_ne!(stderr(&out), "", "the state arrived: {case}");
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(text.contains("Try the cache"), "{case}");
+            // Claude Code stops the hook after 15 s.
+            assert!(took < Duration::from_secs(8), "{case}");
+        }
+    }
+}
+
+// No later hook of the session can tell that it is gone.
+#[test]
+fn the_last_exit_is_told_while_another_hook_holds_the_files() {
+    for released in [true, false] {
+        let s = Session::new();
+        s.starts("startup");
+        s.prompt("go");
+        let last = std::fs::File::options()
+            .write(true)
+            .open(s.waits().join("last"))
+            .unwrap();
+        last.lock().unwrap();
+        let base = &s.server.as_ref().unwrap().base;
+        let began = Instant::now();
+        let mut end = s.through(base, "end", json!({}));
+        if released {
+            std::thread::sleep(Duration::from_secs(4));
+            assert_eq!(s.state(), "working");
+            last.unlock().unwrap();
+        }
+        assert!(end.wait().unwrap().success());
+        let took = began.elapsed();
+        assert!(took < Duration::from_secs(13), "{took:?}");
+        assert_eq!(s.state(), "gone", "released: {released}");
+        assert_eq!(s.kept(), 0);
+    }
+}
+
+#[test]
+fn an_exit_that_cannot_look_long_enough_leaves_the_other_process() {
+    let mut s = Session::new();
+    let mut other = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    s.pid = Some(other.id());
+    s.asks(None);
+    s.notified("permission_prompt");
+    s.pid = Some(std::process::id());
+    s.starts("resume");
+    let last = std::fs::File::options()
+        .write(true)
+        .open(s.waits().join("last"))
+        .unwrap();
+    last.lock().unwrap();
+    s.hook("end", json!({}));
+    assert_eq!(s.state(), "blocked");
+    last.unlock().unwrap();
+    s.pid = Some(other.id());
+    s.answered(None);
+    assert_eq!(s.state(), "working");
+    other.kill().unwrap();
+    other.wait().unwrap();
 }
 
 #[test]

@@ -1331,6 +1331,9 @@ fn ended_agents(input: &[u8]) -> Option<Vec<String>> {
 // The most time that a report may take from an agent in the middle of its
 // turn. When it is lost, the next prompt or the end of the turn tells again.
 const STEP: Duration = Duration::from_secs(2);
+// Claude Code stops a hook after 15 s and drops what it printed, so a hook
+// that has mail to hand over spends no time on a report after this.
+const HAND_OVER: Duration = Duration::from_secs(10);
 
 fn tell(remote: &Remote, report: Option<Report>, at: Option<&str>) -> Result<()> {
     match report {
@@ -1342,6 +1345,7 @@ fn tell(remote: &Remote, report: Option<Report>, at: Option<&str>) -> Result<()>
 }
 
 fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Result<Vec<String>> {
+    let began = Instant::now();
     let at = folder.to_str();
     let waits = remote.waits();
     match event {
@@ -1420,6 +1424,8 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
         Some(project) => handed(remote, &project, event),
         None => Ok(Vec::new()),
     };
+    let mail = lines.as_ref().is_ok_and(|lines| !lines.is_empty());
+    let hurried = remote.until((Instant::now() + STEP).min(began + HAND_OVER));
     // After the mail, so that none of it wakes an agent that just got it.
     let report = match event {
         HookEvent::Stop => {
@@ -1430,13 +1436,19 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
                 }
             };
             // New mail keeps the agent going.
-            let done = lines.as_ref().map_or(true, Vec::is_empty);
-            waits.free(if done { "idle" } else { "working" }, stops)
+            waits.free(if mail { "working" } else { "idle" }, stops)
         }
         _ if starts(input) => waits.free("idle", |_| {}),
         _ => None,
     };
-    tell(remote, report, at)?;
+    // The server marked the mail as read, so no later hook hands it over.
+    if mail {
+        if let Err(e) = tell(&hurried, report, at) {
+            eprintln!("ag mail: {e}");
+        }
+    } else {
+        tell(remote, report, at)?;
+    }
     lines
 }
 
