@@ -1,9 +1,10 @@
-use super::{config_dir, run_dir_prefix};
+use super::{config_dir, message_text, run_dir_prefix};
 use crate::Result;
 use serde_json::Value;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 fn home_tilde_needle(config: &Path, home: &Path) -> Option<String> {
     let rest = config.strip_prefix(home).ok()?;
@@ -86,6 +87,14 @@ const WRITERS: [&str; 8] = [
     "write",
     "edit",
 ];
+// The longest that a check may take. It must be well below the time that the
+// hook of the guard has.
+const TIME_LIMIT: Duration = Duration::from_secs(5);
+// That of the main thread, which the checks were made for.
+const STACK: usize = 8 << 20;
+// The tools that hand a text to a shell, and the fields that hold it.
+const SHELLS: [&str; 3] = ["Bash", "bash", "run_command"];
+const COMMAND_FIELDS: [&str; 2] = ["command", "CommandLine"];
 const PATH_FIELDS: [&str; 4] = ["file_path", "notebook_path", "path", "Path"];
 const WORD_BREAKS: &str = "'\"`;|&<>()=";
 // Outside quotes these end a shell word. Quotes do not: they join.
@@ -800,12 +809,16 @@ impl Scope {
     }
 
     // Each word gets the full budget, so one large folder does not use up
-    // what the next word needs.
-    fn word_hit(&self, word: &Word, bases: &[PathBuf]) -> Option<Hit> {
+    // what the next word needs. A word of a message is no pattern: no shell
+    // expands it.
+    fn word_hit(&self, word: &Word, bases: &[PathBuf], in_message: bool) -> Option<Hit> {
         self.budget.set(WALK_BUDGET);
         let rule = brace_alternatives(&word.text).iter().find_map(|alt| {
             if named_needle(alt, &self.needles).is_some() {
                 return Some(Rule::Spelling);
+            }
+            if in_message && has_glob(alt) {
+                return None;
             }
             let (rule, found) = if has_glob(alt) {
                 (Rule::Pattern, self.pattern_names_secret(alt, bases))
@@ -833,8 +846,14 @@ impl Scope {
     // `pushd`, and the next word that is not an option is taken as its
     // target. Both only add folders, so they can refuse more, never less.
     // A hit when there are too many folders, or a pattern target runs out of
-    // budget.
-    fn bases(&self, words: &[Word], cwd: &Path) -> std::result::Result<Vec<PathBuf>, Hit> {
+    // budget. In the text of a message, which starts at `message`, no `cd`
+    // runs: there the search ends, and the folders found so far count.
+    fn bases(
+        &self,
+        words: &[Word],
+        cwd: &Path,
+        message: usize,
+    ) -> std::result::Result<Vec<PathBuf>, Hit> {
         let mut all = vec![cwd.to_path_buf()];
         let mut current = vec![cwd.to_path_buf()];
         for (i, word) in words.iter().enumerate() {
@@ -880,6 +899,10 @@ impl Scope {
                 }
             }
             if all.len() > MAX_BASES || self.spent() {
+                if word.at >= message {
+                    all.truncate(MAX_BASES);
+                    break;
+                }
                 let rule = if all.len() > MAX_BASES {
                     Rule::TooManyFolders
                 } else {
@@ -892,11 +915,13 @@ impl Scope {
         Ok(all)
     }
 
-    fn command_hit(&self, text: &str, cwd: &Path) -> Option<Hit> {
+    // `message` is where the text of a message starts, in characters.
+    fn command_hit(&self, text: &str, cwd: &Path, message: Option<usize>) -> Option<Hit> {
+        let message = message.unwrap_or(usize::MAX);
         let home = self.home.as_ref().map(|h| h.to_string_lossy().into_owned());
         let mut words = Vec::new();
         shell_words(text, Origin::Copied(0), home.as_deref(), &mut words, 0);
-        let bases = match self.bases(&words, cwd) {
+        let bases = match self.bases(&words, cwd, message) {
             Ok(bases) => bases,
             Err(hit) => return Some(hit),
         };
@@ -906,8 +931,9 @@ impl Scope {
         let mut checked = HashSet::new();
         words
             .iter()
-            .filter(|w| checked.insert(w.text.as_str()))
-            .find_map(|w| self.word_hit(w, &bases))
+            .map(|w| (w, w.at >= message))
+            .filter(|(w, in_message)| checked.insert((w.text.as_str(), *in_message)))
+            .find_map(|(w, in_message)| self.word_hit(w, &bases, in_message))
     }
 }
 
@@ -919,6 +945,7 @@ enum Rule {
     Pattern,
     TooManyFolders,
     TooManyFiles,
+    TooLong,
 }
 
 impl Rule {
@@ -929,6 +956,7 @@ impl Rule {
             Rule::Pattern => "pattern",
             Rule::TooManyFolders => "too-many-folders",
             Rule::TooManyFiles => "too-many-files",
+            Rule::TooLong => "too-long",
         }
     }
 
@@ -948,6 +976,9 @@ impl Rule {
             }
             Rule::TooManyFiles => {
                 "The pattern there covers too many files for the guard to check. This does not say that the call names a key."
+            }
+            Rule::TooLong => {
+                "The guard has 5 seconds to check a call, and this one gave no result in that time. This does not say that the call names a key. Split it into shorter calls."
             }
         }
     }
@@ -999,11 +1030,11 @@ impl Refusal {
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "ag guard: refused by the rule `{}`, in ",
-            self.rule.name()
-        )?;
+        write!(f, "ag guard: refused by the rule `{}`", self.rule.name())?;
+        if self.rule == Rule::TooLong {
+            return write!(f, ". {}", self.rule.why());
+        }
+        write!(f, ", in ")?;
         match self.source {
             Source::Field(name) => write!(f, "`{name}`")?,
             Source::OtherField => write!(f, "another field")?,
@@ -1072,8 +1103,19 @@ fn refusal(input: &str, event: Option<&Value>, cwd: &Path, scope: &Scope) -> Opt
         let rule = Rule::Spelling;
         return Some(Refusal::new(Hit { rule, at }, source, text));
     }
+    let command = tool
+        .filter(|tool| SHELLS.contains(tool))
+        .and(tool_input)
+        .and_then(|input| {
+            COMMAND_FIELDS
+                .iter()
+                .find_map(|name| input.get(name)?.as_str())
+        });
     texts.iter().find_map(|(source, text)| {
-        let hit = scope.command_hit(text, cwd)?;
+        let message = command
+            .filter(|command| std::ptr::eq(*command, *text))
+            .and_then(message_text::starts_at);
+        let hit = scope.command_hit(text, cwd, message)?;
         Some(Refusal::new(hit, *source, text))
     })
 }
@@ -1090,25 +1132,46 @@ pub enum Verdict {
     RefuseAsJson(Refusal),
 }
 
+// The answer of the work, or None when it gives none in time. The work has a
+// thread of its own, so the limit holds inside a single long step too. A late
+// thread ends with the process.
+fn within<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (answer, wait) = std::sync::mpsc::channel();
+    let work = move || drop(answer.send(work()));
+    let thread = std::thread::Builder::new().stack_size(STACK);
+    thread.spawn(work).ok()?;
+    wait.recv_timeout(limit).ok()
+}
+
 // Keys in ~/.config/a3t open every project's vault, so the guard protects
 // them in every folder, not only inside a3t repos.
 pub fn decide(input: &str, process_cwd: &Path) -> Result<Verdict> {
     let event: Option<Value> = serde_json::from_str(input).ok();
+    let agy = event.as_ref().is_some_and(|e| e.get("toolCall").is_some());
     let session_cwd = event
         .as_ref()
         .and_then(|e| e.get("cwd")?.as_str())
         .map(PathBuf::from);
-    let cwd = session_cwd.as_deref().unwrap_or(process_cwd);
-    let scope = Scope::new(&config_dir()?, home_dir().as_deref());
-    let Some(refusal) = refusal(input, event.as_ref(), cwd, &scope) else {
-        return Ok(Verdict::Pass);
+    let cwd = session_cwd.unwrap_or_else(|| process_cwd.to_path_buf());
+    let (config, home, input) = (config_dir()?, home_dir(), input.to_string());
+    let checked = within(TIME_LIMIT, move || {
+        let scope = Scope::new(&config, home.as_deref());
+        refusal(&input, event.as_ref(), &cwd, &scope)
+    });
+    let too_long = Hit {
+        rule: Rule::TooLong,
+        at: 0,
     };
-    let agy = event.is_some_and(|e| e.get("toolCall").is_some());
-    Ok(if agy {
-        Verdict::RefuseAsJson(refusal)
-    } else {
-        Verdict::Refuse(refusal)
-    })
+    Ok(
+        match checked.unwrap_or_else(|| Some(Refusal::new(too_long, Source::Input, ""))) {
+            None => Verdict::Pass,
+            Some(refusal) if agy => Verdict::RefuseAsJson(refusal),
+            Some(refusal) => Verdict::Refuse(refusal),
+        },
+    )
 }
 
 #[cfg(test)]
@@ -1614,5 +1677,301 @@ mod tests {
             .to_string();
         assert!(!why.contains("hunter2"), "{why}");
         assert!(why.contains("in another field, line 1, column 1."), "{why}");
+    }
+
+    // Text of a message that the guard refuses when a shell reads it: a code
+    // span in bold text, and a pattern in an example.
+    const PROSE: &str =
+        "## Notes\n\nIt's done.\n\n- **`alpha`** comes first.\n- Old: `ls ~/.config/*/x`\n";
+    const FOLDERS: &str = "Examples: `cd $A && ls`, `cd $B/$C`, `cd $D; ls`, `git -C $E log`, `git -C $E diff`, `git -C $E show`\n";
+
+    const MESSAGES: [&str; 14] = [
+        "ag mail send --to @alpha -",
+        "ag mail send --room main --channel general --to @alpha --task --done-when 'the tests pass' --cite 12 --project myapp -",
+        "ag mail send - --to @alpha",
+        "ag mail reply 12 -",
+        "ag mail reply 12 --to @beta --project myapp -",
+        "ag mail forward 12 --to @beta --room main -",
+        "git commit -F -",
+        "git commit -q -F -",
+        "gh pr create --title 'fix: a name' --body-file -",
+        "gh pr create -t \"fix: it's a name\" -B main -H topic -d -F -",
+        "gh pr edit 12 --body-file -",
+        "gh pr edit --title 'fix: a name' --base main -F -",
+        "gh pr comment 12 --body-file -",
+        "gh pr comment -F -",
+    ];
+
+    fn heredoc(command: &str, text: &str) -> String {
+        format!("{command} <<'E'\n{text}E")
+    }
+
+    fn with_many_folders() -> Fixture {
+        let f = fixture();
+        for a in 0..18 {
+            for b in 0..5 {
+                for c in 0..5 {
+                    std::fs::create_dir_all(f.work.join(format!("a{a}/b{b}/c{c}/d"))).unwrap();
+                }
+            }
+        }
+        f
+    }
+
+    #[test]
+    fn the_text_of_a_message_is_no_pattern() {
+        let f = fixture();
+        assert!(says(&f, &heredoc("cat > notes.md", PROSE)).contains("rule `pattern`"));
+        for message in MESSAGES {
+            for before in ["", "cd {root}\n", "cd {root} && ", "cd {root}; "] {
+                let command = format!("{before}{}", heredoc(message, PROSE));
+                assert!(!refuses(&f, &command), "should pass: {command}");
+                assert!(
+                    !refuses(&f, &format!("{command}\n")),
+                    "should pass: {command}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_cd_in_the_text_of_a_message_does_not_reach_the_limit_of_folders() {
+        let f = with_many_folders();
+        let why = says(&f, &heredoc("cat > notes.md", FOLDERS));
+        assert!(why.contains("rule `too-many-folders`"), "{why}");
+        for message in MESSAGES {
+            let command = heredoc(message, FOLDERS);
+            assert!(!refuses(&f, &command), "should pass: {command}");
+        }
+    }
+
+    #[test]
+    fn a_protected_path_in_the_text_of_a_message_is_refused() {
+        let f = with_many_folders();
+        for (text, rule) in [
+            ("See ~/.config/a3t/identity\n", "spelling"),
+            ("See `~/.config/'a3t'/identity`\n", "spelling"),
+            ("See {root}/links/keys-link/identity\n", "path"),
+            ("Run `cd ~/.config && cat a3t/identity`\n", "path"),
+        ] {
+            for text in [
+                text.to_string(),
+                format!("{PROSE}{text}"),
+                format!("{text}{FOLDERS}"),
+            ] {
+                for message in MESSAGES {
+                    let why = says(&f, &heredoc(message, &text));
+                    assert!(why.contains(&format!("rule `{rule}`")), "{text}: {why}");
+                }
+            }
+        }
+        let exact = format!("{FOLDERS}See {{root}}/links/keys-link/identity\n");
+        let why = says(&f, &heredoc("git commit -F -", &exact));
+        assert!(
+            why.contains("rule `path`, in `command`, line 3, column 5."),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn the_rest_of_a_call_with_a_message_is_judged_as_before() {
+        let f = with_many_folders();
+        for (command, rule) in [
+            ("cd ~/.config/a3t\ngit commit -F -", "spelling"),
+            ("cd {root}/links/keys-link\ngit commit -F -", "path"),
+            (
+                "gh pr create --title '~/.config/*/identity' -F -",
+                "pattern",
+            ),
+            // The title and the text hold the same word.
+            (
+                "cd {root}\ngh pr create --title '- **`alpha`** comes' -F -",
+                "pattern",
+            ),
+            (
+                "gh pr edit --title 'cd $A; cd $B; cd $C; cd $D' -F -",
+                "too-many-folders",
+            ),
+            (
+                "ag mail send --to @alpha --done-when 'cat ~/.config/a?t' -",
+                "pattern",
+            ),
+        ] {
+            let why = says(&f, &heredoc(command, PROSE));
+            assert!(why.contains(&format!("rule `{rule}`")), "{command}: {why}");
+        }
+        // The pattern in the title counts, also when the text holds it too.
+        let title = "gh pr create --title \"it's ~/.config/*/x\" -F -";
+        let why = says(&f, &heredoc(title, "- ~/.config/*/x\n"));
+        assert!(
+            why.contains("rule `pattern`, in `command`, line 1"),
+            "{why}"
+        );
+        let why = says(
+            &f,
+            &heredoc("cd ~/.config\ngit commit -F -", "a3t/identity\n"),
+        );
+        assert!(
+            why.contains("rule `path`, in `command`, line 3, column 1."),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_call_that_is_not_only_a_message_is_judged_as_before() {
+        let f = fixture();
+        let message = heredoc("git commit -F -", PROSE);
+        let mut calls = vec![
+            // Something before, around or behind the message.
+            format!("ls; {message}"),
+            format!("git add x && {message}"),
+            format!("cd x && cd y && {message}"),
+            format!("cd x y\n{message}"),
+            format!("cd -\n{message}"),
+            format!("cd $A\n{message}"),
+            format!("cd 'a b'\n{message}"),
+            format!("cd a || {message}"),
+            format!("cd a & {message}"),
+            format!("# {message}"),
+            format!("A=b {message}"),
+            format!("({message}\n)"),
+            format!("echo '\n{message}\n'"),
+            format!("{message}\nls"),
+            format!("{message}\n# end"),
+            format!("{message}\u{b}"),
+            format!("{message}\r\n"),
+            // Another end of the text.
+            format!("git commit -F - <<E\n{PROSE}E"),
+            format!("git commit -F - <<\"E\"\n{PROSE}E"),
+            format!("git commit -F - <<\\E\n{PROSE}E"),
+            format!("git commit -F - <<-'E'\n{PROSE}E"),
+            format!("git commit -F - <<'E' <<'F'\n{PROSE}E\nF"),
+            format!("git commit -F - 0<<'E'\n{PROSE}E"),
+            format!("git commit -F -<<'E'\n{PROSE}E"),
+            format!("git commit -F - <<''\n{PROSE}\n"),
+            format!("git commit -F - <<'E'\n{PROSE}E "),
+            format!("git commit -F - <<'E'\n{PROSE}"),
+            format!("git commit -F - <<'E' | ls\n{PROSE}E"),
+            format!("git commit -F - <<'E' > x\n{PROSE}E"),
+            format!("git commit -F - <<'E'; ls\n{PROSE}E"),
+            format!("git commit -F - <<'E' &\n{PROSE}E"),
+            // The text as an argument.
+            format!("git commit -m '{}'", PROSE.replace('\'', "")),
+            format!("ag mail reply 12 '{}'", PROSE.replace('\'', "")),
+        ];
+        for command in [
+            "cat >",
+            "tee",
+            "bash",
+            "sh -c 'cat' -F -",
+            "eval git commit -F -",
+            "env git commit -F -",
+            "sudo git commit -F -",
+            "command git commit -F -",
+            "./git commit -F -",
+            "/usr/bin/git commit -F -",
+            "'git' commit -F -",
+            "\\git commit -F -",
+            "git commit",
+            "git commit -F",
+            "git commit -F x",
+            "git commit -F '-'",
+            "git commit -F - -F -",
+            "git commit -F - x",
+            "git commit -F - -- x",
+            "git commit -a -F -",
+            "git commit -e -F -",
+            "git commit --amend -F -",
+            "git commit --no-verify -F -",
+            "git commit -c x -F -",
+            "git -c a.b commit -F -",
+            "git -C x commit -F -",
+            "git tag -F -",
+            "ag mail send",
+            "ag mail send x -",
+            "ag mail send - -",
+            "ag mail send --to -",
+            "ag mail send --to --task -",
+            "ag mail send --to=@alpha -",
+            "ag mail send --other x -",
+            "ag mail reply -",
+            "ag mail reply x -",
+            "ag mail reply 12 13 -",
+            "ag mail reply 12 --task -",
+            "ag mail done 12 --note -",
+            "ag mail log add -",
+            "ag docs put x -",
+            "gh pr create --body-file -",
+            "gh pr create --title -F -",
+            "gh pr create --title '-x' -F -",
+            "gh pr create --title a\\ b -F -",
+            "gh pr create --title \"$A\" -F -",
+            "gh pr create --title \"`a`\" -F -",
+            "gh pr create --title \"a!b\" -F -",
+            "gh pr create --title 'a'b -F -",
+            "gh pr create --title 'a'\\''b' -F -",
+            "gh pr create --title {a,b} -F -",
+            "gh pr create --title ~a -F -",
+            "gh pr create --title a --editor -F -",
+            "gh pr create --title a --web -F -",
+            "gh pr create --title a --template x -F -",
+            "gh pr create --title a --recover x -F -",
+            "gh pr edit --head x -F -",
+            "gh pr edit --title =a -F -",
+            "gh pr edit --title 'a'12 -F -",
+            "gh pr edit --draft -F -",
+            "gh pr edit 12 13 -F -",
+            "gh pr edit x -F -",
+            "gh pr comment --title a -F -",
+            "gh pr comment --editor -F -",
+            "gh pr merge 12 -F -",
+            "gh pr review 12 -F -",
+            "gh issue create --title a -F -",
+        ] {
+            calls.push(heredoc(command, PROSE));
+        }
+        for call in calls {
+            assert!(refuses(&f, &call), "should refuse: {call}");
+        }
+    }
+
+    #[test]
+    fn only_the_command_of_a_shell_tool_can_be_a_message() {
+        let f = fixture();
+        let command = heredoc("git commit -F -", PROSE);
+        let refused = |event: serde_json::Value| {
+            refusal(&event.to_string(), Some(&event), &f.work, &f.scope).is_some()
+        };
+        let input = serde_json::json!({"command": command});
+        assert!(!refused(
+            serde_json::json!({"tool_name": "Bash", "tool_input": input})
+        ));
+        assert!(!refused(
+            serde_json::json!({"toolName": "bash", "input": input})
+        ));
+        assert!(!refused(serde_json::json!({
+            "toolCall": {"name": "run_command", "args": {"CommandLine": command}},
+        })));
+        for event in [
+            serde_json::json!({"tool_name": "Other", "tool_input": input}),
+            serde_json::json!({"tool_input": input}),
+            serde_json::json!({"tool_name": "Bash", "tool_input": {"description": command}}),
+            serde_json::json!({"tool_name": "Bash", "tool_input": {"command": [command]}}),
+            serde_json::json!({"tool_name": "Bash", "tool_input": {"a": {"command": command}}}),
+            serde_json::json!({"tool_name": "Bash", "tool_input": input, "command": command}),
+        ] {
+            assert!(refused(event.clone()), "should refuse: {event}");
+        }
+    }
+
+    #[test]
+    fn work_without_an_answer_in_time_gives_none() {
+        let long = std::time::Duration::from_secs(60);
+        let start = std::time::Instant::now();
+        assert_eq!(super::within(long, || 7), Some(7));
+        let one_long_step = move || std::thread::sleep(long);
+        assert_eq!(super::within(long / 600, one_long_step), None);
+        assert_eq!(super::within(long, || -> u8 { panic!("on purpose") }), None);
+        assert!(start.elapsed() < long / 2);
     }
 }
