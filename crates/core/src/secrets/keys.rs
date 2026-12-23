@@ -58,24 +58,41 @@ pub fn approved_signers_path() -> Result<PathBuf> {
     Ok(config_dir()?.join("approved_signers"))
 }
 
+// Whether a key file is there. A link that leads nowhere is there, and a file
+// that cannot be looked up is an error: taken as absent, either would lead to
+// a second key, and what is sealed to the first one would stop opening.
+pub(crate) fn key_file_there(file: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(file) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(Error::new(format!(
+            "cannot tell whether a key file is at {}: {e}. Make it readable for your user, then run the command again",
+            file.display()
+        ))),
+    }
+}
+
 // On macOS the machine key lives in the keychain. A key that is still a
 // file from an older a3t moves there the first time a command needs it.
 // Without a keychain (Linux) the key stays a 0600 file.
 pub fn load_identity() -> Result<Identity> {
-    let file = identity_path()?;
-    let Some(slot) = identity_slot()? else {
-        return read_identity_file(&file);
+    load_from(identity_slot()?.as_ref(), &identity_path()?)
+}
+
+fn load_from(slot: Option<&KeySlot>, file: &Path) -> Result<Identity> {
+    let Some(slot) = slot else {
+        return read_identity_file(file);
     };
     match slot.find() {
         Ok(Some(text)) => parse_identity(&text, &slot.describe()),
-        Ok(None) if file.exists() => {
+        Ok(None) if key_file_there(file)? => {
             // A failed move keeps the file, so the command still works and
             // `ag doctor` reports the key as a file. Another process may
             // have moved it meanwhile, so the keychain is read again first.
-            let _ = migrate_identity(&slot, &file);
+            let _ = migrate_identity(slot, file);
             match slot.find() {
                 Ok(Some(text)) => parse_identity(&text, &slot.describe()),
-                _ => read_identity_file(&file),
+                _ => read_identity_file(file),
             }
         }
         Ok(None) => Err(Error::new(format!(
@@ -84,17 +101,31 @@ pub fn load_identity() -> Result<Identity> {
         ))),
         // A locked keychain, as over SSH, must not hide a key that is
         // still a file.
-        Err(_) if file.exists() => read_identity_file(&file),
-        Err(e) => Err(e),
+        Err(locked) => match key_file_there(file) {
+            Ok(true) => read_identity_file(file),
+            Ok(false) => Err(locked),
+            Err(hidden) => Err(Error::new(format!("{locked}. Also, {hidden}"))),
+        },
     }
 }
 
 fn read_identity_file(path: &Path) -> Result<Identity> {
-    let text = Zeroizing::new(
-        std::fs::read_to_string(path)
-            .map_err(|_| Error::new(format!("no key at {}: run `ag key init`", path.display())))?,
-    );
+    if !key_file_there(path)? {
+        return Err(Error::new(format!(
+            "no key at {}: run `ag key init`",
+            path.display()
+        )));
+    }
+    let text =
+        Zeroizing::new(std::fs::read_to_string(path).map_err(|e| unreadable_key_file(path, &e))?);
     parse_identity(&text, &path.display().to_string())
+}
+
+fn unreadable_key_file(path: &Path, e: &std::io::Error) -> Error {
+    Error::new(format!(
+        "cannot read the key file at {}: {e}. Keep it and make it readable for your user",
+        path.display()
+    ))
 }
 
 fn parse_identity(text: &str, place: &str) -> Result<Identity> {
@@ -224,7 +255,8 @@ fn identity_slot() -> Result<Option<KeySlot>> {
 // gives back the same key. A slot that already holds another key stops the
 // move with nothing changed.
 fn migrate_identity(slot: &KeySlot, file: &Path) -> Result<String> {
-    let text = Zeroizing::new(std::fs::read_to_string(file)?);
+    let text =
+        Zeroizing::new(std::fs::read_to_string(file).map_err(|e| unreadable_key_file(file, &e))?);
     parse_identity(&text, &file.display().to_string())?;
     match slot.find()? {
         Some(existing) if existing.trim() == text.trim() => {
@@ -295,7 +327,7 @@ impl IdentityCheck {
 pub fn check_identity(with_server: bool) -> Option<IdentityCheck> {
     let places = identity_path().and_then(|file| Ok((file, identity_slot()?)));
     let check = match places {
-        Ok((file, _)) if !with_server && matches!(file.try_exists(), Ok(false)) => return None,
+        Ok((file, _)) if !with_server && matches!(key_file_there(&file), Ok(false)) => return None,
         Ok((file, slot)) => check_places(slot.as_ref(), &file),
         Err(e) => IdentityCheck {
             line: format!("machine key: {e}"),
@@ -327,22 +359,18 @@ fn check_places(slot: Option<&KeySlot>, file: &Path) -> IdentityCheck {
         differ: None,
     };
     let at = file.display();
+    let there = match key_file_there(file) {
+        Ok(there) => there,
+        Err(e) => return wrong(e.to_string()),
+    };
     let Some(slot) = slot else {
-        return fine(if file.exists() {
+        return fine(if there {
             format!("a file at {at}, as there is no keychain here")
         } else {
             "none, run `ag key init`".to_string()
         });
     };
     let place = slot.describe();
-    let there = match file.try_exists() {
-        Ok(there) => there,
-        Err(e) => {
-            return wrong(format!(
-                "cannot tell whether a key is still a file at {at}: {e}. Make its folder readable for your user, then run `ag doctor` again"
-            ));
-        }
-    };
     match (slot.find(), there) {
         (Ok(Some(_)), false) => fine(format!("in {place}")),
         (Ok(Some(stored)), true) => match std::fs::read_to_string(file).map(Zeroizing::new) {
@@ -378,33 +406,15 @@ pub fn init(machine: &str) -> Result<Vec<String>> {
     crate::fs_util::ensure_private_dir(&dir)?;
     let mut report = Vec::new();
 
-    let path = identity_path()?;
-    match identity_slot()? {
-        None if !path.exists() => {
-            write_private(
-                &path,
-                format!("{}\n", Identity::generate().to_string().expose_secret()).as_bytes(),
-            )?;
-            report.push(format!("key created at {}", path.display()));
-        }
-        None => {}
-        Some(slot) if path.exists() => report.push(migrate_identity(&slot, &path)?),
-        Some(slot) if slot.find()?.is_none() => {
-            match slot.store_checked(Identity::generate().to_string().expose_secret()) {
-                Ok(()) => report.push(format!("key created in {}", slot.describe())),
-                // Another ag stored its key between the check and the add.
-                // The keychain keeps one item per account, so use that key.
-                Err(_) if slot.find()?.is_some() => {}
-                Err(e) => return Err(e),
-            }
-        }
-        Some(_) => {}
-    }
+    report.extend(ensure_identity(
+        identity_slot()?.as_ref(),
+        &identity_path()?,
+    )?);
     // The key must load before anything is registered with it.
     load_identity()?;
 
     let signing = signing_key_path()?;
-    if !signing.exists() {
+    if !key_file_there(&signing)? {
         let out = std::process::Command::new("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-N", "", "-C"])
             .arg(format!("{machine}@a3t"))
@@ -426,6 +436,33 @@ pub fn init(machine: &str) -> Result<Vec<String>> {
         report.push(format!("signing key fingerprint: {fp}"));
     }
     Ok(report)
+}
+
+// Makes the machine key where there is none, and moves a key file into the
+// slot. Says what it did.
+fn ensure_identity(slot: Option<&KeySlot>, path: &Path) -> Result<Option<String>> {
+    let there = key_file_there(path)?;
+    Ok(match slot {
+        None if !there => {
+            write_private(
+                path,
+                format!("{}\n", Identity::generate().to_string().expose_secret()).as_bytes(),
+            )?;
+            Some(format!("key created at {}", path.display()))
+        }
+        None => None,
+        Some(slot) if there => Some(migrate_identity(slot, path)?),
+        Some(slot) if slot.find()?.is_none() => {
+            match slot.store_checked(Identity::generate().to_string().expose_secret()) {
+                Ok(()) => Some(format!("key created in {}", slot.describe())),
+                // Another ag stored its key between the check and the add.
+                // The keychain keeps one item per account, so use that key.
+                Err(_) if slot.find()?.is_some() => None,
+                Err(e) => return Err(e),
+            }
+        }
+        Some(_) => None,
+    })
 }
 
 fn ssh_public_key(line: &str) -> Result<(&str, &str)> {
@@ -707,7 +744,9 @@ mod tests {
         assert!(other.contains("-34018"), "{other}");
     }
 
-    use super::{KeySlot, check_places, migrate_identity, ssh_public_key};
+    use super::{
+        KeySlot, check_places, ensure_identity, load_from, migrate_identity, ssh_public_key,
+    };
     use age::pq::Identity;
     use age::secrecy::ExposeSecret;
     use std::path::PathBuf;
@@ -744,23 +783,86 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[test]
-    fn a_file_that_cannot_be_looked_up_is_not_an_absent_file() {
+    // Runs `with` while the folder of a key file cannot be searched.
+    fn hidden(name: &str, with: impl Fn(&KeySlot, &std::path::Path)) {
         use std::os::unix::fs::PermissionsExt;
-        let dir = scratch("hidden");
+        let dir = scratch(name);
         let folder = dir.join("config");
         std::fs::create_dir(&folder).unwrap();
         let file = folder.join("identity");
-        std::fs::write(&file, new_key()).unwrap();
+        let key = new_key();
+        std::fs::write(&file, &key).unwrap();
         let slot = KeySlot::StandIn(dir.join("keychain"));
-        slot.store(&new_key()).unwrap();
         let mode = |m| std::fs::set_permissions(&folder, PermissionsExt::from_mode(m)).unwrap();
-
         mode(0o400);
-        let found = check_places(Some(&slot), &file);
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| with(&slot, &file)));
         mode(0o700);
-        assert!(found.failed, "{}", found.line);
-        assert!(found.line.contains("cannot tell"), "{}", found.line);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), key);
+        std::fs::remove_dir_all(dir).unwrap();
+        if let Err(panic) = ran {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    #[test]
+    fn doctor_does_not_take_a_hidden_key_file_as_absent() {
+        hidden("hidden-doctor", |slot, file| {
+            for slot in [Some(slot), None] {
+                let found = check_places(slot, file);
+                assert!(found.failed, "{}", found.line);
+                assert!(found.line.contains("cannot tell"), "{}", found.line);
+            }
+        });
+    }
+
+    #[test]
+    fn a_hidden_key_file_never_leads_to_a_second_key() {
+        hidden("hidden-init", |slot, file| {
+            for with in [Some(slot), None] {
+                let err = ensure_identity(with, file).unwrap_err().to_string();
+                assert!(err.contains("cannot tell"), "{err}");
+                assert!(slot.find().unwrap().is_none(), "a second key was stored");
+            }
+        });
+    }
+
+    #[test]
+    fn a_command_says_that_it_cannot_look_up_the_key_file() {
+        hidden("hidden-load", |slot, file| {
+            for slot in [Some(slot), None] {
+                let err = load_from(slot, file).err().unwrap().to_string();
+                assert!(err.contains("cannot"), "{err}");
+                assert!(!err.contains("run `ag key init`"), "{err}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_locked_keychain_and_a_hidden_key_file_are_both_named() {
+        hidden("hidden-locked", |_, file| {
+            let locked = scratch("locked");
+            let err = load_from(Some(&KeySlot::StandIn(locked.clone())), file)
+                .err()
+                .unwrap()
+                .to_string();
+            std::fs::remove_dir_all(locked).unwrap();
+            assert!(err.contains("cannot tell"), "{err}");
+            assert!(err.contains("directory"), "{err}");
+        });
+    }
+
+    // Such as a key kept on a volume that is not mounted now.
+    #[test]
+    fn a_link_that_leads_nowhere_never_leads_to_a_second_key() {
+        let dir = scratch("dangling");
+        let file = dir.join("identity");
+        std::os::unix::fs::symlink(dir.join("volume/identity"), &file).unwrap();
+        let slot = KeySlot::StandIn(dir.join("keychain"));
+
+        let err = ensure_identity(Some(&slot), &file).unwrap_err().to_string();
+        assert!(slot.find().unwrap().is_none(), "{err}");
+        assert!(check_places(Some(&slot), &file).failed);
+        assert!(load_from(Some(&slot), &file).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -114,12 +114,13 @@ pub fn fingerprint(signer: &str) -> Result<String> {
 // This machine's signing key, as "kind blob".
 pub fn own_signer() -> Result<String> {
     let path = keys::signing_key_path()?.with_extension("pub");
-    let text = std::fs::read_to_string(&path).map_err(|_| {
-        Error::new(format!(
+    if !keys::key_file_there(&path)? {
+        return Err(Error::new(format!(
             "no signing key at {}: run `ag key init`",
             path.display()
-        ))
-    })?;
+        )));
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
     key_of(&text).ok_or_else(|| Error::new("the signing public key is malformed"))
 }
 
@@ -139,7 +140,7 @@ pub fn roots() -> Result<HashSet<String>> {
 // Signs text with this machine's signing key, in a namespace.
 pub fn sign(namespace: &str, text: &str) -> Result<String> {
     let key = keys::signing_key_path()?;
-    if !key.exists() {
+    if !keys::key_file_there(&key)? {
         return Err(Error::new(format!(
             "no signing key at {}: run `ag key init`",
             key.display()

@@ -1495,6 +1495,36 @@ fn doctor_leaves_the_keychain_alone_with_no_server_and_no_file() {
 }
 
 #[test]
+fn key_init_makes_no_new_signing_key_behind_a_link_that_leads_nowhere() {
+    let s = Sandbox::new();
+    let server = s.app_server();
+    let east = s.machine(&server, "east");
+    let signing = s.config_dir("east").join("signing");
+    let away = s.root.join("volume");
+    std::fs::create_dir(&away).unwrap();
+    std::fs::rename(&signing, away.join("signing")).unwrap();
+    std::os::unix::fs::symlink(away.join("signing"), &signing).unwrap();
+    let public = std::fs::read_to_string(signing.with_extension("pub")).unwrap();
+    std::fs::rename(away.join("signing"), away.join("elsewhere")).unwrap();
+
+    let _ = s.az("east", &s.root, &["key", "init"]);
+    assert!(
+        !away.join("signing").exists(),
+        "a second signing key was made"
+    );
+    let now = std::fs::read_to_string(signing.with_extension("pub")).unwrap();
+    assert_eq!(now, public);
+
+    let set = s.az_input("east", &east, &["secrets", "set", "API_KEY"], SECRET);
+    assert!(!set.status.success());
+    assert!(
+        !stderr(&set).contains("run `ag key init`"),
+        "{}",
+        stderr(&set)
+    );
+}
+
+#[test]
 fn key_init_removes_a_file_that_repeats_the_keychain_key() {
     let s = Sandbox::new();
     let server = s.app_server();
