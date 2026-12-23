@@ -9,7 +9,7 @@ use ag_core::server::db::{
     channel_label, log_envelope,
 };
 use ag_core::server::db::{mail_number as mail_number_of, parse_mail_number};
-use ag_core::waits::Waits;
+use ag_core::waits::{Held, Report};
 use ag_core::{Error, Result};
 use clap::Subcommand;
 use std::io::Read;
@@ -1326,28 +1326,16 @@ fn ended_agents(input: &[u8]) -> Option<Vec<String>> {
     )
 }
 
-// Tells the server a state that is not blocked, unless an agent of the
-// session still waits on its person.
-fn unblocked(remote: &Remote, waits: &Waits, state: &str, at: Option<&str>) -> Result<()> {
-    if waits.told() && waits.anyone() {
-        return Ok(());
+fn tell(
+    remote: &Remote,
+    report: Option<Report>,
+    note: Option<&str>,
+    at: Option<&str>,
+) -> Result<()> {
+    match report {
+        Some(report) => remote.set_agent_state(report.state, note, at, report.order),
+        None => Ok(()),
     }
-    remote.set_agent_state(state, None, at)?;
-    waits.untell();
-    Ok(())
-}
-
-// Only a notification says that the session is blocked: a request that a
-// rule or a hook answers has none, and its tool can run for long.
-fn blocked(remote: &Remote, waits: &Waits, note: Option<&str>, at: Option<&str>) -> Result<()> {
-    let known = waits.anyone();
-    waits.tell();
-    remote.set_agent_state("blocked", note, at)?;
-    // The answer can come while the server hears of the block.
-    if known && !waits.anyone() {
-        unblocked(remote, waits, "working", at)?;
-    }
-    Ok(())
 }
 
 fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Result<Vec<String>> {
@@ -1355,57 +1343,61 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
     let waits = remote.waits();
     match event {
         HookEvent::Asks => {
-            waits.asks(agent_of(input).flatten().as_deref(), &turn_of(input));
+            let agent = agent_of(input).flatten();
+            waits.note(|held| held.asks(agent.as_deref(), &turn_of(input)));
             return Ok(Vec::new());
         }
         // This runs after each step of an agent, so it asks the server only
         // when the step ends a block.
         HookEvent::Answered => {
-            if agent_of(input).is_some_and(|agent| waits.answered(agent.as_deref())) && waits.told()
-            {
-                unblocked(remote, &waits, "working", at)?;
+            if let Some(agent) = agent_of(input) {
+                let report = waits.goes_on(|held| held.answered(agent.as_deref()));
+                tell(remote, report, None, at)?;
             }
             return Ok(Vec::new());
         }
         HookEvent::Prompt => {
             let ended = ended_agents(input);
-            waits.at_turn(&turn_of(input), ended.is_none());
-            for agent in ended.iter().flatten() {
-                waits.answered(Some(agent));
-            }
-            unblocked(remote, &waits, "working", at)?;
+            let report = waits.free("working", |held| {
+                held.at_turn(&turn_of(input), ended.is_none());
+                for agent in ended.iter().flatten() {
+                    held.answered(Some(agent));
+                }
+            });
+            tell(remote, report, None, at)?;
             return Ok(Vec::new());
         }
+        // Only a notification says that the session is blocked: a request
+        // that a rule or a hook answers has none, and its tool can run for
+        // long.
         HookEvent::Notify => {
             match notified(input) {
                 Some(("blocked", note)) => {
-                    if note != Some(PERMISSION) {
-                        waits.dialog(&turn_of(input));
-                    }
-                    blocked(remote, &waits, note, at)?;
+                    let report = waits.blocked(|held| {
+                        if note != Some(PERMISSION) {
+                            held.dialog(&turn_of(input));
+                        }
+                    });
+                    tell(remote, report, note, at)?;
                 }
                 Some((state, _)) => {
-                    waits.answered(None);
-                    unblocked(remote, &waits, state, at)?;
+                    let report = waits.free(state, |held| {
+                        held.answered(None);
+                    });
+                    tell(remote, report, None, at)?;
                 }
                 None => {}
             }
             return Ok(Vec::new());
         }
         HookEvent::End => {
-            waits.leave();
-            remote.set_agent_state("gone", None, at)?;
+            tell(remote, waits.leave(), None, at)?;
             return Ok(Vec::new());
         }
-        HookEvent::Stop => {
-            waits.answered(None);
-            match agents_run(input) {
-                Some(true) => {}
-                Some(false) => waits.nobody(),
-                None => waits.dialog_closed(),
-            }
-        }
-        HookEvent::SessionStart => waits.sweep(),
+        HookEvent::SessionStart => waits.note(|held| {
+            held.sweep();
+        }),
+        HookEvent::Stop => {}
     }
     // A session with no name in the project reads no mail there, and has a
     // state all the same.
@@ -1414,13 +1406,30 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
         None => Ok(Vec::new()),
     };
     // After the mail, so that none of it wakes an agent that just got it.
-    let idle = match event {
-        HookEvent::Stop => lines.as_ref().map_or(true, Vec::is_empty),
-        _ => starts(input),
+    let report = match event {
+        HookEvent::Stop => {
+            let stops = |held: &Held| {
+                held.answered(None);
+                match agents_run(input) {
+                    Some(true) => {}
+                    Some(false) => held.nobody(),
+                    None => held.dialog_closed(),
+                }
+            };
+            // New mail keeps the agent going.
+            if lines.as_ref().map_or(true, Vec::is_empty) {
+                waits.free("idle", stops)
+            } else {
+                waits.goes_on(|held| {
+                    stops(held);
+                    true
+                })
+            }
+        }
+        _ if starts(input) => waits.free("idle", |_| {}),
+        _ => None,
     };
-    if idle {
-        unblocked(remote, &waits, "idle", at)?;
-    }
+    tell(remote, report, None, at)?;
     lines
 }
 

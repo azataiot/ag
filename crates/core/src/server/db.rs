@@ -747,6 +747,7 @@ const SESSION_STATE: &str = "
 ALTER TABLE sessions ADD COLUMN state TEXT;
 ALTER TABLE sessions ADD COLUMN state_note TEXT;
 ALTER TABLE sessions ADD COLUMN state_at INTEGER;
+ALTER TABLE sessions ADD COLUMN state_order INTEGER;
 ";
 
 // Each step takes the database from the version before it to its own.

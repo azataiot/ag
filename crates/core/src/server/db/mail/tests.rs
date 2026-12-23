@@ -123,7 +123,8 @@ fn a_stale_holder_gives_its_name_up_to_its_persons_next_session() {
 
     // Its own end hook said it is gone: the next session takes the name,
     // but another person's agent still cannot.
-    db.set_agent_state(&first, "gone", None, None).unwrap();
+    db.set_agent_state(&first, "gone", None, None, None)
+        .unwrap();
     let theirs = agent(&db, &bo, "claude");
     assert!(db.name_agent(&theirs, "demo", "captain").is_err());
     let taken = db.name_agent(&second, "demo", "captain").unwrap();
@@ -155,22 +156,49 @@ fn a_state_stays_with_its_session_when_the_name_moves() {
     let said = |state: &str, note: Option<&str>| (Some(state.into()), note.map(str::to_string));
 
     // Without a name too.
-    db.set_agent_state(&first, "blocked", Some("asks a question"), None)
+    db.set_agent_state(&first, "blocked", Some("asks a question"), None, None)
         .unwrap();
     assert_eq!(state(&first), said("blocked", Some("asks a question")));
     db.name_agent(&first, "demo", "captain").unwrap();
     assert_eq!(state(&first), said("blocked", Some("asks a question")));
 
-    db.set_agent_state(&first, "gone", None, None).unwrap();
+    db.set_agent_state(&first, "gone", None, None, None)
+        .unwrap();
     let second = agent(&db, &ana, "claude");
     db.name_agent(&second, "demo", "captain").unwrap();
     assert_eq!(state(&second), (None, None));
-    db.set_agent_state(&second, "idle", None, None).unwrap();
-    db.set_agent_state(&first, "working", None, None).unwrap();
+    db.set_agent_state(&second, "idle", None, None, None)
+        .unwrap();
+    db.set_agent_state(&first, "working", None, None, None)
+        .unwrap();
     assert_eq!(state(&second), said("idle", None));
     assert_eq!(state(&first), said("working", None));
     let name = db.agent_name("demo", "captain").unwrap().unwrap();
     assert_eq!(name.state.as_deref(), Some("idle"));
+}
+
+#[test]
+fn a_late_report_does_not_replace_a_newer_one() {
+    let db = Db::in_memory();
+    let ana = person(&db, "Ana");
+    let agent = agent(&db, &ana, "claude");
+    db.name_agent(&agent, "demo", "captain").unwrap();
+    for (state, order, after) in [
+        ("blocked", Some(20), "blocked"),
+        ("working", Some(10), "blocked"),
+        ("working", Some(20), "blocked"),
+        // An earlier ag gives no number.
+        ("idle", None, "idle"),
+        ("working", Some(15), "idle"),
+        ("working", Some(21), "working"),
+    ] {
+        db.set_agent_state(&agent, state, None, None, order)
+            .unwrap();
+        let session = db.session(agent.session_id().unwrap()).unwrap();
+        assert_eq!(session.state.as_deref(), Some(after), "{state} {order:?}");
+        let name = db.agent_name("demo", "captain").unwrap().unwrap();
+        assert_eq!(name.state.as_deref(), Some(after), "{state} {order:?}");
+    }
 }
 
 #[test]
@@ -935,7 +963,7 @@ fn mail_wakes_the_codex_of_its_own_room() {
     db.set_agent_wake(&second, "demo", "codex", "rex", Some("pane-beta"))
         .unwrap();
     for who in [&codex, &second] {
-        db.set_agent_state(who, "idle", None, None).unwrap();
+        db.set_agent_state(who, "idle", None, None, None).unwrap();
     }
 
     let blocks = || -> Vec<String> {

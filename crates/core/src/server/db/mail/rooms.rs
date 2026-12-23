@@ -537,6 +537,7 @@ impl Db {
         state: &str,
         note: Option<&str>,
         folder: Option<&str>,
+        order: Option<i64>,
     ) -> Result<usize> {
         let Some(session) = by.session_id() else {
             return Err(Error::invalid("only an agent session reports its state"));
@@ -555,11 +556,19 @@ impl Db {
         }
         let at = now();
         let tx = self.conn.unchecked_transaction().map_err(sql)?;
-        tx.execute(
-            "UPDATE sessions SET state = ?2, state_note = ?3, state_at = ?4 WHERE id = ?1",
-            params![session, state, note, at],
-        )
-        .map_err(sql)?;
+        // The hooks of a session number their reports. One that comes after a
+        // newer one says nothing, and one with no number always counts.
+        let newest = tx
+            .execute(
+                "UPDATE sessions SET state = ?2, state_note = ?3, state_at = ?4,
+                 state_order = COALESCE(?5, state_order)
+                 WHERE id = ?1 AND (?5 IS NULL OR state_order IS NULL OR state_order < ?5)",
+                params![session, state, note, at, order],
+            )
+            .map_err(sql)?;
+        if newest == 0 && order.is_some() {
+            return Ok(0);
+        }
         let changed = tx
             .execute(
                 "UPDATE agent_names SET state = ?2, state_note = ?3, state_at = ?4,

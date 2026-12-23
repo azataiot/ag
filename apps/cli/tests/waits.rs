@@ -6,8 +6,12 @@ mod common;
 use common::{Sandbox, TestServer, assert_ok, stderr};
 use serde_json::{Value, json};
 use std::cell::Cell;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::Output;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
 const SUB: &str = "a39ab582287388e57";
 const OTHER: &str = "aaeede5dc86fe0303";
@@ -45,7 +49,6 @@ impl Session {
     }
 
     fn ag(&self, args: &[&str], input: &Value) -> Output {
-        use std::io::Write;
         let bin = env!("CARGO_BIN_EXE_ag");
         let mut command = self.sb.command(bin, "dev", &self.folder, args);
         command
@@ -112,13 +115,122 @@ impl Session {
         self.sb.root.join("home/ag-dev/waits")
     }
 
+    // What is kept of blocks and of who waits.
+    fn marks(&self) -> Vec<PathBuf> {
+        let folders = std::fs::read_dir(self.waits()).into_iter().flatten();
+        folders
+            .filter_map(|folder| std::fs::read_dir(folder.unwrap().path()).ok())
+            .flatten()
+            .map(|file| file.unwrap().path())
+            .filter(|file| file.extension().unwrap() != "here")
+            .collect()
+    }
+
     fn kept(&self) -> usize {
-        let Ok(sessions) = std::fs::read_dir(self.waits()) else {
-            return 0;
-        };
-        sessions
-            .map(|s| std::fs::read_dir(s.unwrap().path()).unwrap().count())
-            .sum()
+        self.marks().len()
+    }
+
+    // The same hook, through another address of the server.
+    fn through(&self, base: &str, event: &str, mut input: Value) -> std::process::Child {
+        input["cwd"] = json!(self.folder);
+        input["prompt_id"] = json!(format!("turn-{}", self.turn.get()));
+        let bin = env!("CARGO_BIN_EXE_ag");
+        let args = ["mail", "hook", event];
+        let mut child = self
+            .sb
+            .command(bin, "dev", &self.folder, &args)
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_CODE_SESSION_ID", self.id)
+            .env("CLAUDE_PID", self.pid.unwrap().to_string())
+            .env("AG_SERVER_URL", base)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        child
+    }
+}
+
+// An address of the server that holds each request until it may go on.
+struct Gate {
+    base: String,
+    came: Receiver<()>,
+    go: Sender<()>,
+    done: Receiver<()>,
+}
+
+impl Gate {
+    fn new(server: &str) -> Gate {
+        let to = server.trim_start_matches("http://").to_string();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let own = listener.local_addr().unwrap().to_string();
+        let base = format!("http://{own}");
+        let (tell_came, came) = channel();
+        let (go, may_go) = channel::<()>();
+        let (tell_done, done) = channel();
+        std::thread::spawn(move || {
+            let (mut client, _) = listener.accept().unwrap();
+            let request = whole_request(&mut client);
+            assert!(request.contains("/agents/state"), "{request}");
+            tell_came.send(()).unwrap();
+            may_go.recv().unwrap();
+            let mut server = TcpStream::connect(&to).unwrap();
+            let request = request
+                .replacen("\r\n", "\r\nConnection: close\r\n", 1)
+                .replace(&own, &to);
+            server.write_all(request.as_bytes()).unwrap();
+            let mut answer = Vec::new();
+            server.read_to_end(&mut answer).unwrap();
+            let text = String::from_utf8_lossy(&answer);
+            assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+            // A hook that was killed hears no answer.
+            let _ = client.write_all(&answer);
+            tell_done.send(()).unwrap();
+        });
+        Gate {
+            base,
+            came,
+            go,
+            done,
+        }
+    }
+
+    fn holds(&self) {
+        self.came.recv_timeout(Duration::from_secs(20)).unwrap();
+    }
+
+    fn opens(&self) {
+        self.go.send(()).unwrap();
+        self.done.recv_timeout(Duration::from_secs(20)).unwrap();
+    }
+}
+
+fn whole_request(client: &mut TcpStream) -> String {
+    let mut read = Vec::new();
+    let mut part = [0; 4096];
+    loop {
+        let n = client.read(&mut part).unwrap();
+        read.extend_from_slice(&part[..n]);
+        let text = String::from_utf8(read.clone()).unwrap();
+        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+            let size = head
+                .lines()
+                .find_map(|l| {
+                    l.to_lowercase()
+                        .strip_prefix("content-length:")?
+                        .trim()
+                        .parse()
+                        .ok()
+                })
+                .unwrap_or(0);
+            if body.len() >= size {
+                return text;
+            }
+        }
+        assert!(n > 0, "the request ended early: {text}");
     }
 }
 
@@ -350,15 +462,9 @@ fn a_folder_that_takes_no_file_changes_nothing_else() {
 fn an_ordinary_step_asks_no_server() {
     let mut s = Session::new();
     s.asks(None);
-    let mut read = 0;
-    for session in std::fs::read_dir(s.waits()).unwrap() {
-        for file in std::fs::read_dir(session.unwrap().path()).unwrap() {
-            let held = std::fs::read_to_string(file.unwrap().path()).unwrap();
-            assert_eq!(held, "turn-0");
-            read += 1;
-        }
-    }
-    assert_eq!(read, 1);
+    let marks = s.marks();
+    assert_eq!(marks.len(), 1, "{marks:?}");
+    assert_eq!(std::fs::read_to_string(&marks[0]).unwrap(), "turn-0");
     s.server = None;
     s.answered(None);
     s.answered(None);
@@ -392,4 +498,49 @@ fn a_session_with_no_name_to_take_is_idle_too() {
     let input = json!({"cwd": s.folder, "source": "resume"});
     assert_ok(&s.ag(&["mail", "hook", "session-start"], &input));
     assert_eq!(idle(), 1);
+}
+
+// The report of an answer is on its way when another agent asks. It reaches
+// the server after the block, also when its hook was killed by then.
+#[test]
+fn a_late_answer_does_not_end_a_newer_block() {
+    for killed in [false, true] {
+        let s = Session::new();
+        s.prompt("go");
+        s.asks(Some(SUB));
+        s.notified("permission_prompt");
+        let gate = Gate::new(&s.server.as_ref().unwrap().base);
+        let mut late = s.through(&gate.base, "answered", of(Some(SUB)));
+        gate.holds();
+        if killed {
+            late.kill().unwrap();
+        }
+        s.asks(Some(OTHER));
+        s.notified("permission_prompt");
+        gate.opens();
+        late.wait().unwrap();
+        assert_eq!(s.state(), "blocked", "killed: {killed}");
+        s.prompt("and this");
+        assert_eq!(s.state(), "blocked", "killed: {killed}");
+        s.answered(Some(OTHER));
+        assert_eq!(s.state(), "working", "killed: {killed}");
+    }
+}
+
+#[test]
+fn a_late_block_does_not_come_back_after_the_answer() {
+    let s = Session::new();
+    s.prompt("go");
+    s.asks(Some(SUB));
+    let gate = Gate::new(&s.server.as_ref().unwrap().base);
+    let input = json!({"notification_type": "permission_prompt"});
+    let mut late = s.through(&gate.base, "notify", input);
+    gate.holds();
+    s.answered(Some(SUB));
+    assert_eq!(s.state(), "working");
+    gate.opens();
+    late.wait().unwrap();
+    assert_eq!(s.state(), "working");
+    s.hook("stop", json!({}));
+    assert_eq!(s.state(), "idle");
 }
