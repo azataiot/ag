@@ -1785,7 +1785,8 @@ fn a_refused_form_shows_its_page_with_the_whole_sidebar() {
         let (status, text) = store.sent(path, fields);
         assert_eq!(status, 303, "{path}: {text}");
     }
-    let refused: [(&str, &[(&str, &str)]); 7] = [
+    let refused: [(&str, &[(&str, &str)]); 8] = [
+        (&approve, &[("from", "inbox")]),
         (&reopen, &[]),
         ("/notes/plan", &[("text", "Late."), ("base", "stale")]),
         ("/p/demo/mail", &[("room", "fix")]),

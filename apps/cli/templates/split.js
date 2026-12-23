@@ -122,6 +122,7 @@
     var now = item(), then = item(next), same = now && then && now.dataset.item === then.dataset.item;
     if (!same) keepDraft();
     main.className = next.className;
+    ag.carry.forEach(function (f) { f(main, next); });
     patchList(next);
     if (same) patchItem(now, then);
     else {
@@ -212,6 +213,7 @@
         write(href, how.history);
         lock(false);
         place(page.main, how);
+        if (how.settle) settle();
         document.title = page.title;
         if (!wide()) window.scrollTo(0, shows(list()) ? listTop : 0);
         if (how.row && shows(list())) {
@@ -262,7 +264,7 @@
         document.title = page.title;
         // A filter of the list may hide the item that came next.
         var row = openRow(), seen = !row || row.closest("li").hidden ? list().querySelector("li:not([hidden]) > a.split-row") : null;
-        if (row && seen) open(seen.href, { history: "replace", focus: true });
+        if (row && seen) open(seen.href, { history: "replace", focus: true, settle: true });
         if (!wide()) window.scrollTo(0, 0);
         settle();
       })
@@ -325,7 +327,7 @@
   var step = ag.step;
   ag.step = function (delta) {
     if (shows(list())) return step(delta);
-    var rows = Array.prototype.slice.call(list().querySelectorAll("a.split-row"));
+    var rows = Array.prototype.slice.call(list().querySelectorAll("li:not([hidden]) > a.split-row"));
     var to = rows[rows.indexOf(openRow()) + delta];
     if (to && !loading) open(to.href, { history: "replace", focus: true });
     return true;

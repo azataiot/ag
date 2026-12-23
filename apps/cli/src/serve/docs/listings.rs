@@ -285,6 +285,7 @@ pub(in crate::serve) async fn index(
 }
 
 pub(in crate::serve) fn render_index(app: &App, viewer: &Viewer, sight: Sight) -> Response {
+    crate::serve::side::load();
     let inbox = match inbox::find(app, viewer) {
         Ok(inbox) => inbox,
         Err(e) => return app.fail_error(&e),

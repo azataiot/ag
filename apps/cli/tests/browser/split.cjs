@@ -331,6 +331,48 @@ async function check() {
       await page.waitForURL(base + "/p/demo/docs/plan");
       await page.close();
     },
+    "a filter of the Inbox": async () => {
+      // The list goes on below the last approval with a doc, which the
+      // filter hides, and the first approval comes next.
+      const [first, second, third] = await three("filter");
+      const page = await open("/");
+      const at = (id) => page.waitForFunction((key) => new URL(location.href).searchParams.get("on") === key
+        && document.querySelector(`[data-pane] [data-item="${key}"]`), "a" + id, { timeout: 5000 });
+      const holds = async (when) => {
+        assert.equal(await page.locator('[data-needs-filter="approval"]').getAttribute("aria-pressed"), "true", when + ": the filter is off");
+        assert.equal(await page.locator('.split-list li[data-reason]:not([data-reason="approval"]):visible').count(), 0, when + ": a row that the filter hides shows");
+        assert.ok(await page.locator('.split-list li[data-reason="approval"]:visible').count() > 0, when + ": no row shows");
+      };
+      await at(first);
+      await page.locator('[data-needs-filter="approval"]').click();
+      await page.locator("#a" + second + " .row").click();
+      await at(second);
+      await holds("after a click");
+      await page.keyboard.press("j");
+      await at(third);
+      await holds("after J");
+      await page.keyboard.press("a");
+      await page.keyboard.press("Enter");
+      await at(first);
+      await page.keyboard.press("a");
+      await page.keyboard.press("Enter");
+      await page.waitForTimeout(200);
+      assert.equal(await stateOf(third), "approved");
+      assert.equal(await stateOf(first), "pending", "a key for the last answer reached the next one");
+      await holds("after an answer");
+      await ready(page);
+      await same(page);
+      // On a phone J and K go past what the filter hides.
+      await page.setViewportSize(PHONE);
+      await page.keyboard.press("j");
+      await at(second);
+      await page.keyboard.press("j");
+      await page.waitForTimeout(800);
+      await at(second);
+      await page.keyboard.press("k");
+      await at(first);
+      await page.close();
+    },
     // News comes by itself beside an item, so the button that R stands for
     // is put in sight.
     "R loads the page again on the same item": async () => {
