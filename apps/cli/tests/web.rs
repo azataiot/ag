@@ -2431,8 +2431,16 @@ fn the_logo_names_ag_and_keeps_its_colour_on_hover() {
     let data = s.server_data();
     let server = on_server(&s, &data);
     let (_, page) = get(&server, "/");
-    assert!(page.contains("aria-label=\"ag home\">ag</a>"), "{page}");
-    assert!(page.contains("%3Eag%3C/text%3E"), "{page}");
+    assert!(
+        page.contains(
+            r#"aria-label="ag home"><span class="side-mark" aria-hidden="true">ag</span>"#
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"<link rel="icon" href="/icon.svg""#),
+        "{page}"
+    );
     let css_href = asset_href(&page, "/assets/style-");
     let (status, css) = get(&server, &css_href);
     assert_eq!(status, 200);
@@ -5023,7 +5031,7 @@ fn the_header_names_ag_as_the_start_page() {
     assert_eq!(status, 200);
     for page in [&start, &project] {
         assert!(
-            page.contains(r#"href="/" aria-label="ag home">ag</a>"#),
+            page.contains(r#"href="/" aria-label="ag home"><span class="side-mark""#),
             "{page}"
         );
         assert!(

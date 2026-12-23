@@ -211,6 +211,7 @@ fn render_note(
     at: Option<&str>,
     refused: Option<(StatusCode, String, String)>,
 ) -> Response {
+    super::side::load();
     let may_write = match (project, app.reach(viewer)) {
         (_, Err(e)) => return app.fail_error(&e),
         (Some(p), Ok(reach)) => reach.can(p, Level::Write),

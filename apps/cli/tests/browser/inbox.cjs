@@ -49,6 +49,7 @@ async function check() {
     const bare = await open({ viewport: { width: 1280, height: 900 }, javaScriptEnabled: false });
     assert.equal(await bare.locator('#ag_side a[href="/p/demo"]').isVisible(), true);
     assert.equal(await bare.locator('#ag_side [data-count="inbox"]').innerText(), "4");
+    assert.equal(await bare.locator('#ag_side a[href="/approvals"] [data-count]').innerText(), "1");
     await shot(bare, "wide-no-scripts");
 
     const small = await open({ viewport: phone });
@@ -112,15 +113,16 @@ async function check() {
     assert.equal(await page.locator("#needs-still").evaluate((d) => d.open), true, "the fold stays open");
 
     // Another person signs in in this tab while the counts are held back:
-    // no page shows a count of the person before.
+    // no page shows a count of the person before. The server writes Sam's
+    // own count of approvals into every page.
     assert.ok(await page.locator('#ag_side [data-count="mail"]').isVisible(), "Ana has mail");
     await page.route("**/events", () => {});
     await page.route("**/nav", () => {});
     await page.goto(base + "/?ag_token=" + other);
     const counts = page.locator("#ag_side [data-count]:visible");
-    assert.deepEqual(await counts.allInnerTexts(), [(await page.locator("#needs").innerText()).match(/\d+/)[0]]);
+    assert.deepEqual(await counts.allInnerTexts(), [(await page.locator("#needs").innerText()).match(/\d+/)[0], "1"]);
     await page.goto(base + "/work/tasks");
-    assert.deepEqual(await counts.allInnerTexts(), []);
+    assert.deepEqual(await counts.allInnerTexts(), ["1"]);
     assert.equal(await page.evaluate(() => sessionStorage.length), 0, "the tab keeps no counts");
     await page.keyboard.press("/");
     await page.locator("#a3t_find-q").fill("demo");

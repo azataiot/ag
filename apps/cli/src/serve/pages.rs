@@ -5,7 +5,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 
 pub(super) const MERMAID: &str = "/assets/mermaid-11.17.2.min.js";
-pub(super) const PIERRE: &str = "/assets/pierre-diffs-1.7.2-r1.mjs";
+pub(super) const PIERRE: &str = "/assets/pierre-diffs-1.7.2-r2.mjs";
 pub(super) async fn pierre_asset(headers: HeaderMap) -> Response {
     javascript_asset(
         headers,

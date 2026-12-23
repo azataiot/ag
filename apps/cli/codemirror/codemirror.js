@@ -15,7 +15,8 @@ export {
 } from "@codemirror/view";
 export { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 export { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
-export { syntaxHighlighting, defaultHighlightStyle, bracketMatching, indentOnInput } from "@codemirror/language";
+export { syntaxHighlighting, HighlightStyle, bracketMatching, indentOnInput } from "@codemirror/language";
+export { tags } from "@lezer/highlight";
 export { linter, lintGutter, setDiagnostics } from "@codemirror/lint";
 export { markdown } from "@codemirror/lang-markdown";
 export { yamlFrontmatter } from "@codemirror/lang-yaml";

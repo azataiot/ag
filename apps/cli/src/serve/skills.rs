@@ -437,6 +437,7 @@ fn render_hub(
     error: Option<String>,
     asked: &str,
 ) -> Response {
+    super::side::load();
     let list = match listing(app, viewer, &query.at, &query.q, None) {
         Ok(list) => list,
         Err(response) => return response,

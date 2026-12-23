@@ -4,6 +4,11 @@ use ag_core::comments::{Reply, Round, Thread};
 use ag_core::docs::Route;
 use ag_core::secrets::stamp;
 
+// The colors of --bg and --ink in style.css, for the files that cannot read a
+// variable of it: the app icon, the manifest and the browser's own frame.
+pub const PAPER: &str = "#FFFCF0";
+pub const INK: &str = "#100F0F";
+
 pub struct Crumb {
     pub label: String,
     pub href: Option<String>,
@@ -45,6 +50,18 @@ pub struct Layout {
     // The sidebar's Inbox count on the page that knows it, and empty when
     // nothing waits.
     pub inbox: Option<String>,
+}
+
+// How the sidebar writes a count: empty for none, and "!" for one that is not
+// known. base.js writes it the same.
+pub fn side_count(count: usize, partial: bool) -> String {
+    match (count, partial) {
+        (0, false) => String::new(),
+        (0, true) => "!".to_string(),
+        (n, _) if n > 99 => "99+".to_string(),
+        (n, false) => n.to_string(),
+        (n, true) => format!("{n}+"),
+    }
 }
 
 // Set once when `ag server start` starts, before any page.
@@ -91,8 +108,8 @@ impl Layout {
         }
         let under = match self.section {
             "tasks" | "sessions" | "runs" => "work",
-            "secrets" | "notifications" | "admin" | "approvals" | "tags" | "legacy"
-            | "feedback" | "ui-feedback" => "settings",
+            "secrets" | "notifications" | "admin" | "tags" | "legacy" | "feedback"
+            | "ui-feedback" => "settings",
             _ => return None,
         };
         (under == link).then_some("true")
@@ -104,20 +121,14 @@ impl Layout {
     }
 
     // The count of what waits for the viewer, in the title and the sidebar.
-    // A `partial` one says that more may wait. base.js writes it the same.
+    // A `partial` one says that more may wait.
     pub fn with_inbox(mut self, count: usize, partial: bool) -> Self {
         self.title_prefix = match (count, partial) {
             (0, _) => String::new(),
             (n, false) => format!("({n}) "),
             (n, true) => format!("({n}+) "),
         };
-        self.inbox = Some(match (count, partial) {
-            (0, false) => String::new(),
-            (0, true) => "!".to_string(),
-            (n, _) if n > 99 => "99+".to_string(),
-            (n, false) => n.to_string(),
-            (n, true) => format!("{n}+"),
-        });
+        self.inbox = Some(side_count(count, partial));
         self
     }
 
@@ -857,6 +868,13 @@ pub fn grid(rows: Vec<Vec<String>>) -> (Vec<Cell>, Vec<Vec<Cell>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_paper_and_the_ink_are_the_ones_of_the_stylesheet() {
+        let css = include_str!("../templates/style.css");
+        assert!(css.contains(&format!("--bg: {PAPER};")));
+        assert!(css.contains(&format!("--ink: {INK};")));
+    }
 
     #[test]
     fn a_handoff_has_its_own_colour() {
