@@ -178,11 +178,11 @@ pub fn guard() -> Result<Outcome> {
                 (vec![], 2)
             }
         },
-        guard::Verdict::Refuse => {
-            eprintln!("{}", guard::MESSAGE);
+        guard::Verdict::Refuse(refusal) => {
+            eprintln!("{refusal}");
             (vec![], 2)
         }
-        guard::Verdict::RefuseAsJson => (vec![guard::deny_as_json()], 0),
+        guard::Verdict::RefuseAsJson(refusal) => (vec![guard::deny_as_json(&refusal)], 0),
     };
     Ok(Outcome { lines, code })
 }
