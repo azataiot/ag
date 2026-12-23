@@ -81,7 +81,7 @@
   function projectNames() {
     return Array.prototype.map.call(projectList.querySelectorAll(".side-text"), function (el) { return el.textContent; });
   }
-  function drawProjects(projects) {
+  function drawProjects(projects, marks) {
     if (!projectList) return;
     var shown = projectNames();
     if (projects.length && shown.join("/") === projects.join("/")) return;
@@ -94,23 +94,26 @@
       return;
     }
     projects.forEach(function (name, i) {
-      var li = document.createElement("li"), a = document.createElement("a"), label = document.createElement("span"), count = document.createElement("span");
+      var li = document.createElement("li"), a = document.createElement("a"), dot = document.createElement("span"), label = document.createElement("span"), count = document.createElement("span");
       a.className = "side-link";
       a.href = "/p/" + encodeURIComponent(name);
       a.title = i < 9 ? name + " (G " + (i + 1) + ")" : name;
       if (here(name)) a.setAttribute("aria-current", "page");
+      dot.className = "side-dot " + marks[i].tone;
+      dot.setAttribute("aria-hidden", "true");
+      dot.textContent = marks[i].initial;
       label.className = "side-text";
       label.dir = "auto";
       label.textContent = name;
       count.className = "side-count attn";
       count.title = "What waits for you in this project";
       count.hidden = true;
-      a.appendChild(label); a.appendChild(count);
+      a.appendChild(dot); a.appendChild(label); a.appendChild(count);
       li.appendChild(a); projectList.appendChild(li);
     });
   }
   // How a count reads: one that may be too low ends in "+", and "!" stands
-  // for one that is not known, as the server writes the Inbox count.
+  // for one that is not known, as the server writes the counts.
   function counted(n, partial) { return n > 99 ? "99+" : partial ? (n ? n + "+" : "!") : String(n); }
   // What waits in each project, in the order of the list.
   function drawWaits(projects, waits, unsure) {
@@ -132,7 +135,7 @@
   }
   function took(nav) {
     ag.nav = nav;
-    drawProjects(nav.projects || []);
+    drawProjects(nav.projects || [], nav.marks || []);
     drawWaits(nav.projects || [], nav.waits || {}, nav.unsure || []);
     drawCounts(nav.counts);
     listeners.forEach(function (f) { f(nav); });

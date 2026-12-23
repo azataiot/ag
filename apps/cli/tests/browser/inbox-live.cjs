@@ -95,6 +95,7 @@ async function check() {
     const count = page.locator('#ag_side-projects a[href="/p/demo"] .side-count');
     await count.waitFor({ state: "visible", timeout: 10000 });
     assert.equal(await count.innerText(), "!");
+    assert.equal(await page.locator('#ag_side [data-count="approvals"]').innerText(), "!");
     await page.close();
   };
   const stream = async () => {
@@ -103,6 +104,24 @@ async function check() {
     assert.match(await page.locator("main").innerText(), /Nothing waits for you/);
     await page.close();
     await late("/events", "deploy the site");
+  };
+  // The sidebar's count of approvals follows each write on a page that is
+  // not a list of them, and no zero shows.
+  const counted = async () => {
+    const page = await open();
+    await enter(page, "/settings");
+    const count = page.locator('#ag_side [data-count="approvals"]');
+    await page.waitForFunction(() => window.agConsole.nav.counts);
+    const before = await count.isVisible() ? Number(await count.innerText()) : 0;
+    const id = await ask("ship the docs");
+    const reads = (n) => page.waitForFunction((n) => {
+      const el = document.querySelector('#ag_side [data-count="approvals"]');
+      return el.hidden ? n === 0 : el.textContent === String(n);
+    }, n, { timeout: 10000 });
+    await reads(before + 1);
+    await deny(id);
+    await reads(before);
+    await page.close();
   };
   const waits = (id) => 'section[aria-labelledby="open"] li#a' + id;
   // Opens Approvals with one question that waits. With `held`, the first
@@ -285,7 +304,7 @@ async function check() {
     }
   };
   const parts = {
-    late: { calm, fragment, silent, stream, asking },
+    late: { calm, fragment, silent, stream, asking, counted },
     partial: { partial },
     draft: {
       "late note": draft(true, ...note),

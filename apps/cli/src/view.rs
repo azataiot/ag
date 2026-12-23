@@ -47,6 +47,18 @@ pub struct Layout {
     pub inbox: Option<String>,
 }
 
+// How the sidebar writes a count: empty for none, and "!" for one that is not
+// known. base.js writes it the same.
+pub fn side_count(count: usize, partial: bool) -> String {
+    match (count, partial) {
+        (0, false) => String::new(),
+        (0, true) => "!".to_string(),
+        (n, _) if n > 99 => "99+".to_string(),
+        (n, false) => n.to_string(),
+        (n, true) => format!("{n}+"),
+    }
+}
+
 // Set once when `ag server start` starts, before any page.
 static LEGACY_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -91,8 +103,8 @@ impl Layout {
         }
         let under = match self.section {
             "tasks" | "sessions" | "runs" => "work",
-            "secrets" | "notifications" | "admin" | "approvals" | "tags" | "legacy"
-            | "feedback" | "ui-feedback" => "settings",
+            "secrets" | "notifications" | "admin" | "tags" | "legacy" | "feedback"
+            | "ui-feedback" => "settings",
             _ => return None,
         };
         (under == link).then_some("true")
@@ -104,20 +116,14 @@ impl Layout {
     }
 
     // The count of what waits for the viewer, in the title and the sidebar.
-    // A `partial` one says that more may wait. base.js writes it the same.
+    // A `partial` one says that more may wait.
     pub fn with_inbox(mut self, count: usize, partial: bool) -> Self {
         self.title_prefix = match (count, partial) {
             (0, _) => String::new(),
             (n, false) => format!("({n}) "),
             (n, true) => format!("({n}+) "),
         };
-        self.inbox = Some(match (count, partial) {
-            (0, false) => String::new(),
-            (0, true) => "!".to_string(),
-            (n, _) if n > 99 => "99+".to_string(),
-            (n, false) => n.to_string(),
-            (n, true) => format!("{n}+"),
-        });
+        self.inbox = Some(side_count(count, partial));
         self
     }
 

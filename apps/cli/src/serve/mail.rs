@@ -686,7 +686,7 @@ fn message_row(
 }
 
 // "@codex" as "C", for the mark beside a message.
-fn initial(author: &str) -> String {
+pub(super) fn initial(author: &str) -> String {
     author
         .trim_start_matches('@')
         .chars()
@@ -695,7 +695,7 @@ fn initial(author: &str) -> String {
         .unwrap_or_else(|| "?".to_string())
 }
 
-// The same colour for a name everywhere, as the sidebar gives projects.
+// The same colour for a name everywhere, a project's in the sidebar too.
 pub(super) fn tone(name: &str) -> &'static str {
     const TONES: [&str; 7] = ["k0", "k1", "k2", "k3", "k4", "k5", "k6"];
     let mut h: i32 = 0;

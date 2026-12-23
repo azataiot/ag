@@ -364,6 +364,73 @@ fn every_page_is_at_most_two_steps_from_the_sidebar() {
     }
 }
 
+fn side(html: &str) -> &str {
+    &html[html.find("<aside").unwrap()..html.find("</aside>").unwrap()]
+}
+
+#[test]
+fn approvals_is_an_item_of_the_main_menu_right_below_the_inbox() {
+    let store = Store::full();
+    let (_, html) = store.page("/approvals");
+    let menu = side(&html).split("</div>").nth(1).unwrap();
+    assert_eq!(links(menu), ["/", "/approvals", "/work", "/mail"]);
+    let marked: Vec<&str> = side(&html)
+        .split("<a ")
+        .filter(|a| a.split('>').next().unwrap().contains("aria-current"))
+        .flat_map(|a| a.split('"').skip_while(|w| !w.ends_with("href=")).nth(1))
+        .collect();
+    assert_eq!(marked, ["/approvals"], "one item is the page");
+    let (_, settings) = store.page("/settings");
+    let main = &settings[settings.find("<main").unwrap()..];
+    assert!(!main.contains(r#"href="/approvals""#), "{main}");
+}
+
+#[test]
+fn every_item_of_the_sidebar_has_its_icon_or_its_letter() {
+    let store = Store::full();
+    let (_, html) = store.page("/");
+    let mut icons = std::collections::HashSet::new();
+    for item in side(&html).split(r#"<a class="side-link""#).skip(1) {
+        let item = &item[..item.find("</a>").unwrap()];
+        let start = &item[item.find('>').unwrap() + 1..];
+        if item.contains(r#"href="/p/"#) {
+            let name = links(item)[0].strip_prefix("/p/").unwrap();
+            let letter = name[..1].to_uppercase();
+            assert!(start.starts_with(r#"<span class="side-dot k"#), "{item}");
+            assert!(start.contains(&format!(">{letter}</span>")), "{item}");
+        } else {
+            assert!(start.starts_with("<svg "), "{item}");
+            let icon = &start[..start.find("</svg>").unwrap()];
+            assert!(icons.insert(icon.to_string()), "an icon twice: {item}");
+        }
+    }
+    assert_eq!(icons.len(), 9);
+}
+
+// The letter marks are too small to count as large text.
+#[test]
+fn every_letter_mark_has_the_contrast_of_small_text() {
+    let css = include_str!("../templates/style.css");
+    let light = |name: &str| {
+        let hex = css.split(&format!("  --{name}: #")).nth(1).unwrap();
+        let part = |at: usize| {
+            let v = f64::from(u8::from_str_radix(&hex[at..at + 2], 16).unwrap()) / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(0) + 0.7152 * part(2) + 0.0722 * part(4)
+    };
+    let marks = (0..7).map(|k| (format!("k{k}"), format!("k{k}-bg")));
+    for (ink, paper) in marks.chain([("on-ink".into(), "ink".into())]) {
+        let (a, b) = (light(&ink), light(&paper));
+        let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        assert!(ratio >= 4.5, "--{ink} on --{paper}: {ratio:.2}");
+    }
+}
+
 // The start page listed the docs before the Docs page did, and its links to
 // older ones may be kept.
 #[test]

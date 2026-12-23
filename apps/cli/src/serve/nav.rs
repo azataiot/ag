@@ -3,6 +3,7 @@
 // waits on it. Each tab then holds one event stream, which sends the
 // sidebar again when it changes and tells a live page to patch its rows.
 
+use super::side::Mark;
 use super::{App, Shared, Viewer, blocking, inbox};
 use ag_core::server::db::{Level, RunFilter, TaskFilter, TaskState};
 use axum::extract::State;
@@ -24,6 +25,8 @@ const SETTLE: Duration = Duration::from_millis(300);
 #[derive(Serialize, PartialEq)]
 struct Nav {
     projects: Vec<String>,
+    // The mark of each project, in their order.
+    marks: Vec<Mark>,
     // How much waits for the viewer in each project that has some.
     waits: BTreeMap<String, usize>,
     // The projects where more may wait, since a source could not be read.
@@ -102,6 +105,7 @@ fn find(app: &App, viewer: &Viewer) -> ag_core::Result<Nav> {
     Ok(Nav {
         waits: inbox.by_project(),
         unsure: inbox.unsure,
+        marks: inbox.projects.iter().map(|p| Mark::of(p)).collect(),
         projects: inbox.projects,
         counts,
     })

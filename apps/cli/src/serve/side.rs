@@ -1,12 +1,13 @@
-// The sidebar's projects, which the server writes into every page, so the
-// list is there before the page's script runs, and without one. They are
-// read once for each request, when its sender is known, and travel with
-// the request to where its page is laid out.
+// The sidebar's projects and its count of approvals, which the server writes
+// into every page, so they are there before the page's script runs, and
+// without one. They are read once for each request, when its sender is known,
+// and travel with the request to where its page is laid out.
 
 use super::identity::{ServerMode, Viewer};
 use ag_core::server::Actor;
 use ag_core::{Home, docs};
 use axum::http::Uri;
+use serde::Serialize;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -18,13 +19,33 @@ pub(crate) struct Side {
     // The state of the server before the page was read, or empty when it is
     // not known. A page that hears of another one fetches itself again.
     pub(crate) state: String,
+    // The questions that the viewer may decide, as the sidebar writes a
+    // count, or none on a page that did not read them.
+    pub(crate) approvals: Option<String>,
 }
 
 pub(crate) struct SideProject {
     pub(crate) name: String,
     pub(crate) title: String,
+    pub(crate) mark: Mark,
     // The page is one of this project's.
     pub(crate) here: bool,
+}
+
+// The letter and the color that stand for a project.
+#[derive(Serialize, PartialEq)]
+pub(crate) struct Mark {
+    pub(crate) initial: String,
+    pub(crate) tone: &'static str,
+}
+
+impl Mark {
+    pub(super) fn of(project: &str) -> Mark {
+        Mark {
+            initial: super::mail::initial(project),
+            tone: super::mail::tone(project),
+        }
+    }
 }
 
 tokio::task_local! {
@@ -61,7 +82,20 @@ pub(super) fn of(home: &Home, mode: &ServerMode, actor: &Actor, uri: &Uri) -> Si
             eprintln!("ag: cannot read the state of the server: {e}");
             String::new()
         });
-    let read = docs::projects(home).and_then(|all| Ok(mode.reach(actor)?.readable(all)));
+    let reach = mode.reach(actor);
+    let waiting = reach
+        .as_ref()
+        .map_err(ToString::to_string)
+        .and_then(|reach| {
+            let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
+            super::approvals::to_decide(&db, reach, actor).map_err(|e| e.to_string())
+        })
+        .inspect_err(|e| eprintln!("ag: cannot count the approvals for the sidebar: {e}"));
+    let approvals = Some(crate::view::side_count(
+        waiting.as_ref().map_or(0, Vec::len),
+        waiting.is_err(),
+    ));
+    let read = docs::projects(home).and_then(|all| Ok(reach?.readable(all)));
     let projects = match read {
         Ok(projects) => projects,
         Err(e) => {
@@ -69,6 +103,7 @@ pub(super) fn of(home: &Home, mode: &ServerMode, actor: &Actor, uri: &Uri) -> Si
             return Side {
                 failed: true,
                 state,
+                approvals,
                 ..Side::default()
             };
         }
@@ -78,6 +113,7 @@ pub(super) fn of(home: &Home, mode: &ServerMode, actor: &Actor, uri: &Uri) -> Si
         known: true,
         failed: false,
         state,
+        approvals,
         projects: projects
             .into_iter()
             .enumerate()
@@ -87,6 +123,7 @@ pub(super) fn of(home: &Home, mode: &ServerMode, actor: &Actor, uri: &Uri) -> Si
                 } else {
                     name.clone()
                 },
+                mark: Mark::of(&name),
                 here: here.as_deref() == Some(name.as_str()),
                 name,
             })

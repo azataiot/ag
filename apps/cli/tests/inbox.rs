@@ -148,7 +148,11 @@ fn row<'a>(html: &'a str, holds: &str) -> &'a str {
 
 // The Inbox count that the sidebar's markup holds, or none when it hides.
 fn side_count(html: &str) -> Option<&str> {
-    let from = html.find(r#"data-count="inbox""#).expect(html);
+    count_of(html, "inbox")
+}
+
+fn count_of<'a>(html: &'a str, item: &str) -> Option<&'a str> {
+    let from = html.find(&format!(r#"data-count="{item}""#)).expect(html);
     let tag = &html[from..];
     let (attributes, rest) = tag.split_once('>').unwrap();
     (!attributes.contains("hidden")).then(|| &rest[..rest.find('<').unwrap()])
@@ -954,6 +958,46 @@ fn an_approval_waits_only_on_those_who_may_decide_it() {
     assert!(rows(&store.inbox_of(&store.sam)).is_empty());
     let (_, seen) = page_as(&store.server, "/approvals", &store.sam);
     assert!(seen.contains("production"), "Sam sees it: {seen}");
+}
+
+// Every page is laid out with the count, so it is there without scripts.
+#[test]
+fn every_page_counts_the_approvals_that_its_reader_may_decide() {
+    let store = Store::new(|_| ());
+    let agent = session(&store.server, &store.ana, "claude");
+    let pages = ["/", "/work", "/approvals", "/settings", "/p/demo"];
+    for path in pages {
+        assert_eq!(count_of(&store.page(path), "approvals"), None, "{path}");
+    }
+    store.ask(&agent, json!({"kind": "secret", "subject": "production"}));
+    for path in pages {
+        assert_eq!(
+            count_of(&store.page(path), "approvals"),
+            Some("1"),
+            "{path}"
+        );
+        let (_, theirs) = page_as(&store.server, path, &store.sam);
+        assert_eq!(count_of(&theirs, "approvals"), None, "{path} of Sam");
+    }
+    store.mail("The build is green");
+    let html = store.inbox();
+    assert_eq!(side_count(&html), Some("2"), "the Inbox counts both");
+    assert_eq!(count_of(&html, "approvals"), Some("1"));
+    assert_eq!(store.nav(&store.ana)["approvals"], 1);
+}
+
+#[test]
+fn approvals_that_cannot_be_read_are_not_a_zero_in_the_sidebar() {
+    let store = Store::new(|_| ());
+    lose(&store.server.data.join("server.sqlite"), "approvals");
+    for path in ["/", "/settings", "/p/demo"] {
+        assert_eq!(
+            count_of(&store.page(path), "approvals"),
+            Some("!"),
+            "{path}"
+        );
+    }
+    assert_eq!(store.nav(&store.ana)["approvals"], Value::Null);
 }
 
 #[test]

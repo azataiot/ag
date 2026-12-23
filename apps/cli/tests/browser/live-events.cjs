@@ -1,11 +1,13 @@
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 
 // Signs in, opens the docs page, writes a doc through the API from outside the
 // page, and sees the page take the new row from its event stream without
 // a reload, saying so to a screen reader.
 async function check() {
-  const [base, token] = process.argv.slice(2);
+  const [base, token, data] = process.argv.slice(2);
   const launchOpts = process.env.CHROME_CHANNEL === "bundled"
     ? {}
     : { channel: process.env.CHROME_CHANNEL || "chrome" };
@@ -35,6 +37,37 @@ async function check() {
     assert.equal(await page.evaluate(() => window.__sameLoad), true, "the page reloaded");
     assert.match(await page.locator("#ag_said").innerText(), /updated/);
     assert.equal(await page.locator("#ag_fresh").isHidden(), true);
+
+    // A project that comes while the page is open gets the mark that the
+    // server gives it on the next page, and so do the ones around it.
+    const marks = () => page.locator("#ag_side-projects a").evaluateAll((all) => all.map((a) => {
+      const mark = a.firstElementChild;
+      return [a.getAttribute("href"), mark.className, mark.textContent, mark.getAttribute("aria-hidden")];
+    }));
+    for (const name of ["zinc", "9-lives"]) {
+      fs.mkdirSync(path.join(data, "projects", name, "docs"), { recursive: true });
+      const made = await fetch(base + "/api/v1/p/" + name + "/docs/first", {
+        method: "PUT",
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "# First\n", base: "new" }),
+      });
+      assert.ok(made.ok, name + ": " + made.status);
+      await page.waitForSelector('#ag_side-projects a[href="/p/' + name + '"]', { timeout: 15000 });
+    }
+    assert.equal(await page.evaluate(() => window.__sameLoad), true, "the page reloaded");
+    const drawn = await marks();
+    assert.equal(drawn.length, 3);
+    await page.reload();
+    assert.deepEqual(drawn, await marks());
+
+    // The icon of the page you are on has the accent color, and no other.
+    const accent = await page.locator("#ag_side .side-link:has(> svg)").evaluateAll((all) => {
+      const probe = document.body.appendChild(document.createElement("i"));
+      probe.style.color = "var(--accent)";
+      const color = getComputedStyle(probe).color;
+      return all.filter((a) => getComputedStyle(a.querySelector("svg")).color === color).map((a) => a.getAttribute("href"));
+    });
+    assert.deepEqual(accent, ["/search"]);
     assert.deepEqual(failures, []);
   } finally {
     await browser.close();

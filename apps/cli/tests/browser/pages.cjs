@@ -46,7 +46,7 @@ function look({ phone, controls }) {
   const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   while (texts.nextNode()) {
     const el = texts.currentNode.parentElement;
-    if (!texts.currentNode.textContent.trim() || !seen(el) || el.closest("script, style, noscript, .cm-editor, .sep, [aria-hidden=true], :disabled, .mail-off")) continue;
+    if (!texts.currentNode.textContent.trim() || !seen(el) || el.closest("script, style, noscript, .cm-editor, .sep, [aria-hidden=true]:not(.side-dot, .side-mark), :disabled, .mail-off")) continue;
     const ink = rgba(getComputedStyle(el).color), paper = ground(el);
     if (!ink || !paper || ink[3] < 1) continue;
     const [a, b] = [light(ink.slice(0, 3)), light(paper.slice(0, 3))].sort((x, y) => y - x);

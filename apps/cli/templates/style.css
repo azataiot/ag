@@ -282,10 +282,12 @@ a:hover { color: var(--accent-ink); }
   .side { width: min(300px, 86vw); }
 }
 :root:not([data-scripts]) :is(button.side-close, .side-more, [data-needs-filter]) { display: none; }
-/* The place below the name is for the project selector. */
-.side-head { flex: none; display: flex; align-items: center; justify-content: space-between; height: 54px; margin-bottom: 52px; padding-left: var(--s-4); }
-.side-brand { color: var(--ink); font: 750 19px/20px var(--sans); letter-spacing: -0.02em; padding: 12px 0; }
+.side-head { flex: none; display: flex; align-items: center; justify-content: space-between; height: 54px; margin-bottom: var(--s-2); padding-left: var(--s-4); }
+.side-brand { display: flex; align-items: center; gap: 10px; min-height: var(--touch); color: var(--ink); }
 .side-brand:hover { color: var(--ink); }
+.side-mark { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius); background: var(--ink); color: var(--on-ink); font: 700 13px/1 var(--sans); letter-spacing: -0.02em; }
+.side-name { display: flex; align-items: baseline; gap: 6px; font: 700 16px/1 var(--sans); letter-spacing: -0.01em; }
+.side-name small { color: var(--muted); font: 500 13px/1 var(--sans); letter-spacing: 0; }
 .side-close { flex: none; display: inline-flex; align-items: center; min-height: var(--touch); padding: 0 10px; background: none; color: var(--accent); font: 600 14.5px/1 var(--sans); }
 button.side-close:hover { background: none; color: var(--accent-ink); }
 @media (min-width: 900px) { .side-close { display: none; } }
@@ -293,7 +295,7 @@ button.side-close:hover { background: none; color: var(--accent-ink); }
 .side-link {
   display: flex;
   align-items: center;
-  gap: var(--s-2);
+  gap: 10px;
   min-height: 32px;
   padding: var(--s-1) var(--s-3) var(--s-1) var(--s-4);
   border-radius: 7px;
@@ -303,6 +305,9 @@ button.side-close:hover { background: none; color: var(--accent-ink); }
 .side-nav .side-link { min-height: 34px; font-size: 15px; }
 .side-link:hover { background: var(--sunk); color: var(--ink); }
 .side-link[aria-current] { background: var(--here); font-weight: 650; }
+.side-link > svg { flex: none; width: 18px; height: 18px; color: var(--muted); }
+.side-link[aria-current] > svg { color: var(--accent); }
+.side-dot { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; font: 700 11px/1 var(--sans); }
 /* A page of one section in one project marks both, and one of them is lit. */
 .side:has(:is(.side-nav, .side-foot, .side-group[role]) [aria-current]) .side-projects [aria-current]:not(:hover) { background: none; }
 .side-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -323,7 +328,6 @@ button.side-close:hover { background: none; color: var(--accent-ink); }
 .side-more { flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px; min-height: 32px; padding: 0; background: none; color: var(--muted); }
 .side-more:hover { background: var(--sunk); color: var(--ink); }
 .side-more svg { width: 18px; height: 18px; }
-@media (max-width: 899.98px) { .side-head { margin-bottom: var(--s-4); } }
 @media (max-width: 899.98px), (pointer: coarse) {
   .side-link, .side-nav .side-link { min-height: var(--touch); }
   .side-more { width: var(--touch); height: var(--touch); }

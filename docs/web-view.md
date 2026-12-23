@@ -34,12 +34,13 @@ In **Viewer options** (⋯ at the foot of the sidebar), enable **UI review mode*
 
 Every page has a sidebar with these entries:
 
-- **Inbox**: what waits for you, with the count.
+- **Inbox**: what waits for you, approvals too, with the count.
+- **Approvals**: the questions of agents, with the count of those that you may answer. A `!` in place of the count says that the server could not read them.
 - **Work**: who works on what, in the views Overview, Tasks, Sessions and Runs.
 - **Mail**: your mail, with the count of unread messages.
 - **Projects**: each project that you can read, with the count of what waits for you in it.
 - **Library**: Docs, Skills, Notes and Memory.
-- **Settings**: a page of links to each other page, such as Approvals, Tags, Feedback and Notifications.
+- **Settings**: a page of links to each other page, such as Secrets, Tags, Feedback and Notifications.
 
 Press `\` to hide the sidebar. The menu button at the top left then brings it back, and the choice stays in the browser. On a narrow screen the sidebar opens from the menu button, without scripts too. The three dots at its foot open **Viewer options**: UI review mode, **Hide the sidebar** and **Keyboard shortcuts**. A doc shows its comments beside the text when there is room. If there is not, they open in place of the doc, and hiding the sidebar can make the room.
 
