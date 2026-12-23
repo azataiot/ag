@@ -17,6 +17,26 @@
 * An agent's session can no longer set an approved doc back to `draft`, `in_discussion` or `awaiting_approval`, or drop its status line, through `ag docs status`, the `set_doc_status` tool, the state call or a doc write. The refusal says to keep `approved` and set `work`. `declined` and `superseded` stay open, and the person reopens a doc with their own token.
 * An approved doc's page has a Reopen button for its owner. It moves the doc back to `in_discussion` and sends the agents a round that takes the approval back, so no agent can set the doc `approved` again: only a new Approve does. `ag docs status <doc> in_discussion` run with the owner's own token does the same.
 
+## [0.32.0](https://github.com/azataiot/ag/compare/v0.31.0...v0.32.0) (2026-12-23)
+
+
+### Features
+
+* **doctor:** fail when a Mac still has its key in a file ([#227](https://github.com/azataiot/ag/issues/227)) ([163d654](https://github.com/azataiot/ag/commit/163d65452bbaf350606943d1f2a119d2777dda19))
+* **mail:** end a block when the person has answered ([#228](https://github.com/azataiot/ag/issues/228)) ([bfe23a4](https://github.com/azataiot/ag/commit/bfe23a43ee6d07501274bccc8301ebe7a0058239))
+* **server:** import the git history into SQLite ([#230](https://github.com/azataiot/ag/issues/230)) ([4f87139](https://github.com/azataiot/ag/commit/4f8713919a85734faa10912af7648ecadcdd5710))
+* **web:** show the Inbox and Approvals beside the open request ([#233](https://github.com/azataiot/ag/issues/233)) ([48f7a56](https://github.com/azataiot/ag/commit/48f7a567e2f8f24f54605bd5cf3e1db8ef96f2e4))
+
+
+### Bug Fixes
+
+* **guard:** read the text of a message as prose ([#234](https://github.com/azataiot/ag/issues/234)) ([423ccf1](https://github.com/azataiot/ag/commit/423ccf1f149b81834bff3d59a92929dd5f9d0d87))
+
+
+### Performance Improvements
+
+* **server:** keep less memory after many requests ([#232](https://github.com/azataiot/ag/issues/232)) ([bc60ff7](https://github.com/azataiot/ag/commit/bc60ff7e2d12a76baf2cfc4d5666a9cb49150464))
+
 ## [0.31.0](https://github.com/azataiot/ag/compare/v0.30.0...v0.31.0) (2026-12-23)
 
 
