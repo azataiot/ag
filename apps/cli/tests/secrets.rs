@@ -1290,6 +1290,15 @@ fn write_key_file(s: &Sandbox, machine: &str, key: &str) -> std::path::PathBuf {
     file
 }
 
+// A key that is still a file beside a keychain makes `ag doctor` fail.
+fn doctor_fails(s: &Sandbox, machine: &str, cwd: &Path) -> String {
+    let out = s.az(machine, cwd, &["doctor"]);
+    let doctor = stdout(&out);
+    assert_eq!(out.status.code(), Some(1), "{doctor}");
+    assert!(doctor.contains("error: machine key: "), "{doctor}");
+    doctor
+}
+
 #[test]
 fn the_first_command_that_needs_the_key_moves_a_key_file() {
     let s = Sandbox::new();
@@ -1379,8 +1388,35 @@ fn key_init_changes_nothing_when_the_keychain_and_the_file_differ() {
         stored
     );
 
-    let doctor = stdout(&s.az("east", &east, &["doctor"]));
+    let doctor = doctor_fails(&s, "east", &east);
     assert!(doctor.contains("a different key is a file at"), "{doctor}");
+    assert!(doctor.contains("ag deletes neither by itself"), "{doctor}");
+    assert!(
+        !doctor.contains(&other) && !doctor.contains(stored.trim()),
+        "{doctor}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), other);
+}
+
+// What `ag doctor` tells a person to examine when the two keys differ: ag
+// uses the key in the keychain, so a run shows whether that one opens secrets.
+#[test]
+fn a_run_shows_which_of_two_different_keys_opens_the_secrets() {
+    let s = Sandbox::new();
+    let server = s.app_server();
+    let east = s.machine(&server, "east");
+    assert_ok(&s.az_input("east", &east, &["secrets", "set", "API_KEY"], SECRET));
+    let slot = s.identity_file("east");
+    let registered = std::fs::read_to_string(&slot).unwrap();
+    let run = ["secrets", "run", "--", "true"];
+
+    write_key_file(&s, "east", &new_age_key());
+    assert_ok(&s.az("east", &east, &run));
+
+    write_key_file(&s, "east", registered.trim());
+    std::fs::write(&slot, new_age_key()).unwrap();
+    let out = s.az("east", &east, &run);
+    assert!(!out.status.success(), "{}", stdout(&out));
 }
 
 #[test]
@@ -1390,11 +1426,12 @@ fn key_init_removes_a_file_that_repeats_the_keychain_key() {
     s.machine(&server, "east");
     let stored = std::fs::read_to_string(s.identity_file("east")).unwrap();
     let file = write_key_file(&s, "east", stored.trim());
-    let doctor = stdout(&s.az("east", &s.root, &["doctor"]));
+    let doctor = doctor_fails(&s, "east", &s.root);
     assert!(
         doctor.contains("the same key is still a file at"),
         "{doctor}"
     );
+    assert!(doctor.contains("Run `ag key init`"), "{doctor}");
 
     let out = s.az("east", &s.root, &["key", "init"]);
     assert_ok(&out);
@@ -1404,6 +1441,15 @@ fn key_init_removes_a_file_that_repeats_the_keychain_key() {
         stdout(&out)
     );
     assert!(!file.exists());
+    assert_ok(&s.az("east", &s.root, &["doctor"]));
+}
+
+#[test]
+fn doctor_fails_on_a_key_file_with_no_server_too() {
+    let s = Sandbox::new();
+    write_key_file(&s, "east", &new_age_key());
+    let doctor = doctor_fails(&s, "east", &s.root);
+    assert!(doctor.contains("machine key: a file at"), "{doctor}");
 }
 
 #[test]
@@ -1421,8 +1467,9 @@ fn an_unreadable_keychain_falls_back_to_a_key_file_that_is_still_there() {
     std::fs::create_dir(&slot).unwrap();
 
     assert_eq!(run_print(&s, "east", &east, &[], "API_KEY"), SECRET);
-    let doctor = stdout(&s.az("east", &east, &["doctor"]));
+    let doctor = doctor_fails(&s, "east", &east);
     assert!(doctor.contains("Commands use the file at"), "{doctor}");
+    assert!(doctor.contains("run `ag key init`"), "{doctor}");
 }
 
 // The project of `s.machine`, with its project file under the current name.
@@ -1439,7 +1486,7 @@ fn key_init_moves_a_key_file_into_the_keychain() {
     let key = new_age_key();
     let file = write_key_file(&s, "east", &key);
 
-    let doctor = stdout(&s.az("east", &s.root, &["doctor"]));
+    let doctor = doctor_fails(&s, "east", &s.root);
     assert!(doctor.contains("machine key: a file at"), "{doctor}");
     assert!(doctor.contains("Run `ag key init` to move it"), "{doctor}");
 
@@ -1497,7 +1544,9 @@ fn without_a_keychain_the_machine_key_stays_a_file() {
     assert!(s.config_dir("east").join("identity").is_file());
     assert!(!s.identity_file("east").exists());
 
-    let doctor = stdout(&no_keychain(&["doctor"]));
+    let out = no_keychain(&["doctor"]);
+    assert_ok(&out);
+    let doctor = stdout(&out);
     assert!(doctor.contains("as there is no keychain here"), "{doctor}");
 }
 

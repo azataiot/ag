@@ -6,7 +6,7 @@
 |---|---|
 | `ag init` | Link this repo to its project folder as `./.ag`, start the project's `skills.toml` and link its skills and rules from the ag server |
 | `ag setup`, `ag sync` | Gone: shared data lives only on an ag server. They exit with status 2 and say what to run instead: `ag remote set <url>` or `ag server init`, and `ag server import` for an old store |
-| `ag doctor` | Report the ag server, this machine's key and device, the links, the hooks and the detected agent |
+| `ag doctor` | Report the ag server, this machine's key and device, the links, the hooks and the detected agent. It ends with exit code 1 when a Mac still has its key in a file |
 | `ag path [--user]` | Print the folder of this project, or the folder for docs that span projects |
 | `ag worktree list`, `add`, `cp`, `cd`, `remove` | Git worktrees of this repo, also as `ag wt`. See [Worktrees](worktree.md) |
 | `ag worktree slim`, `pin`, `unpin`, `warm` | Free the space that kept worktrees hold in build and dependency folders, keep chosen ones out, and restore one later |

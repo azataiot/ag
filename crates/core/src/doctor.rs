@@ -4,8 +4,9 @@ use crate::{Home, Project};
 use std::path::{Path, PathBuf};
 
 // Hands each line to `emit` as soon as it is known, so a check that is slow
-// shows after the last line printed instead of hiding every line.
-pub fn report(home: &Home, cwd: &Path, emit: &mut dyn FnMut(String)) {
+// shows after the last line printed instead of hiding every line. False when
+// a line is an error.
+pub fn report(home: &Home, cwd: &Path, emit: &mut dyn FnMut(String)) -> bool {
     let mut lines = Out(emit);
     let remote = match Remote::configured() {
         Ok(remote) => remote,
@@ -105,9 +106,15 @@ pub fn report(home: &Home, cwd: &Path, emit: &mut dyn FnMut(String)) {
         lines.extend(orphan_lines(home, remote));
         lines.extend(dataset_lines(remote, cwd));
         lines.extend(secret_name_lines(remote, cwd));
-        lines.push(crate::secrets::keys::identity_line());
+    }
+    let key = crate::secrets::keys::check_identity();
+    if remote.is_some() || key.failed {
+        lines.push(key.line);
+    }
+    if let Some(remote) = &remote {
         lines.extend(device_line(remote));
     }
+    !key.failed
 }
 
 // Whether the server answers, and as whom: every shared command needs it.

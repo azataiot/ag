@@ -252,55 +252,64 @@ fn migrate_identity(slot: &KeySlot, file: &Path) -> Result<String> {
     }
 }
 
-// For `ag doctor`. It names where the key is, never the key.
-pub fn identity_line() -> String {
-    let file = match identity_path() {
-        Ok(file) => file,
-        Err(e) => return format!("machine key: {e}"),
+// What `ag doctor` says of the machine key. It names where the key is, never
+// the key. A key file beside a keychain is a failure: any program of the
+// user can read it.
+pub struct IdentityCheck {
+    pub line: String,
+    pub failed: bool,
+}
+
+pub fn check_identity() -> IdentityCheck {
+    let found = identity_path().and_then(|file| Ok((file, identity_slot()?)));
+    match found {
+        Ok((file, slot)) => check_places(slot.as_ref(), &file),
+        Err(e) => IdentityCheck {
+            line: format!("machine key: {e}"),
+            failed: false,
+        },
+    }
+}
+
+fn check_places(slot: Option<&KeySlot>, file: &Path) -> IdentityCheck {
+    let fine = |text: String| IdentityCheck {
+        line: format!("machine key: {text}"),
+        failed: false,
     };
-    let slot = match identity_slot() {
-        Ok(Some(slot)) => slot,
-        Ok(None) if file.exists() => {
-            return format!(
-                "machine key: a file at {}, as there is no keychain here",
-                file.display()
-            );
-        }
-        Ok(None) => return "machine key: none, run `ag key init`".to_string(),
-        Err(e) => return format!("machine key: {e}"),
+    let wrong = |text: String| IdentityCheck {
+        line: format!("error: machine key: {text}"),
+        failed: true,
     };
+    let at = file.display();
+    let Some(slot) = slot else {
+        return fine(if file.exists() {
+            format!("a file at {at}, as there is no keychain here")
+        } else {
+            "none, run `ag key init`".to_string()
+        });
+    };
+    let place = slot.describe();
     match (slot.find(), file.exists()) {
-        (Ok(Some(_)), false) => format!("machine key: in {}", slot.describe()),
-        (Ok(Some(stored)), true) => {
-            let same = std::fs::read_to_string(&file)
-                .map(Zeroizing::new)
-                .is_ok_and(|text| text.trim() == stored.trim());
-            if same {
-                format!(
-                    "machine key: in {}, and the same key is still a file at {}. Run `ag key init` to delete the file",
-                    slot.describe(),
-                    file.display()
-                )
-            } else {
-                format!(
-                    "machine key: in {}, and a different key is a file at {}. Keep the key that this machine registered on the ag server, and delete the other",
-                    slot.describe(),
-                    file.display()
-                )
-            }
-        }
-        (Ok(None), true) => format!(
-            "machine key: a file at {}. Run `ag key init` to move it into {}",
-            file.display(),
-            slot.describe()
-        ),
-        (Ok(None), false) => "machine key: none, run `ag key init`".to_string(),
-        (Err(e), true) => format!(
-            "machine key: cannot read {}: {e}. Commands use the file at {} until it can be read",
-            slot.describe(),
-            file.display()
-        ),
-        (Err(e), false) => format!("machine key: cannot read {}: {e}", slot.describe()),
+        (Ok(Some(_)), false) => fine(format!("in {place}")),
+        (Ok(Some(stored)), true) => match std::fs::read_to_string(file).map(Zeroizing::new) {
+            Ok(text) if text.trim() == stored.trim() => wrong(format!(
+                "in {place}, and the same key is still a file at {at}. Run `ag key init` to delete the file"
+            )),
+            Ok(_) => wrong(format!(
+                "in {place}, and a different key is a file at {at}. ag deletes neither by itself, and uses the one in {place}. Run `ag secrets run -- true` in a project that has secrets: if it works, the keychain key opens them and the file is likely an old key. If it fails, keep the file, as it can be the only key that opens your secrets"
+            )),
+            Err(e) => wrong(format!(
+                "in {place}, and the file at {at} cannot be read: {e}. Examine it before you delete it"
+            )),
+        },
+        (Ok(None), true) => wrong(format!(
+            "a file at {at}. Run `ag key init` to move it into {place}"
+        )),
+        (Ok(None), false) => fine("none, run `ag key init`".to_string()),
+        (Err(e), true) => wrong(format!(
+            "cannot read {place}: {e}. Commands use the file at {at} until it can be read. Then run `ag key init` to move the key or to delete the file"
+        )),
+        (Err(e), false) => fine(format!("cannot read {place}: {e}")),
     }
 }
 
@@ -641,7 +650,7 @@ mod tests {
         assert!(other.contains("-34018"), "{other}");
     }
 
-    use super::{KeySlot, migrate_identity, ssh_public_key};
+    use super::{KeySlot, check_places, migrate_identity, ssh_public_key};
     use age::pq::Identity;
     use age::secrecy::ExposeSecret;
     use std::path::PathBuf;
@@ -655,6 +664,27 @@ mod tests {
 
     fn new_key() -> String {
         Identity::generate().to_string().expose_secret().to_string()
+    }
+
+    #[test]
+    fn a_key_file_is_fine_where_there_is_no_keychain() {
+        let dir = scratch("nokeychain");
+        let file = dir.join("identity");
+        let none = check_places(None, &file);
+        assert_eq!(none.line, "machine key: none, run `ag key init`");
+        assert!(!none.failed);
+
+        std::fs::write(&file, new_key()).unwrap();
+        let found = check_places(None, &file);
+        assert_eq!(
+            found.line,
+            format!(
+                "machine key: a file at {}, as there is no keychain here",
+                file.display()
+            )
+        );
+        assert!(!found.failed);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
