@@ -1,8 +1,8 @@
 // Which agents of a Claude Code session wait on their person. The hooks of
 // one session run as separate commands, and its main agent and subagents ask
 // at the same time, so a folder of the session holds one file for each that
-// waits. One more file says that the server was told of the block, and one
-// that the process is there. Each name starts with the process of Claude
+// waits. One more file says that the session is blocked and why, and one what
+// the process does. Each name starts with the process of Claude
 // Code, so what a killed session left behind counts no more.
 //
 // A hook changes these files and decides what to tell the server under one
@@ -11,30 +11,32 @@
 // a newer one.
 //
 // All of it is best effort: where the folder takes no file, nobody is known
-// to wait, a report has no number, and a block ends with the turn or the next
-// prompt.
+// to wait, and a block ends with the turn or the next prompt. A hook that
+// does not get the lock in time cannot know who waits, so it ends no block.
 
 use std::collections::HashMap;
+use std::fs::TryLockError;
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 const FOLDER: &str = "waits";
 // The number of the last report. It is also the lock.
 const LAST: &str = "last";
 const MAIN: &str = "waits.main";
 const DIALOG: &str = "waits.dialog";
-// One for each dialog that an MCP server asked for and that has no answer.
-const COUNTED: &str = "dialog.";
 const TOLD: &str = "blocked";
 const HERE: &str = "here";
 // `ps` gives whole seconds, and a clock can be set.
 const SLACK: Duration = Duration::from_secs(5);
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 
-/// What to tell the server, and the number of the report.
+/// What to tell the server, why when it is a block, and the number of the
+/// report.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Report {
     pub state: &'static str,
+    pub note: Option<String>,
     pub order: Option<i64>,
 }
 
@@ -49,7 +51,30 @@ struct Session {
     pid: u32,
 }
 
+type State = (&'static str, Option<String>);
+
 impl Session {
+    fn lock(&self) -> Lock {
+        let file = crate::fs_util::ensure_private_dir(&self.all).and_then(|()| {
+            Ok(std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(self.all.join(LAST))?)
+        });
+        let Ok(file) = file else { return Lock::None };
+        let until = Instant::now() + LOCK_WAIT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Lock::Taken(file),
+                Err(TryLockError::Error(_)) => return Lock::None,
+                Err(TryLockError::WouldBlock) if Instant::now() >= until => return Lock::Busy,
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    }
+
     // What a process did last, apart from a block.
     fn does(&self, pid: u32) -> &'static str {
         let state = std::fs::read_to_string(self.folder.join(format!("{pid}.{HERE}")));
@@ -60,7 +85,15 @@ impl Session {
     }
 }
 
-// The files of a session, while the lock is held.
+enum Lock {
+    Taken(std::fs::File),
+    // Another hook has it.
+    Busy,
+    // The folder takes no file.
+    None,
+}
+
+// The files of a session. Only a hook with the lock decides by them.
 pub struct Held<'a> {
     session: Option<&'a Session>,
 }
@@ -80,81 +113,84 @@ impl Waits {
 
     /// Changes who waits, with nothing to tell.
     pub fn note(&self, change: impl FnOnce(&Held)) {
-        self.turn(|held| {
-            change(held);
-            None
-        });
+        self.turn(change, |_, ()| None);
     }
 
-    /// A notification says that the session is blocked.
-    pub fn blocked(&self, change: impl FnOnce(&Held)) -> Option<Report> {
-        self.turn(|held| {
+    /// A notification says that the session is blocked, and why.
+    pub fn blocked(&self, note: &str, change: impl FnOnce(&Held)) -> Report {
+        let change = |held: &Held| {
             change(held);
-            held.put(TOLD, "");
-            Some("blocked")
-        })
+            held.put(TOLD, note);
+        };
+        let block = || ("blocked", Some(note.to_string()));
+        self.turn(change, |_, ()| Some(block()))
+            .unwrap_or_else(|| Report {
+                state: "blocked",
+                note: Some(note.to_string()),
+                order: self.session.as_ref().and_then(|_| clock()),
+            })
     }
 
-    /// The process is in a state that is not blocked. The session is in it
-    /// too, unless an agent still waits.
+    /// The process is in a state that is not blocked. While an agent still
+    /// waits, the block is told again, since the server can have missed it.
     pub fn free(&self, state: &'static str, change: impl FnOnce(&Held)) -> Option<Report> {
-        self.turn(|held| {
+        let change = |held: &Held| {
             change(held);
             held.put(HERE, state);
-            held.unblock().then_some(state)
-        })
+        };
+        self.turn(change, |held, ()| Some(held.all(state)))
     }
 
     /// The process goes on. That is only worth a report when it ends a
     /// block, which `change` says it can.
     pub fn goes_on(&self, change: impl FnOnce(&Held) -> bool) -> Option<Report> {
-        self.turn(|held| {
-            let ends = change(held);
-            (ends && held.told() && held.unblock()).then_some("working")
+        self.turn(change, |held, ends| {
+            (ends && held.told() && held.unblock()).then_some(("working", None))
         })
     }
 
-    /// A dialog of an MCP server has its answer. After the last one the
-    /// process does what it did before.
+    /// A dialog of an MCP server has its answer, and the process does what it
+    /// did before. Claude Code tells again of another that is still open.
     pub fn dialog_answered(&self) -> Option<Report> {
-        self.turn(|held| {
-            let ends = held.dialog_answered() && held.told() && held.unblock();
-            ends.then(|| held.session.map_or("working", |s| s.does(s.pid)))
+        let change = |held: &Held| held.dialog_closed();
+        self.turn(change, |held, ends| {
+            let ends = ends && held.told() && held.unblock();
+            ends.then(|| held.all(held.does()))
         })
     }
 
     /// The process leaves the session, which is gone when no other has it
     /// open.
     pub fn leave(&self) -> Option<Report> {
-        self.turn(|held| {
-            held.leave();
-            match held.others() {
-                None => Some("gone"),
-                Some(state) => held.unblock().then_some(state),
-            }
-        })
+        self.turn(
+            |held| held.leave(),
+            |held, ()| {
+                Some(match held.others() {
+                    None => ("gone", None),
+                    Some(state) => held.all(state),
+                })
+            },
+        )
     }
 
-    fn turn(&self, decide: impl FnOnce(&Held) -> Option<&'static str>) -> Option<Report> {
+    fn turn<T>(
+        &self,
+        change: impl FnOnce(&Held) -> T,
+        decide: impl FnOnce(&Held, T) -> Option<State>,
+    ) -> Option<Report> {
         let session = self.session.as_ref();
         let held = Held { session };
-        let lock = session.and_then(|s| {
-            crate::fs_util::ensure_private_dir(&s.all).ok()?;
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(s.all.join(LAST))
-                .ok()?;
-            file.lock().ok()?;
-            Some(file)
-        });
-        let state = decide(&held)?;
-        Some(Report {
-            state,
-            order: lock.and_then(next),
-        })
+        let lock = session.map_or(Lock::None, Session::lock);
+        let changed = change(&held);
+        if matches!(lock, Lock::Busy) {
+            return None;
+        }
+        let (state, note) = decide(&held, changed)?;
+        let order = match lock {
+            Lock::Taken(file) => next(file),
+            _ => session.and_then(|_| clock()),
+        };
+        Some(Report { state, note, order })
     }
 }
 
@@ -166,39 +202,15 @@ impl Held<'_> {
         }
     }
 
-    /// An MCP server asks for a dialog. A hook of the person can still
-    /// answer it, so it blocks nothing by itself.
-    pub fn dialog_asked(&self) {
-        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-        let now = now.unwrap_or_default().as_nanos();
-        self.put(&format!("{COUNTED}{}-{now}", std::process::id()), "");
-    }
-
     /// A dialog of an MCP server is open. Which agent it belongs to is not
     /// known.
-    pub fn dialog(&self, turn: &str) {
-        self.put(DIALOG, turn);
+    pub fn dialog(&self) {
+        self.put(DIALOG, "");
     }
 
-    // The answer does not say which dialog it is of, so the last one ends
-    // the wait. Without a count nothing says which is the last.
-    fn dialog_answered(&self) -> bool {
-        let counted = self.counted();
-        let Some(one) = counted.first() else {
-            return false;
-        };
-        self.take(one) && counted.len() == 1 && self.take(DIALOG)
-    }
-
-    fn counted(&self) -> Vec<String> {
-        let Some(s) = self.session else {
-            return Vec::new();
-        };
-        marks(&s.folder)
-            .into_iter()
-            .filter(|m| m.pid == s.pid && m.mark.starts_with(COUNTED))
-            .map(|m| m.mark)
-            .collect()
+    /// Says whether a dialog was known to be open.
+    pub fn dialog_closed(&self) -> bool {
+        self.take(DIALOG)
     }
 
     /// The agent goes on, or ended. Says whether it was known to wait.
@@ -206,33 +218,20 @@ impl Held<'_> {
         mark_of(agent).is_some_and(|mark| self.take(&mark))
     }
 
-    /// The turn ended. A dialog that is counted waits for its answer all the
-    /// same.
-    pub fn dialog_closed(&self) {
-        if self.counted().is_empty() {
-            self.take(DIALOG);
-        }
-    }
-
-    /// The main agent is at a turn. What it asked in another turn is over,
-    /// and so is a dialog that is not counted when the person began the turn.
-    /// A prompt can also join the turn that waits, and then nothing is.
-    pub fn at_turn(&self, turn: &str, by_person: bool) {
+    /// The main agent is at a turn. What it asked in another turn is over. A
+    /// prompt can also join the turn that waits, and then it is not.
+    pub fn at_turn(&self, turn: &str) {
         let Some(s) = self.session else { return };
-        let dialog = by_person && self.counted().is_empty();
-        for mark in [Some(MAIN), dialog.then_some(DIALOG)].into_iter().flatten() {
-            let file = s.folder.join(format!("{}.{mark}", s.pid));
-            let asked = std::fs::read_to_string(&file).unwrap_or_default();
-            if !turn.is_empty() && !asked.is_empty() && asked != turn {
-                let _ = std::fs::remove_file(file);
-            }
+        let file = s.folder.join(format!("{}.{MAIN}", s.pid));
+        let asked = std::fs::read_to_string(&file).unwrap_or_default();
+        if !turn.is_empty() && !asked.is_empty() && asked != turn {
+            let _ = std::fs::remove_file(file);
         }
     }
 
     /// No agent of the process runs, so none waits. A dialog can stay open.
     pub fn nobody(&self) {
         self.remove(|mark| mark.starts_with("waits.") && mark != DIALOG);
-        self.dialog_closed();
     }
 
     /// The process is there. One that was not known yet is at work.
@@ -267,6 +266,32 @@ impl Held<'_> {
             // Only an empty folder goes.
             let _ = std::fs::remove_dir(folder);
         }
+    }
+
+    // The state of the session when this process is in `own`: blocked while an
+    // agent of any process waits, and at work while any process is.
+    fn all(&self, own: &'static str) -> State {
+        if !self.unblock() {
+            return ("blocked", self.why());
+        }
+        match self.others() {
+            Some("working") => ("working", None),
+            _ => (own, None),
+        }
+    }
+
+    fn does(&self) -> &'static str {
+        self.session.map_or("working", |s| s.does(s.pid))
+    }
+
+    fn why(&self) -> Option<String> {
+        let folder = &self.session?.folder;
+        let live = self.live();
+        let told = live.iter().filter(|m| m.mark == TOLD);
+        let last = told.max_by_key(|m| m.at)?;
+        std::fs::read_to_string(folder.join(&last.name))
+            .ok()
+            .filter(|note| !note.is_empty())
     }
 
     fn told(&self) -> bool {
@@ -354,20 +379,26 @@ fn mark_of(agent: Option<&str>) -> Option<String> {
     }
 }
 
-// A time, so that a lost file does not start again below what the server has,
-// and never less than the last one, so that a clock set back does not either.
+// A time, so that a lost file does not start again below what the server has.
+fn clock() -> Option<i64> {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    i64::try_from(now.ok()?.as_micros()).ok()
+}
+
+// Never less than the last one, so that a clock set back does not start again
+// below it either. A disk that is full still leaves the time.
 fn next(mut file: std::fs::File) -> Option<i64> {
     let mut text = String::new();
     let _ = file.read_to_string(&mut text);
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-    let now = i64::try_from(now.ok()?.as_micros()).ok()?;
+    let now = clock()?;
     let order = match text.trim().parse::<i64>() {
         Ok(last) => now.max(last.checked_add(1)?),
         Err(_) => now,
     };
-    file.set_len(0).ok()?;
-    file.rewind().ok()?;
-    file.write_all(order.to_string().as_bytes()).ok()?;
+    let _ = file
+        .set_len(0)
+        .and_then(|()| file.rewind())
+        .and_then(|()| file.write_all(order.to_string().as_bytes()));
     Some(order)
 }
 
@@ -488,8 +519,9 @@ mod tests {
             .unwrap();
         let first = Waits::of(tmp.path(), "c-1", other.id());
         let own = Waits::of(tmp.path(), "c-1", std::process::id());
-        first.blocked(|held| held.asks(None, "t")).unwrap();
-        assert_eq!(own.free("idle", |_| {}), None);
+        first.blocked("why", |held| held.asks(None, "t"));
+        let told = own.free("idle", |_| {}).unwrap();
+        assert_eq!((told.state, told.note.as_deref()), ("blocked", Some("why")));
 
         let folder = tmp.path().join("waits/claude-c-1");
         let old = SystemTime::now() - Duration::from_secs(3_600);

@@ -326,8 +326,6 @@ pub enum HookEvent {
     Asks,
     /// An agent that may have asked goes on, or ended
     Answered,
-    /// An MCP server asks the person for something
-    Dialog,
     /// The session ended
     End,
 }
@@ -1334,14 +1332,11 @@ fn ended_agents(input: &[u8]) -> Option<Vec<String>> {
 // turn. When it is lost, the next prompt or the end of the turn tells again.
 const STEP: Duration = Duration::from_secs(2);
 
-fn tell(
-    remote: &Remote,
-    report: Option<Report>,
-    note: Option<&str>,
-    at: Option<&str>,
-) -> Result<()> {
+fn tell(remote: &Remote, report: Option<Report>, at: Option<&str>) -> Result<()> {
     match report {
-        Some(report) => remote.set_agent_state(report.state, note, at, report.order),
+        Some(report) => {
+            remote.set_agent_state(report.state, report.note.as_deref(), at, report.order)
+        }
         None => Ok(()),
     }
 }
@@ -1359,24 +1354,26 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
         // when the step ends a block.
         HookEvent::Answered => {
             if let Some(agent) = agent_of(input) {
+                let remote = remote.until(Instant::now() + STEP);
                 let report = waits.goes_on(|held| held.answered(agent.as_deref()));
-                tell(&remote.until(Instant::now() + STEP), report, None, at)?;
+                tell(&remote, report, at)?;
             }
-            return Ok(Vec::new());
-        }
-        HookEvent::Dialog => {
-            waits.note(|held| held.dialog_asked());
             return Ok(Vec::new());
         }
         HookEvent::Prompt => {
             let ended = ended_agents(input);
             let report = waits.free("working", |held| {
-                held.at_turn(&turn_of(input), ended.is_none());
+                held.at_turn(&turn_of(input));
+                // Claude Code tells again of a dialog that is still open
+                // after a prompt of the person.
+                if ended.is_none() {
+                    held.dialog_closed();
+                }
                 for agent in ended.iter().flatten() {
                     held.answered(Some(agent));
                 }
             });
-            tell(remote, report, None, at)?;
+            tell(remote, report, at)?;
             return Ok(Vec::new());
         }
         // Only a notification says that the session is blocked: a request
@@ -1385,29 +1382,30 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
         HookEvent::Notify => {
             match notified(input) {
                 Some(("answered", _)) => {
-                    let report = waits.dialog_answered();
-                    tell(&remote.until(Instant::now() + STEP), report, None, at)?;
+                    let remote = remote.until(Instant::now() + STEP);
+                    tell(&remote, waits.dialog_answered(), at)?;
                 }
                 Some(("blocked", note)) => {
-                    let report = waits.blocked(|held| {
-                        if note != Some(PERMISSION) {
-                            held.dialog(&turn_of(input));
+                    let note = note.unwrap_or_default();
+                    let report = waits.blocked(note, |held| {
+                        if note != PERMISSION {
+                            held.dialog();
                         }
                     });
-                    tell(remote, report, note, at)?;
+                    tell(remote, Some(report), at)?;
                 }
                 Some((state, _)) => {
                     let report = waits.free(state, |held| {
                         held.answered(None);
                     });
-                    tell(remote, report, None, at)?;
+                    tell(remote, report, at)?;
                 }
                 None => {}
             }
             return Ok(Vec::new());
         }
         HookEvent::End => {
-            tell(remote, waits.leave(), None, at)?;
+            tell(remote, waits.leave(), at)?;
             return Ok(Vec::new());
         }
         HookEvent::SessionStart => waits.note(|held| {
@@ -1427,26 +1425,18 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
         HookEvent::Stop => {
             let stops = |held: &Held| {
                 held.answered(None);
-                match agents_run(input) {
-                    Some(true) => {}
-                    Some(false) => held.nobody(),
-                    None => held.dialog_closed(),
+                if agents_run(input) == Some(false) {
+                    held.nobody();
                 }
             };
             // New mail keeps the agent going.
-            if lines.as_ref().map_or(true, Vec::is_empty) {
-                waits.free("idle", stops)
-            } else {
-                waits.goes_on(|held| {
-                    stops(held);
-                    true
-                })
-            }
+            let done = lines.as_ref().map_or(true, Vec::is_empty);
+            waits.free(if done { "idle" } else { "working" }, stops)
         }
         _ if starts(input) => waits.free("idle", |_| {}),
         _ => None,
     };
-    tell(remote, report, None, at)?;
+    tell(remote, report, at)?;
     lines
 }
 

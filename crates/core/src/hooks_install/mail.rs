@@ -31,7 +31,7 @@ const PI_HOOKS: [&str; 5] = [
 const TIMEOUT: u64 = 15;
 
 // name, event, marker, ag command, Claude only
-const HOOKS: [(&str, &str, &str, &str, bool); 10] = [
+const HOOKS: [(&str, &str, &str, &str, bool); 9] = [
     (
         "mail-start",
         "SessionStart",
@@ -93,13 +93,6 @@ const HOOKS: [(&str, &str, &str, &str, bool); 10] = [
         "SubagentStop",
         "# ag-mail-agent-end",
         "mail hook answered",
-        true,
-    ),
-    (
-        "mail-dialog",
-        "Elicitation",
-        "# ag-mail-dialog",
-        "mail hook dialog",
         true,
     ),
 ];
@@ -281,8 +274,7 @@ mod tests {
                 "mail-end",
                 "mail-asks",
                 "mail-answered",
-                "mail-agent-end",
-                "mail-dialog"
+                "mail-agent-end"
             ]
         );
         assert!(with.contains("ag mail hook stop 2>/dev/null || true # ag-mail-stop"));
@@ -301,7 +293,6 @@ mod tests {
         );
         assert!(!codex.contains("Notification"));
         assert!(!codex.contains("PermissionRequest"));
-        assert!(!codex.contains("Elicitation"));
     }
 
     #[test]

@@ -91,9 +91,11 @@ impl Session {
         self.hook("notify", json!({"notification_type": kind}));
     }
 
-    // An MCP server asks for something, and its dialog opens.
-    fn dialog(&self) {
-        self.hook("dialog", json!({"mcp_server_name": "forms"}));
+    // Claude Code tells its main agent that a subagent ended.
+    fn told_of(&self, agent: &str) {
+        self.prompt(&format!(
+            "<task-notification>\n<task-id>{agent}</task-id>\n</task-notification>"
+        ));
     }
 
     fn starts(&self, source: &str) {
@@ -358,21 +360,17 @@ fn a_stopped_agent_does_not_wait_any_more() {
     assert_eq!(s.state(), "working");
 }
 
-// A dialog of an MCP server can outlive the turn and every agent. Only the
-// event of an answer ends it.
+// A dialog of an MCP server can outlive the turn and every agent.
 #[test]
 fn a_dialog_holds_the_block_until_its_answer() {
     let s = Session::new();
     s.prompt("go");
     s.asks(Some(SUB));
-    s.dialog();
-    assert_eq!(s.state(), "working");
     s.notified("elicitation_dialog");
     s.answered(Some(SUB));
     s.answered(None);
     assert_eq!(s.state(), "blocked");
-    s.prompt("and something else");
-    assert_eq!(s.state(), "blocked");
+    s.told_of(OTHER);
     s.hook("stop", json!({}));
     s.hook("stop", json!({"background_tasks": []}));
     s.notified("idle_prompt");
@@ -383,27 +381,24 @@ fn a_dialog_holds_the_block_until_its_answer() {
     assert_eq!(s.kept(), 0);
 }
 
-// The answer does not say which dialog it is of. Claude Code can also tell of
-// one dialog twice.
+// Claude Code tells again of a dialog that is still open, 6 s after another
+// was answered or a prompt was sent over it.
 #[test]
-fn as_many_answers_as_dialogs_end_the_block() {
+fn a_dialog_that_is_still_open_blocks_again() {
     let s = Session::new();
     s.prompt("go");
-    s.dialog();
-    s.dialog();
-    for _ in 0..3 {
-        s.notified("elicitation_url_dialog");
-    }
+    s.notified("elicitation_dialog");
+    s.notified("elicitation_url_dialog");
     s.notified("elicitation_response");
-    s.prompt("and something else");
+    s.notified("elicitation_url_dialog");
     assert_eq!(s.state(), "blocked");
-    s.notified("elicitation_response");
+    s.typed("and then this");
     assert_eq!(s.state(), "working");
-    assert_eq!(s.kept(), 0);
-
-    // Answered before a notification told of it.
-    s.dialog();
-    s.notified("elicitation_response");
+    s.notified("elicitation_url_dialog");
+    assert_eq!(s.state(), "blocked");
+    // The hook of its answer was lost.
+    s.prompt("and something else");
+    assert_eq!(s.state(), "working");
     assert_eq!(s.kept(), 0);
 }
 
@@ -412,7 +407,6 @@ fn a_dialog_and_a_permission_each_need_their_answer() {
     for dialog_first in [true, false] {
         let s = Session::new();
         s.prompt("go");
-        s.dialog();
         s.notified("elicitation_dialog");
         s.asks(Some(SUB));
         s.notified("permission_prompt");
@@ -427,38 +421,44 @@ fn a_dialog_and_a_permission_each_need_their_answer() {
     }
 }
 
-// A hook of the person can answer an MCP server. No dialog opens then, and no
-// event says that the request is over.
+// The server was away when the agent began to wait.
 #[test]
-fn a_request_that_a_hook_answers_holds_no_other_block() {
+fn a_block_that_the_server_missed_is_told_again() {
     let s = Session::new();
     s.prompt("go");
-    s.dialog();
-    s.asks(None);
-    s.notified("permission_prompt");
-    s.answered(None);
-    assert_eq!(s.state(), "working");
-    s.hook("stop", json!({"background_tasks": []}));
-    assert_eq!(s.state(), "idle");
-    s.hook("end", json!({}));
-    assert_eq!(s.kept(), 0);
-}
+    let away = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", away.local_addr().unwrap());
+    drop(away);
+    for kind in ["elicitation_dialog", "permission_prompt"] {
+        let missed = || {
+            let input = json!({"notification_type": kind});
+            let out = s.through(&base, "notify", input).wait_with_output();
+            assert_ne!(stderr(&out.unwrap()), "", "the server answered");
+            assert_eq!(s.state(), "working");
+        };
+        s.asks(Some(SUB));
+        missed();
+        s.told_of(OTHER);
+        assert_eq!(s.state(), "blocked");
+        let (_, page) = s.server.as_ref().unwrap().get("/api/v1/p/alpha/agents");
+        let why = match kind {
+            "permission_prompt" => "waits for a permission",
+            _ => "asks a question",
+        };
+        assert!(page.contains(why), "{page}");
+        s.notified("elicitation_response");
+        s.answered(Some(SUB));
+        assert_eq!(s.state(), "working");
 
-// With the hook entries of an earlier ag nothing counts the dialogs.
-#[test]
-fn a_dialog_that_was_not_counted_ends_as_it_did() {
-    let s = Session::new();
-    s.prompt("go");
-    s.notified("elicitation_dialog");
-    s.answered(None);
-    s.notified("elicitation_response");
-    s.typed("and then this");
-    assert_eq!(s.state(), "blocked");
-    s.prompt("and something else");
-    assert_eq!(s.state(), "working");
-    s.notified("elicitation_dialog");
-    s.hook("stop", json!({}));
-    assert_eq!(s.state(), "idle");
+        s.asks(Some(SUB));
+        missed();
+        s.hook("stop", json!({}));
+        assert_eq!(s.state(), "blocked");
+        s.notified("elicitation_response");
+        s.answered(Some(SUB));
+        s.prompt("go on");
+        assert_eq!(s.state(), "working");
+    }
 }
 
 #[test]
@@ -654,7 +654,6 @@ fn a_server_that_does_not_answer_holds_no_step() {
     s.notified("permission_prompt");
     let step = took("answered", of(None));
     assert!(step < Duration::from_secs(5), "{step:?}");
-    s.dialog();
     s.notified("elicitation_dialog");
     let kind = json!({"notification_type": "elicitation_response"});
     let answer = took("notify", kind);
@@ -662,6 +661,62 @@ fn a_server_that_does_not_answer_holds_no_step() {
     assert_eq!(s.state(), "blocked");
     s.prompt("and this");
     assert_eq!(s.state(), "working");
+}
+
+// An idle session can be woken, which would type into the one that works.
+#[test]
+fn a_session_works_while_one_of_its_processes_does() {
+    let mut s = Session::new();
+    let mut first = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let own = std::process::id();
+    s.pid = Some(first.id());
+    s.prompt("a long turn");
+    s.pid = Some(own);
+    s.starts("resume");
+    assert_eq!(s.state(), "working");
+    s.notified("elicitation_dialog");
+    assert_eq!(s.state(), "blocked");
+    s.notified("elicitation_response");
+    assert_eq!(s.state(), "working");
+    s.prompt("a short one");
+    s.hook("stop", json!({}));
+    s.notified("idle_prompt");
+    assert_eq!(s.state(), "working");
+    s.pid = Some(first.id());
+    s.hook("stop", json!({}));
+    assert_eq!(s.state(), "idle");
+    first.kill().unwrap();
+    first.wait().unwrap();
+}
+
+// Another hook holds the files for long. What it changes is not known, so
+// only a block is told.
+#[test]
+fn a_hook_that_cannot_look_ends_no_block() {
+    let s = Session::new();
+    s.prompt("go");
+    s.asks(None);
+    let last = std::fs::File::options()
+        .write(true)
+        .open(s.waits().join("last"))
+        .unwrap();
+    last.lock().unwrap();
+    s.notified("permission_prompt");
+    assert_eq!(s.state(), "blocked");
+    let began = Instant::now();
+    s.answered(None);
+    let step = began.elapsed();
+    assert!(step < Duration::from_secs(5), "{step:?}");
+    s.prompt("and this");
+    s.hook("stop", json!({}));
+    assert_eq!(s.state(), "blocked");
+    last.unlock().unwrap();
+    s.prompt("and this");
+    assert_eq!(s.state(), "working");
+    assert_eq!(s.kept(), 0);
 }
 
 #[test]
