@@ -696,6 +696,26 @@ fn every_color_on_a_page_is_of_the_palette_in_a_browser() {
         &store.server.token,
         json!({"quote": "a sentence that gets a comment", "body": "Which one?"}),
     );
+    let old = "# Notes\n\nStart here.\n\nThe [old way](/search) had `one` step.\n\nMeasure it.\n\nStop at two.\n";
+    let put = |text: &str, base: Value| {
+        call(
+            &store.server,
+            "PUT",
+            "/p/alpha/docs/changed",
+            &store.server.token,
+            json!({"text": text, "base": base}),
+        )
+    };
+    let first = put(old, json!("new"));
+    put(
+        "# Notes\n\nStart here.\n\nMeasure it.\n\nStop at three.\n\nThen [go on](/work).\n",
+        first["revision"].clone(),
+    );
+    let (_, html) = store.page("/p/alpha/docs/changed");
+    let from = html
+        .rfind("/p/alpha/docs/changed?revision=")
+        .unwrap_or_else(|| panic!("no revision: {html}"));
+    let changed = html[from..].split('"').next().unwrap();
     let pages: Vec<&str> = PAGES.iter().chain(&INNER).map(|(_, path)| *path).collect();
     store.in_a_browser(
         "colors.cjs",
@@ -703,8 +723,33 @@ fn every_color_on_a_page_is_of_the_palette_in_a_browser() {
             &json!(palette()).to_string(),
             "/p/alpha/docs/colors",
             &json!(pages).to_string(),
+            changed,
         ],
     );
+}
+
+// Text that fades with its ground is paler than its color says, and leaves
+// the palette. Only a mark without text may be see-through.
+#[test]
+fn no_rule_fades_text() {
+    let css = include_str!("../templates/style.css");
+    let mut faded = Vec::new();
+    for (at, _) in css.match_indices("opacity:") {
+        let value = css[at + 8..].split([';', '}']).next().unwrap().trim();
+        if matches!(value.parse::<f32>(), Ok(v) if v == 0.0 || v == 1.0) {
+            continue;
+        }
+        let rule = css[..at].rfind('{').unwrap();
+        let from = css[..rule].rfind(['}', '/']).map_or(0, |i| i + 1);
+        faded.push(css[from..rule].trim());
+    }
+    let marks = [
+        ".toc-line",
+        ".toc-bar[data-dist=\"2\"] .toc-line",
+        ".toc-bar[data-dist=\"1\"] .toc-line",
+        ".file-tree a::before",
+    ];
+    assert_eq!(faded, marks);
 }
 
 // The start page listed the docs before the Docs page did, and its links to

@@ -114,9 +114,10 @@ const theme = EditorView.theme({
   ".cm-lintRange-active": { backgroundColor: "var(--attn-bg)" },
   ".cm-lintPoint-error:after": { borderBottomColor: "var(--no)" },
   ".cm-lintPoint-warning:after": { borderBottomColor: "var(--attn-dot)" },
-  ".cm-lint-marker": { content: '""', borderRadius: "50%" },
-  ".cm-lint-marker-error": { backgroundColor: "var(--no)" },
-  ".cm-lint-marker-warning": { backgroundColor: "var(--attn-dot)" },
+  // An error is a circle and a warning a triangle, so color is not alone.
+  ".cm-lint-marker": { content: '""' },
+  ".cm-lint-marker-error": { backgroundColor: "var(--no)", borderRadius: "50%" },
+  ".cm-lint-marker-warning": { backgroundColor: "var(--attn-dot)", clipPath: "polygon(50% 6%, 100% 94%, 0 94%)" },
   "&.cm-merge-b .cm-changedText": { background: "var(--diff-ins)" },
   "&.cm-merge-b .cm-changedText, &.cm-merge-b .cm-changedText *": { color: "var(--diff-ins-ink) !important" },
   ".cm-deletedChunk .cm-deletedText, &.cm-merge-b .cm-deletedText": { background: "var(--diff-cut)" },

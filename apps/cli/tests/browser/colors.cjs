@@ -1,10 +1,11 @@
 // Reads the color that the browser paints for each part of every page, of a
 // doc with code, a patch and diagrams, and of the skill editor. Each is a
-// color of the palette, or a base color that is thinned. With AG_SCREENSHOTS
-// set, it saves pictures of the doc.
+// color of the palette, or a base color that is thinned, and no text is too
+// pale to read. With AG_SCREENSHOTS set, it saves pictures.
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
 const path = require("node:path");
+const contrast = require("./contrast.cjs");
 
 function paints(palette) {
   const known = new Map(palette.map(([name, hex]) => [[1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16)).join(), name]));
@@ -24,25 +25,13 @@ function paints(palette) {
       faults.add([at, el.tagName.toLowerCase() + "." + String(el.className.baseVal ?? el.className).trim().replace(/\s+/g, "."), what, color].join(" "));
     }
   };
-  // pages.cjs reads the contrast of the rest: the editor and the patch viewer
-  // are here, where the parts of code stand on changed text.
-  const light = (c) => {
-    const [r, g, b] = c.map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  };
-  const numbers = (value) => value.match(/[\d.]+/g).map(Number);
-  const readable = (el, color) => {
-    const inShadow = el.getRootNode() instanceof ShadowRoot;
-    if (!inShadow && !el.closest(".cm-editor") || el.closest(".cm-widgetBuffer, .cm-cursorLayer")) return;
-    for (let up = el; up; up = up.parentElement || up.getRootNode().host) {
-      const ground = numbers(getComputedStyle(up).backgroundColor);
-      if ((ground[3] ?? 1) === 0) continue;
-      const [a, b] = [light(numbers(color).slice(0, 3)), light(ground.slice(0, 3))].sort((x, y) => y - x);
-      const ratio = (a + 0.05) / (b + 0.05);
-      compared += 1;
-      if (ratio < 4.5) faults.add("pale: " + el.tagName.toLowerCase() + "." + el.className + " '" + el.textContent.slice(0, 20) + "' has " + ratio.toFixed(2));
-      return;
-    }
+  const readable = (el) => {
+    // A label of a diagram stands on a drawn shape, which is no background.
+    if (el.closest("foreignObject, .cm-widgetBuffer, .cm-cursorLayer, .sep, [aria-hidden=true]:not(.side-dot, .side-mark)")) return;
+    const ratio = contrastOf(el);
+    if (ratio === null) return;
+    if (el.getRootNode() instanceof ShadowRoot || el.closest(".cm-editor")) compared += 1;
+    if (ratio < 4.5) faults.add("pale: " + el.tagName.toLowerCase() + "." + el.className + " '" + el.textContent.slice(0, 20) + "' has " + ratio.toFixed(2));
   };
   const visit = (el) => {
     if (el.shadowRoot) el.shadowRoot.querySelectorAll("*").forEach(visit);
@@ -67,7 +56,7 @@ function paints(palette) {
       }
       const text = part || Array.from(el.childNodes).some((node) => node.nodeType === 3 && node.data.trim()) || el.matches("textarea, select, input:not([type=checkbox], [type=radio])");
       if (text) check(el, what("color"), style.color);
-      if (text && !part) readable(el, style.color);
+      if (text && !part) readable(el);
       if (!part && el.placeholder) check(el, "placeholder", getComputedStyle(el, "::placeholder").color);
       check(el, what("background"), style.backgroundColor + style.backgroundImage.replace(/url\("[^"]*"\)/g, ""));
       check(el, what("shadow"), style.boxShadow + style.filter);
@@ -82,7 +71,7 @@ function paints(palette) {
 }
 
 async function run() {
-  const [base, token, list, doc, pages] = process.argv.slice(2);
+  const [base, token, list, doc, pages, changed] = process.argv.slice(2);
   const palette = Object.entries(JSON.parse(list));
   const shots = process.env.AG_SCREENSHOTS || "";
   const launchOpts = process.env.CHROME_CHANNEL === "bundled"
@@ -93,6 +82,7 @@ async function run() {
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, colorScheme: "light" });
     page.on("pageerror", (e) => faults.push("error: " + e.message));
+    await contrast(page.context());
     const look = async (name) => {
       // A color that fades is read when it has arrived.
       await page.addStyleTag({ content: "*, *::before, *::after { transition: none !important; animation: none !important; }" });
@@ -110,7 +100,19 @@ async function run() {
         await editor.click();
         await page.keyboard.press("ControlOrMeta+a");
         await page.keyboard.insertText("---\nname: \"release\"\nready: true\nsize: 12 # a note\n---\n\n# Release\n\nTag `it` [now](https://example.com/). *Then* **send** (it) <b>out</b>.\n\n> A quote\n\n- [ ] One\n");
-        await page.locator(".cm-diagnostic, .cm-lint-marker").first().waitFor();
+        // An error and a warning differ in more than their color.
+        const shapes = [];
+        for (const level of ["error", "warning"]) {
+          const mark = page.locator(".cm-lint-marker-" + level).first();
+          await mark.waitFor();
+          shapes.push(await mark.evaluate((el) => {
+            const { width, height, borderRadius, clipPath } = getComputedStyle(el);
+            return { size: [width, height], shape: [borderRadius, clipPath] };
+          }));
+        }
+        assert.deepEqual(shapes[0].size, shapes[1].size);
+        if (String(shapes[0].shape) === String(shapes[1].shape)) faults.push(url + ": an error and a warning have one shape: " + shapes[0].shape);
+        if (shots) await page.locator(".cm-editor").first().screenshot({ path: path.join(shots, "editor-gutter.png") });
         await page.locator("[data-skill-action=changes]").click();
         await page.locator(".cm-changedLine").first().waitFor();
         await look(url + " with changes");
@@ -124,6 +126,15 @@ async function run() {
       }
       await look(url);
     }
+
+    // The changes of a doc, as a page and as lines.
+    await page.goto(base + changed);
+    await page.locator(".diff-removed p a").waitFor();
+    await look("the changes");
+    if (shots) await page.screenshot({ path: path.join(shots, "changes-1280.png") });
+    await page.locator("[data-diff-mode=raw]").click();
+    await page.locator(".diff-line.diff-del").first().waitFor();
+    await look("the changed lines");
 
     await page.goto(base + doc);
     for (const block of await page.locator("#a3t_doc :is(.mermaid, [data-pierre-patch])").all()) {

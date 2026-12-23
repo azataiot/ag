@@ -1,6 +1,7 @@
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
 const path = require("node:path");
+const contrast = require("./contrast.cjs");
 
 // Opens every page at the width of a phone, a tablet and a desktop. None
 // scrolls sideways, no text is too pale to read, and where a finger points
@@ -24,33 +25,13 @@ function look({ phone, controls }) {
     faults.push("scrolls sideways by " + over + "px: " + worst.map(name).join(", "));
   }
 
-  // Text against the ground it stands on, by the WCAG formula.
-  const rgba = (value) => {
-    const n = (value.match(/[\d.]+/g) || []).map(Number);
-    return value.startsWith("rgb") ? [n[0], n[1], n[2], n[3] ?? 1] : null;
-  };
-  const light = (c) => {
-    const [r, g, b] = c.map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  };
-  const ground = (el) => {
-    for (; el; el = el.parentElement) {
-      const c = rgba(getComputedStyle(el).backgroundColor);
-      if (!c) return null;
-      if (c[3] === 1) return c;
-      if (c[3] > 0) return null;
-    }
-    return [255, 255, 255, 1];
-  };
   const pale = new Set();
   const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   while (texts.nextNode()) {
     const el = texts.currentNode.parentElement;
-    if (!texts.currentNode.textContent.trim() || !seen(el) || el.closest("script, style, noscript, .cm-editor, .sep, [aria-hidden=true]:not(.side-dot, .side-mark), :disabled, .mail-off")) continue;
-    const ink = rgba(getComputedStyle(el).color), paper = ground(el);
-    if (!ink || !paper || ink[3] < 1) continue;
-    const [a, b] = [light(ink.slice(0, 3)), light(paper.slice(0, 3))].sort((x, y) => y - x);
-    const ratio = (a + 0.05) / (b + 0.05);
+    if (!texts.currentNode.textContent.trim() || !seen(el) || el.closest("script, style, noscript, .cm-editor, .sep, [aria-hidden=true]:not(.side-dot, .side-mark)")) continue;
+    const ratio = contrastOf(el);
+    if (ratio === null) continue;
     if (ratio < 4.5) pale.add(name(el) + " has contrast " + ratio.toFixed(2));
   }
   faults.push(...pale);
@@ -107,6 +88,7 @@ async function check() {
   const faults = [];
   const sweep = async (label, options) => {
     const context = await browser.newContext({ colorScheme: "light", ...options });
+    await contrast(context);
     const page = await context.newPage();
     page.on("pageerror", (e) => faults.push(label + ": " + e.message));
     await page.goto(base + "/?ag_token=" + token);
