@@ -794,8 +794,11 @@ fn run(cli: Cli) -> ag_core::Result<Outcome> {
         // Each line prints as soon as it is known, so a slow check never
         // leaves the screen empty.
         Command::Doctor => {
-            doctor::report(&home, &cwd, &mut |line| println!("{line}"));
-            Vec::new()
+            let healthy = doctor::report(&home, &cwd, &mut |line| println!("{line}"));
+            return Ok(Outcome {
+                lines: Vec::new(),
+                code: i32::from(!healthy),
+            });
         }
         Command::Key { action } => return secrets_cmd::key(action),
         Command::Secrets { action } => return secrets_cmd::secrets(&cwd, action),

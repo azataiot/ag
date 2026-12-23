@@ -31,7 +31,7 @@ const PI_HOOKS: [&str; 5] = [
 const TIMEOUT: u64 = 15;
 
 // name, event, marker, ag command, Claude only
-const HOOKS: [(&str, &str, &str, &str, bool); 6] = [
+const HOOKS: [(&str, &str, &str, &str, bool); 9] = [
     (
         "mail-start",
         "SessionStart",
@@ -74,6 +74,27 @@ const HOOKS: [(&str, &str, &str, &str, bool); 6] = [
         "mail hook end",
         true,
     ),
+    (
+        "mail-asks",
+        "PermissionRequest",
+        "# ag-mail-asks",
+        "mail hook asks",
+        true,
+    ),
+    (
+        "mail-answered",
+        "PostToolBatch",
+        "# ag-mail-answered",
+        "mail hook answered",
+        true,
+    ),
+    (
+        "mail-agent-end",
+        "SubagentStop",
+        "# ag-mail-agent-end",
+        "mail hook answered",
+        true,
+    ),
 ];
 
 fn entries(agent: Agent) -> Vec<(&'static str, Entry)> {
@@ -110,9 +131,9 @@ pub fn file(agent: Agent, user_home: &Path) -> std::path::PathBuf {
 }
 
 /// Whether an agent's hooks tell ag that it waits on its person. Only Claude
-/// Code has an event for it.
+/// Code and pi have an event for it that the hooks use.
 pub fn tells_blocked(agent: Agent) -> bool {
-    agent == Agent::Claude
+    matches!(agent, Agent::Claude | Agent::Pi)
 }
 
 /// Whether an agent takes the mail hooks: Claude Code, Codex and pi do.
@@ -250,7 +271,10 @@ mod tests {
                 "mail-prompt",
                 "note-prompt",
                 "mail-notify",
-                "mail-end"
+                "mail-end",
+                "mail-asks",
+                "mail-answered",
+                "mail-agent-end"
             ]
         );
         assert!(with.contains("ag mail hook stop 2>/dev/null || true # ag-mail-stop"));
@@ -268,6 +292,7 @@ mod tests {
             ["mail-start", "mail-stop", "mail-prompt", "note-prompt"]
         );
         assert!(!codex.contains("Notification"));
+        assert!(!codex.contains("PermissionRequest"));
     }
 
     #[test]
@@ -289,6 +314,8 @@ mod tests {
             ("stop", "agent_end"),
             ("prompt", "before_agent_start"),
             ("end", "session_shutdown"),
+            ("notify", "ui_prompt_start"),
+            ("prompt", "ui_prompt_end"),
         ] {
             assert!(
                 PI_MAIL.contains(&format!("hook(\"{argument}\"")),

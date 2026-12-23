@@ -38,32 +38,32 @@ fn needles(config: &Path, home: Option<&Path>) -> Vec<String> {
 }
 
 fn named_needle<'a>(text: &str, needles: &'a [String]) -> Option<&'a str> {
-    let text = text.replace("\\/", "/").to_lowercase();
+    let text = normalized(text);
     needles
         .iter()
         .map(String::as_str)
         .find(|n| text.contains(*n))
 }
 
-// Where the needle starts in the text as written, in characters. It reads the
-// text as `named_needle` does. One letter can become several in lowercase, and
-// a sigma has a second form at the end of a word.
+// The text as the needles are searched in it.
+fn normalized(text: &str) -> String {
+    text.replace("\\/", "/").to_lowercase()
+}
+
+// Where the needle starts in the text as written, in characters. One letter
+// can take more bytes in lowercase, so each byte keeps the place of its letter.
 fn needle_position(text: &str, needle: &str) -> Option<usize> {
-    let sigma = |c| if c == 'ς' { 'σ' } else { c };
-    let chars: Vec<char> = text.chars().collect();
-    let mut lower = String::new();
+    let at = normalized(text).find(needle)?;
     let mut places = Vec::new();
-    for (i, c) in chars.iter().enumerate() {
-        if *c == '\\' && chars.get(i + 1) == Some(&'/') {
+    let mut chars = text.chars().enumerate().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c == '\\' && chars.peek().is_some_and(|(_, next)| *next == '/') {
             continue;
         }
-        for c in c.to_lowercase().map(sigma) {
-            lower.push(c);
-            places.resize(lower.len(), i);
-        }
+        let bytes: usize = c.to_lowercase().map(char::len_utf8).sum();
+        places.resize(places.len() + bytes, i);
     }
-    let needle: String = needle.chars().map(sigma).collect();
-    places.get(lower.find(&needle)?).copied()
+    places.get(at).copied()
 }
 
 // Fail closed and stay simple: refuse any hook input that names the key
@@ -1551,6 +1551,17 @@ mod tests {
                 why.contains(&format!("rule `spelling`, in `command`, {place}.")),
                 "{command}: {why}"
             );
+        }
+    }
+
+    #[test]
+    fn a_place_is_that_of_the_same_letters() {
+        for (text, needle, place) in [
+            ("x/ς/σ/ \u{130}", "/σ/", 3),
+            ("ΟΔΟΣ x", "οδος", 0),
+            ("\u{130}\\/Σa", "/σa", 2),
+        ] {
+            assert_eq!(super::needle_position(text, needle), Some(place), "{text}");
         }
     }
 

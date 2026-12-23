@@ -6,7 +6,8 @@
 // Code hooks: new mail and the logs of the rooms it leads reach the session
 // when it starts and after compaction, mail when the agent ends a turn, the
 // notes a prompt references as [[name]] with that prompt, and the server
-// hears when the agent works and when the session ends.
+// hears when the agent works, when it waits on its person and when the
+// session ends.
 import { spawn } from "node:child_process";
 
 // A hook waits on the server at most this long, so a dead network never
@@ -48,8 +49,8 @@ function run(kind: string, event: string, ctx: any, input: object): Promise<stri
   });
 }
 
-function hook(event: string, ctx: any): Promise<string> {
-  return run("mail", event, ctx, {});
+function hook(event: string, ctx: any, input: object = {}): Promise<string> {
+  return run("mail", event, ctx, input);
 }
 
 // The mail text in a hook's output: the reason of a stop, or the context
@@ -66,8 +67,14 @@ function mail(out: string): string | undefined {
 }
 
 export default function (pi: any) {
-  pi.on("session_start", async (_event: any, ctx: any) => {
-    const text = mail(await hook("session-start", ctx));
+  // What the server is told of the prompts to the person, one after another,
+  // so that a late "asks" never lands after the answer.
+  let told: Promise<unknown> = Promise.resolve();
+  let asking = false;
+  let ended = false;
+
+  pi.on("session_start", async (event: any, ctx: any) => {
+    const text = mail(await hook("session-start", ctx, { source: event?.reason ?? "startup" }));
     if (text) {
       pi.sendMessage({ customType: "ag-mail", content: text, display: true }, { deliverAs: "nextTurn" });
     }
@@ -76,7 +83,7 @@ export default function (pi: any) {
   // After compaction the session reads the logs of the rooms it leads
   // again, as Claude Code and Codex do through their session start hook.
   pi.on("session_compact", async (_event: any, ctx: any) => {
-    const text = mail(await hook("session-start", ctx));
+    const text = mail(await hook("session-start", ctx, { source: "compact" }));
     if (text) {
       pi.sendMessage({ customType: "ag-mail", content: text, display: true }, { deliverAs: "nextTurn" });
     }
@@ -97,6 +104,7 @@ export default function (pi: any) {
 
   // New mail for the agent keeps it going, as a Claude Code stop hook does.
   pi.on("agent_end", async (_event: any, ctx: any) => {
+    await told;
     const text = mail(await hook("stop", ctx));
     if (text) {
       pi.sendMessage(
@@ -106,9 +114,26 @@ export default function (pi: any) {
     }
   });
 
+  // An extension asks the person something while the agent runs. A dialog
+  // that the person opened with no agent at work blocks nothing. The title
+  // can hold a secret, so it stays here.
+  pi.on("ui_prompt_start", (_event: any, ctx: any) => {
+    if (ctx.isIdle()) return;
+    asking = true;
+    told = told.then(() => hook("notify", ctx, { notification_type: "ui_prompt" })).catch(() => {});
+  });
+
+  pi.on("ui_prompt_end", (_event: any, ctx: any) => {
+    if (!asking) return;
+    asking = false;
+    told = told.then(() => (ended ? "" : hook("prompt", ctx))).catch(() => {});
+  });
+
   // A reload keeps the session; a quit, a new session or a switch ends it.
   pi.on("session_shutdown", async (event: any, ctx: any) => {
     if (event?.reason === "reload") return;
+    ended = true;
+    await told;
     await hook("end", ctx);
   });
 }

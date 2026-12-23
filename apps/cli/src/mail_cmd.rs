@@ -9,6 +9,7 @@ use ag_core::server::db::{
     channel_label, log_envelope,
 };
 use ag_core::server::db::{mail_number as mail_number_of, parse_mail_number};
+use ag_core::waits::{Held, Report};
 use ag_core::{Error, Result};
 use clap::Subcommand;
 use std::io::Read;
@@ -321,6 +322,10 @@ pub enum HookEvent {
     Prompt,
     /// The agent waits on its person
     Notify,
+    /// An agent of the session asks for a permission
+    Asks,
+    /// An agent that may have asked goes on, or ended
+    Answered,
     /// The session ended
     End,
 }
@@ -1241,12 +1246,13 @@ const HOOK_MESSAGES: usize = 10;
 // A hook never fails a session: without a server, a project or an agent
 // session it prints nothing, and a problem goes to stderr.
 fn hook(cwd: &Path, event: HookEvent) -> Vec<String> {
+    let by = Instant::now() + STATE_BY;
     let input = hook_input();
     let folder = ag_core::hook::session_folder(&input, cwd.to_path_buf());
     let Ok(Some(remote)) = Remote::configured() else {
         return Vec::new();
     };
-    match hooked(&remote, &folder, event, &input) {
+    match hooked(&remote, &folder, event, &input, by) {
         Ok(lines) => lines,
         Err(e) => {
             eprintln!("ag mail: {e}");
@@ -1255,45 +1261,234 @@ fn hook(cwd: &Path, event: HookEvent) -> Vec<String> {
     }
 }
 
-// What a notification of Claude Code says of its agent: blocked, and why,
-// when it asks its person, and idle when it only waits for the next prompt.
+const PERMISSION: &str = "waits for a permission";
+
+// What a notification says of its agent: blocked, and why,
+// when it asks its person, answered when a dialog of an MCP server closed, and
+// idle when it only waits for the next prompt.
 // Any other says nothing, such as a sign-in that worked. The message can hold
 // a secret, so it never leaves this machine.
 fn notified(input: &[u8]) -> Option<(&'static str, Option<&'static str>)> {
     let input: serde_json::Value = serde_json::from_slice(input).ok()?;
     match input.get("notification_type")?.as_str()? {
-        "permission_prompt" => Some(("blocked", Some("waits for a permission"))),
-        "elicitation_dialog" => Some(("blocked", Some("asks a question"))),
+        "permission_prompt" => Some(("blocked", Some(PERMISSION))),
+        // The second is of the pi extension, for a prompt of any other.
+        "elicitation_dialog" | "ui_prompt" => Some(("blocked", Some("asks a question"))),
         "elicitation_url_dialog" => Some(("blocked", Some("asks you to open a link"))),
+        "elicitation_response" => Some(("answered", None)),
         "idle_prompt" => Some(("idle", None)),
         _ => None,
     }
 }
 
-fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Result<Vec<String>> {
-    let at = folder.to_str();
-    let said = match event {
-        HookEvent::Prompt => Some(("working", None)),
-        HookEvent::End => Some(("gone", None)),
-        HookEvent::Notify => match notified(input) {
-            Some(said) => Some(said),
-            None => return Ok(Vec::new()),
-        },
-        HookEvent::SessionStart | HookEvent::Stop => None,
-    };
-    if let Some((state, note)) = said {
-        remote.set_agent_state(state, note, at)?;
-        return Ok(Vec::new());
+// The agent that an event is of: a subagent by its id, or the main agent.
+// Input that is cut short names nobody, so that it ends no block.
+fn agent_of(input: &[u8]) -> Option<Option<String>> {
+    let input: serde_json::Value = serde_json::from_slice(input).ok()?;
+    let id = input
+        .as_object()?
+        .get("agent_id")
+        .and_then(|id| id.as_str());
+    Some(id.map(str::to_string))
+}
+
+// The turn that an event is of: the id of the prompt that began it.
+fn turn_of(input: &[u8]) -> String {
+    serde_json::from_slice::<serde_json::Value>(input)
+        .ok()
+        .and_then(|input| Some(input.get("prompt_id")?.as_str()?.to_string()))
+        .unwrap_or_default()
+}
+
+// Whether an agent can still run when the main agent stops: the event lists
+// the work that goes on. A Claude Code that gives no list does not say.
+fn agents_run(input: &[u8]) -> Option<bool> {
+    let input: serde_json::Value = serde_json::from_slice(input).ok()?;
+    let tasks = input.get("background_tasks")?.as_array()?;
+    Some(tasks.iter().any(|task| {
+        let kind = task.get("type").and_then(|kind| kind.as_str());
+        !matches!(kind, Some("shell" | "monitor"))
+    }))
+}
+
+// The prompt by which Claude Code tells the main agent that background work
+// ended names each of them. It is the only event for an agent that its
+// person stopped.
+fn ended_agents(input: &[u8]) -> Option<Vec<String>> {
+    let input: serde_json::Value = serde_json::from_slice(input).ok()?;
+    let prompt = input.get("prompt")?.as_str()?.trim_start();
+    if !prompt.starts_with("<task-notification>") {
+        return None;
     }
-    let Some(project) = here(folder) else {
-        return Ok(Vec::new());
+    Some(
+        prompt
+            .split("<task-id>")
+            .skip(1)
+            .filter_map(|rest| Some(rest.split_once("</task-id>")?.0.trim().to_string()))
+            .collect(),
+    )
+}
+
+// The most time that a report may take from an agent in the middle of its
+// turn. When it is lost, the next prompt or the end of the turn tells again.
+const STEP: Duration = Duration::from_secs(2);
+// Claude Code stops a hook after 15 s and drops what it printed. All that a
+// hook does for the state, with the wait for the lock, ends before that.
+const STATE_BY: Duration = Duration::from_secs(13);
+
+fn tell(remote: &Remote, report: Option<Report>, at: Option<&str>) -> Result<()> {
+    match report {
+        Some(report) => {
+            remote.set_agent_state(report.state, report.note.as_deref(), at, report.order)
+        }
+        None => Ok(()),
+    }
+}
+
+fn hooked(
+    mailbox: &Remote,
+    folder: &Path,
+    event: HookEvent,
+    input: &[u8],
+    by: Instant,
+) -> Result<Vec<String>> {
+    let at = folder.to_str();
+    let waits = mailbox.waits(by);
+    let remote = &mailbox.until(by);
+    let step = || mailbox.until(by.min(Instant::now() + STEP));
+    match event {
+        HookEvent::Asks => {
+            let agent = agent_of(input).flatten();
+            waits.note(|held| held.asks(agent.as_deref(), &turn_of(input)));
+            return Ok(Vec::new());
+        }
+        // This runs after each step of an agent, so it asks the server only
+        // when the step ends a block.
+        HookEvent::Answered => {
+            if let Some(agent) = agent_of(input) {
+                let remote = step();
+                let report = waits.goes_on(|held| held.answered(agent.as_deref()));
+                tell(&remote, report, at)?;
+            }
+            return Ok(Vec::new());
+        }
+        HookEvent::Prompt => {
+            let ended = ended_agents(input);
+            let report = waits.free("working", |held| {
+                held.at_turn(&turn_of(input));
+                // Claude Code tells again of a dialog that is still open
+                // after a prompt of the person.
+                if ended.is_none() {
+                    held.dialog_closed();
+                }
+                for agent in ended.iter().flatten() {
+                    held.answered(Some(agent));
+                }
+            });
+            tell(remote, report, at)?;
+            return Ok(Vec::new());
+        }
+        // Only a notification says that the session is blocked: a request
+        // that a rule or a hook answers has none, and its tool can run for
+        // long.
+        HookEvent::Notify => {
+            match notified(input) {
+                Some(("answered", _)) => {
+                    let remote = step();
+                    tell(&remote, waits.dialog_answered(), at)?;
+                }
+                Some(("blocked", note)) => {
+                    let note = note.unwrap_or_default();
+                    let report = waits.blocked(note, |held| {
+                        if note != PERMISSION {
+                            held.dialog();
+                        }
+                    });
+                    tell(remote, Some(report), at)?;
+                }
+                Some((state, _)) => {
+                    let report = waits.free(state, |held| {
+                        held.answered(None);
+                    });
+                    tell(remote, report, at)?;
+                }
+                None => {}
+            }
+            return Ok(Vec::new());
+        }
+        HookEvent::End => {
+            tell(remote, waits.leave(), at)?;
+            return Ok(Vec::new());
+        }
+        HookEvent::SessionStart | HookEvent::Stop => {}
+    }
+    // A session with no name in the project reads no mail there, and has a
+    // state all the same.
+    let lines = match here(folder) {
+        Some(project) => handed(mailbox, &project, event),
+        None => Ok(Vec::new()),
     };
+    let mail = lines.as_ref().is_ok_and(|lines| !lines.is_empty());
+    // The server marked the mail as read, so no later hook hands it over.
+    if mail && Instant::now() >= by {
+        return lines;
+    }
+    let hurried = step();
+    // After the mail, so that none of it wakes an agent that just got it, and
+    // so that the mail does not wait for the files.
+    let report = match event {
+        HookEvent::Stop => {
+            let stops = |held: &Held| {
+                held.answered(None);
+                if agents_run(input) == Some(false) {
+                    held.nobody();
+                }
+            };
+            // New mail keeps the agent going.
+            waits.free(if mail { "working" } else { "idle" }, stops)
+        }
+        _ if starts(input) => waits.free("idle", |held| held.sweep()),
+        _ => {
+            waits.note(|held| {
+                held.sweep();
+                held.here();
+            });
+            None
+        }
+    };
+    if mail {
+        if let Err(e) = tell(&hurried, report, at) {
+            eprintln!("ag mail: {e}");
+        }
+    } else {
+        tell(remote, report, at)?;
+    }
+    lines
+}
+
+// Whether the session is at its start. After a compaction or a reload it goes
+// on with what it did, and an older extension of pi does not say which it is.
+fn starts(input: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(input)
+        .ok()
+        .and_then(|input| {
+            Some(!matches!(
+                input.get("source")?.as_str()?,
+                "compact" | "reload"
+            ))
+        })
+        .unwrap_or(false)
+}
+
+// The mail and the logs that a session gets when it starts, or the mail that
+// keeps it going when it stops.
+fn handed(remote: &Remote, project: &str, event: HookEvent) -> Result<Vec<String>> {
     let filter = MailFilter {
         unread: true,
         ..Default::default()
     };
     let new: Vec<InboxItem> = remote
-        .mail_inbox(&project, &filter, 0)?
+        .mail_inbox(project, &filter, 0)?
         .into_iter()
         .filter(|item| item.delivered_at.is_none())
         .collect();
@@ -1301,13 +1496,12 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
         new.iter().partition(|item| item.addressed);
     // Mail only for context never keeps an agent from stopping.
     if matches!(event, HookEvent::Stop) && asks.is_empty() {
-        remote.set_agent_state("idle", None, at)?;
         return Ok(Vec::new());
     }
     // A session that starts, or starts again after compaction, reads the
     // logs of the rooms it leads, mail or none.
     let logs = match event {
-        HookEvent::SessionStart => led_logs(remote, &project),
+        HookEvent::SessionStart => led_logs(remote, project),
         _ => Vec::new(),
     };
     if asks.is_empty() && context.is_empty() {
@@ -1321,9 +1515,9 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
     for item in asks.iter().take(HOOK_MESSAGES) {
         handed.push(item.message.id);
     }
-    remote.mail_delivered(&project, &handed, "hook")?;
+    remote.mail_delivered(project, &handed, "hook")?;
     for id in &handed {
-        text.push(remote.mail_read(&project, *id)?.text);
+        text.push(remote.mail_read(project, *id)?.text);
     }
     let mut notes = Vec::new();
     if asks.len() > HOOK_MESSAGES {
@@ -1334,7 +1528,7 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
     }
     if !context.is_empty() {
         let ids: Vec<i64> = context.iter().map(|item| item.message.id).collect();
-        remote.mail_delivered(&project, &ids, "hook")?;
+        remote.mail_delivered(project, &ids, "hook")?;
         notes.push(format!(
             "{} new messages in your rooms are context, not asks of you: `ag mail inbox --unread` lists them.",
             context.len()

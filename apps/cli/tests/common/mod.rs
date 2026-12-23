@@ -102,8 +102,42 @@ impl Sandbox {
     }
 }
 
+impl Sandbox {
+    // Each server of this sandbox writes its stderr to a file of its own here.
+    fn server_stderr(&self) -> PathBuf {
+        self.root.join("server-stderr")
+    }
+
+    // Runs while the test fails, on its thread, so the lines land in the
+    // output of that test.
+    fn show_server_stderr(&self) {
+        let Ok(files) = std::fs::read_dir(self.server_stderr()) else {
+            return;
+        };
+        let mut files: Vec<PathBuf> = files.flatten().map(|f| f.path()).collect();
+        files.sort();
+        for file in files {
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            let server = name.split_once(' ').map_or(&*name, |(_, addr)| addr);
+            match std::fs::read(&file) {
+                Ok(said) => eprintln!(
+                    "---- stderr of the server {server}\n{}\n----",
+                    String::from_utf8_lossy(&said).trim_end()
+                ),
+                Err(e) => eprintln!("---- stderr of the server {server} cannot be read: {e}"),
+            }
+        }
+    }
+}
+
 impl Drop for Sandbox {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            // A panic that leaves here would end the whole test process, and
+            // `eprintln!` panics when stderr is closed.
+            let show = std::panic::AssertUnwindSafe(|| self.show_server_stderr());
+            let _ = std::panic::catch_unwind(show);
+        }
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }
@@ -132,7 +166,8 @@ pub const REPO_VARS: [&str; 16] = [
 
 // A test may run inside an agent shell, which exports these. Inherited, they
 // give every reply and record the name of that agent.
-pub const AGENT_VARS: [&str; 7] = [
+pub const AGENT_VARS: [&str; 8] = [
+    "CLAUDE_PID",
     "AG_AGENT",
     "A3T_AGENT",
     "CODEX_THREAD_ID",
@@ -655,10 +690,14 @@ pub fn start_with(sb: &Sandbox, data: &str, flags: &[&str]) -> Running {
     use std::io::BufRead;
     let mut args = vec!["server", "--data", data, "start", "--listen", "127.0.0.1:0"];
     args.extend_from_slice(flags);
+    let logs = sb.server_stderr();
+    std::fs::create_dir_all(&logs).unwrap();
+    let number = format!("{:06}", COUNTER.fetch_add(1, Ordering::SeqCst));
+    let log = logs.join(format!("{number} that did not start"));
     let mut child = sb
         .command(env!("CARGO_BIN_EXE_ag"), "host", &sb.root, &args)
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::fs::File::create(&log).unwrap())
         .spawn()
         .unwrap();
     let mut line = String::new();
@@ -670,6 +709,7 @@ pub fn start_with(sb: &Sandbox, data: &str, flags: &[&str]) -> Running {
         .strip_prefix("listening on ")
         .unwrap()
         .to_string();
+    std::fs::rename(&log, logs.join(format!("{number} {addr}"))).unwrap();
     Running {
         child,
         base: format!("http://{addr}"),
