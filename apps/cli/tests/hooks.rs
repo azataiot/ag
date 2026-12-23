@@ -964,6 +964,60 @@ fn guard_refuses_a_call_that_it_cannot_check_in_time() {
     assert!(why.contains("refused by the rule `too-long`. "), "{why}");
 }
 
+const NO_RESULT: &str = "ag guard: refused by the rule `no-result`. The guard could not finish its check, so it refuses the call. This does not say that the call names a key.";
+
+// Runs `ag guard` in a changed environment on a harmless call, once as most
+// agents send it and once as agy does. Each must read one refusal, and
+// nothing else.
+fn guard_has_no_result(command: &[u8], change: impl Fn(&mut std::process::Command)) {
+    let s = Sandbox::new();
+    s.cache("alpha");
+    let others = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "COMMAND"}});
+    let agy = serde_json::json!({"toolCall": {"name": "run_command", "args": {"CommandLine": "COMMAND"}}});
+    let deny = serde_json::json!({"decision": "deny", "reason": NO_RESULT});
+    for (event, code, out, err) in [
+        (others, 2, String::new(), format!("{NO_RESULT}\n")),
+        (agy, 0, format!("{deny}\n"), String::new()),
+    ] {
+        let input = s.root.join("event");
+        let event = event.to_string();
+        let (before, after) = event.split_once("COMMAND").unwrap();
+        std::fs::write(
+            &input,
+            [before.as_bytes(), command, after.as_bytes()].concat(),
+        )
+        .unwrap();
+        let mut guard = s.command(env!("CARGO_BIN_EXE_ag"), "alpha", &s.root, &["guard"]);
+        guard.stdin(std::fs::File::open(&input).unwrap());
+        change(&mut guard);
+        let said = guard.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&said.stdout), out);
+        assert_eq!(String::from_utf8_lossy(&said.stderr), err);
+        assert_eq!(said.status.code(), Some(code));
+    }
+}
+
+#[test]
+fn guard_refuses_when_it_cannot_find_the_key_folder() {
+    guard_has_no_result(b"ls", |guard| {
+        guard.env_remove("HOME").env_remove("AG_CONFIG_DIR");
+    });
+}
+
+#[test]
+fn guard_refuses_when_it_cannot_read_the_call() {
+    guard_has_no_result(b"ls \xff", |_| ());
+}
+
+// Only a debug build has the switch that makes the check panic.
+#[cfg(debug_assertions)]
+#[test]
+fn guard_refuses_when_its_check_panics() {
+    guard_has_no_result(b"ls", |guard| {
+        guard.env("AG_TEST_GUARD_PANIC", "1");
+    });
+}
+
 #[test]
 fn a_refusal_holds_no_part_of_the_key_folder_path() {
     let s = Sandbox::new();

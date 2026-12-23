@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 fn home_tilde_needle(config: &Path, home: &Path) -> Option<String> {
@@ -946,6 +947,7 @@ enum Rule {
     TooManyFolders,
     TooManyFiles,
     TooLong,
+    NoResult,
 }
 
 impl Rule {
@@ -957,6 +959,7 @@ impl Rule {
             Rule::TooManyFolders => "too-many-folders",
             Rule::TooManyFiles => "too-many-files",
             Rule::TooLong => "too-long",
+            Rule::NoResult => "no-result",
         }
     }
 
@@ -979,6 +982,9 @@ impl Rule {
             }
             Rule::TooLong => {
                 "The guard has 5 seconds to check a call, and this one gave no result in that time. This does not say that the call names a key. Split it into shorter calls."
+            }
+            Rule::NoResult => {
+                "The guard could not finish its check, so it refuses the call. This does not say that the call names a key."
             }
         }
     }
@@ -1031,7 +1037,7 @@ impl Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "ag guard: refused by the rule `{}`", self.rule.name())?;
-        if self.rule == Rule::TooLong {
+        if matches!(self.rule, Rule::TooLong | Rule::NoResult) {
             return write!(f, ". {}", self.rule.why());
         }
         write!(f, ", in ")?;
@@ -1132,46 +1138,70 @@ pub enum Verdict {
     RefuseAsJson(Refusal),
 }
 
-// The answer of the work, or None when it gives none in time. The work has a
-// thread of its own, so the limit holds inside a single long step too. A late
-// thread ends with the process.
+// The answer of the work, or the rule that says why there is none. The work
+// has a thread of its own, so the limit holds inside a single long step too.
+// A late thread ends with the process.
 fn within<T: Send + 'static>(
     limit: Duration,
     work: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
+) -> std::result::Result<T, Rule> {
     let (answer, wait) = std::sync::mpsc::channel();
     let work = move || drop(answer.send(work()));
     let thread = std::thread::Builder::new().stack_size(STACK);
-    thread.spawn(work).ok()?;
-    wait.recv_timeout(limit).ok()
+    thread.spawn(work).map_err(|_| Rule::NoResult)?;
+    wait.recv_timeout(limit).map_err(|e| match e {
+        RecvTimeoutError::Timeout => Rule::TooLong,
+        RecvTimeoutError::Disconnected => Rule::NoResult,
+    })
+}
+
+fn is_agy(event: Option<&Value>) -> bool {
+    event.is_some_and(|e| e.get("toolCall").is_some())
+}
+
+fn refuse(refusal: Refusal, agy: bool) -> Verdict {
+    if agy {
+        Verdict::RefuseAsJson(refusal)
+    } else {
+        Verdict::Refuse(refusal)
+    }
+}
+
+// The verdict on a call that could not be checked.
+pub fn no_result(input: &str) -> Verdict {
+    let event = serde_json::from_str(input).ok();
+    unchecked(Rule::NoResult, is_agy(event.as_ref()))
+}
+
+fn unchecked(rule: Rule, agy: bool) -> Verdict {
+    let hit = Hit { rule, at: 0 };
+    refuse(Refusal::new(hit, Source::Input, ""), agy)
 }
 
 // Keys in ~/.config/a3t open every project's vault, so the guard protects
 // them in every folder, not only inside a3t repos.
-pub fn decide(input: &str, process_cwd: &Path) -> Result<Verdict> {
+pub fn decide(input: &str, process_cwd: &Path) -> Verdict {
     let event: Option<Value> = serde_json::from_str(input).ok();
-    let agy = event.as_ref().is_some_and(|e| e.get("toolCall").is_some());
+    let agy = is_agy(event.as_ref());
     let session_cwd = event
         .as_ref()
         .and_then(|e| e.get("cwd")?.as_str())
         .map(PathBuf::from);
     let cwd = session_cwd.unwrap_or_else(|| process_cwd.to_path_buf());
-    let (config, home, input) = (config_dir()?, home_dir(), input.to_string());
+    let input = input.to_string();
     let checked = within(TIME_LIMIT, move || {
-        let scope = Scope::new(&config, home.as_deref());
-        refusal(&input, event.as_ref(), &cwd, &scope)
+        if cfg!(debug_assertions) && std::env::var_os("AG_TEST_GUARD_PANIC").is_some() {
+            panic!("on purpose");
+        }
+        let scope = Scope::new(&config_dir()?, home_dir().as_deref());
+        Ok(refusal(&input, event.as_ref(), &cwd, &scope))
     });
-    let too_long = Hit {
-        rule: Rule::TooLong,
-        at: 0,
-    };
-    Ok(
-        match checked.unwrap_or_else(|| Some(Refusal::new(too_long, Source::Input, ""))) {
-            None => Verdict::Pass,
-            Some(refusal) if agy => Verdict::RefuseAsJson(refusal),
-            Some(refusal) => Verdict::Refuse(refusal),
-        },
-    )
+    match checked {
+        Ok(Ok(None)) => Verdict::Pass,
+        Ok(Ok(Some(refusal))) => refuse(refusal, agy),
+        Ok(Err::<_, crate::Error>(_)) => unchecked(Rule::NoResult, agy),
+        Err(rule) => unchecked(rule, agy),
+    }
 }
 
 #[cfg(test)]
@@ -1965,13 +1995,15 @@ mod tests {
     }
 
     #[test]
-    fn work_without_an_answer_in_time_gives_none() {
+    fn work_without_an_answer_says_why() {
         let long = std::time::Duration::from_secs(60);
         let start = std::time::Instant::now();
-        assert_eq!(super::within(long, || 7), Some(7));
+        assert_eq!(super::within(long, || 7), Ok(7));
         let one_long_step = move || std::thread::sleep(long);
-        assert_eq!(super::within(long / 600, one_long_step), None);
-        assert_eq!(super::within(long, || -> u8 { panic!("on purpose") }), None);
+        let late = super::within(long / 600, one_long_step);
+        assert_eq!(late, Err(super::Rule::TooLong));
+        let ended = super::within(long, || -> u8 { panic!("on purpose") });
+        assert_eq!(ended, Err(super::Rule::NoResult));
         assert!(start.elapsed() < long / 2);
     }
 }
