@@ -111,6 +111,7 @@ pub(super) async fn page(
 }
 
 fn render_page(app: &App, viewer: &Viewer, saved: bool, error: Option<String>) -> Response {
+    super::side::load();
     let by = match person(app, viewer) {
         Ok(by) => by,
         Err(answer) => return answer,

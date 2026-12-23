@@ -222,6 +222,7 @@ fn render_log(
     filled: Filled,
     error: Option<String>,
 ) -> Response {
+    super::super::side::load();
     let mode = &app.server;
     let by = match person(viewer) {
         Ok(by) => by.clone(),

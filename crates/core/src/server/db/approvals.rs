@@ -10,7 +10,7 @@
 // that asks, since the vault is theirs, and so is a room, since only the
 // person behind an agent decides what it may do.
 
-use super::{Db, Level, now, sql};
+use super::{Db, Level, Reach, now, sql};
 use crate::server::Actor;
 use crate::{Error, ErrorKind, Result};
 use rusqlite::{OptionalExtension, Row, params};
@@ -590,6 +590,54 @@ impl Db {
         }
     }
 
+    // The questions that this actor may decide now, by their ids: those that
+    // `sees_approval` and `decides_approval` allow in a project they read.
+    // Every page counts them, so nothing of what was asked is read.
+    pub fn approvals_to_decide(&self, by: &Actor, reach: &Reach) -> Result<Vec<i64>> {
+        if by.agent.is_some() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT a.id, a.project, a.kind, a.person_id = ?1,
+                 EXISTS (SELECT 1 FROM tag_proposal_sessions t
+                         WHERE t.approval_id = a.id AND t.person_id = ?1)
+                 FROM approvals a JOIN sessions s ON s.id = a.session_id
+                 WHERE a.state = 'pending' AND (a.kind IN ('tag', 'note')
+                 OR (s.ended_at IS NULL AND a.expires_at > ?2)) ORDER BY a.id",
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map(params![by.person_id, now()], |row| {
+                let kind = ApprovalKind::parse(&row.get::<_, String>(2)?);
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    kind.unwrap_or(ApprovalKind::Step),
+                    row.get::<_, bool>(3)?,
+                    row.get::<_, bool>(4)?,
+                ))
+            })
+            .map_err(sql)?;
+        let mut found = Vec::new();
+        for row in rows {
+            let (id, project, kind, own, proposed) = row.map_err(sql)?;
+            let decides = match kind {
+                ApprovalKind::Secret
+                | ApprovalKind::Skill
+                | ApprovalKind::Room
+                | ApprovalKind::Note => own,
+                ApprovalKind::Tag => proposed,
+                ApprovalKind::Merge | ApprovalKind::Step => reach.can(&project, Level::Write),
+            };
+            if decides && reach.reads(&project) {
+                found.push(id);
+            }
+        }
+        Ok(found)
+    }
+
     // Whether this actor sees this question at all. A note question shows
     // only to the person whose note it is, and to their agents, since the
     // name, the reason and the text are theirs alone; every other kind
@@ -887,6 +935,92 @@ mod tests {
         }
     }
 
+    // The light count and the page's own list have one answer, for each kind of
+    // question, each way that one ends and each kind of reader.
+    #[test]
+    fn the_questions_to_decide_are_those_that_a_page_offers_an_answer_to() {
+        let db = Db::in_memory();
+        let [ana, sam, cy, bo] = ["Ana", "Sam", "Cy", "Bo"].map(|name| person(&db, name));
+        for (name, level) in [
+            ("Ana", Level::Write),
+            ("Sam", Level::Read),
+            ("Cy", Level::Write),
+            ("Bo", Level::Read),
+        ] {
+            db.grant(name, "closed", level).unwrap();
+        }
+        let ask_all = |by: &Actor, tag: &str| {
+            for project in ["demo", "closed"] {
+                for kind in [
+                    ApprovalKind::Secret,
+                    ApprovalKind::Merge,
+                    ApprovalKind::Step,
+                    ApprovalKind::Skill,
+                    ApprovalKind::Room,
+                ] {
+                    let ask = NewApproval {
+                        kind: Some(kind),
+                        ..merge("alpha")
+                    };
+                    db.ask_approval(by, project, &ask).unwrap();
+                }
+                db.propose_tag(by, project, &format!("{tag}-{project}"), "why")
+                    .unwrap();
+                db.propose_note(by, project, &format!("{tag}-{project}"), None, "x", "why")
+                    .unwrap();
+            }
+        };
+        let change = |by: &Actor, set: &str| {
+            let sql = format!("UPDATE approvals SET {set} WHERE session_id = ?1");
+            let changed = db.conn.execute(&sql, [by.session_id().unwrap()]).unwrap();
+            assert_eq!(changed, 14, "{set}");
+        };
+        let agents = ["open", "lapsed", "approved", "ended"].map(|name| {
+            let by = agent(&db, &ana);
+            ask_all(&by, name);
+            by
+        });
+        change(&agents[1], "expires_at = 1");
+        change(&agents[2], "state = 'approved'");
+        db.end_session(&agents[3], agents[3].session_id().unwrap())
+            .unwrap();
+        // Sam joins a tag of Ana's agent, and Bo asks before losing access.
+        let joined = agent(&db, &sam);
+        db.propose_tag(&joined, "demo", "open-demo", "why").unwrap();
+        ask_all(&agent(&db, &bo), "gone");
+        db.revoke_access("Bo", "closed").unwrap();
+
+        let offered = |by: &Actor| {
+            let reach = db.reach(by).unwrap();
+            let mut ids: Vec<i64> = db
+                .approvals(None, ApprovalFilter::Open)
+                .unwrap()
+                .iter()
+                .filter(|a| reach.reads(&a.project))
+                .filter(|a| db.sees_approval(by, a).unwrap())
+                .filter(|a| db.decides_approval(by, a).unwrap())
+                .map(|a| a.id)
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        let counts = [&ana, &sam, &cy, &bo].map(|by| {
+            let found = db.approvals_to_decide(by, &db.reach(by).unwrap()).unwrap();
+            assert_eq!(found, offered(by), "{by}");
+            found.len()
+        });
+        // Ana's own 14, the tags and notes of two agents that are gone, and a
+        // merge and a step of Bo in each project.
+        assert_eq!(counts, [26, 5, 8, 9]);
+        let by = &agents[0];
+        assert!(offered(by).is_empty());
+        assert!(
+            db.approvals_to_decide(by, &db.reach(by).unwrap())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     #[test]
     fn a_question_nobody_can_check_is_an_error_and_not_a_no() {
         let db = Db::in_memory();
@@ -904,6 +1038,10 @@ mod tests {
             .execute_batch("ALTER TABLE approvals RENAME TO gone")
             .unwrap();
         assert!(db.decides_approval(&ana, &asked).is_err());
+        assert!(
+            db.approvals_to_decide(&ana, &db.reach(&ana).unwrap())
+                .is_err()
+        );
         let note = Approval {
             kind: ApprovalKind::Note,
             ..asked

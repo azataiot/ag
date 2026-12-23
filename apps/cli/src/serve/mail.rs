@@ -968,6 +968,7 @@ impl MessageRow {
 }
 
 fn render_page(app: &App, viewer: &Viewer, shown: &View, error: Option<String>) -> Response {
+    super::side::load();
     let mode = &app.server;
     let by = match person(viewer) {
         Ok(by) => by.clone(),

@@ -40,7 +40,7 @@ async function check() {
 
     // A project that comes while the page is open gets the mark that the
     // server gives it on the next page, and so do the ones around it.
-    const marks = () => page.locator("#ag_side-projects a").evaluateAll((all) => all.map((a) => {
+    const marks = (of = page) => of.locator("#ag_side-projects a").evaluateAll((all) => all.map((a) => {
       const mark = a.firstElementChild;
       return [a.getAttribute("href"), mark.className, mark.textContent, mark.getAttribute("aria-hidden")];
     }));
@@ -59,6 +59,28 @@ async function check() {
     assert.equal(drawn.length, 3);
     await page.reload();
     assert.deepEqual(drawn, await marks());
+
+    // An answer without marks leaves the marks that the page has, and the
+    // counts still come.
+    const known = await marks();
+    const context = await browser.newContext({ storageState: await page.context().storageState() });
+    const bare = await context.newPage();
+    bare.on("pageerror", (e) => failures.push(e.message));
+    await bare.addInitScript(() => { delete window.EventSource; });
+    await bare.route("**/nav", async (route) => {
+      const answer = await route.fetch(), nav = await answer.json();
+      delete nav.marks;
+      nav.projects.push("other");
+      nav.counts.mail = 7;
+      await route.fulfill({ json: nav });
+    });
+    await bare.goto(base + "/search");
+    await bare.waitForSelector('#ag_side-projects a[href="/p/other"]', { timeout: 15000 });
+    const kept = await marks(bare);
+    assert.deepEqual(kept.slice(0, 3), known);
+    assert.deepEqual(kept.slice(3), [["/p/other", "side-dot", "", "true"]]);
+    assert.equal(await bare.locator('[data-count="mail"]').innerText(), "7");
+    await context.close();
 
     // The icon of the page you are on has the accent color, and no other.
     const accent = await page.locator("#ag_side .side-link:has(> svg)").evaluateAll((all) => {

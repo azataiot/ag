@@ -189,6 +189,7 @@ fn render_task(
     id: i64,
     error: Option<(StatusCode, String)>,
 ) -> Response {
+    super::side::load();
     let mode = &app.server;
     let reach = match app.reach(viewer) {
         Ok(reach) => reach,

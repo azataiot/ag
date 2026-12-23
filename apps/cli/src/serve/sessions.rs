@@ -443,6 +443,7 @@ pub(super) async fn page(State(app): Shared, viewer: Viewer, Path(id): Path<Stri
 }
 
 fn render_end(s: SessionRow, refused: bool) -> Response {
+    super::side::load();
     let mut crumbs = crumbs(&s);
     crumbs.push(Crumb::link(&s.name, format!("/work/sessions/{}", s.id)));
     crumbs.push(Crumb::here("End"));

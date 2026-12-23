@@ -660,6 +660,43 @@ fn a_runner_that_goes_away_reaches_only_those_who_may_know_of_it() {
     assert_eq!(ids, [state.as_str().unwrap()], "{heard:?}");
 }
 
+// A question that lapses writes nothing either. The pages of the person who
+// may answer it change, and those of everyone else stay as they are.
+#[test]
+fn a_question_that_lapses_reaches_only_those_who_may_answer_it() {
+    let store = Store::new();
+    let agent = store.session(&store.ana, "laptop", "alpha");
+    let body = json!({"kind": "secret", "subject": "DEPLOY_KEY"});
+    store.call("POST", "/p/alpha/approvals", &agent.token, body);
+    store.sql("UPDATE approvals SET expires_at = strftime('%s','now') + 8");
+    let nav = |token: &str| {
+        let (status, text, _) = store.get("/nav", token);
+        assert_eq!(status, 200, "{text}");
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let readers = [&store.ana, &store.sam];
+    let (ana, sam) = (store.events(&store.ana), store.events(&store.sam));
+    let before = readers.map(|token| nav(token));
+    assert_eq!(before[0]["counts"]["approvals"], 1);
+    assert_eq!(before[1]["counts"]["approvals"], 0);
+    assert_eq!(before, readers.map(|token| nav(token)));
+
+    std::thread::sleep(std::time::Duration::from_secs(9));
+    let after = readers.map(|token| nav(token));
+    assert_eq!(after[0]["counts"]["approvals"], 0);
+    assert_ne!(before[0]["state"], after[0]["state"]);
+    let heard = ana.until("event: changed");
+    let id = format!("id: {}", after[0]["state"].as_str().unwrap());
+    assert!(heard.contains(&id), "{id}: {heard:?}");
+    assert!(
+        heard.iter().any(|l| l.contains(r#""approvals":0"#)),
+        "{heard:?}"
+    );
+    assert_eq!(before[1], after[1]);
+    let heard = sam.until("event: still");
+    assert!(!heard.iter().any(|l| l == "event: changed"), "{heard:?}");
+}
+
 // A wake run needs no project of its runner, so one that a reader may not
 // know of keeps the red line away until it stops.
 #[test]

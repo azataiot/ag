@@ -162,6 +162,7 @@ fn render_run(
     id: i64,
     error: Option<(StatusCode, String)>,
 ) -> Response {
+    super::side::load();
     let mode = &app.server;
     let Some(actor) = viewer.0.as_ref() else {
         return app.fail(StatusCode::UNAUTHORIZED, "sign in to see a run");

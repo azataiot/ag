@@ -140,6 +140,12 @@
     if (!projectList) return;
     var shown = projectNames();
     if (projects.length && shown.join("/") === projects.join("/")) return;
+    // An answer may come without marks: a project then keeps the one it has.
+    var kept = {};
+    projectList.querySelectorAll(".side-link").forEach(function (a, i) {
+      var dot = a.querySelector(".side-dot");
+      kept[shown[i]] = { tone: dot.className.replace("side-dot", "").trim(), initial: dot.textContent };
+    });
     projectList.textContent = "";
     if (!projects.length) {
       var none = document.createElement("li");
@@ -150,13 +156,14 @@
     }
     projects.forEach(function (name, i) {
       var li = document.createElement("li"), a = document.createElement("a"), dot = document.createElement("span"), label = document.createElement("span"), count = document.createElement("span");
+      var mark = marks[i] || (Object.hasOwn(kept, name) ? kept[name] : null);
       a.className = "side-link";
       a.href = "/p/" + encodeURIComponent(name);
       a.title = i < 9 ? name + " (G " + (i + 1) + ")" : name;
       if (here(name)) a.setAttribute("aria-current", "page");
-      dot.className = "side-dot " + marks[i].tone;
+      dot.className = mark ? "side-dot " + mark.tone : "side-dot";
       dot.setAttribute("aria-hidden", "true");
-      dot.textContent = marks[i].initial;
+      dot.textContent = mark ? mark.initial : "";
       label.className = "side-text";
       label.dir = "auto";
       label.textContent = name;

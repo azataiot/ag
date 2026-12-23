@@ -12,6 +12,7 @@ use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -50,6 +51,14 @@ pub(super) struct ServerMode {
     written: AtomicU64,
 }
 
+// What one look at the database says of a reader.
+pub(super) struct Look {
+    pub(super) state: ag_core::Result<String>,
+    pub(super) reach: Reach,
+    // How many questions they may decide.
+    pub(super) to_decide: ag_core::Result<usize>,
+}
+
 impl ServerMode {
     pub(super) fn open(server: Server) -> ag_core::Result<ServerMode> {
         let db = server.open()?;
@@ -68,21 +77,40 @@ impl ServerMode {
     // The state of the server, which moves with each write. A page and the
     // events after it name the state they speak of, so a tab sees what it
     // missed. The start of this server is part of it: the counts begin again
-    // with each one. So is what the viewer may know of the runners, since one
-    // that goes away writes nothing.
+    // with each one. So is what the viewer may know of the runners, and which
+    // questions they may decide, since a runner that goes away and a question
+    // that lapses write nothing.
     pub(super) fn state(&self, viewer: &Viewer) -> ag_core::Result<String> {
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let (writes, version) = db.generation()?;
-        let reach = match &viewer.0 {
-            Some(actor) => db.reach(actor)?,
-            None => return Err(ag_core::Error::permission("this request needs a token")),
+        self.look(viewer)?.state
+    }
+
+    // The state, with what the viewer reaches and may decide, under one lock.
+    pub(super) fn look(&self, viewer: &Viewer) -> ag_core::Result<Look> {
+        let Some(actor) = &viewer.0 else {
+            return Err(ag_core::Error::permission("this request needs a token"));
         };
-        let runners = super::api::runs::pulse(&db, viewer, &reach)?;
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        // The writes are counted first: one that comes meanwhile from another
+        // process moves the next state.
+        let generation = db.generation();
         let written = self.written.load(Ordering::Relaxed);
-        Ok(format!(
-            "{}.{writes}.{version}.{written}.{runners:x}",
-            self.started
-        ))
+        let reach = db.reach(actor)?;
+        let to_decide = db.approvals_to_decide(actor, &reach);
+        let state = generation.and_then(|(writes, version)| {
+            let runners = super::api::runs::pulse(&db, viewer, &reach)?;
+            let mut asked = DefaultHasher::new();
+            to_decide.as_ref().ok().hash(&mut asked);
+            Ok(format!(
+                "{}.{writes}.{version}.{written}.{runners:x}.{:x}",
+                self.started,
+                asked.finish()
+            ))
+        });
+        Ok(Look {
+            state,
+            reach,
+            to_decide: to_decide.map(|ids| ids.len()),
+        })
     }
 
     // What an actor reaches. A database that cannot answer reaches nothing.
@@ -372,13 +400,18 @@ pub(super) async fn require(
     // page, when the request has none of its own.
     let granted = req.extensions().get::<grants::Granted>().cloned();
     let uri = req.uri().clone();
+    let page = side::on_a_page(req.method(), uri.path());
     let signed_in = tokio::task::spawn_blocking(move || {
         let own = work.signed_in(&headers).map(|(c, a)| (Some(c), a));
         let (own, actor) = own.or_else(|| {
             let granted = granted?;
             work.authenticate(&granted.0).map(|a| (None, a))
         })?;
-        let side = side::of(&home, &work, &actor, &uri);
+        let who = actor.clone();
+        let side = side::Source::new(move || side::of(&home, &work, &who, &uri));
+        if page {
+            side.get();
+        }
         Some((own, actor, side))
     })
     .await

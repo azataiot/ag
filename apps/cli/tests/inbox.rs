@@ -287,14 +287,19 @@ impl Store {
     }
 
     fn form(&self, path: &str, fields: &[(&str, &str)]) -> u16 {
-        http()
+        self.sent(path, fields).0
+    }
+
+    // What a form of the page answers, with the page that it shows.
+    fn sent(&self, path: &str, fields: &[(&str, &str)]) -> (u16, String) {
+        let mut got = http()
             .post(&format!("{}{path}", self.server.base))
             .header("Authorization", &format!("Bearer {}", self.ana))
             .header("Origin", &self.server.base)
             .send_form(fields.iter().copied())
-            .unwrap()
-            .status()
-            .as_u16()
+            .unwrap();
+        let status = got.status().as_u16();
+        (status, got.body_mut().read_to_string().unwrap())
     }
 }
 
@@ -1453,4 +1458,66 @@ fn the_inbox_stays_fast_with_hundreds_of_docs_mails_and_approvals() {
         slowest = slowest.max(took[10]);
     }
     assert!(slowest < Duration::from_millis(3000), "{slowest:?}");
+}
+
+// A form that the server refuses shows its page again. The sidebar of that
+// page has the projects, the count and the state, as on any other page.
+#[test]
+fn a_refused_form_shows_its_page_with_the_whole_sidebar() {
+    let store = Store::new(|_| ());
+    let agent = session(&store.server, &store.ana, "claude");
+    let asked = store.ask(&agent, json!({"kind": "step", "subject": "deploy"}));
+    store.ask(&agent, json!({"kind": "step", "subject": "restart"}));
+    let made = |path: &str, body: Value| {
+        let made = ok(&store.server, "POST", path, &store.ana, body);
+        made["id"].as_i64().unwrap()
+    };
+    let task = made("/p/demo/tasks", json!({"title": "Fix login"}));
+    let run = made("/runs", json!({"project": "demo", "prompt": "Fix login"}));
+    let item = made(
+        "/feedback",
+        json!({"kind": "bug", "title": "The count is late", "body": "By a minute"}),
+    );
+    let sessions = ok(&store.server, "GET", "/sessions", &store.ana, json!({}));
+    let own = sessions[0]["id"].as_str().unwrap();
+
+    let approve = format!("/approvals/{asked}/approve");
+    let note = [("name", "plan"), ("text", "Ship it.")];
+    let memory = [("text", "Ship it."), ("base", "new")];
+    let reopen = format!("/p/demo/tasks/{task}/reopen");
+    let stop = format!("/p/demo/runs/{run}/stop");
+    let handle = format!("/feedback/{item}/handle");
+    let end = format!("/work/sessions/{own}/end");
+    // Each of these is right one time, and refused the next.
+    let twice: [(&str, &[(&str, &str)]); 5] = [
+        (&approve, &[]),
+        ("/notes", &note),
+        ("/p/demo/memory/plan.md", &memory),
+        (&stop, &[]),
+        (&handle, &[]),
+    ];
+    for (path, fields) in twice {
+        let (status, text) = store.sent(path, fields);
+        assert_eq!(status, 303, "{path}: {text}");
+    }
+    let refused: [(&str, &[(&str, &str)]); 7] = [
+        (&reopen, &[]),
+        ("/notes/plan", &[("text", "Late."), ("base", "stale")]),
+        ("/p/demo/mail", &[("room", "fix")]),
+        ("/p/demo/mail/rooms/fix/log", &[("kind", "none")]),
+        ("/u/installs/none", &[("on", "yes")]),
+        ("/notifications/settings", &[("mail", "sometimes")]),
+        (&end, &[("confirm", "none")]),
+    ];
+    for (path, fields) in twice.into_iter().chain(refused) {
+        let (status, html) = store.sent(path, fields);
+        assert!((400..500).contains(&status), "{path}: {status}");
+        let side = &html[html.find(r#"id="ag_side-projects""#).expect(&html)..];
+        let side = &side[..side.find("</ul>").unwrap()];
+        assert!(side.contains(r#"href="/p/demo""#), "{path}: {side}");
+        assert_eq!(count_of(&html, "approvals"), Some("1"), "{path}");
+        let state = store.side(&store.ana)["state"].clone();
+        let state = format!(r#"data-state="{}""#, state.as_str().unwrap());
+        assert!(html.contains(&state), "{path}: {state}");
+    }
 }
