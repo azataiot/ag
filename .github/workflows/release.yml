@@ -91,7 +91,7 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup toolchain install --no-self-update
           rustup show active-toolchain
-      - name: Build and check the release archive
+      - name: Build
         env:
           AG_RELEASE_REPO: ${{ github.repository }}
           TAG: ${{ needs.resolve.outputs.tag }}
@@ -101,35 +101,111 @@ jobs:
           test "v$version" = "$TAG"
           rustup target add "$TARGET"
           cargo build --release --locked --target "$TARGET" -p ag-cli
-          # One binary under both names, as two plain files: `az update`
-          # from before the rename extracts only `az` and needs a file.
-          stage=$(mktemp -d)
-          cp "target/$TARGET/release/ag" "$stage/ag"
-          cp "target/$TARGET/release/ag" "$stage/az"
-          tar -czf "ag-$TARGET.tar.gz" -C "$stage" ag az
-          # The same bytes under the name that older updaters ask for.
-          cp "ag-$TARGET.tar.gz" "az-$TARGET.tar.gz"
-          smoke=$(mktemp -d)
-          tar -xzf "ag-$TARGET.tar.gz" -C "$smoke"
-          test "$("$smoke/ag" --version)" = "ag $version"
-          test "$("$smoke/az" --version)" = "az $version"
-          legacy=$(mktemp -d)
-          tar -xzf "az-$TARGET.tar.gz" -C "$legacy" az
-          test -f "$legacy/az" && test ! -L "$legacy/az"
-          test "$("$legacy/az" --version)" = "az $version"
+      # A recovered release can be older than the scripts, so they come from
+      # the commit of the workflow.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Pack and check the release archives
+        if: ${{ !endsWith(matrix.target, '-apple-darwin') }}
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          .release-tools/.github/scripts/pack-release.sh "target/$TARGET/release/ag" "$TARGET" dist
+          .release-tools/.github/scripts/smoke-release.sh dist "$TARGET" "${TAG#v}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !endsWith(matrix.target, '-apple-darwin') }}
         with:
           name: ag-${{ matrix.target }}
-          path: |
-            ag-${{ matrix.target }}.tar.gz
-            az-${{ matrix.target }}.tar.gz
+          path: dist
+          if-no-files-found: error
+          overwrite: true
+      # Outside the ag-* names that publish downloads, so an unsigned build
+      # cannot reach a release.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ endsWith(matrix.target, '-apple-darwin') }}
+        with:
+          name: unsigned-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/ag
+          if-no-files-found: error
           overwrite: true
 
-  publish:
+  # The build job runs the code of all dependencies, so the certificate is
+  # only here, where nothing is built and the build is never run.
+  sign:
     needs: [resolve, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: macos-latest
+    timeout-minutes: 90
+    environment: signing
+    outputs:
+      team: ${{ vars.APPLE_TEAM_ID }}
+      checksums: ${{ steps.sign.outputs.checksums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-aarch64-apple-darwin
+          path: unsigned
+      - name: Sign, notarize and pack
+        id: sign
+        env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          .github/scripts/sign-release.sh unsigned/ag aarch64-apple-darwin dist
+          cd dist
+          checksums=$(shasum -a 256 ag-aarch64-apple-darwin.tar.gz az-aarch64-apple-darwin.tar.gz)
+          printf 'checksums<<END\n%s\nEND\n' "$checksums" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ag-aarch64-apple-darwin
+          path: dist
+          if-no-files-found: error
+          overwrite: true
+
+  verify:
+    needs: [resolve, sign]
+    if: ${{ !cancelled() && needs.sign.result == 'success' }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ag-aarch64-apple-darwin
+          path: dist
+      - name: Check and run the signed archives
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          TEAM: ${{ needs.sign.outputs.team }}
+          CHECKSUMS: ${{ needs.sign.outputs.checksums }}
+        run: |
+          (cd dist && printf '%s\n' "$CHECKSUMS" | shasum -a 256 -c -)
+          for name in ag az; do
+            mkdir "$name"
+            tar -xzf "dist/$name-aarch64-apple-darwin.tar.gz" -C "$name"
+            .github/scripts/check-signature.sh "$name/ag" ag-cli "$TEAM"
+            .github/scripts/check-signature.sh "$name/az" ag-cli "$TEAM"
+          done
+          .github/scripts/smoke-release.sh dist aarch64-apple-darwin "${TAG#v}"
+
+  publish:
+    needs: [resolve, build, sign, verify]
     if: >-
       ${{ !cancelled() && needs.resolve.result == 'success' &&
-          (needs.build.result == 'success' || needs.resolve.outputs.draft == 'false') }}
+          ((needs.build.result == 'success' && needs.verify.result == 'success') || needs.resolve.outputs.draft == 'false') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -144,11 +220,11 @@ jobs:
         if: needs.resolve.outputs.draft == 'true'
         with:
           pattern: ag-*
-          path: dist
-          merge-multiple: true
+          path: artifacts
       - name: Verify assets and publish the draft
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
           EXPECTED_SHA: ${{ needs.resolve.outputs.sha }}
-        run: python3 .github/scripts/release-assets.py publish "$TAG" "$EXPECTED_SHA" dist
+          SIGNED_CHECKSUMS: ${{ needs.sign.outputs.checksums }}
+        run: python3 .github/scripts/release-assets.py publish "$TAG" "$EXPECTED_SHA" artifacts

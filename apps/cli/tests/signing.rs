@@ -152,6 +152,169 @@ fn signing_needs_the_expected_team() {
     i.assert_unchanged();
 }
 
+// Stands in for the Apple tools of a release: a keychain with `identities`
+// certificates, and a notary service that answers `status`.
+fn release(identities: usize, status: &str) -> (Install, Command) {
+    let i = install();
+    let (path, _) = fake_codesign(&i.s, TEAM);
+    let bin = i.s.root.join("fake");
+    let log = i.s.root.join("release.log");
+    let log = log.display();
+    let listed: String = (1..=identities)
+        .map(|n| format!("  {n}) {n:040} \"Developer ID Application: Example\"\n"))
+        .collect();
+    let tool = |name: &str, body: &str| {
+        let file = bin.join(name);
+        write(
+            &file,
+            &format!("#!/bin/sh\necho \"{name} $*\" >> '{log}'\n{body}\n"),
+        );
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+    };
+    tool(
+        "security",
+        &format!(
+            "case $1 in\n    import) cat \"$2\" >> '{log}' ;;\n    find-identity) printf '%s' '{listed}' ;;\nesac"
+        ),
+    );
+    tool("ditto", "for last; do :; done; echo zip > \"$last\"");
+    // notarytool ends with 0 for a refused build too.
+    tool(
+        "xcrun",
+        &format!(
+            "case $2 in\n    submit) echo '{{\"id\":\"42\",\"status\":\"{status}\"}}' ;;\n    log) echo 'the reasons of the notary' ;;\nesac"
+        ),
+    );
+    let mut command = Command::new(script("sign-release.sh"));
+    command
+        .arg(&i.built)
+        .args(["aarch64-apple-darwin"])
+        .arg(i.s.root.join("dist"))
+        .env("PATH", path)
+        .env("TMPDIR", i.s.root.join("tmp"))
+        .env("GITHUB_ACTIONS", "true")
+        .env("APPLE_TEAM_ID", TEAM)
+        .env("MACOS_SIGNING_P12", "dGhlIGNlcnRpZmljYXRl")
+        .env("MACOS_SIGNING_P12_PASSWORD", "example-password")
+        .env("NOTARY_KEY_P8", "example-key")
+        .env("NOTARY_KEY_ID", "KEYID")
+        .env("NOTARY_ISSUER_ID", "ISSUER");
+    std::fs::create_dir_all(i.s.root.join("tmp")).unwrap();
+    (i, command)
+}
+
+fn release_log(i: &Install) -> String {
+    std::fs::read_to_string(i.s.root.join("release.log")).unwrap_or_default()
+}
+
+fn assert_nothing_released(i: &Install) {
+    assert!(!i.s.root.join("dist").exists());
+    assert!(files_in(&i.s.root.join("tmp")).is_empty());
+    assert!(release_log(i).contains("security delete-keychain"));
+}
+
+#[test]
+fn a_release_is_signed_notarized_and_packed_under_both_names() {
+    let (i, mut command) = release(1, "Accepted");
+    assert_ok(&command.output().unwrap());
+    let dist = i.s.root.join("dist");
+    assert_eq!(
+        files_in(&dist),
+        [
+            "ag-aarch64-apple-darwin.tar.gz",
+            "az-aarch64-apple-darwin.tar.gz"
+        ]
+    );
+    for archive in files_in(&dist) {
+        let to = i.s.root.join("unpacked").join(&archive);
+        std::fs::create_dir_all(&to).unwrap();
+        let tar = Command::new("tar")
+            .arg("-xzf")
+            .arg(dist.join(&archive))
+            .arg("-C")
+            .arg(&to)
+            .output()
+            .unwrap();
+        assert_ok(&tar);
+        assert_eq!(files_in(&to), ["ag", "az"]);
+        for name in ["ag", "az"] {
+            let file = std::fs::read_to_string(to.join(name)).unwrap();
+            assert_eq!(file, "the build signed");
+        }
+    }
+    let log = release_log(&i);
+    assert!(log.contains("the certificate"), "{log}");
+    assert!(log.contains("security delete-keychain"), "{log}");
+    assert!(files_in(&i.s.root.join("tmp")).is_empty());
+}
+
+#[test]
+fn a_build_that_the_notary_refuses_is_not_packed() {
+    let (i, mut command) = release(1, "Invalid");
+    let out = command.output().unwrap();
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("Invalid"), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("the reasons of the notary"),
+        "{}",
+        stderr(&out)
+    );
+    assert_nothing_released(&i);
+}
+
+#[test]
+fn a_release_needs_exactly_one_certificate() {
+    for identities in [0, 2] {
+        let (i, mut command) = release(identities, "Accepted");
+        let out = command.output().unwrap();
+        assert!(!out.status.success());
+        assert!(
+            stderr(&out).contains(&format!("found {identities}")),
+            "{}",
+            stderr(&out)
+        );
+        assert_nothing_released(&i);
+    }
+}
+
+#[test]
+fn a_release_by_another_team_is_not_sent_to_the_notary() {
+    let (i, mut command) = release(1, "Accepted");
+    let out = command.env("APPLE_TEAM_ID", "ZYXWV98765").output().unwrap();
+    assert!(!out.status.success());
+    assert!(!release_log(&i).contains("notarytool"));
+    assert_nothing_released(&i);
+}
+
+#[test]
+fn a_release_needs_every_secret_before_it_touches_a_keychain() {
+    for name in [
+        "APPLE_TEAM_ID",
+        "MACOS_SIGNING_P12",
+        "MACOS_SIGNING_P12_PASSWORD",
+        "NOTARY_KEY_P8",
+        "NOTARY_KEY_ID",
+        "NOTARY_ISSUER_ID",
+    ] {
+        let (i, mut command) = release(1, "Accepted");
+        let out = command.env(name, "").output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{name}");
+        assert!(stderr(&out).contains(name), "{}", stderr(&out));
+        assert_eq!(release_log(&i), "");
+    }
+}
+
+// The script changes the keychain search list, so it must not run on a Mac
+// that someone works on.
+#[test]
+fn a_release_is_signed_only_in_ci() {
+    let (i, mut command) = release(1, "Accepted");
+    let out = command.env_remove("GITHUB_ACTIONS").output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(release_log(&i), "");
+}
+
 // From here on the real codesign runs. No test has a certificate, so each
 // case is one that must fail.
 #[cfg(target_os = "macos")]
