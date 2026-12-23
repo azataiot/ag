@@ -2437,7 +2437,10 @@ fn the_logo_names_ag_and_keeps_its_colour_on_hover() {
         ),
         "{page}"
     );
-    assert!(page.contains("%3Eag%3C/text%3E"), "{page}");
+    assert!(
+        page.contains(r#"<link rel="icon" href="/icon.svg""#),
+        "{page}"
+    );
     let css_href = asset_href(&page, "/assets/style-");
     let (status, css) = get(&server, &css_href);
     assert_eq!(status, 200);

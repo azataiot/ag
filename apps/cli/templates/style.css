@@ -17,8 +17,11 @@
   unicode-range: U+0600-06FF, U+0750-077F, U+0870-0891, U+0897-08E1, U+08E3-08FF, U+200C-200D, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC;
 }
 
-/* Every value of the look has its one place here. Amber says that something
-   waits, red says that something is wrong, and blue is a link. */
+/* Every value of the look has its one place here. Each color is a value of
+   Flexoki, https://stephango.com/flexoki, by its role: orange says that
+   something waits, red says that something is wrong, and cyan is a link.
+   Text takes the 600 step, or the next one that is readable on each ground
+   it stands on. */
 :root {
   color-scheme: light;
   /* One page width for every page: the top bar and main share it. */
@@ -40,87 +43,87 @@
   --s-6: 40px;
   /* What a finger needs. */
   --touch: 44px;
-  --bg: #ffffff;
-  --surface: #ffffff;
-  /* The sidebar, a field or a hovered row: a step off the page. */
-  --surface-2: #f6f7f9;
-  --sunk: #eff1f4;
+  --bg: #FFFCF0;
+  --surface: #FFFCF0;
+  /* The sidebar, code, a field or a hovered row: a step off the page. */
+  --surface-2: #F2F0E5;
+  --sunk: #E6E4D9;
   /* The page you are on, and the row the keys are on. */
-  --here: #e6eaf7;
-  --ink: #1d2230;
+  --here: #E6E4D9;
+  --ink: #100F0F;
   /* Text and marks on an --ink background. */
-  --on-ink: #ffffff;
-  --ink-hover: #343b4e;
-  --ink-2: #363c4b;
-  --muted: #5d6475;
+  --on-ink: #FFFCF0;
+  --ink-hover: #403E3C;
+  --ink-2: #403E3C;
+  --muted: #575653;
   /* Marks only: too light for text on any of the backgrounds. */
-  --faint: #9aa0ad;
-  --line: #e3e5ea;
-  --line-strong: #c9cdd6;
-  --accent: #2f5bd3;
-  --accent-ink: #2449b0;
-  --accent-soft: #edf1fc;
-  --accent-line: #c8d5f6;
-  --attn: #8a5a00;
-  --attn-bg: #fff4d6;
-  --attn-dot: #dd9a12;
-  --ok: #17663a;
-  --ok-bg: #e2f4e8;
-  --ok-hover: #12522e;
-  --no: #a3262c;
-  --no-bg: #fce8e7;
-  --hl: #fff1b8;
-  --top-bg: rgba(255, 255, 255, 0.92);
-  --scrim: rgba(29, 34, 48, 0.32);
-  --scrim-deep: rgba(22, 24, 29, 0.55);
+  --faint: #B7B5AC;
+  --line: #E6E4D9;
+  --line-strong: #CECDC3;
+  --accent: #1C6C66;
+  --accent-ink: #164F4A;
+  --accent-soft: #DDF1E4;
+  --accent-line: #A2DECE;
+  --attn: #9D4310;
+  --attn-bg: #FFE7CE;
+  --attn-dot: #DA702C;
+  --ok: #536907;
+  --ok-bg: #EDEECF;
+  --ok-hover: #3D4C07;
+  --no: #AF3029;
+  --no-bg: #FFE1D5;
+  --hl: #F6E2A0;
+  --top-bg: rgba(255, 252, 240, 0.92);
+  --scrim: rgba(16, 15, 15, 0.32);
+  --scrim-deep: rgba(16, 15, 15, 0.55);
   /* A doc: its links, quotes, marks, callouts, questions and changes. */
-  --link-line: rgba(59, 80, 224, 0.35);
-  --quote-line: #c9cff8;
-  --quote-bg: #f7f8fe;
-  --code-head: #f8f7f3;
-  --mark: rgba(255, 224, 130, 0.45);
-  --mark-on: rgba(255, 210, 86, 0.78);
-  --mark-line: #f0a020;
-  --mark-strike: rgba(252, 214, 212, 0.55);
-  --accent-wash: #f6f7fe;
-  --attn-wash: #fffaf0;
-  --ok-wash: #f2fbf5;
-  --no-wash: #fef5f5;
-  --ask-line: #d5daf8;
-  --ok-line: #cce8d6;
-  --diff-add: #ecf9f0;
-  --diff-del: #fdf0f0;
-  --diff-ins: #c5f0d2;
-  --diff-ins-ink: #0e4a27;
-  --diff-cut: #fad4d2;
-  --diff-cut-ink: #7e191e;
-  --ok-on-ink: #8ef0b2;
-  --no-on-ink: #ffb3b8;
+  --link-line: #87D3C3;
+  --quote-line: #A2DECE;
+  --quote-bg: #DDF1E4;
+  --code-head: #F2F0E5;
+  --mark: #FAEEC6;
+  --mark-on: #F6E2A0;
+  --mark-line: #D0A215;
+  --mark-strike: #FFE1D5;
+  --accent-wash: #DDF1E4;
+  --attn-wash: #FFE7CE;
+  --ok-wash: #EDEECF;
+  --no-wash: #FFE1D5;
+  --ask-line: #A2DECE;
+  --ok-line: #CDD597;
+  --diff-add: #EDEECF;
+  --diff-del: #FFE1D5;
+  --diff-ins: #CDD597;
+  --diff-ins-ink: #3D4C07;
+  --diff-cut: #FDB2A2;
+  --diff-cut-ink: #6C201C;
+  --ok-on-ink: #A0AF54;
+  --no-on-ink: #E8705F;
   /* The letter marks, one color for each writer or kind. */
-  --k0: #3346c9;
-  --k0-bg: #eceffe;
-  --k1: #13705f;
-  --k1-bg: #e3f4f1;
-  --k2: #965200;
-  --k2-bg: #fff0d9;
-  --k3: #b02a46;
-  --k3-bg: #fde9ec;
-  --k4: #6b3fc4;
-  --k4-bg: #f1eafd;
-  --k5: #4b5260;
-  --k5-bg: #eef0f3;
-  --k6: #0b6a96;
-  --k6-bg: #e2f2fb;
-  --k4-wash: #f8f5fe;
+  --k0: #205EA6;
+  --k0-bg: #C6DDE8;
+  --k1: #1C6C66;
+  --k1-bg: #BFE8D9;
+  --k2: #664D01;
+  --k2-bg: #F6E2A0;
+  --k3: #A02F6F;
+  --k3-bg: #FCCFDA;
+  --k4: #5E409D;
+  --k4-bg: #E2D9E9;
+  --k5: #575653;
+  --k5-bg: #E6E4D9;
+  --k6: #536907;
+  --k6-bg: #DDE2B2;
+  --k4-wash: #F0EAEC;
   --sans: "Noto Sans Arabic", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
   --serif: "Noto Naskh Arabic", "Iowan Old Style", "Charter", "Palatino Linotype", Palatino, Georgia, serif;
   --mono: "Noto Sans Arabic", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --radius: 8px;
-  --shadow: 0 1px 2px rgba(29, 34, 48, 0.05);
-  --shadow-knob: 0 1px 2px rgba(22, 24, 29, 0.25);
-  --shadow-bar: 0 8px 24px rgba(22, 24, 29, 0.25);
-  --shadow-pop: 0 12px 32px rgba(22, 24, 29, 0.16);
-  --shadow-lg: 0 24px 64px rgba(29, 34, 48, 0.24);
+  --shadow: 0 1px 2px rgba(16, 15, 15, 0.05);
+  --shadow-knob: 0 1px 2px rgba(16, 15, 15, 0.25);
+  --shadow-bar: 0 8px 24px rgba(16, 15, 15, 0.25);
+  --shadow-pop: 0 12px 32px rgba(16, 15, 15, 0.16);
+  --shadow-lg: 0 24px 64px rgba(16, 15, 15, 0.24);
 }
 
 * { box-sizing: border-box; }
@@ -600,7 +603,7 @@ code {
 .prose pre {
   margin: 1.2em 0;
   padding: 14px 16px;
-  background: var(--surface);
+  background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: 10px;
   overflow-x: auto;
@@ -623,6 +626,8 @@ code {
 .prose hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
 .mermaid { margin: 1.2em 0; text-align: center; }
 .mermaid-broken { margin: 1.2em 0; }
+/* Mermaid writes this box's colors into the element. */
+.mermaidTooltip { background: var(--surface) !important; border-color: var(--line-strong) !important; color: var(--ink); }
 .mermaid-broken pre { margin: 0; }
 .mermaid-broken figcaption { margin-top: .4em; padding: .4em .6em; border-radius: 6px; background: var(--attn-bg); color: var(--attn); font-size: .9em; }
 .zoomable { cursor: zoom-in; }
@@ -713,6 +718,7 @@ code {
 }
 .compose input:focus, .compose textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); background: var(--surface); }
 textarea { min-height: 96px; resize: vertical; }
+::placeholder { color: var(--muted); opacity: 1; }
 .actions { display: flex; justify-content: flex-end; margin-top: 12px; }
 /* Comment at the selection */
 .comment-bar, .comment-card { position: absolute; z-index: 20; }
@@ -881,7 +887,7 @@ mark { background: var(--hl); color: inherit; border-radius: 3px; padding: 0 1px
   font: 600 12px/1 var(--sans);
   border: 1px solid var(--accent-line);
 }
-.rev-pill:hover { background: color-mix(in srgb, var(--accent-soft) 70%, var(--accent-line)); }
+.rev-pill:hover { background: var(--accent-line); }
 .rev-pill[hidden] { display: none; }
 
 .hdr-decision { display: flex; align-items: center; gap: 8px; }
@@ -1091,7 +1097,7 @@ mark.hl {
 }
 mark.hl:hover, mark.hl.is-active { background: var(--mark-on); }
 mark.hl.is-strike { background: var(--mark-strike); border-bottom-color: var(--no); text-decoration: line-through; text-decoration-color: var(--no); }
-mark.hl.is-closed { background: color-mix(in srgb, var(--ok-bg) 45%, transparent); border-bottom-color: color-mix(in srgb, var(--ok) 35%, transparent); }
+mark.hl.is-closed { background: var(--ok-bg); border-bottom-color: var(--ok-line); }
 body.hide-resolved mark.hl.is-closed { background: transparent; border-bottom-color: transparent; }
 body.hide-resolved .thread.is-closed { display: none; }
 
@@ -1187,13 +1193,26 @@ body.hide-resolved .thread.is-closed { display: none; }
 .meta-copy:hover, .meta-copy:focus-visible { border-color: var(--line); background: var(--sunk); color: var(--ink); }
 
 /* Code blocks with language pill & Copy button */
-.code-block { margin: 1.2em 0; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; box-shadow: var(--shadow); }
+.code-block { margin: 1.2em 0; background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; box-shadow: var(--shadow); }
 .code-head { display: flex; align-items: center; gap: 8px; padding: 2px 10px 2px 14px; background: var(--code-head); border-bottom: 1px solid var(--line); font-family: var(--sans); }
 .code-lang { font: 600 11px/1 var(--mono); text-transform: lowercase; color: var(--muted); letter-spacing: 0.02em; }
 .code-path { min-width: 0; overflow-wrap: anywhere; font: 600 13px/1.4 var(--mono); }
 .code-copy { margin-left: auto; flex: none; min-height: 24px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); font: 600 11.5px/1 var(--sans); }
 .code-copy:hover { background: var(--sunk); color: var(--ink); }
 .code-block pre { margin: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; }
+/* The parts of code, as highlight.rs names them. The skill editor and the
+   patch viewer give the same parts the same colors. */
+.syn-quiet { color: var(--muted); }
+.syn-keyword { color: var(--k6); }
+.syn-string { color: var(--k1); }
+.syn-number { color: var(--k4); }
+.syn-constant { color: var(--k2); }
+.syn-function { color: var(--attn); }
+.syn-type { color: var(--k3); }
+.syn-name { color: var(--k0); }
+.syn-added { color: var(--ok); }
+.syn-removed { color: var(--no); }
+.syn-invalid { color: var(--no); }
 
 .code-block:is([data-lang="bash" i], [data-lang="sh" i], [data-lang="zsh" i], [data-lang="shell" i], [data-lang="fish" i], [data-lang="powershell" i], [data-lang="console" i]) pre { white-space: pre-wrap; -webkit-line-break: after-white-space; overflow-wrap: anywhere; }
 
@@ -1303,7 +1322,7 @@ del.diff-del { background: var(--diff-cut); color: var(--diff-cut-ink); border-r
 .diff-line { display: grid; grid-template-columns: 40px 40px 18px 1fr; padding: 0 8px; white-space: pre-wrap; word-break: break-word; }
 .diff-line.diff-add { background: var(--diff-add); }
 .diff-line.diff-del { background: var(--diff-del); }
-.dl-no { color: var(--faint); text-align: right; padding-right: 8px; user-select: none; }
+.dl-no { color: var(--muted); text-align: right; padding-right: 8px; user-select: none; }
 .dl-sign { color: var(--muted); user-select: none; }
 .diff-line.diff-add ins { background: var(--diff-ins); text-decoration: none; }
 .diff-line.diff-del del { background: var(--diff-cut); text-decoration: none; }
@@ -1751,7 +1770,7 @@ button.switch[aria-checked="true"] span { transform: translateX(16px); }
 .skill-file { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 34px; padding: 6px 10px; border-radius: 8px; background: transparent; color: var(--ink-2); font: 500 13px/1.3 var(--mono); text-align: left; overflow-wrap: anywhere; }
 .skill-file:hover { background: var(--sunk); }
 .skill-file.on { background: var(--accent-soft); color: var(--accent-ink); }
-.skill-files .gone .skill-file { color: var(--faint); text-decoration: line-through; }
+.skill-files .gone .skill-file { color: var(--muted); text-decoration: line-through; }
 .skill-mark { margin-left: auto; padding: 1px 6px; border-radius: 999px; font: 600 10.5px/15px var(--sans); text-decoration: none; }
 .skill-mark.new { background: var(--ok-bg); color: var(--ok); }
 .skill-mark.changed { background: var(--attn-bg); color: var(--attn); }
@@ -1787,7 +1806,7 @@ button.switch[aria-checked="true"] span { transform: translateX(16px); }
 .skill-front dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 8px 0 0; font-size: 12.5px; }
 .skill-front dt { color: var(--muted); font-family: var(--mono); }
 .skill-front dd { margin: 0; color: var(--ink-2); overflow-wrap: anywhere; }
-.skill-preview-empty { color: var(--faint); font: 14px/1.4 var(--sans); }
+.skill-preview-empty { color: var(--muted); font: 14px/1.4 var(--sans); }
 .skill-editor .cm-editor { height: 100%; }
 .skill-check { margin-top: 14px; }
 .skill-check h2, .skill-history h2 { margin: 0 0 8px; font: 600 var(--t-detail)/1.3 var(--sans); color: var(--muted); }
@@ -1804,7 +1823,7 @@ button.switch[aria-checked="true"] span { transform: translateX(16px); }
 .skill-version-head { color: var(--muted); font: 560 12px/1.3 var(--mono); }
 .skill-version-who { font-weight: 560; overflow-wrap: anywhere; }
 .skill-version-what { color: var(--ink-2); font-size: 12.5px; overflow-wrap: anywhere; }
-.skill-editor .cm-changedLine { background: color-mix(in srgb, var(--ok-bg) 70%, transparent) !important; }
+.skill-editor .cm-changedLine { background: var(--ok-bg) !important; }
 .skill-editor .cm-deletedChunk { background: var(--no-bg); }
 
 /* Mail: one inbox for every project. Projects, rooms and channels are

@@ -9,7 +9,7 @@ import {
   EditorState, Compartment, EditorView, keymap, lineNumbers, highlightActiveLine,
   highlightActiveLineGutter, drawSelection, highlightSpecialChars, defaultKeymap, history as undoHistory,
   historyKeymap, indentWithTab, searchKeymap, highlightSelectionMatches, syntaxHighlighting,
-  defaultHighlightStyle, bracketMatching, indentOnInput, linter, lintGutter, markdown,
+  HighlightStyle, tags, bracketMatching, indentOnInput, linter, lintGutter, markdown,
   yamlFrontmatter, unifiedMergeView
 } from "./codemirror.js";
 
@@ -85,13 +85,65 @@ const lint = new Compartment();
 const theme = EditorView.theme({
   "&": { fontSize: "13.5px", backgroundColor: "var(--surface)", color: "var(--ink)", height: "100%" },
   ".cm-content": { fontFamily: "var(--mono)", caretColor: "var(--ink)", padding: "10px 0" },
-  ".cm-gutters": { backgroundColor: "var(--sunk)", color: "var(--faint)", border: "none" },
-  ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--accent-soft) 55%, transparent)" },
+  ".cm-gutters": { backgroundColor: "var(--sunk)", color: "var(--muted)", border: "none" },
+  ".cm-activeLine": { backgroundColor: "var(--surface-2)" },
   ".cm-activeLineGutter": { backgroundColor: "var(--accent-soft)", color: "var(--ink)" },
   "&.cm-focused": { outline: "none" },
   ".cm-scroller": { overflow: "auto" },
-  ".cm-cursor": { borderLeftColor: "var(--ink)" }
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--ink)" },
+  // The rest replaces the colors that CodeMirror brings with its own.
+  ".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": { background: "var(--accent-soft)" },
+  ".cm-specialChar": { color: "var(--no)" },
+  ".cm-selectionMatch": { backgroundColor: "var(--accent-soft)" },
+  "&.cm-focused .cm-matchingBracket": { backgroundColor: "var(--accent-line)" },
+  "&.cm-focused .cm-nonmatchingBracket": { backgroundColor: "var(--no-bg)" },
+  ".cm-searchMatch": { backgroundColor: "var(--mark)" },
+  ".cm-searchMatch-selected": { backgroundColor: "var(--mark-on)" },
+  ".cm-panels": { backgroundColor: "var(--surface-2)", color: "var(--ink)" },
+  ".cm-panels-top": { borderBottomColor: "var(--line)" },
+  ".cm-panels-bottom": { borderTopColor: "var(--line)" },
+  ".cm-button, .cm-button:active": { backgroundImage: "none", backgroundColor: "var(--surface)", borderColor: "var(--line-strong)", color: "var(--ink)" },
+  ".cm-textfield": { backgroundColor: "var(--surface)", borderColor: "var(--line-strong)" },
+  ".cm-dialog-close, .cm-panel.cm-search [name=close]": { color: "var(--ink)" },
+  ".cm-tooltip": { backgroundColor: "var(--surface)", borderColor: "var(--line-strong)" },
+  ".cm-tooltip-section:not(:first-child)": { borderTopColor: "var(--line)" },
+  ".cm-diagnostic-error": { borderLeftColor: "var(--no)" },
+  ".cm-diagnostic-warning": { borderLeftColor: "var(--attn-dot)" },
+  ".cm-lintRange-error": { backgroundImage: "none", textDecoration: "underline wavy var(--no)" },
+  ".cm-lintRange-warning": { backgroundImage: "none", textDecoration: "underline wavy var(--attn-dot)" },
+  ".cm-lintRange-active": { backgroundColor: "var(--attn-bg)" },
+  ".cm-lintPoint-error:after": { borderBottomColor: "var(--no)" },
+  ".cm-lintPoint-warning:after": { borderBottomColor: "var(--attn-dot)" },
+  ".cm-lint-marker": { content: '""', borderRadius: "50%" },
+  ".cm-lint-marker-error": { backgroundColor: "var(--no)" },
+  ".cm-lint-marker-warning": { backgroundColor: "var(--attn-dot)" },
+  "&.cm-merge-b .cm-changedText": { background: "var(--diff-ins)" },
+  "&.cm-merge-b .cm-changedText, &.cm-merge-b .cm-changedText *": { color: "var(--diff-ins-ink) !important" },
+  ".cm-deletedChunk .cm-deletedText, &.cm-merge-b .cm-deletedText": { background: "var(--diff-cut)" },
+  ".cm-deletedText, .cm-deletedText *": { color: "var(--diff-cut-ink) !important" },
+  "&.cm-merge-b .cm-changedLineGutter": { background: "var(--ok)" },
+  ".cm-deletedLineGutter": { background: "var(--no)" }
 });
+
+// The parts of a file, in the classes that style.css gives to code.
+const parts = HighlightStyle.define([
+  { tag: [tags.comment, tags.meta, tags.punctuation, tags.operator, tags.contentSeparator, tags.processingInstruction], class: "syn-quiet" },
+  { tag: tags.keyword, class: "syn-keyword" },
+  { tag: [tags.string, tags.special(tags.string), tags.monospace], class: "syn-string" },
+  { tag: tags.number, class: "syn-number" },
+  { tag: [tags.atom, tags.bool, tags.null, tags.escape, tags.regexp, tags.labelName, tags.character], class: "syn-constant" },
+  { tag: [tags.function(tags.variableName), tags.macroName], class: "syn-function" },
+  { tag: [tags.typeName, tags.namespace, tags.className], class: "syn-type" },
+  { tag: [tags.variableName, tags.propertyName, tags.attributeName, tags.tagName], class: "syn-name" },
+  { tag: tags.inserted, class: "syn-added" },
+  { tag: tags.deleted, class: "syn-removed" },
+  { tag: tags.invalid, class: "syn-invalid" },
+  { tag: tags.heading, fontWeight: "bold" },
+  { tag: tags.strong, fontWeight: "bold" },
+  { tag: tags.emphasis, fontStyle: "italic" },
+  { tag: tags.strikethrough, textDecoration: "line-through" },
+  { tag: [tags.link, tags.url], color: "var(--accent)", textDecoration: "underline" }
+]);
 
 function textOf(path) {
   const state = states.get(path);
@@ -138,7 +190,7 @@ function makeState(path, text) {
     doc: text,
     extensions: [
       lineNumbers(), highlightActiveLineGutter(), highlightSpecialChars(), undoHistory(), drawSelection(),
-      indentOnInput(), syntaxHighlighting(defaultHighlightStyle, { fallback: true }), bracketMatching(),
+      indentOnInput(), syntaxHighlighting(parts), bracketMatching(),
       highlightActiveLine(), highlightSelectionMatches(), EditorView.lineWrapping, theme,
       keymap.of([{ key: "Mod-s", run: () => { save(); return true; } }, indentWithTab, ...defaultKeymap, ...searchKeymap, ...historyKeymap]),
       language.of(/\.(md|markdown)$/i.test(path) ? yamlFrontmatter({ content: markdown() }) : []),

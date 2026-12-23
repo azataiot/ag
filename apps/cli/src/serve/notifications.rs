@@ -6,7 +6,7 @@
 
 use super::push::{self, NewSubscription};
 use super::{App, Shared, Viewer, blocking, home_crumb, render, same_origin};
-use crate::view::{self, Ago, Crumb, Layout};
+use crate::view::{self, Ago, Crumb, INK, Layout, PAPER};
 use ag_core::server::Actor;
 use ag_core::server::db::{MailNotify, NotifyChange};
 use askama::Template;
@@ -363,8 +363,8 @@ pub(super) async fn manifest() -> Response {
         "start_url": "/",
         "scope": "/",
         "display": "standalone",
-        "background_color": "#ffffff",
-        "theme_color": "#ffffff",
+        "background_color": PAPER,
+        "theme_color": PAPER,
         "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
     });
     let mut response = body.to_string().into_response();
@@ -376,7 +376,9 @@ pub(super) async fn manifest() -> Response {
 }
 
 pub(super) async fn icon() -> Response {
-    let svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='#16181d'/><text x='16' y='21.5' font-family='-apple-system,Helvetica,sans-serif' font-size='14' font-weight='700' fill='white' text-anchor='middle'>ag</text></svg>";
+    let svg = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='{INK}'/><text x='16' y='21.5' font-family='-apple-system,Helvetica,sans-serif' font-size='14' font-weight='700' fill='{PAPER}' text-anchor='middle'>ag</text></svg>"
+    );
     let mut response = svg.into_response();
     response.headers_mut().insert(
         header::CONTENT_TYPE,

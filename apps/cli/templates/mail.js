@@ -279,7 +279,7 @@
       d.textContent = c.textContent;
       c.parentNode.replaceWith(d);
     });
-    window.mermaid.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict" });
+    window.mermaid.initialize(ag.diagrams({ securityLevel: "strict" }));
     // A folded message draws its diagrams when it opens, so they get its width.
     reading.querySelectorAll(".mail-msg").forEach(function (msg) {
       if (msg.open) draw(msg);

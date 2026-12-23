@@ -4,6 +4,7 @@ mod common;
 
 use common::{OldStore, Sandbox, TestServer, assert_ok, stdout, write};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -407,12 +408,33 @@ fn every_item_of_the_sidebar_has_its_icon_or_its_letter() {
     assert_eq!(icons.len(), 9);
 }
 
-// The letter marks are too small to count as large text.
-#[test]
-fn every_letter_mark_has_the_contrast_of_small_text() {
+// The palette of the web view, from the tables of Flexoki's README.
+fn palette() -> HashMap<&'static str, &'static str> {
+    include_str!("flexoki.txt")
+        .lines()
+        .map(|line| line.split_once(' ').unwrap())
+        .collect()
+}
+
+// The part of the stylesheet that names every value, and the rules.
+fn style() -> (&'static str, String) {
     let css = include_str!("../templates/style.css");
-    let light = |name: &str| {
-        let hex = css.split(&format!("  --{name}: #")).nth(1).unwrap();
+    let (root, rules) = css.split_once("\n* {").unwrap();
+    let comment = regex::Regex::new(r"(?s)/\*.*?\*/").unwrap();
+    (root, comment.replace_all(rules, "").into_owned())
+}
+
+fn tokens() -> HashMap<&'static str, &'static str> {
+    style()
+        .0
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("--")?.split_once(':'))
+        .map(|(name, value)| (name, value.trim().trim_end_matches(';')))
+        .collect()
+}
+
+fn contrast(a: &str, b: &str) -> f64 {
+    let light = |hex: &str| {
         let part = |at: usize| {
             let v = f64::from(u8::from_str_radix(&hex[at..at + 2], 16).unwrap()) / 255.0;
             if v <= 0.04045 {
@@ -421,14 +443,268 @@ fn every_letter_mark_has_the_contrast_of_small_text() {
                 ((v + 0.055) / 1.055).powf(2.4)
             }
         };
-        0.2126 * part(0) + 0.7152 * part(2) + 0.0722 * part(4)
+        0.2126 * part(1) + 0.7152 * part(3) + 0.0722 * part(5)
     };
-    let marks = (0..7).map(|k| (format!("k{k}"), format!("k{k}-bg")));
-    for (ink, paper) in marks.chain([("on-ink".into(), "ink".into())]) {
-        let (a, b) = (light(&ink), light(&paper));
-        let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
-        assert!(ratio >= 4.5, "--{ink} on --{paper}: {ratio:.2}");
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[test]
+fn every_color_token_is_of_the_palette_and_only_a_shadow_or_a_scrim_is_see_through() {
+    let palette = palette();
+    assert_eq!(palette.len(), 119);
+    let solid: Vec<&str> = palette.values().copied().collect();
+    let clear: Vec<String> = solid
+        .iter()
+        .map(|hex| {
+            let part = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).unwrap();
+            format!("rgba({}, {}, {}, ", part(1), part(3), part(5))
+        })
+        .collect();
+    let mut colors = 0;
+    for (name, value) in tokens() {
+        if value.starts_with('#') {
+            assert!(solid.contains(&value), "--{name}: {value}");
+            colors += 1;
+        }
+        for (at, _) in value.match_indices("rgb") {
+            assert!(
+                name.starts_with("shadow") || name.starts_with("scrim") || name == "top-bg",
+                "--{name} is see-through"
+            );
+            assert!(
+                clear.iter().any(|c| value[at..].starts_with(c)),
+                "--{name}: {value}"
+            );
+        }
     }
+    assert!(colors > 50, "{colors}");
+}
+
+// The grounds that text of a page stands on, and the softer ones of a
+// callout, a mark or a change, where links and body text stand too.
+#[test]
+fn every_text_token_is_readable_on_each_ground_it_stands_on() {
+    let tokens = tokens();
+    let plain = ["bg", "surface", "surface-2", "sunk", "here"];
+    let soft = [
+        "accent-soft",
+        "accent-wash",
+        "attn-wash",
+        "no-wash",
+        "ok-wash",
+        "k4-wash",
+        "quote-bg",
+        "code-head",
+        "hl",
+        "mark",
+        "mark-on",
+        "mark-strike",
+        "diff-add",
+        "diff-del",
+    ];
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut cross = |inks: &[&str], papers: &[&str]| {
+        for ink in inks {
+            pairs.extend(papers.iter().map(|p| (ink.to_string(), p.to_string())));
+        }
+    };
+    let body = ["ink", "ink-2", "muted", "accent", "accent-ink"];
+    cross(&body, &plain);
+    cross(&["attn", "no", "ok"], &plain);
+    cross(&body, &soft);
+    // Code in a block, in a change and under a comment's mark.
+    let code = [
+        "muted", "attn", "no", "ok", "k0", "k1", "k2", "k3", "k4", "k6",
+    ];
+    cross(&code, &plain);
+    cross(
+        &code,
+        &["diff-add", "diff-del", "mark", "mark-on", "mark-strike"],
+    );
+    for (ink, wash) in [
+        ("attn", "attn-wash"),
+        ("ok", "ok-wash"),
+        ("no", "no-wash"),
+        ("k4", "k4-wash"),
+        ("ok-on-ink", "ink"),
+        ("no-on-ink", "ink"),
+        ("on-ink", "accent-ink"),
+        ("on-ink", "ink-hover"),
+        ("on-ink", "ok-hover"),
+    ] {
+        pairs.push((ink.into(), wash.into()));
+    }
+    // Each rule that sets both.
+    let rule = regex::Regex::new(r"\{([^{}]*)\}").unwrap();
+    let ink = regex::Regex::new(r"(?:^|[;\s])color:\s*var\(--([\w-]+)\)").unwrap();
+    let paper = regex::Regex::new(r"background(?:-color)?:\s*var\(--([\w-]+)\)").unwrap();
+    let rules = style().1;
+    let before = pairs.len();
+    for found in rule.captures_iter(&rules) {
+        if let (Some(a), Some(b)) = (ink.captures(&found[1]), paper.captures(&found[1])) {
+            pairs.push((a[1].to_string(), b[1].to_string()));
+        }
+    }
+    assert!(pairs.len() > before + 40, "the rules were not read");
+    // The top bar shows a little of the page under it, so its own test is the
+    // one in a browser.
+    pairs.retain(|(_, paper)| paper != "top-bg");
+    pairs.sort();
+    pairs.dedup();
+    let pale: Vec<String> = pairs
+        .iter()
+        .map(|(a, b)| (a, b, contrast(tokens[a.as_str()], tokens[b.as_str()])))
+        .filter(|(_, _, ratio)| *ratio < 4.5)
+        .map(|(a, b, ratio)| format!("--{a} on --{b}: {ratio:.2}"))
+        .collect();
+    assert!(pale.is_empty(), "{pale:#?}");
+}
+
+// --faint is for marks: a dot between details, an icon, a line.
+#[test]
+fn no_text_has_the_color_of_the_marks() {
+    let rules = style().1;
+    let rule = regex::Regex::new(r"([^{}]+)\{([^{}]*)\}").unwrap();
+    for found in rule.captures_iter(&rules) {
+        let sets = found[2]
+            .split(';')
+            .any(|d| d.trim() == "color: var(--faint)");
+        let mark = |s: &str| {
+            ["::before", "::after", ".sep", ".h-anchor", " svg"]
+                .iter()
+                .any(|end| s.trim().ends_with(end))
+        };
+        assert!(!sets || mark(&found[1]), "{}", &found[0]);
+    }
+    assert!(!include_str!("../templates/skill-editor.js").contains("color: \"var(--faint)\""));
+}
+
+// The look has one source. The files that cannot read a variable of the
+// stylesheet take the two constants of view.rs, which a test there checks.
+#[test]
+fn no_color_is_written_outside_of_the_stylesheets_root() {
+    let cli = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    let mut folders = vec![
+        cli.join("templates"),
+        cli.join("src"),
+        cli.join("codemirror"),
+        cli.join("pierre"),
+    ];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() && !path.ends_with("node_modules") {
+                folders.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|e| ["html", "js", "css", "rs"].iter().any(|k| e == *k))
+            {
+                files.push(path);
+            }
+        }
+    }
+    files.push(cli.join("../../crates/core/src/highlight.rs"));
+    files.push(cli.join("../../crates/core/src/docs/render.rs"));
+    assert!(files.len() > 60, "{}", files.len());
+    let hex = regex::Regex::new(r"(?:#|%23)([0-9a-fA-F]{3,8})(?:[^\w-]|$)").unwrap();
+    let call = regex::Regex::new(r"\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(\s*[\d.]").unwrap();
+    let named = regex::Regex::new(
+        r#"(?:color|background|fill|stroke|border)["']?\s*[:=]\s*["']?(?:white|black|gr[ae]y|red|green|blue|yellow|orange|purple|pink|brown|navy|teal|silver)\b"#,
+    )
+    .unwrap();
+    let painted = regex::Regex::new(
+        r##"(?:color|background|fill|stroke|border|shadow)["']?\s*[:=][^;]*#[0-9a-fA-F]{3,4}\b"##,
+    )
+    .unwrap();
+    let mix = regex::Regex::new(r"color-mix\(in srgb, var\(--([\w-]+)\) \d+%, ([^)]*)\)").unwrap();
+    let mut found = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let text = match file.file_name().unwrap().to_str().unwrap() {
+            "style.css" => style().1,
+            name if name.ends_with(".rs") => text.split("#[cfg(test)]").next().unwrap().to_string(),
+            _ => text,
+        };
+        for line in text.lines() {
+            let constant = file.ends_with("src/view.rs")
+                && (line.starts_with("pub const PAPER:") || line.starts_with("pub const INK:"));
+            // "#412" names a mail.
+            let color = |digits: &str| {
+                matches!(digits.len(), 6 | 8)
+                    || painted.is_match(line)
+                    || matches!(digits.len(), 3 | 4)
+                        && digits.chars().any(|c| c.is_ascii_alphabetic())
+            };
+            let literal = hex.captures_iter(line).any(|c| color(&c[1]))
+                || call.is_match(line)
+                || named.is_match(line);
+            // Only the base colors keep their hue when they are thinned.
+            let blend = mix
+                .captures_iter(line)
+                .any(|c| !["bg", "on-ink"].contains(&&c[1]) || &c[2] != "transparent");
+            if (literal && !constant) || blend {
+                found.push(format!("{}: {}", file.display(), line.trim()));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+#[test]
+fn the_app_icon_and_the_browsers_frame_have_the_colors_of_the_page() {
+    let store = Store::full();
+    let tokens = tokens();
+    let (_, page) = store.page("/");
+    let frame = format!(r#"<meta name="theme-color" content="{}">"#, tokens["bg"]);
+    assert!(page.contains(&frame), "{page}");
+    assert!(
+        page.contains(r#"<link rel="icon" href="/icon.svg""#),
+        "{page}"
+    );
+    let manifest: Value = serde_json::from_str(&store.page("/manifest.webmanifest").1).unwrap();
+    assert_eq!(manifest["background_color"], tokens["bg"]);
+    assert_eq!(manifest["theme_color"], tokens["bg"]);
+    let (_, icon) = store.page("/icon.svg");
+    for token in ["ink", "on-ink"] {
+        assert!(
+            icon.contains(&format!("fill='{}'", tokens[token])),
+            "{icon}"
+        );
+    }
+}
+
+// Everything that draws color with a script of its own: a diagram, code, a
+// patch and the skill editor. With AG_SCREENSHOTS set it saves the doc.
+#[test]
+#[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
+fn every_color_on_a_page_is_of_the_palette_in_a_browser() {
+    let store = Store::full();
+    write(
+        &store
+            .server
+            .data
+            .join("projects/alpha/docs/colors/index.md"),
+        include_str!("colors.md"),
+    );
+    assert_ok(&store._sb.server_cmd(&store.server.data, &["reindex"]));
+    call(
+        &store.server,
+        "POST",
+        "/p/alpha/docs/colors/comments",
+        &store.server.token,
+        json!({"quote": "a sentence that gets a comment", "body": "Which one?"}),
+    );
+    let pages: Vec<&str> = PAGES.iter().chain(&INNER).map(|(_, path)| *path).collect();
+    store.in_a_browser(
+        "colors.cjs",
+        &[
+            &json!(palette()).to_string(),
+            "/p/alpha/docs/colors",
+            &json!(pages).to_string(),
+        ],
+    );
 }
 
 // The start page listed the docs before the Docs page did, and its links to

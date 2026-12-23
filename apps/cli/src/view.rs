@@ -4,6 +4,11 @@ use ag_core::comments::{Reply, Round, Thread};
 use ag_core::docs::Route;
 use ag_core::secrets::stamp;
 
+// The colors of --bg and --ink in style.css, for the files that cannot read a
+// variable of it: the app icon, the manifest and the browser's own frame.
+pub const PAPER: &str = "#FFFCF0";
+pub const INK: &str = "#100F0F";
+
 pub struct Crumb {
     pub label: String,
     pub href: Option<String>,
@@ -863,6 +868,13 @@ pub fn grid(rows: Vec<Vec<String>>) -> (Vec<Cell>, Vec<Vec<Cell>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_paper_and_the_ink_are_the_ones_of_the_stylesheet() {
+        let css = include_str!("../templates/style.css");
+        assert!(css.contains(&format!("--bg: {PAPER};")));
+        assert!(css.contains(&format!("--ink: {INK};")));
+    }
 
     #[test]
     fn a_handoff_has_its_own_colour() {

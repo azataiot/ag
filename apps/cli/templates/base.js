@@ -11,7 +11,62 @@
   try { store = window.localStorage; } catch (e) { store = null; }
   function save(key, value) { try { if (store) { if (value == null) store.removeItem(key); else store.setItem(key, value); } } catch (e) { /* private mode */ } }
   var listeners = [];
-  var ag = window.agConsole = { nav: null, carry: [], onNav: function (f) { listeners.push(f); if (ag.nav) f(ag.nav); } };
+  var ag = window.agConsole = { nav: null, carry: [], onNav: function (f) { listeners.push(f); if (ag.nav) f(ag.nav); }, diagrams: diagrams };
+
+  // The settings of Mermaid, with the colors of the page. Mermaid makes each
+  // color it is not told from another one, so the list names them all.
+  function diagrams(more) {
+    var look = getComputedStyle(root);
+    function color(name) { return look.getPropertyValue("--" + name).trim(); }
+    var v = {};
+    function set(name, keys) { keys.split(" ").forEach(function (key) { v[key] = color(name); }); }
+    set("surface", "background edgeLabelBackground labelBackgroundColor labelBackground relationLabelBackground compositeBackground altSectionBkgColor quadrant1Fill quadrant3Fill sequenceNumberColor rowOdd attributeBackgroundColorOdd emUiFill commitLabelBackground");
+    set("surface-2", "clusterBkg tertiaryColor altBackground compositeTitleBackground sectionBkgColor sectionBkgColor2 quadrant2Fill quadrant4Fill rectBkgColor rowEven attributeBackgroundColorEven emSwimlaneBackgroundOdd excludeBkgColor doneTaskBkgColor");
+    set("accent-soft", "primaryColor mainBkg nodeBkg stateBkg actorBkg labelBoxBkgColor personBkg requirementBackground tagLabelBackground taskBkgColor");
+    set("sunk", "secondaryColor activationBkgColor");
+    set("attn-bg", "activeTaskBkgColor noteBkgColor emEventFill");
+    set("no-bg", "critBkgColor errorBkgColor");
+    set("accent-line", "primaryBorderColor nodeBorder actorBorder labelBoxBorderColor personBorder requirementBorderColor tagLabelBorder tagBorder taskBorderColor stateBorder");
+    set("line-strong", "secondaryBorderColor tertiaryBorderColor border2 clusterBorder compositeBorder innerEndBackground activationBorderColor gridColor doneTaskBorderColor quadrantInternalBorderStrokeFill quadrantExternalBorderStrokeFill pieStrokeColor pieOuterStrokeColor archGroupBorderColor emUiStroke emSwimlaneBackgroundStroke");
+    set("attn-dot", "noteBorderColor activeTaskBorderColor emEventStroke");
+    set("no", "critBorderColor todayLineColor vertLineColor errorTextColor wardleyEvolutionColor");
+    set("muted", "lineColor arrowheadColor defaultLinkColor actorLineColor signalColor transitionColor specialStateColor relationColor archEdgeColor archEdgeArrowColor emArrowhead emRelationStroke");
+    set("accent", "taskTextClickableColor quadrantPointFill");
+    set("ink", "primaryTextColor secondaryTextColor tertiaryTextColor textColor titleColor nodeTextColor noteTextColor actorTextColor labelTextColor loopTextColor signalTextColor taskTextColor taskTextOutsideColor taskTextLightColor taskTextDarkColor transitionLabelColor stateLabelColor classText relationLabelColor requirementTextColor commitLabelColor tagLabelColor branchLabelColor scaleLabelColor pieTitleTextColor pieSectionTextColor pieLegendTextColor vennTitleTextColor vennSetTextColor quadrant1TextFill quadrant2TextFill quadrant3TextFill quadrant4TextFill quadrantPointTextFill quadrantXAxisTextFill quadrantYAxisTextFill quadrantTitleFill");
+    // The parts of a chart take the colors of the letter marks in turn.
+    var soft = [], strong = [];
+    for (var i = 0; i < 12; i++) {
+      var k = "k" + [0, 6, 2, 4, 1, 3, 5][i % 7];
+      soft.push(color(k + "-bg"));
+      strong.push(color(k));
+      v["cScale" + i] = v["pie" + (i + 1)] = v["fillType" + i] = soft[i];
+      v["cScalePeer" + i] = v["cScaleInv" + i] = strong[i];
+      v["actor" + i] = strong[i];
+      v["cScaleLabel" + i] = color("ink");
+      v["surface" + i] = v["surfacePeer" + i] = soft[i];
+      v["git" + i] = v["gitInv" + i] = v["venn" + i] = strong[i];
+      v["gitBranchLabel" + i] = color("on-ink");
+    }
+    v.pieOpacity = "1";
+    v.useGradient = false;
+    v.dropShadow = "none";
+    v.xyChart = { plotColorPalette: strong.join(",") };
+    ["titleColor", "dataLabelColor", "legendTextColor", "xAxisTitleColor", "xAxisLabelColor", "yAxisTitleColor", "yAxisLabelColor"].forEach(function (key) { v.xyChart[key] = color("ink"); });
+    ["xAxisTickColor", "xAxisLineColor", "yAxisTickColor", "yAxisLineColor"].forEach(function (key) { v.xyChart[key] = color("muted"); });
+    v.xyChart.backgroundColor = color("surface");
+    v.radar = { axisColor: color("muted"), graticuleColor: color("line-strong") };
+    // These parts have a color, or a filter over one, that no setting names.
+    var css = [
+      "marker path { stroke: var(--muted); }",
+      ".labelBkg { background-color: var(--surface); }",
+      ".face { fill: var(--surface); stroke: var(--muted); }",
+      ".mouth, .journey-section, .task { stroke: var(--muted); }",
+      ".face + g circle { fill: var(--muted); stroke: var(--muted); }",
+      "circle[class^=actor-] { stroke: var(--muted); }",
+      ".eventWrapper { filter: none; }"
+    ].join("\n");
+    return Object.assign({ startOnLoad: false, theme: "base", themeVariables: v, themeCSS: css }, more);
+  }
 
   // The sidebar stays beside every page on wide screens, docs included,
   // and slides over the page on narrow ones.

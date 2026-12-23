@@ -115,3 +115,42 @@ On an ag server, **Notifications** in Settings picks what you hear about (mail a
 
 Each browser shows in the list on the page, where **Remove** forgets it. The server signs pushes with a key of its own, made the first time a browser turns push on and kept in its database, and drops a browser its push service no longer knows. A browser belongs to the last person who turned push on in it. The server sends only to push services on the public internet and follows no redirect. The same settings count for `ag mail watch` (see [Mail](mail.md#notifications)).
 
+
+## Design system
+
+The web view has a light theme only. Its colors are values of [Flexoki](https://stephango.com/flexoki) by Steph Ango, under the MIT license (`apps/cli/assets/flexoki.LICENSE`). They stand in one place, as variables in `:root` of `apps/cli/templates/style.css`. A rule, a template or a script names the variable, never the value. Code, diagrams, patches and the skill editor read the same variables. Tests fail on a color that is not in the palette, on a color outside `:root`, and on text with a contrast below 4.5:1.
+
+### Colors by role
+
+| Role | Variables | Flexoki |
+|---|---|---|
+| Page and cards | `--bg`, `--surface` | paper |
+| Sidebar, code, hovered row | `--surface-2`, `--code-head` | base-50 |
+| Current item, sunk field | `--here`, `--sunk` | base-100 |
+| Border, strong border | `--line`, `--line-strong` | base-100, base-200 |
+| Text, second text, details | `--ink`, `--ink-2`, `--muted` | black, base-800, base-700 |
+| Marks only, never text | `--faint` | base-300 |
+| Link and active state | `--accent`, `--accent-ink` | cyan-700, cyan-800 |
+| Something waits | `--attn` | orange-700 |
+| Something is wrong | `--no` | red-600 |
+| Something is done | `--ok` | green-700 |
+| Kinds, projects and the parts of code | `--k0` to `--k6` | blue, cyan, yellow, magenta, purple, base, green |
+
+A ground has the color of the text on it: `--attn-bg`, `--no-bg` and `--ok-bg` are 50 steps, and `--k0-bg` to `--k6-bg` are 100 steps. Text takes the 600 step, or the next one that is readable on each ground it stands on. Only black and paper are ever see-through, as in a shadow, a scrim or the top bar.
+
+### Parts of a page
+
+| Part | Class | Use it for |
+|---|---|---|
+| Sidebar item | `.side-link` | A page that is one step away from every other page |
+| Row | `.row` in `.list` | One thing in a list, with a title, its details and one action |
+| Project mark | `.side-dot` with `.k0` to `.k6` | The letter of a project in the sidebar |
+| Kind icon | `.kind.sm` with `.k0` to `.k6` | The letter of a doc's type, above its title |
+| Count | `.count`, `.side-count` | How many a section or a sidebar item holds. `.hot` and `.attn` say that they wait for you |
+| Status badge | `.badge` | A state among the details. Only `.attn` and `.no` have a ground |
+| Button | `button`, `.quiet`, `.danger` | The main action, a second action, and one that deletes |
+| Action of a row | `.act`, `.act.is-main` | The one thing to do with a row. `.is-main` is for the first one that waits |
+| Tabs | `.tabs-line` | The parts of one page, one at a time |
+| Filter | `.chip` in `.chips` | A choice that makes a list shorter |
+| Empty state | `.calm` | One line that says that a list has nothing, and why |
+| Empty state with a command | `.empty` | The same, with the command that adds the first thing |
