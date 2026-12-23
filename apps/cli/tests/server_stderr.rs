@@ -3,6 +3,7 @@
 mod common;
 
 use common::{Sandbox, TestServer, write};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -22,8 +23,7 @@ fn together(meeting: usize) {
 
 // A server that says at its start how many docs it found, which tells the
 // servers of the cases apart. It stays up until every case has its own.
-fn server_with(s: &Sandbox, docs: usize) -> Option<TestServer> {
-    std::env::var_os(CASES)?;
+fn server_with(s: &Sandbox, docs: usize) -> TestServer {
     let server = s.server_seeded(|data| {
         for n in 0..docs {
             write(
@@ -36,30 +36,54 @@ fn server_with(s: &Sandbox, docs: usize) -> Option<TestServer> {
     let (status, _) = server.get("/");
     assert_eq!(status, 200);
     together(2);
-    Some(server)
+    server
+}
+
+// The cases run only in the processes that the tests below start.
+fn is_case() -> bool {
+    std::env::var_os(CASES).is_some()
+}
+
+fn cases(flags: &[&str]) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["case_", "--test-threads=3"])
+        .args(flags)
+        .env(CASES, "1")
+        .env_remove("RUST_TEST_NOCAPTURE")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
 }
 
 #[test]
 fn case_fails_with_one_doc() {
-    let s = Sandbox::new();
-    if let Some(server) = server_with(&s, 1) {
-        panic!("on purpose at {}", server.base);
+    if !is_case() {
+        return;
     }
+    let s = Sandbox::new();
+    let server = server_with(&s, 1);
+    panic!("on purpose at {}", server.base);
 }
 
 // The server is gone before the test fails: its stderr still counts.
 #[test]
 fn case_fails_with_two_docs_after_the_server_ended() {
-    let s = Sandbox::new();
-    if let Some(server) = server_with(&s, 2) {
-        let base = server.base.clone();
-        drop(server);
-        panic!("on purpose at {base}");
+    if !is_case() {
+        return;
     }
+    let s = Sandbox::new();
+    let server = server_with(&s, 2);
+    let base = server.base.clone();
+    drop(server);
+    panic!("on purpose at {base}");
 }
 
 #[test]
 fn case_passes_with_three_docs() {
+    if !is_case() {
+        return;
+    }
     let s = Sandbox::new();
     server_with(&s, 3);
 }
@@ -67,12 +91,7 @@ fn case_passes_with_three_docs() {
 // Runs the three cases above side by side in a process of their own.
 #[test]
 fn a_failed_test_shows_the_stderr_of_its_own_servers_only() {
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["case_", "--test-threads=3"])
-        .env(CASES, "1")
-        .env_remove("RUST_TEST_NOCAPTURE")
-        .output()
-        .unwrap();
+    let out = cases(&[]).output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(said.contains("1 passed; 2 failed"), "{said}");
 
@@ -116,4 +135,16 @@ fn a_failed_test_shows_the_stderr_of_its_own_servers_only() {
         );
     }
     assert!(!said.contains("indexed 3"), "{said}");
+}
+
+// As in `cargo test -- --nocapture 2>&1 | head`: the lines have no reader, and
+// the run still goes to its end.
+#[test]
+fn a_closed_stderr_does_not_end_the_test_run() {
+    let mut run = cases(&["--nocapture"]).spawn().unwrap();
+    drop(run.stderr.take());
+    let out = run.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(101), "{:?} {said}", out.status);
+    assert!(said.contains("1 passed; 2 failed"), "{said}");
 }

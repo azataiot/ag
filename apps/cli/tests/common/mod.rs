@@ -109,7 +109,7 @@ impl Sandbox {
     }
 
     // Runs while the test fails, on its thread, so the lines land in the
-    // output of that test. It must not panic: that would end the process.
+    // output of that test.
     fn show_server_stderr(&self) {
         let Ok(files) = std::fs::read_dir(self.server_stderr()) else {
             return;
@@ -121,8 +121,8 @@ impl Sandbox {
             let server = name.split_once(' ').map_or(&*name, |(_, addr)| addr);
             match std::fs::read(&file) {
                 Ok(said) => eprintln!(
-                    "---- stderr of the server {server}\n{}----",
-                    String::from_utf8_lossy(&said)
+                    "---- stderr of the server {server}\n{}\n----",
+                    String::from_utf8_lossy(&said).trim_end()
                 ),
                 Err(e) => eprintln!("---- stderr of the server {server} cannot be read: {e}"),
             }
@@ -133,7 +133,10 @@ impl Sandbox {
 impl Drop for Sandbox {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            self.show_server_stderr();
+            // A panic that leaves here would end the whole test process, and
+            // `eprintln!` panics when stderr is closed.
+            let show = std::panic::AssertUnwindSafe(|| self.show_server_stderr());
+            let _ = std::panic::catch_unwind(show);
         }
         let _ = std::fs::remove_dir_all(&self.root);
     }
