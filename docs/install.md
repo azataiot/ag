@@ -67,6 +67,14 @@ ag --version
 
 Each step runs only when the one before it worked, so a failed download stops before the checksum. The checksum line must say `OK`. For a fixed release, set `tag=v0.8.0` and run the block from its second line.
 
+The macOS binary of 0.30.0 and later is signed with a Developer ID certificate under the fixed name `ag-cli`, and Apple notarizes it. The checksum shows that the archive is complete, and the signature shows who made the binary. This command prints `Identifier=ag-cli` and a `TeamIdentifier`:
+
+```bash
+codesign -dv ~/.local/bin/ag
+```
+
+macOS trusts the name and the team, not one build. When it asks whether `ag` may read the machine key, answer **Always Allow**. The next signed release then reads the key with no dialog.
+
 With `gh`, the download is one line. On macOS:
 
 ```bash
@@ -116,6 +124,15 @@ just install
 `just install` builds the `ag` binary with `cargo install`. It links the binary as `ag`, and as the former names `az` and `a3t`, in `~/.local/bin`.
 
 The build uses the optimized `local` profile and keeps its files in the checkout's `target` folder, or in `CARGO_TARGET_DIR` when that is set. The first build takes a few minutes. After that, `just install` and `just update` recompile only the code that changed. The `local` profile skips the link-time optimization and the single codegen unit of the release archives, so its binary is a little larger.
+
+On macOS a source build has no stable signature by default, so macOS asks for the machine key again after each build that changes the binary. With a Developer ID Application certificate in your login keychain, `just install` can sign the build. Set both variables in your shell profile:
+
+| Variable | Value |
+|---|---|
+| `AG_CODESIGN_IDENTITY` | the SHA-1 hash of the certificate, from `security find-identity -v -p codesigning` |
+| `APPLE_TEAM_ID` | the ID of the team that the certificate must belong to |
+
+`just install` then signs the build as `ag-cli`, checks the signature, and only then replaces the installed `ag`. After a failure, the installed `ag` stays as it was. When macOS asks whether `codesign` may use the signing key, answer **Allow**. With **Always Allow**, each program with your user account can sign software in your name.
 
 A source build has no release source, so `ag update` stops. Run `just update` in the checkout, or set `AG_RELEASE_REPO` to `owner/name` at build time. A debug build also reads `AG_RELEASE_REPO` at run time.
 
