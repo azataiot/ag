@@ -17,6 +17,23 @@
 * An agent's session can no longer set an approved doc back to `draft`, `in_discussion` or `awaiting_approval`, or drop its status line, through `ag docs status`, the `set_doc_status` tool, the state call or a doc write. The refusal says to keep `approved` and set `work`. `declined` and `superseded` stay open, and the person reopens a doc with their own token.
 * An approved doc's page has a Reopen button for its owner. It moves the doc back to `in_discussion` and sends the agents a round that takes the approval back, so no agent can set the doc `approved` again: only a new Approve does. `ag docs status <doc> in_discussion` run with the owner's own token does the same.
 
+## [0.30.0](https://github.com/azataiot/ag/compare/v0.29.0...v0.30.0) (2026-12-23)
+
+
+### Features
+
+* **macos:** sign the build in just install ([#216](https://github.com/azataiot/ag/issues/216)) ([397e755](https://github.com/azataiot/ag/commit/397e75501af334dc25ec72e525a2c8a465909030))
+* **release:** sign and notarize the macOS build ([#222](https://github.com/azataiot/ag/issues/222)) ([1bec200](https://github.com/azataiot/ag/commit/1bec200b8f5bc64f76de04f80f5ac18be36ff7d9))
+* **web:** show blocked agents first on one Work page ([#218](https://github.com/azataiot/ag/issues/218)) ([4344dcf](https://github.com/azataiot/ag/commit/4344dcf341d62216884f48e0a4c09c18185121f9))
+
+
+### Bug Fixes
+
+* **guard:** say which rule refused a call, and where ([#223](https://github.com/azataiot/ag/issues/223)) ([20c9613](https://github.com/azataiot/ag/commit/20c9613382b8d92355ca9980e144338d1ed26d17))
+* **memory:** keep agent memory in sync after a project rename ([#221](https://github.com/azataiot/ag/issues/221)) ([a0131f8](https://github.com/azataiot/ag/commit/a0131f8aeaad07a0c1aa4a2f92e405947230b496))
+* **rules:** never lose a rules file to two installs ([#220](https://github.com/azataiot/ag/issues/220)) ([5275892](https://github.com/azataiot/ag/commit/52758921eb9ca2e8afc138b38175295f56348d4d))
+* **skills:** keep local skills when a server read fails ([#217](https://github.com/azataiot/ag/issues/217)) ([56877b9](https://github.com/azataiot/ag/commit/56877b9f6d69602c6dfb8280b9c0df4454afa10c))
+
 ## [0.29.0](https://github.com/azataiot/ag/compare/v0.28.0...v0.29.0) (2026-12-22)
 
 
