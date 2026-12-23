@@ -234,9 +234,6 @@ fn targets(home: &Home, remote: &Remote, project: &Project) -> (Vec<Target>, Vec
         let Ok(native) = native(agent, checkout) else {
             continue;
         };
-        if let Err(e) = follow_rename(home, remote, &target, &native, &mut lines) {
-            lines.push(cannot(remote, &target, &e));
-        }
         match link_state(&native, &target.dir) {
             LinkState::Linked => out.push(target),
             _ if !wanted => {}
@@ -249,12 +246,12 @@ fn targets(home: &Home, remote: &Remote, project: &Project) -> (Vec<Target>, Vec
                 )),
             },
             LinkState::LinkedElsewhere(other) => lines.push(format!(
-                "ag: {} memory at {} links to {}, not to {}: run `ag memory link {} --adopt-link` to bring its memory files in",
+                "ag: {} memory at {} links to {}, not to {}, so it is not sent to the server: {}",
                 agent.name(),
                 native.display(),
                 other.display(),
                 target.dir.display(),
-                agent.name()
+                elsewhere_advice(home, agent, &other, &project.name)
             )),
             LinkState::RealFolder => lines.push(format!(
                 "ag: {} memory at {} is not linked to {}: run `ag memory link {}` to bring its memory files in",
@@ -268,35 +265,96 @@ fn targets(home: &Home, remote: &Remote, project: &Project) -> (Vec<Target>, Vec
     (out, lines)
 }
 
-// The project whose cache folder a link of ag's leads to, when that is not the
-// target's own project.
-fn former_project(home: &Home, target: &Target, native: &Path) -> Option<String> {
-    let link = std::fs::read_link(native).ok()?;
-    let inside = link.strip_prefix(home.projects()).ok()?;
-    let name = inside.iter().next()?.to_str()?;
-    let same_place = store_dir(home, target.agent, Some(name), "").is_ok_and(|dir| dir == link);
-    (same_place && target.project() != Some(name)).then(|| name.to_string())
+// What to run for a memory folder that links to another place. Only a person
+// knows whether the project it leads to got this one's name: a project deleted
+// on the server looks the same from here.
+pub fn elsewhere_advice(home: &Home, agent: Agent, link: &Path, project: &str) -> String {
+    let adopt = format!(
+        "`ag memory link {} --adopt-link` brings its memory files in",
+        agent.name()
+    );
+    let former = link
+        .strip_prefix(home.projects())
+        .ok()
+        .and_then(|inside| inside.iter().next()?.to_str())
+        .filter(|name| store_dir(home, Agent::Claude, Some(name), "").is_ok_and(|d| d == link));
+    match former {
+        Some(old) => format!(
+            "if {old} is the former name of {project}, run `ag memory link {} --renamed-from {old}`. Otherwise {adopt}",
+            agent.name()
+        ),
+        None => adopt,
+    }
 }
 
-// A project that got a new name on the server and in ag.toml leaves Claude's
-// links on the cache folder of the old name, where no round looks. When the
-// server has the new name and no longer the old one, the memory files that
-// were never sent come along and each link into the old folder moves. The old
-// folder keeps its files.
+// How many of Claude's memory files in a project's cache folder the server
+// never got as they are now.
+pub fn unsent(home: &Home, remote: &Remote, project: &str) -> Result<usize> {
+    let target = Target::new(home, Agent::Claude, Some(project), &remote.machine)?;
+    let revisions = target.load();
+    Ok(sent_files(&target)?
+        .iter()
+        .filter(|rel| {
+            std::fs::read_to_string(target.dir.join(rel))
+                .is_ok_and(|text| revisions.get(*rel) != Some(&revision(&text)))
+        })
+        .count())
+}
+
+const RENAME_LOCK: &str = ".memory-rename.lock";
+
+// After a rename of a project: brings the memory files that were never sent
+// from the cache folder of the old name into the one of the new name, and moves
+// each link that leads to the old folder. The person gives the old name. The
+// old folder keeps its files, and a second run takes what was left or came
+// later, whether the links moved or not.
 fn follow_rename(
     home: &Home,
     remote: &Remote,
     target: &Target,
-    native: &Path,
+    old: &str,
     lines: &mut Vec<String>,
 ) -> Result<()> {
-    let (Some(new), Some(old)) = (target.project(), former_project(home, target, native)) else {
-        return Ok(());
+    let Some(new) = target.project().filter(|_| target.agent == Agent::Claude) else {
+        return Err(Error::invalid(
+            "--renamed-from is for claude, whose memory belongs to a project",
+        ));
     };
-    if remote.has_project(&old)? || !remote.has_project(new)? {
-        return Ok(());
+    if old == new {
+        return Err(Error::invalid(format!(
+            "{old} is the name of this project now: give its former name"
+        )));
     }
-    let from = Target::new(home, target.agent, Some(&old), &remote.machine)?;
+    let from = Target::new(home, target.agent, Some(old), &remote.machine)?;
+    if remote.has_project(old)? {
+        return Err(Error::conflict(format!(
+            "the server still has a project {old}, so it was not renamed to {new}"
+        )));
+    }
+    if !remote.has_project(new)? {
+        return Err(Error::not_found(format!(
+            "the server has no project {new}: rename {old} there first"
+        )));
+    }
+    let path = home.projects().join(RENAME_LOCK);
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| Error::io(&path, e))?;
+    lock.lock().map_err(|e| Error::io(&path, e))?;
+    let user_home = crate::home::user_home()?;
+    let links = super::claude_links_to(&from.dir, &user_home)?;
+    if links.is_empty() && !from.dir.is_dir() {
+        return Err(Error::not_found(format!(
+            "this machine has no memory of a project {old}: neither {} nor a link to it",
+            from.dir.display()
+        )));
+    }
+    if from.dir.is_dir() {
+        super::refuse_open_files(&from.dir)?;
+    }
     std::fs::create_dir_all(&target.dir).map_err(|e| Error::io(&target.dir, e))?;
     // The server's texts first, so that a change here is merged with them.
     let mut revisions = target.load();
@@ -304,14 +362,13 @@ fn follow_rename(
     target.save(&revisions)?;
     fetched?;
     let mut carried = carry(&from, target, lines)?;
-    let links = super::claude_links_to(&from.dir, &crate::home::user_home()?)?;
     for link in &links {
         super::point_link(link, &target.dir)?;
     }
     // What another session wrote through a link before it moved.
     carried += carry(&from, target, lines)?;
     lines.push(format!(
-        "ag: {} memory: project {old} is now {new}: {carried} memory file(s) not sent before came along, and {} link(s) lead to {}. {} keeps its files",
+        "{} memory: {carried} memory file(s) of {old} not sent before came along, and {} link(s) moved to {}. {} keeps its files",
         target.name(),
         links.len(),
         target.dir.display(),
@@ -367,7 +424,7 @@ fn carry(from: &Target, to: &Target, lines: &mut Vec<String>) -> Result<usize> {
             && !replace(to, &rel, theirs.as_deref(), &text, lines)?
         {
             return Err(Error::conflict(format!(
-                "{} changed while the memory of the old project name came in: the next session start tries again",
+                "{} changed while the memory of the old project name came in: run the command again",
                 file.display()
             )));
         }
@@ -444,11 +501,15 @@ pub fn link(
     agent: Agent,
     project: Option<&Project>,
     adopt_link: bool,
+    renamed_from: Option<&str>,
 ) -> Result<Vec<String>> {
     let name = project.map(|p| p.name.as_str());
     let target = Target::new(home, agent, name, &remote.machine)?;
     let mut lines = Vec::new();
     let mut said = Vec::new();
+    if let Some(old) = renamed_from {
+        follow_rename(home, remote, &target, old, &mut said)?;
+    }
     if agent == Agent::Codex {
         if is_link(&target.dir) || !target.dir.is_dir() {
             return Err(Error::new(format!(
@@ -463,7 +524,6 @@ pub fn link(
     } else {
         let checkout = project.map(|p| p.root.as_path());
         let native = native(agent, checkout)?;
-        follow_rename(home, remote, &target, &native, &mut said)?;
         lines.push(super::link_folder(agent, &native, &target.dir, adopt_link)?);
     }
     register(agent)?;
