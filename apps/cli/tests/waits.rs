@@ -112,6 +112,27 @@ impl Session {
         self.hook("prompt", json!({"prompt": text}));
     }
 
+    fn gets_mail(&self) {
+        for args in [
+            &["mail", "room", "open", "builds", "--member", "@worker"][..],
+            &["mail", "send", "--to", "@worker", "Try the cache"][..],
+        ] {
+            let bin = env!("CARGO_BIN_EXE_ag");
+            let mut command = self.sb.command(bin, "dev", &self.folder, args);
+            assert_ok(&command.output().unwrap());
+        }
+    }
+
+    // Holds the files of all sessions until it is dropped.
+    fn holds_files(&self) -> std::fs::File {
+        let last = std::fs::File::options()
+            .write(true)
+            .open(self.waits().join("last"))
+            .unwrap();
+        last.lock().unwrap();
+        last
+    }
+
     fn state(&self) -> String {
         let (_, text) = self.server.as_ref().unwrap().get("/api/v1/p/alpha/agents");
         let agents: Value = serde_json::from_str(&text).unwrap();
@@ -184,13 +205,7 @@ impl Gate {
             assert!(request.contains("/agents/state"), "{request}");
             tell_came.send(()).unwrap();
             may_go.recv().unwrap();
-            let mut server = TcpStream::connect(&to).unwrap();
-            let request = request
-                .replacen("\r\n", "\r\nConnection: close\r\n", 1)
-                .replace(&own, &to);
-            server.write_all(request.as_bytes()).unwrap();
-            let mut answer = Vec::new();
-            server.read_to_end(&mut answer).unwrap();
+            let answer = forward(&request, &own, &to);
             let text = String::from_utf8_lossy(&answer);
             assert!(text.starts_with("HTTP/1.1 200"), "{text}");
             // A hook that was killed hears no answer.
@@ -215,6 +230,41 @@ impl Gate {
     }
 }
 
+// Sends a request to the server and gives back its answer.
+fn forward(request: &str, own: &str, to: &str) -> Vec<u8> {
+    let mut server = TcpStream::connect(to).unwrap();
+    let request = request
+        .replacen("\r\n", "\r\nConnection: close\r\n", 1)
+        .replace(own, to);
+    server.write_all(request.as_bytes()).unwrap();
+    let mut answer = Vec::new();
+    server.read_to_end(&mut answer).unwrap();
+    answer
+}
+
+// An address of the server that gives the inbox only after a while, and says
+// when it was asked for.
+fn slow_inbox(server: &str, wait: Duration) -> (String, Receiver<()>) {
+    let to = server.trim_start_matches("http://").to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let own = listener.local_addr().unwrap().to_string();
+    let base = format!("http://{own}");
+    let (tell, asked) = channel();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            let request = whole_request(&mut client);
+            let answer = forward(&request, &own, &to);
+            if request.lines().next().unwrap().contains("/mail?") {
+                tell.send(()).unwrap();
+                std::thread::sleep(wait);
+            }
+            client.write_all(&answer).unwrap();
+        }
+    });
+    (base, asked)
+}
+
 // An address of the server where only the report of a state goes wrong: it
 // fails, or gets no answer.
 fn no_states(server: &str, hangs: bool) -> String {
@@ -237,14 +287,7 @@ fn no_states(server: &str, hangs: bool) -> String {
                 }
                 continue;
             }
-            let mut server = TcpStream::connect(&to).unwrap();
-            let request = request
-                .replacen("\r\n", "\r\nConnection: close\r\n", 1)
-                .replace(&own, &to);
-            server.write_all(request.as_bytes()).unwrap();
-            let mut answer = Vec::new();
-            server.read_to_end(&mut answer).unwrap();
-            client.write_all(&answer).unwrap();
+            client.write_all(&forward(&request, &own, &to)).unwrap();
         }
     });
     base
@@ -734,11 +777,7 @@ fn a_hook_that_cannot_look_ends_no_block() {
     let s = Session::new();
     s.prompt("go");
     s.asks(None);
-    let last = std::fs::File::options()
-        .write(true)
-        .open(s.waits().join("last"))
-        .unwrap();
-    last.lock().unwrap();
+    let last = s.holds_files();
     s.notified("permission_prompt");
     assert_eq!(s.state(), "blocked");
     let began = Instant::now();
@@ -761,13 +800,7 @@ fn mail_reaches_the_agent_when_its_state_does_not_reach_the_server() {
     for event in ["stop", "session-start"] {
         for hangs in [false, true] {
             let s = Session::new();
-            for args in [
-                &["mail", "room", "open", "builds", "--member", "@worker"][..],
-                &["mail", "send", "--to", "@worker", "Try the cache"][..],
-            ] {
-                let bin = env!("CARGO_BIN_EXE_ag");
-                assert_ok(&s.sb.command(bin, "dev", &s.folder, args).output().unwrap());
-            }
+            s.gets_mail();
             let base = no_states(&s.server.as_ref().unwrap().base, hangs);
             let began = Instant::now();
             let input = json!({"source": "startup"});
@@ -784,6 +817,61 @@ fn mail_reaches_the_agent_when_its_state_does_not_reach_the_server() {
     }
 }
 
+// The mail comes when the hook has little time left, and then another hook
+// holds the files. Claude Code stops a hook after 15 s and drops its output.
+fn late_mail(event: &str) {
+    let s = Session::new();
+    s.prompt("go");
+    s.gets_mail();
+    let late = Duration::from_millis(13_500);
+    let (base, asked) = slow_inbox(&s.server.as_ref().unwrap().base, late);
+    let began = Instant::now();
+    let hook = s.through(&base, event, json!({"source": "startup"}));
+    asked.recv_timeout(Duration::from_secs(5)).unwrap();
+    let last = s.holds_files();
+    let out = hook.wait_with_output().unwrap();
+    let took = began.elapsed();
+    drop(last);
+    assert_ok(&out);
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(text.contains("Try the cache"), "{out:?}");
+    assert!(took >= late, "{took:?}");
+    assert!(took < Duration::from_secs(15), "{took:?}");
+}
+
+#[test]
+fn late_mail_at_a_stop_is_handed_over_in_time() {
+    late_mail("stop");
+}
+
+#[test]
+fn late_mail_at_a_start_is_handed_over_in_time() {
+    late_mail("session-start");
+}
+
+// Who else has the session open is not known then.
+#[test]
+fn an_exit_that_cannot_list_the_files_does_not_say_gone() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut s = Session::new();
+    let mut other = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    s.pid = Some(other.id());
+    s.prompt("go");
+    s.pid = Some(std::process::id());
+    s.starts("resume");
+    let folder = s.waits().join("claude-c-1");
+    let mode = |mode| std::fs::set_permissions(&folder, PermissionsExt::from_mode(mode));
+    mode(0o300).unwrap();
+    s.hook("end", json!({}));
+    mode(0o700).unwrap();
+    assert_eq!(s.state(), "working");
+    other.kill().unwrap();
+    other.wait().unwrap();
+}
+
 // No later hook of the session can tell that it is gone.
 #[test]
 fn the_last_exit_is_told_while_another_hook_holds_the_files() {
@@ -791,11 +879,7 @@ fn the_last_exit_is_told_while_another_hook_holds_the_files() {
         let s = Session::new();
         s.starts("startup");
         s.prompt("go");
-        let last = std::fs::File::options()
-            .write(true)
-            .open(s.waits().join("last"))
-            .unwrap();
-        last.lock().unwrap();
+        let last = s.holds_files();
         let base = &s.server.as_ref().unwrap().base;
         let began = Instant::now();
         let mut end = s.through(base, "end", json!({}));
@@ -824,11 +908,7 @@ fn an_exit_that_cannot_look_long_enough_leaves_the_other_process() {
     s.notified("permission_prompt");
     s.pid = Some(std::process::id());
     s.starts("resume");
-    let last = std::fs::File::options()
-        .write(true)
-        .open(s.waits().join("last"))
-        .unwrap();
-    last.lock().unwrap();
+    let last = s.holds_files();
     s.hook("end", json!({}));
     assert_eq!(s.state(), "blocked");
     last.unlock().unwrap();

@@ -321,13 +321,13 @@ impl Remote {
 
     // Who waits on the person in this Claude Code session. Another harness
     // names no process, so there it holds nothing.
-    pub fn waits(&self) -> crate::waits::Waits {
+    pub fn waits(&self, by: Instant) -> crate::waits::Waits {
         let pid = std::env::var("CLAUDE_PID")
             .ok()
             .and_then(|p| p.parse().ok());
         match (self.agent_session(), pid) {
             (Some((agent, session)), Some(pid)) if agent == "claude" => {
-                crate::waits::Waits::of(&self.dir, &session, pid)
+                crate::waits::Waits::of(&self.dir, &session, pid).by(by)
             }
             _ => crate::waits::Waits::nowhere(),
         }

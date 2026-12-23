@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 use std::fs::TryLockError;
-use std::io::{Read, Seek, Write};
+use std::io::{ErrorKind, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -53,6 +53,8 @@ struct Session {
     all: PathBuf,
     folder: PathBuf,
     pid: u32,
+    // No wait for the lock goes on after this.
+    by: Option<Instant>,
 }
 
 type State = (&'static str, Option<String>);
@@ -69,6 +71,7 @@ impl Session {
         });
         let Ok(file) = file else { return Lock::None };
         let until = Instant::now() + wait;
+        let until = self.by.map_or(until, |by| by.min(until));
         loop {
             match file.try_lock() {
                 Ok(()) => return Lock::Taken(file),
@@ -111,8 +114,20 @@ impl Waits {
         let all = client.join(FOLDER);
         let folder = all.join(format!("claude-{session}"));
         Waits {
-            session: Some(Session { all, folder, pid }),
+            session: Some(Session {
+                all,
+                folder,
+                pid,
+                by: None,
+            }),
         }
+    }
+
+    pub(crate) fn by(mut self, by: Instant) -> Waits {
+        if let Some(session) = &mut self.session {
+            session.by = Some(by);
+        }
+        self
     }
 
     /// Changes who waits, with nothing to tell.
@@ -171,9 +186,11 @@ impl Waits {
         let lock = session.map_or(Lock::None, |s| s.lock(LAST_LOCK_WAIT));
         held.leave();
         let (state, note) = match held.others() {
-            None => ("gone", None),
-            Some(_) if matches!(lock, Lock::Busy) => return None,
-            Some(state) => held.all(state),
+            Ok(None) => ("gone", None),
+            Ok(Some(state)) if !matches!(lock, Lock::Busy) => held.all(state),
+            // Another process has the session, or it is not known whether one
+            // has.
+            _ => return None,
         };
         self.report(lock, state, note)
     }
@@ -284,7 +301,7 @@ impl Held<'_> {
             return ("blocked", self.why());
         }
         match self.others() {
-            Some("working") => ("working", None),
+            Ok(Some("working")) => ("working", None),
             _ => (own, None),
         }
     }
@@ -325,17 +342,19 @@ impl Held<'_> {
 
     // What the other processes of the session do, when there are any. One that
     // left no word of it, from an earlier ag, is at work.
-    fn others(&self) -> Option<&'static str> {
-        let s = self.session?;
-        let mut others: Vec<u32> = self.live().iter().map(|m| m.pid).collect();
+    fn others(&self) -> std::io::Result<Option<&'static str>> {
+        let Some(s) = self.session else {
+            return Ok(None);
+        };
+        let mut others: Vec<u32> = self.scan()?.iter().map(|m| m.pid).collect();
         others.retain(|pid| *pid != s.pid);
-        if others.is_empty() {
+        Ok(if others.is_empty() {
             None
         } else if others.iter().any(|pid| s.does(*pid) == "working") {
             Some("working")
         } else {
             Some("idle")
-        }
+        })
     }
 
     fn leave(&self) {
@@ -371,13 +390,18 @@ impl Held<'_> {
     }
 
     fn live(&self) -> Vec<Mark> {
+        self.scan().unwrap_or_default()
+    }
+
+    // The marks of the processes that are there.
+    fn scan(&self) -> std::io::Result<Vec<Mark>> {
         let Some(s) = self.session else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        let mut all = marks(&s.folder);
+        let mut all = scan(&s.folder)?;
         let others = started(all.iter().map(|m| m.pid).filter(|pid| *pid != s.pid));
         all.retain(|m| m.pid == s.pid || m.counts(&others));
-        all
+        Ok(all)
     }
 }
 
@@ -429,21 +453,42 @@ impl Mark {
 }
 
 fn marks(folder: &Path) -> Vec<Mark> {
-    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    files
-        .filter_map(|file| {
-            let name = file.file_name().into_string().ok()?;
-            let (pid, mark) = name.split_once('.')?;
-            let (pid, mark) = (pid.parse().ok()?, mark.to_string());
-            let at = file.metadata().ok()?.modified().ok()?;
-            Some(Mark {
-                name,
-                pid,
-                mark,
-                at,
-            })
-        })
-        .collect()
+    scan(folder).unwrap_or_default()
+}
+
+// A folder that is not there has no marks. One that cannot be read may have.
+fn scan(folder: &Path) -> std::io::Result<Vec<Mark>> {
+    let files = match std::fs::read_dir(folder) {
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(Vec::new());
+        }
+        files => files?,
+    };
+    let mut all = Vec::new();
+    for file in files {
+        let file = file?;
+        let Ok(name) = file.file_name().into_string() else {
+            continue;
+        };
+        let Some((pid, mark)) = name.split_once('.') else {
+            continue;
+        };
+        let (Ok(pid), mark) = (pid.parse(), mark.to_string()) else {
+            continue;
+        };
+        let at = match file.metadata().and_then(|m| m.modified()) {
+            // Taken out since.
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            at => at?,
+        };
+        all.push(Mark {
+            name,
+            pid,
+            mark,
+            at,
+        });
+    }
+    Ok(all)
 }
 
 // When each of the processes that are there began. Without `ps`, one that is

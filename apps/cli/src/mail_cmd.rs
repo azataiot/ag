@@ -1246,12 +1246,13 @@ const HOOK_MESSAGES: usize = 10;
 // A hook never fails a session: without a server, a project or an agent
 // session it prints nothing, and a problem goes to stderr.
 fn hook(cwd: &Path, event: HookEvent) -> Vec<String> {
+    let by = Instant::now() + STATE_BY;
     let input = hook_input();
     let folder = ag_core::hook::session_folder(&input, cwd.to_path_buf());
     let Ok(Some(remote)) = Remote::configured() else {
         return Vec::new();
     };
-    match hooked(&remote, &folder, event, &input) {
+    match hooked(&remote, &folder, event, &input, by) {
         Ok(lines) => lines,
         Err(e) => {
             eprintln!("ag mail: {e}");
@@ -1331,9 +1332,9 @@ fn ended_agents(input: &[u8]) -> Option<Vec<String>> {
 // The most time that a report may take from an agent in the middle of its
 // turn. When it is lost, the next prompt or the end of the turn tells again.
 const STEP: Duration = Duration::from_secs(2);
-// Claude Code stops a hook after 15 s and drops what it printed, so a hook
-// that has mail to hand over spends no time on a report after this.
-const HAND_OVER: Duration = Duration::from_secs(10);
+// Claude Code stops a hook after 15 s and drops what it printed. All that a
+// hook does for the state, with the wait for the lock, ends before that.
+const STATE_BY: Duration = Duration::from_secs(13);
 
 fn tell(remote: &Remote, report: Option<Report>, at: Option<&str>) -> Result<()> {
     match report {
@@ -1344,10 +1345,17 @@ fn tell(remote: &Remote, report: Option<Report>, at: Option<&str>) -> Result<()>
     }
 }
 
-fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Result<Vec<String>> {
-    let began = Instant::now();
+fn hooked(
+    mailbox: &Remote,
+    folder: &Path,
+    event: HookEvent,
+    input: &[u8],
+    by: Instant,
+) -> Result<Vec<String>> {
     let at = folder.to_str();
-    let waits = remote.waits();
+    let waits = mailbox.waits(by);
+    let remote = &mailbox.until(by);
+    let step = || mailbox.until(by.min(Instant::now() + STEP));
     match event {
         HookEvent::Asks => {
             let agent = agent_of(input).flatten();
@@ -1358,7 +1366,7 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
         // when the step ends a block.
         HookEvent::Answered => {
             if let Some(agent) = agent_of(input) {
-                let remote = remote.until(Instant::now() + STEP);
+                let remote = step();
                 let report = waits.goes_on(|held| held.answered(agent.as_deref()));
                 tell(&remote, report, at)?;
             }
@@ -1386,7 +1394,7 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
         HookEvent::Notify => {
             match notified(input) {
                 Some(("answered", _)) => {
-                    let remote = remote.until(Instant::now() + STEP);
+                    let remote = step();
                     tell(&remote, waits.dialog_answered(), at)?;
                 }
                 Some(("blocked", note)) => {
@@ -1421,11 +1429,15 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
     // A session with no name in the project reads no mail there, and has a
     // state all the same.
     let lines = match here(folder) {
-        Some(project) => handed(remote, &project, event),
+        Some(project) => handed(mailbox, &project, event),
         None => Ok(Vec::new()),
     };
     let mail = lines.as_ref().is_ok_and(|lines| !lines.is_empty());
-    let hurried = remote.until((Instant::now() + STEP).min(began + HAND_OVER));
+    // The server marked the mail as read, so no later hook hands it over.
+    if mail && Instant::now() >= by {
+        return lines;
+    }
+    let hurried = step();
     // After the mail, so that none of it wakes an agent that just got it.
     let report = match event {
         HookEvent::Stop => {
@@ -1441,7 +1453,6 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
         _ if starts(input) => waits.free("idle", |_| {}),
         _ => None,
     };
-    // The server marked the mail as read, so no later hook hands it over.
     if mail {
         if let Err(e) = tell(&hurried, report, at) {
             eprintln!("ag mail: {e}");
