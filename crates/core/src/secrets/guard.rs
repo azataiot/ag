@@ -45,11 +45,25 @@ fn named_needle<'a>(text: &str, needles: &'a [String]) -> Option<&'a str> {
         .find(|n| text.contains(*n))
 }
 
-// Where the needle starts in the text, in characters.
+// Where the needle starts in the text as written, in characters. It reads the
+// text as `named_needle` does. One letter can become several in lowercase, and
+// a sigma has a second form at the end of a word.
 fn needle_position(text: &str, needle: &str) -> Option<usize> {
-    let lower: String = text.chars().flat_map(char::to_lowercase).collect();
-    let before = &lower[..lower.find(needle)?];
-    Some(before.chars().count())
+    let sigma = |c| if c == 'ς' { 'σ' } else { c };
+    let chars: Vec<char> = text.chars().collect();
+    let mut lower = String::new();
+    let mut places = Vec::new();
+    for (i, c) in chars.iter().enumerate() {
+        if *c == '\\' && chars.get(i + 1) == Some(&'/') {
+            continue;
+        }
+        for c in c.to_lowercase().map(sigma) {
+            lower.push(c);
+            places.resize(lower.len(), i);
+        }
+    }
+    let needle: String = needle.chars().map(sigma).collect();
+    places.get(lower.find(&needle)?).copied()
 }
 
 // Fail closed and stay simple: refuse any hook input that names the key
@@ -222,17 +236,14 @@ const FIELDS: [&str; 14] = [
 ];
 
 // Every text in the value, with the name of the field that holds it.
-fn strings<'a>(
-    value: &'a Value,
-    field: Option<&'static str>,
-    out: &mut Vec<(Option<&'static str>, &'a str)>,
-) {
+fn strings<'a>(value: &'a Value, source: Source, out: &mut Vec<(Source, &'a str)>) {
     match value {
-        Value::String(text) => out.push((field, text)),
-        Value::Array(items) => items.iter().for_each(|v| strings(v, field, out)),
+        Value::String(text) => out.push((source, text)),
+        Value::Array(items) => items.iter().for_each(|v| strings(v, source, out)),
         Value::Object(map) => map.iter().for_each(|(key, v)| {
-            let field = FIELDS.iter().find(|name| *name == key).copied();
-            strings(v, field, out);
+            let known = FIELDS.iter().find(|name| *name == key);
+            let source = known.map_or(Source::OtherField, |name| Source::Field(name));
+            strings(v, source, out);
         }),
         _ => {}
     }
@@ -792,10 +803,9 @@ impl Scope {
     // what the next word needs.
     fn word_hit(&self, word: &Word, bases: &[PathBuf]) -> Option<Hit> {
         self.budget.set(WALK_BUDGET);
-        let hit = brace_alternatives(&word.text).iter().find_map(|alt| {
-            if let Some(needle) = named_needle(alt, &self.needles) {
-                let needle = Some(needle.to_string());
-                return Some(Hit::new(Rule::Spelling, Some(word.at), needle));
+        let rule = brace_alternatives(&word.text).iter().find_map(|alt| {
+            if named_needle(alt, &self.needles).is_some() {
+                return Some(Rule::Spelling);
             }
             let (rule, found) = if has_glob(alt) {
                 (Rule::Pattern, self.pattern_names_secret(alt, bases))
@@ -805,13 +815,14 @@ impl Scope {
                     .any(|base| resolves_to_secret(alt, base, &self.secret, self.home.as_deref()));
                 (Rule::Path, found)
             };
-            found.then(|| Hit::new(rule, Some(word.at), self.shown(alt)))
+            found.then_some(rule)
         });
-        if self.spent() {
-            let shown = self.shown(&word.text);
-            return Some(Hit::new(Rule::TooManyFiles, Some(word.at), shown));
-        }
-        hit
+        let rule = if self.spent() {
+            Rule::TooManyFiles
+        } else {
+            rule?
+        };
+        Some(Hit { rule, at: word.at })
     }
 
     // The folders a word in the command may be read from: the working folder,
@@ -874,9 +885,7 @@ impl Scope {
                 } else {
                     Rule::TooManyFiles
                 };
-                let target = self.shown(&target.text);
-                let matched = format!("{} {}", word.text, target.as_deref().unwrap_or(HIDDEN));
-                return Err(Hit::new(rule, Some(word.at), Some(matched)));
+                return Err(Hit { rule, at: word.at });
             }
             current = next;
         }
@@ -900,28 +909,7 @@ impl Scope {
             .filter(|w| checked.insert(w.text.as_str()))
             .find_map(|w| self.word_hit(w, &bases))
     }
-
-    // The word with only the parts that cannot be a secret: patterns, and
-    // pieces of the key folder's own path. Any other part becomes `...`.
-    // None when nothing of it can be shown.
-    fn shown(&self, word: &str) -> Option<String> {
-        let known = |part: &str| {
-            part.chars().all(|c| "*?.~".contains(c))
-                || !part.contains('[') && self.keys.iter().flatten().any(|k| glob_match(part, k))
-        };
-        let mut parts: Vec<&str> = word
-            .split('/')
-            .map(|part| if known(part) { part } else { HIDDEN })
-            .collect();
-        parts.dedup_by(|a, b| *a == HIDDEN && *b == HIDDEN);
-        parts
-            .iter()
-            .any(|part| !part.is_empty() && *part != HIDDEN)
-            .then(|| parts.join("/"))
-    }
 }
-
-const HIDDEN: &str = "...";
 
 // The rule of the guard that refused a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -950,81 +938,79 @@ impl Rule {
                 "The call names the ag key folder or a folder of decrypted secrets. Use `ag secrets run -- <command>` to pass secrets to a command."
             }
             Rule::Path => {
-                "This path leads to the ag key folder or a folder of decrypted secrets. Use `ag secrets run -- <command>` to pass secrets to a command."
+                "The path there leads to the ag key folder or a folder of decrypted secrets. Use `ag secrets run -- <command>` to pass secrets to a command."
             }
             Rule::Pattern => {
-                "This pattern can match the ag key folder or a folder of decrypted secrets. A variable or `$(...)` counts as `*`, because the guard cannot know its value."
+                "The pattern there can match the ag key folder or a folder of decrypted secrets. A variable or `$(...)` counts as `*`, because the guard cannot know its value."
             }
             Rule::TooManyFolders => {
                 "The folders after `cd`, `pushd` and `-C` can be more than 256, so the guard cannot check the call. This does not say that the call names a key. A variable or `$(...)` counts as `*`, because the guard cannot know its value."
             }
             Rule::TooManyFiles => {
-                "This pattern covers too many files for the guard to check. This does not say that the call names a key."
+                "The pattern there covers too many files for the guard to check. This does not say that the call names a key."
             }
         }
     }
 }
 
-// What a rule matched in one text. `at` counts characters from its start.
+// The rule that a text breaks, and where in it, in characters.
 struct Hit {
     rule: Rule,
-    at: Option<usize>,
-    matched: Option<String>,
+    at: usize,
 }
 
-impl Hit {
-    fn new(rule: Rule, at: Option<usize>, matched: Option<String>) -> Hit {
-        Hit { rule, at, matched }
-    }
+// The text of an event that a rule matched in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    Field(&'static str),
+    OtherField,
+    Input,
 }
 
-// Why the guard refused a call. It holds no other text of the call: a part
-// that can be a secret is named by its place only.
+// Why the guard refused a call. It says the rule and the place, and no text
+// of the call or of the key folder's path: either can be private.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Refusal {
     rule: Rule,
-    field: Option<&'static str>,
-    place: Option<(usize, usize)>,
-    matched: Option<String>,
+    source: Source,
+    line: usize,
+    column: usize,
 }
 
 impl Refusal {
-    fn new(hit: Hit, field: Option<&'static str>, text: &str) -> Refusal {
-        let place = hit.at.map(|at| {
-            let before: Vec<char> = text.chars().take(at).collect();
-            let line = before.iter().filter(|&&c| c == '\n').count() + 1;
-            let column = before.iter().rev().take_while(|&&c| c != '\n').count() + 1;
-            (line, column)
-        });
+    fn new(hit: Hit, source: Source, text: &str) -> Refusal {
+        let (mut line, mut column) = (1, 1);
+        for c in text.chars().take(hit.at) {
+            if c == '\n' {
+                line += 1;
+                column = 1;
+            } else {
+                column += 1;
+            }
+        }
         Refusal {
             rule: hit.rule,
-            field,
-            place,
-            matched: hit.matched,
+            source,
+            line,
+            column,
         }
     }
 }
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ag guard: refused by the rule `{}`", self.rule.name())?;
-        if let Some(field) = self.field {
-            write!(f, ", in `{field}`")?;
+        write!(
+            f,
+            "ag guard: refused by the rule `{}`, in ",
+            self.rule.name()
+        )?;
+        match self.source {
+            Source::Field(name) => write!(f, "`{name}`")?,
+            Source::OtherField => write!(f, "another field")?,
+            Source::Input => write!(f, "the raw input")?,
         }
-        if let Some((line, column)) = self.place {
-            write!(f, ", line {line}, column {column}")?;
-        }
-        match &self.matched {
-            Some(matched) if matched.contains(HIDDEN) => {
-                write!(f, ": `{matched}`. `{HIDDEN}` hides other text of the call.")?
-            }
-            Some(matched) => write!(f, ": `{matched}`.")?,
-            None => write!(
-                f,
-                ". The matched text can hold a secret, so it is not shown."
-            )?,
-        }
-        write!(f, " {}", self.rule.why())
+        let (line, column) = (self.line, self.column);
+        write!(f, ", line {line}, column {column}. {}", self.rule.why())
     }
 }
 
@@ -1054,14 +1040,15 @@ fn refusal(input: &str, event: Option<&Value>, cwd: &Path, scope: &Scope) -> Opt
         for field in PATH_FIELDS {
             if let Some(path) = tool_input.get(field).and_then(Value::as_str) {
                 saw_path = true;
-                let hit = if let Some(needle) = named_needle(path, &scope.needles) {
-                    Hit::new(Rule::Spelling, None, Some(needle.to_string()))
+                let (rule, at) = if let Some(needle) = named_needle(path, &scope.needles) {
+                    let at = needle_position(path, needle).unwrap_or(0);
+                    (Rule::Spelling, at)
                 } else if resolves_to_secret(path, cwd, &scope.secret, scope.home.as_deref()) {
-                    Hit::new(Rule::Path, None, scope.shown(path))
+                    (Rule::Path, 0)
                 } else {
                     continue;
                 };
-                return Some(Refusal::new(hit, Some(field), path));
+                return Some(Refusal::new(Hit { rule, at }, Source::Field(field), path));
             }
         }
         if saw_path {
@@ -1070,23 +1057,24 @@ fn refusal(input: &str, event: Option<&Value>, cwd: &Path, scope: &Scope) -> Opt
     }
     let mut texts = Vec::new();
     if let Some(event) = event {
-        strings(event, None, &mut texts);
+        strings(event, Source::OtherField, &mut texts);
     }
     if let Some(needle) = named_needle(input, &scope.needles) {
-        let hit = |at| Hit::new(Rule::Spelling, at, Some(needle.to_string()));
-        return Some(
-            texts
-                .iter()
-                .find_map(|(field, text)| {
-                    let at = needle_position(text, needle)?;
-                    Some(Refusal::new(hit(Some(at)), *field, text))
-                })
-                .unwrap_or_else(|| Refusal::new(hit(None), None, "")),
-        );
+        // A name in no field, such as in a key of the event, has its place in
+        // the input itself.
+        let (source, text, at) = texts
+            .iter()
+            .find_map(|(source, text)| Some((*source, *text, needle_position(text, needle)?)))
+            .unwrap_or_else(|| {
+                let at = needle_position(input, needle).unwrap_or(0);
+                (Source::Input, input, at)
+            });
+        let rule = Rule::Spelling;
+        return Some(Refusal::new(Hit { rule, at }, source, text));
     }
-    texts.iter().find_map(|(field, text)| {
+    texts.iter().find_map(|(source, text)| {
         let hit = scope.command_hit(text, cwd)?;
-        Some(Refusal::new(hit, *field, text))
+        Some(Refusal::new(hit, *source, text))
     })
 }
 
@@ -1499,37 +1487,25 @@ mod tests {
             (
                 "ls; cat ~/.config/a3t/identity",
                 "spelling",
-                "line 1, column 11: `.config/a3t`",
+                "line 1, column 11",
             ),
-            (
-                "ls /tmp/a3t-run-1/x.json",
-                "spelling",
-                "line 1, column 9: `a3t-run-`",
-            ),
+            ("ls /tmp/a3t-run-1/x.json", "spelling", "line 1, column 9"),
             (
                 "ls\ncat ~/.config/*/identity",
                 "pattern",
-                "line 2, column 5: `~/.config/*/...`",
+                "line 2, column 5",
             ),
-            (
-                "ls \\\n  ~/.config/a?t",
-                "pattern",
-                "line 2, column 3: `~/.config/a?t`",
-            ),
+            ("ls \\\n  ~/.config/a?t", "pattern", "line 2, column 3"),
             (
                 "echo \"$(cat ~/.conf*/a3t)\"",
                 "pattern",
-                "line 1, column 13: `~/.conf*/a3t`",
+                "line 1, column 13",
             ),
-            (
-                "bash -c 'cat ~/.config/a*'",
-                "pattern",
-                "line 1, column 9: `~/.config/a*`",
-            ),
+            ("bash -c 'cat ~/.config/a*'", "pattern", "line 1, column 9"),
             (
                 "cd ~/.config && cat a3t/identity",
                 "path",
-                "line 1, column 21: `a3t/...`",
+                "line 1, column 21",
             ),
         ] {
             let why = says(&f, command);
@@ -1556,6 +1532,45 @@ mod tests {
             assert!(!why.contains("hunter2"), "{command}: {why}");
             assert!(!why.contains("keys-l"), "{command}: {why}");
             assert!(why.contains("line 1, column "), "{command}: {why}");
+            assert!(!why.contains("a3t"), "{command}: {why}");
+        }
+    }
+
+    // Lowercase can be longer than the text it is made from, and `\/` is read
+    // as `/`: the place is still the one in the text as written.
+    #[test]
+    fn a_refusal_counts_in_the_text_as_written() {
+        let f = fixture();
+        for (command, place) in [
+            ("\u{130} ~/.config/a3t/x", "line 1, column 5"),
+            ("\u{130}\u{130}\n\u{130} /tmp/a3t-run-1", "line 2, column 8"),
+            ("ls a\\/b ~\\/.config\\/a3t", "line 1, column 9"),
+        ] {
+            let why = says(&f, command);
+            assert!(
+                why.contains(&format!("rule `spelling`, in `command`, {place}.")),
+                "{command}: {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_match_outside_every_field_gives_its_place_in_the_input() {
+        let f = fixture();
+        let input = "{\"tool_name\":\"Other\",\n \"tool_input\":{\"~/.config/a3t\":1}}";
+        let event = serde_json::from_str(input).unwrap();
+        for (input, event, place) in [
+            (input, Some(&event), "line 2, column 19"),
+            ("not json ~/.config/a3t", None, "line 1, column 12"),
+            ("a\\/b ~\\/.config\\/a3t", None, "line 1, column 9"),
+        ] {
+            let why = refusal(input, event, &f.work, &f.scope)
+                .unwrap()
+                .to_string();
+            assert!(
+                why.contains(&format!("rule `spelling`, in the raw input, {place}.")),
+                "{why}"
+            );
         }
     }
 
@@ -1574,7 +1589,7 @@ mod tests {
                 .unwrap()
                 .to_string();
             assert!(
-                why.contains(&format!("rule `{rule}`, in `file_path`")),
+                why.contains(&format!("rule `{rule}`, in `file_path`, line 1, column ")),
                 "{why}"
             );
         }
@@ -1587,5 +1602,6 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(!why.contains("hunter2"), "{why}");
+        assert!(why.contains("in another field, line 1, column 1."), "{why}");
     }
 }
