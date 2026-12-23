@@ -157,7 +157,7 @@ fn claude_links_to(target: &Path, user_home: &Path) -> Result<Vec<PathBuf>> {
             .map_err(|e| Error::io(&base, e))?
             .path()
             .join("memory");
-        if std::fs::read_link(&link).is_ok_and(|t| t == target) {
+        if matches!(link_state(&link, target), LinkState::Linked) {
             links.push(link);
         }
     }

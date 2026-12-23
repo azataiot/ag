@@ -476,7 +476,7 @@ fn memory_lines(home: &Home, remote: &Remote, cwd: &Path) -> Vec<String> {
                 "links to {}, not to {}: {}",
                 t.display(),
                 target.display(),
-                served::elsewhere_advice(home, agent, &t, name.unwrap_or_default())
+                served::elsewhere_advice(home, agent, &native, name.unwrap_or_default())
             ),
             LinkState::RealFolder => {
                 format!("not linked, run `ag memory link {}`", agent.name())

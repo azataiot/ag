@@ -1173,3 +1173,66 @@ fn a_rename_waits_for_a_file_that_is_open_in_the_old_folder() {
     drop(open);
     follow(&sb, dev);
 }
+
+#[test]
+fn a_relative_link_to_the_old_name_moves_too() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    let own = claude_dir(&sb, dev);
+    let old = std::fs::read_link(&own).unwrap();
+    write(&old.join("plan.md"), "Ship Friday.\n");
+    // The links are in home/.claude/projects/<checkout>/, the cache in home/.
+    let relative = |project: &str| {
+        Path::new("../../../store-dev/projects").join(format!("{project}/memory/claude"))
+    };
+    std::fs::remove_file(&own).unwrap();
+    link_to(&relative("app"), &own);
+    let peer = claude_dir(&sb, &sb.root.join("peer"));
+    link_to(&relative("app"), &peer);
+    std::fs::create_dir_all(sb.cache_home("dev").join("projects/other/memory/claude")).unwrap();
+    let other = claude_dir(&sb, &sb.root.join("other"));
+    link_to(&relative("other"), &other);
+    assert_eq!(read(&own.join("plan.md")), "Ship Friday.\n");
+    rename_app(&server, dev);
+
+    for said in [
+        hook(&sb, "dev", dev, "session-start"),
+        ok(&sb.az("dev", dev, &["doctor"])),
+    ] {
+        assert!(said.contains("claude --renamed-from app"), "{said}");
+        assert!(said.contains("if app is the former name"), "{said}");
+    }
+    follow(&sb, dev);
+    let new = sb.cache_home("dev").join("projects/gamma/memory/claude");
+    assert_eq!(std::fs::read_link(&own).unwrap(), new);
+    assert_eq!(std::fs::read_link(&peer).unwrap(), new);
+    assert_eq!(std::fs::read_link(&other).unwrap(), relative("other"));
+    assert_eq!(read(&new.join("plan.md")), "Ship Friday.\n");
+}
+
+#[test]
+fn a_memory_file_that_cannot_be_read_stops_the_move() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    let own = claude_dir(&sb, dev);
+    let old = std::fs::read_link(&own).unwrap();
+    // Text that is not UTF-8 cannot be read by any user, root included.
+    std::fs::write(old.join("plan.md"), b"Ship \xff.\n").unwrap();
+    rename_app(&server, dev);
+    let args = ["memory", "link", "claude", "--renamed-from", "app"];
+    let out = sb.az("dev", dev, &args);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("plan.md"), "{}", stderr(&out));
+    assert_eq!(std::fs::read_link(&own).unwrap(), old);
+    let said = ok(&sb.az("dev", dev, &["doctor"]));
+    assert!(said.contains("cannot be read"), "{said}");
+
+    write(&old.join("plan.md"), "Ship Friday.\n");
+    follow(&sb, dev);
+    let stored = server.data.join("projects/gamma/memory/claude/plan.md");
+    assert_eq!(read(&stored), "Ship Friday.\n");
+}

@@ -251,7 +251,7 @@ fn targets(home: &Home, remote: &Remote, project: &Project) -> (Vec<Target>, Vec
                 native.display(),
                 other.display(),
                 target.dir.display(),
-                elsewhere_advice(home, agent, &other, &project.name)
+                elsewhere_advice(home, agent, &native, &project.name)
             )),
             LinkState::RealFolder => lines.push(format!(
                 "ag: {} memory at {} is not linked to {}: run `ag memory link {}` to bring its memory files in",
@@ -268,16 +268,23 @@ fn targets(home: &Home, remote: &Remote, project: &Project) -> (Vec<Target>, Vec
 // What to run for a memory folder that links to another place. Only a person
 // knows whether the project it leads to got this one's name: a project deleted
 // on the server looks the same from here.
-pub fn elsewhere_advice(home: &Home, agent: Agent, link: &Path, project: &str) -> String {
+pub fn elsewhere_advice(home: &Home, agent: Agent, native: &Path, project: &str) -> String {
     let adopt = format!(
         "`ag memory link {} --adopt-link` brings its memory files in",
         agent.name()
     );
-    let former = link
-        .strip_prefix(home.projects())
-        .ok()
-        .and_then(|inside| inside.iter().next()?.to_str())
-        .filter(|name| store_dir(home, Agent::Claude, Some(name), "").is_ok_and(|d| d == link));
+    // The folder of the old name can be gone, so the link itself names it too.
+    let named = std::fs::read_link(native).ok().and_then(|link| {
+        let inside = link.strip_prefix(home.projects()).ok()?;
+        Some(inside.iter().next()?.to_str()?.to_string())
+    });
+    let former = named
+        .into_iter()
+        .chain(crate::docs::projects(home).unwrap_or_default())
+        .find(|name| {
+            store_dir(home, Agent::Claude, Some(name), "")
+                .is_ok_and(|dir| matches!(link_state(native, &dir), LinkState::Linked))
+        });
     match former {
         Some(old) => format!(
             "if {old} is the former name of {project}, run `ag memory link {} --renamed-from {old}`. Otherwise {adopt}",
@@ -292,13 +299,15 @@ pub fn elsewhere_advice(home: &Home, agent: Agent, link: &Path, project: &str) -
 pub fn unsent(home: &Home, remote: &Remote, project: &str) -> Result<usize> {
     let target = Target::new(home, Agent::Claude, Some(project), &remote.machine)?;
     let revisions = target.load();
-    Ok(sent_files(&target)?
-        .iter()
-        .filter(|rel| {
-            std::fs::read_to_string(target.dir.join(rel))
-                .is_ok_and(|text| revisions.get(*rel) != Some(&revision(&text)))
-        })
-        .count())
+    let mut count = 0;
+    for rel in sent_files(&target)? {
+        let path = target.dir.join(&rel);
+        let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
+        if revisions.get(&rel) != Some(&revision(&text)) {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 const RENAME_LOCK: &str = ".memory-rename.lock";
@@ -385,17 +394,8 @@ fn carry(from: &Target, to: &Target, lines: &mut Vec<String>) -> Result<usize> {
     let mut carried = 0;
     for rel in sent_files(from)? {
         let path = from.dir.join(&rel);
-        let ours = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) => {
-                lines.push(format!(
-                    "ag: {} memory file {} did not come along: {e}",
-                    from.name(),
-                    path.display()
-                ));
-                continue;
-            }
-        };
+        // The links stay until every file can be read, so none is left behind.
+        let ours = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
         let known = revisions.get(&rel).cloned().unwrap_or_default();
         if known == revision(&ours) {
             continue;
