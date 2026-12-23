@@ -891,3 +891,348 @@ fn codex_and_grok_keep_one_folder_per_machine_in_your_own_memory() {
     );
     no_store(&sb, "dev");
 }
+
+fn link_to(target: &Path, at: &Path) {
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(target, at).unwrap();
+}
+
+// Gives the project app the name gamma on the server and in the checkout, as
+// `ag server project rename` and the edit of ag.toml do.
+fn rename_app(server: &TestServer, repo: &Path) {
+    let projects = server.data.join("projects");
+    std::fs::rename(projects.join("app"), projects.join("gamma")).unwrap();
+    write(&repo.join("ag.toml"), &TOML.replace("app", "gamma"));
+}
+
+fn follow(sb: &Sandbox, repo: &Path) -> String {
+    ok(&sb.az(
+        "dev",
+        repo,
+        &["memory", "link", "claude", "--renamed-from", "app"],
+    ))
+}
+
+const INDEX: &str = "# Index\n\n- one\n- two\n- three\n- four\n";
+
+#[test]
+fn a_project_rename_moves_the_memory_links_and_the_memory_not_sent_yet() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    let own = claude_dir(&sb, dev);
+    write(&own.join("MEMORY.md"), INDEX);
+    write(&own.join("plan.md"), "Ship Friday.\n");
+    hook(&sb, "dev", dev, "session-start");
+    let projects = sb.cache_home("dev").join("projects");
+    let old = projects.join("app/memory/claude");
+    // A checkout that is gone left its link, and another project has its own.
+    let gone = claude_dir(&sb, &sb.root.join("gone"));
+    link_to(&old, &gone);
+    let other = claude_dir(&sb, &sb.root.join("other"));
+    link_to(&projects.join("other/memory/claude"), &other);
+
+    rename_app(&server, dev);
+    let stored = server.data.join("projects/gamma/memory/claude");
+    // Both sides change the index in different places, the server changes the
+    // plan, and this machine writes a file that only the old folder has.
+    write(
+        &stored.join("MEMORY.md"),
+        &INDEX.replace("- one", "- one, on the server"),
+    );
+    write(&stored.join("plan.md"), "Ship the 18th.\n");
+    write(&old.join("MEMORY.md"), &format!("{INDEX}- late\n"));
+    write(&old.join("late.md"), "Written after the rename.\n");
+
+    // A session start only names the command: a deleted project looks the same.
+    let said = hook(&sb, "dev", dev, "session-start");
+    assert!(said.contains("--renamed-from app"), "{said}");
+    assert_eq!(std::fs::read_link(&own).unwrap(), old);
+    assert!(!stored.join("late.md").exists());
+
+    let said = follow(&sb, dev);
+    let new = projects.join("gamma/memory/claude");
+    assert_eq!(std::fs::read_link(&own).unwrap(), new, "{said}");
+    assert_eq!(std::fs::read_link(&gone).unwrap(), new, "{said}");
+    assert_eq!(
+        std::fs::read_link(&other).unwrap(),
+        projects.join("other/memory/claude")
+    );
+    assert!(said.contains("2 memory file(s)"), "{said}");
+    assert!(said.contains("2 link(s) moved"), "{said}");
+    let merged = format!("{}- late\n", INDEX.replace("- one", "- one, on the server"));
+    for dir in [&stored, &new] {
+        assert_eq!(read(&dir.join("MEMORY.md")), merged);
+        assert_eq!(read(&dir.join("late.md")), "Written after the rename.\n");
+        assert_eq!(read(&dir.join("plan.md")), "Ship the 18th.\n");
+    }
+    // The old folder keeps its files.
+    assert_eq!(read(&old.join("late.md")), "Written after the rename.\n");
+    assert_eq!(read(&old.join("plan.md")), "Ship Friday.\n");
+    let said = hook(&sb, "dev", dev, "session-start");
+    assert!(!said.contains("memory"), "{said}");
+
+    // A session that had a file open writes to the old folder later. Doctor
+    // counts it, and a second run takes it, though no link leads there.
+    write(&old.join("late.md"), "Written later still.\n");
+    let said = ok(&sb.az("dev", dev, &["doctor"]));
+    assert!(said.contains("1 memory file(s) never sent"), "{said}");
+    let said = follow(&sb, dev);
+    assert!(said.contains("1 memory file(s) of app"), "{said}");
+    assert_eq!(read(&stored.join("late.md")), "Written later still.\n");
+    assert_eq!(read(&stored.join("MEMORY.md")), merged);
+}
+
+#[test]
+fn memory_changed_in_one_place_on_both_sides_of_a_rename_waits() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    write(&claude_dir(&sb, dev).join("plan.md"), "Ship Friday.\n");
+    hook(&sb, "dev", dev, "session-start");
+    rename_app(&server, dev);
+    let projects = sb.cache_home("dev").join("projects");
+    let stored = server.data.join("projects/gamma/memory/claude/plan.md");
+    write(&stored, "Ship Monday.\n");
+    write(
+        &projects.join("app/memory/claude/plan.md"),
+        "Ship Sunday.\n",
+    );
+
+    let said = follow(&sb, dev);
+    let new = projects.join("gamma/memory");
+    assert_eq!(read(&stored), "Ship Monday.\n");
+    assert_eq!(read(&new.join("claude/plan.md")), "Ship Monday.\n");
+    let waits = new.join(".claude.conflicts");
+    let names = waiting(&waits);
+    assert_eq!(names.len(), 1, "{names:?}");
+    assert_eq!(read(&waits.join(&names[0])), "Ship Sunday.\n");
+    assert!(said.contains("wait in"), "{said}");
+}
+
+#[test]
+fn a_deleted_project_never_gives_its_memory_to_another_one() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    let own = claude_dir(&sb, dev);
+    let old = std::fs::read_link(&own).unwrap();
+    write(&own.join("plan.md"), "Ship Friday.\n");
+    std::fs::create_dir_all(server.data.join("projects/gamma")).unwrap();
+    std::fs::remove_dir_all(server.data.join("projects/app")).unwrap();
+    write(&dev.join("ag.toml"), &TOML.replace("app", "gamma"));
+    hook(&sb, "dev", dev, "session-start");
+    hook(&sb, "dev", dev, "stop");
+    assert!(
+        !sb.az("dev", dev, &["memory", "link", "claude"])
+            .status
+            .success()
+    );
+    assert_eq!(std::fs::read_link(&own).unwrap(), old);
+    assert!(!server.data.join("projects/gamma/memory").exists());
+}
+
+#[test]
+fn a_memory_link_to_a_project_the_server_still_has_stays() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    let own = claude_dir(&sb, dev);
+    let old = std::fs::read_link(&own).unwrap();
+    write(&own.join("plan.md"), "Ship Friday.\n");
+    std::fs::create_dir_all(server.data.join("projects/gamma")).unwrap();
+    write(&dev.join("ag.toml"), &TOML.replace("app", "gamma"));
+
+    let refused = |why: &str| {
+        let args = ["memory", "link", "claude", "--renamed-from", "app"];
+        let out = sb.az("dev", dev, &args);
+        assert!(!out.status.success());
+        assert!(stderr(&out).contains(why), "{}", stderr(&out));
+        assert_eq!(std::fs::read_link(&own).unwrap(), old);
+    };
+    refused("still has a project app");
+    assert!(
+        !server
+            .data
+            .join("projects/gamma/memory/claude/plan.md")
+            .exists()
+    );
+    // Nor while the server does not have the new name.
+    std::fs::remove_dir_all(server.data.join("projects/gamma")).unwrap();
+    std::fs::remove_dir_all(server.data.join("projects/app")).unwrap();
+    refused("no project gamma");
+}
+
+#[test]
+fn a_memory_link_stays_while_the_server_cannot_say_if_the_project_was_renamed() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    let own = claude_dir(&sb, dev);
+    let old = std::fs::read_link(&own).unwrap();
+    rename_app(&server, dev);
+    drop(server);
+    let args = ["memory", "link", "claude", "--renamed-from", "app"];
+    assert!(!sb.az("dev", dev, &args).status.success());
+    assert_eq!(std::fs::read_link(&own).unwrap(), old);
+}
+
+#[test]
+fn a_worktree_uses_the_memory_link_of_the_main_checkout() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    sb.git(dev, &["add", "ag.toml"]);
+    sb.git(dev, &["commit", "--quiet", "-m", "start"]);
+    rename_app(&server, dev);
+    sb.git(dev, &["commit", "--quiet", "-am", "rename"]);
+    let tree = sb.root.canonicalize().unwrap().join("tree");
+    sb.git(dev, &["worktree", "add", "--quiet", tree.to_str().unwrap()]);
+
+    let said = ok(&sb.az("dev", &tree, &["doctor"]));
+    assert!(said.contains("claude memory: links to"), "{said}");
+    // An older ag linked the worktree's own path, which Claude never reads.
+    let old = sb.cache_home("dev").join("projects/app/memory/claude");
+    link_to(&old, &claude_dir(&sb, &tree));
+    write(&old.join("plan.md"), "Ship Friday.\n");
+    follow(&sb, &tree);
+    let new = sb.cache_home("dev").join("projects/gamma/memory/claude");
+    assert_eq!(std::fs::read_link(claude_dir(&sb, dev)).unwrap(), new);
+    assert_eq!(std::fs::read_link(claude_dir(&sb, &tree)).unwrap(), new);
+    assert_eq!(read(&new.join("plan.md")), "Ship Friday.\n");
+    let said = ok(&sb.az("dev", &tree, &["doctor"]));
+    assert!(said.contains("claude memory: linked"), "{said}");
+}
+
+#[test]
+fn doctor_names_the_cache_folder_of_a_project_the_server_does_not_have() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    let old = sb.cache_home("dev").join("projects/app");
+    write(&old.join("memory/claude/plan.md"), "Ship Friday.\n");
+    let said = ok(&sb.az("dev", dev, &["doctor"]));
+    assert!(!said.contains("does not have"), "{said}");
+    rename_app(&server, dev);
+    let said = ok(&sb.az("dev", dev, &["doctor"]));
+    let line = said
+        .lines()
+        .find(|l| l.contains("does not have"))
+        .unwrap_or_else(|| panic!("{said}"));
+    assert!(line.contains(&old.display().to_string()), "{line}");
+    assert!(old.join("memory/claude/plan.md").exists());
+}
+
+#[test]
+fn a_worktree_link_alone_still_gives_its_memory_after_a_rename() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    // Only a link of the worktree path leads to the old name: the main
+    // checkout has none, so a session start makes one to the new name.
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    let old = std::fs::read_link(claude_dir(&sb, dev)).unwrap();
+    std::fs::remove_file(claude_dir(&sb, dev)).unwrap();
+    let tree = claude_dir(&sb, &sb.root.join("tree"));
+    link_to(&old, &tree);
+    write(&old.join("plan.md"), "Ship Friday.\n");
+    rename_app(&server, dev);
+    hook(&sb, "dev", dev, "session-start");
+    let said = ok(&sb.az("dev", dev, &["doctor"]));
+    assert!(said.contains("1 memory file(s) never sent"), "{said}");
+    follow(&sb, dev);
+    let stored = server.data.join("projects/gamma/memory/claude/plan.md");
+    assert_eq!(read(&stored), "Ship Friday.\n");
+    let new = sb.cache_home("dev").join("projects/gamma/memory/claude");
+    assert_eq!(std::fs::read_link(&tree).unwrap(), new);
+}
+
+#[test]
+fn a_rename_waits_for_a_file_that_is_open_in_the_old_folder() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    let own = claude_dir(&sb, dev);
+    let old = std::fs::read_link(&own).unwrap();
+    write(&old.join("plan.md"), "Ship Friday.\n");
+    rename_app(&server, dev);
+    let open = std::fs::File::open(old.join("plan.md")).unwrap();
+    let args = ["memory", "link", "claude", "--renamed-from", "app"];
+    let out = sb.az("dev", dev, &args);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("open"), "{}", stderr(&out));
+    assert_eq!(std::fs::read_link(&own).unwrap(), old);
+    drop(open);
+    follow(&sb, dev);
+}
+
+#[test]
+fn a_relative_link_to_the_old_name_moves_too() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    let own = claude_dir(&sb, dev);
+    let old = std::fs::read_link(&own).unwrap();
+    write(&old.join("plan.md"), "Ship Friday.\n");
+    // The links are in home/.claude/projects/<checkout>/, the cache in home/.
+    let relative = |project: &str| {
+        Path::new("../../../store-dev/projects").join(format!("{project}/memory/claude"))
+    };
+    std::fs::remove_file(&own).unwrap();
+    link_to(&relative("app"), &own);
+    let peer = claude_dir(&sb, &sb.root.join("peer"));
+    link_to(&relative("app"), &peer);
+    std::fs::create_dir_all(sb.cache_home("dev").join("projects/other/memory/claude")).unwrap();
+    let other = claude_dir(&sb, &sb.root.join("other"));
+    link_to(&relative("other"), &other);
+    assert_eq!(read(&own.join("plan.md")), "Ship Friday.\n");
+    rename_app(&server, dev);
+
+    for said in [
+        hook(&sb, "dev", dev, "session-start"),
+        ok(&sb.az("dev", dev, &["doctor"])),
+    ] {
+        assert!(said.contains("claude --renamed-from app"), "{said}");
+        assert!(said.contains("if app is the former name"), "{said}");
+    }
+    follow(&sb, dev);
+    let new = sb.cache_home("dev").join("projects/gamma/memory/claude");
+    assert_eq!(std::fs::read_link(&own).unwrap(), new);
+    assert_eq!(std::fs::read_link(&peer).unwrap(), new);
+    assert_eq!(std::fs::read_link(&other).unwrap(), relative("other"));
+    assert_eq!(read(&new.join("plan.md")), "Ship Friday.\n");
+}
+
+#[test]
+fn a_memory_file_that_cannot_be_read_stops_the_move() {
+    let sb = Sandbox::new();
+    let (server, repos) = setup(&sb, &["dev"]);
+    let dev = &repos[0];
+    ok(&sb.az("dev", dev, &["memory", "link", "claude"]));
+    let own = claude_dir(&sb, dev);
+    let old = std::fs::read_link(&own).unwrap();
+    // Text that is not UTF-8 cannot be read by any user, root included.
+    std::fs::write(old.join("plan.md"), b"Ship \xff.\n").unwrap();
+    rename_app(&server, dev);
+    let args = ["memory", "link", "claude", "--renamed-from", "app"];
+    let out = sb.az("dev", dev, &args);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("plan.md"), "{}", stderr(&out));
+    assert_eq!(std::fs::read_link(&own).unwrap(), old);
+    let said = ok(&sb.az("dev", dev, &["doctor"]));
+    assert!(said.contains("cannot be read"), "{said}");
+
+    write(&old.join("plan.md"), "Ship Friday.\n");
+    follow(&sb, dev);
+    let stored = server.data.join("projects/gamma/memory/claude/plan.md");
+    assert_eq!(read(&stored), "Ship Friday.\n");
+}

@@ -76,6 +76,9 @@ pub enum MemoryAction {
         /// Also take over a folder that links somewhere else
         #[arg(long)]
         adopt_link: bool,
+        /// After a rename of the project: its former name, whose links move and whose unsent memory files come along (claude)
+        #[arg(long, value_name = "OLD", conflicts_with = "adopt_link")]
+        renamed_from: Option<String>,
     },
     /// The memory files on the ag server, yours and this project's
     List,

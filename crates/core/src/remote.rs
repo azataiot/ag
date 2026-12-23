@@ -486,6 +486,16 @@ impl Remote {
         Ok((docs, fetched_at(&dir)))
     }
 
+    // Whether the server has a project of this name. One that this person may
+    // not read is an error, never a no.
+    pub fn has_project(&self, project: &str) -> Result<bool> {
+        match self.memory_files(Some(project)) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == crate::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     // Agents' memory files, of a project or of the person's own.
     pub fn memory_files(&self, project: Option<&str>) -> Result<crate::memory::files::MemoryFiles> {
         self.get(&memory_path(project, None)?)

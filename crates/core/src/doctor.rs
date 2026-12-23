@@ -102,6 +102,7 @@ pub fn report(home: &Home, cwd: &Path, emit: &mut dyn FnMut(String)) {
     }
     if let Some(remote) = &remote {
         lines.extend(memory_lines(home, remote, cwd));
+        lines.extend(orphan_lines(home, remote));
         lines.extend(dataset_lines(remote, cwd));
         lines.extend(secret_name_lines(remote, cwd));
         lines.push(crate::secrets::keys::identity_line());
@@ -424,6 +425,33 @@ fn kept_copy_lines(
         .collect()
 }
 
+// The cache folder of a project that the server does not have, such as the one
+// of an old name after a rename. It can hold files that no other place has.
+fn orphan_lines(home: &Home, remote: &Remote) -> Vec<String> {
+    let mut lines = Vec::new();
+    for name in crate::docs::projects(home).unwrap_or_default() {
+        match remote.has_project(&name) {
+            Ok(false) => {
+                let unsent = match crate::memory::served::unsent(home, remote, &name) {
+                    Ok(0) => String::new(),
+                    Ok(n) => format!(
+                        ". It holds {n} memory file(s) never sent: if the project has a new name, run `ag memory link claude --renamed-from {name}` in its checkout"
+                    ),
+                    Err(e) => format!(". Its memory files cannot be read: {e}"),
+                };
+                lines.push(format!(
+                    "cache: {} is of a project that the server does not have, after a rename or a delete{unsent}",
+                    home.project(&name).display()
+                ));
+            }
+            // The server line says so already.
+            Err(e) if e.is_unreachable() => break,
+            _ => {}
+        }
+    }
+    lines
+}
+
 // Claude's and Grok's memory folders link to this machine's cache of the
 // server's notes; Codex's folder is sent to the server as it is.
 fn memory_lines(home: &Home, remote: &Remote, cwd: &Path) -> Vec<String> {
@@ -444,7 +472,12 @@ fn memory_lines(home: &Home, remote: &Remote, cwd: &Path) -> Vec<String> {
         };
         let state = match link_state(&native, &target) {
             LinkState::Linked => "linked".to_string(),
-            LinkState::LinkedElsewhere(t) => format!("links to {}", t.display()),
+            LinkState::LinkedElsewhere(t) => format!(
+                "links to {}, not to {}: {}",
+                t.display(),
+                target.display(),
+                served::elsewhere_advice(home, agent, &native, name.unwrap_or_default())
+            ),
             LinkState::RealFolder => {
                 format!("not linked, run `ag memory link {}`", agent.name())
             }

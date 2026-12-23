@@ -245,7 +245,15 @@ fn targets(home: &Home, remote: &Remote, project: &Project) -> (Vec<Target>, Vec
                     native.display()
                 )),
             },
-            LinkState::RealFolder | LinkState::LinkedElsewhere(_) => lines.push(format!(
+            LinkState::LinkedElsewhere(other) => lines.push(format!(
+                "ag: {} memory at {} links to {}, not to {}, so it is not sent to the server: {}",
+                agent.name(),
+                native.display(),
+                other.display(),
+                target.dir.display(),
+                elsewhere_advice(home, agent, &native, &project.name)
+            )),
+            LinkState::RealFolder => lines.push(format!(
                 "ag: {} memory at {} is not linked to {}: run `ag memory link {}` to bring its memory files in",
                 agent.name(),
                 native.display(),
@@ -255,6 +263,179 @@ fn targets(home: &Home, remote: &Remote, project: &Project) -> (Vec<Target>, Vec
         }
     }
     (out, lines)
+}
+
+// What to run for a memory folder that links to another place. Only a person
+// knows whether the project it leads to got this one's name: a project deleted
+// on the server looks the same from here.
+pub fn elsewhere_advice(home: &Home, agent: Agent, native: &Path, project: &str) -> String {
+    let adopt = format!(
+        "`ag memory link {} --adopt-link` brings its memory files in",
+        agent.name()
+    );
+    // The folder of the old name can be gone, so the link itself names it too.
+    let named = std::fs::read_link(native).ok().and_then(|link| {
+        let inside = link.strip_prefix(home.projects()).ok()?;
+        Some(inside.iter().next()?.to_str()?.to_string())
+    });
+    let former = named
+        .into_iter()
+        .chain(crate::docs::projects(home).unwrap_or_default())
+        .find(|name| {
+            store_dir(home, Agent::Claude, Some(name), "")
+                .is_ok_and(|dir| matches!(link_state(native, &dir), LinkState::Linked))
+        });
+    match former {
+        Some(old) => format!(
+            "if {old} is the former name of {project}, run `ag memory link {} --renamed-from {old}`. Otherwise {adopt}",
+            agent.name()
+        ),
+        None => adopt,
+    }
+}
+
+// How many of Claude's memory files in a project's cache folder the server
+// never got as they are now.
+pub fn unsent(home: &Home, remote: &Remote, project: &str) -> Result<usize> {
+    let target = Target::new(home, Agent::Claude, Some(project), &remote.machine)?;
+    let revisions = target.load();
+    let mut count = 0;
+    for rel in sent_files(&target)? {
+        let path = target.dir.join(&rel);
+        let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
+        if revisions.get(&rel) != Some(&revision(&text)) {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+const RENAME_LOCK: &str = ".memory-rename.lock";
+
+// After a rename of a project: brings the memory files that were never sent
+// from the cache folder of the old name into the one of the new name, and moves
+// each link that leads to the old folder. The person gives the old name. The
+// old folder keeps its files, and a second run takes what was left or came
+// later, whether the links moved or not.
+fn follow_rename(
+    home: &Home,
+    remote: &Remote,
+    target: &Target,
+    old: &str,
+    lines: &mut Vec<String>,
+) -> Result<()> {
+    let Some(new) = target.project().filter(|_| target.agent == Agent::Claude) else {
+        return Err(Error::invalid(
+            "--renamed-from is for claude, whose memory belongs to a project",
+        ));
+    };
+    if old == new {
+        return Err(Error::invalid(format!(
+            "{old} is the name of this project now: give its former name"
+        )));
+    }
+    let from = Target::new(home, target.agent, Some(old), &remote.machine)?;
+    if remote.has_project(old)? {
+        return Err(Error::conflict(format!(
+            "the server still has a project {old}, so it was not renamed to {new}"
+        )));
+    }
+    if !remote.has_project(new)? {
+        return Err(Error::not_found(format!(
+            "the server has no project {new}: rename {old} there first"
+        )));
+    }
+    let path = home.projects().join(RENAME_LOCK);
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| Error::io(&path, e))?;
+    lock.lock().map_err(|e| Error::io(&path, e))?;
+    let user_home = crate::home::user_home()?;
+    let links = super::claude_links_to(&from.dir, &user_home)?;
+    if links.is_empty() && !from.dir.is_dir() {
+        return Err(Error::not_found(format!(
+            "this machine has no memory of a project {old}: neither {} nor a link to it",
+            from.dir.display()
+        )));
+    }
+    if from.dir.is_dir() {
+        super::refuse_open_files(&from.dir)?;
+    }
+    std::fs::create_dir_all(&target.dir).map_err(|e| Error::io(&target.dir, e))?;
+    // The server's texts first, so that a change here is merged with them.
+    let mut revisions = target.load();
+    let fetched = pull(remote, target, &mut revisions, lines);
+    target.save(&revisions)?;
+    fetched?;
+    let mut carried = carry(&from, target, lines)?;
+    for link in &links {
+        super::point_link(link, &target.dir)?;
+    }
+    // What another session wrote through a link before it moved.
+    carried += carry(&from, target, lines)?;
+    lines.push(format!(
+        "{} memory: {carried} memory file(s) of {old} not sent before came along, and {} link(s) moved to {}. {} keeps its files",
+        target.name(),
+        links.len(),
+        target.dir.display(),
+        from.dir.display()
+    ));
+    Ok(())
+}
+
+// Brings the memory files of `from` that the server never got into `to`. A
+// file that `to` changed too is merged, and where both changed the same place,
+// the text of `from` waits.
+fn carry(from: &Target, to: &Target, lines: &mut Vec<String>) -> Result<usize> {
+    let mut revisions = from.load();
+    let mut carried = 0;
+    for rel in sent_files(from)? {
+        let path = from.dir.join(&rel);
+        // The links stay until every file can be read, so none is left behind.
+        let ours = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
+        let known = revisions.get(&rel).cloned().unwrap_or_default();
+        if known == revision(&ours) {
+            continue;
+        }
+        let file = inside(&to.dir, &rel)?;
+        let theirs = match std::fs::read_to_string(&file) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(Error::io(&file, e)),
+        };
+        let text = match &theirs {
+            None => Some(ours.clone()),
+            Some(theirs) if *theirs == ours => None,
+            Some(theirs) => {
+                let merged = match from.last_seen(&rel, &known) {
+                    Some(base) => merge(to, &base, &ours, theirs)?,
+                    None => None,
+                };
+                if merged.is_none() {
+                    set_aside(to, &rel, &ours)?;
+                }
+                merged.filter(|merged| merged != theirs)
+            }
+        };
+        if let Some(text) = text
+            && !replace(to, &rel, theirs.as_deref(), &text, lines)?
+        {
+            return Err(Error::conflict(format!(
+                "{} changed while the memory of the old project name came in: run the command again",
+                file.display()
+            )));
+        }
+        // Brought along once, so that it does not come back after a change.
+        from.saw(&mut revisions, &rel, &ours)?;
+        from.save(&revisions)?;
+        if theirs.as_deref() != Some(ours.as_str()) {
+            carried += 1;
+        }
+    }
+    Ok(carried)
 }
 
 fn link_missing(native: &Path, cache: &Path) -> Result<()> {
@@ -320,10 +501,15 @@ pub fn link(
     agent: Agent,
     project: Option<&Project>,
     adopt_link: bool,
+    renamed_from: Option<&str>,
 ) -> Result<Vec<String>> {
     let name = project.map(|p| p.name.as_str());
     let target = Target::new(home, agent, name, &remote.machine)?;
     let mut lines = Vec::new();
+    let mut said = Vec::new();
+    if let Some(old) = renamed_from {
+        follow_rename(home, remote, &target, old, &mut said)?;
+    }
     if agent == Agent::Codex {
         if is_link(&target.dir) || !target.dir.is_dir() {
             return Err(Error::new(format!(
@@ -341,7 +527,6 @@ pub fn link(
         lines.push(super::link_folder(agent, &native, &target.dir, adopt_link)?);
     }
     register(agent)?;
-    let mut said = Vec::new();
     match round(remote, &target, true, &mut said) {
         Ok(written) => lines.push(format!(
             "{} memory: {written} file(s) written to {}",

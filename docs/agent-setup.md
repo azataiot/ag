@@ -172,6 +172,11 @@ Read each line. These lines are expected and need no fix:
 - `<agent> rules: not linked`, while the server has no global rules.
 - A line for an agent that is not on this machine.
 
+These lines need the user:
+
+- `claude memory: links to <folder>, not to <folder>`. The memory is not sent to the server. The line names the command for a renamed project. Ask the user whether the folder is of the former name before you run it.
+- `cache: <folder> is of a project that the server does not have`. It can be the folder of an old project name, and can hold files that no other place has. Tell the user, and delete nothing.
+
 For any other problem, run the command that the line names, or tell the user.
 
 ## 9. Report
