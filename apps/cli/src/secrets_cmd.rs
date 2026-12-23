@@ -158,26 +158,39 @@ pub fn secrets(cwd: &std::path::Path, action: SecretsAction) -> Result<Outcome> 
 
 pub fn guard() -> Result<Outcome> {
     use std::io::Read;
-    let mut input = String::new();
-    std::io::stdin().read_to_string(&mut input)?;
-    let cwd = std::env::current_dir()?;
-    let (lines, code) = match guard::decide(&input, &cwd)? {
-        guard::Verdict::Pass => match crate::approvals_cmd::gate(&input, &cwd) {
-            None => (vec![], 0),
-            Some(why)
-                if serde_json::from_str::<serde_json::Value>(&input)
-                    .is_ok_and(|e| e.get("toolCall").is_some()) =>
-            {
-                (
-                    vec![serde_json::json!({"decision": "deny", "reason": why}).to_string()],
-                    0,
-                )
+    // An agent reads all of stderr as the reason, so a panic of the check says
+    // nothing there. The verdict covers it.
+    let say_panic = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut bytes = Vec::new();
+    let read = std::io::stdin().read_to_end(&mut bytes);
+    let whole = read.is_ok() && std::str::from_utf8(&bytes).is_ok();
+    let input = String::from_utf8_lossy(&bytes);
+    let cwd = std::env::current_dir().ok().filter(|_| whole);
+    let verdict = match &cwd {
+        Some(cwd) => guard::decide(&input, cwd),
+        None => guard::no_result(&input),
+    };
+    let (lines, code) = match verdict {
+        guard::Verdict::Pass => {
+            std::panic::set_hook(say_panic);
+            match crate::approvals_cmd::gate(&input, &cwd.unwrap_or_default()) {
+                None => (vec![], 0),
+                Some(why)
+                    if serde_json::from_str::<serde_json::Value>(&input)
+                        .is_ok_and(|e| e.get("toolCall").is_some()) =>
+                {
+                    (
+                        vec![serde_json::json!({"decision": "deny", "reason": why}).to_string()],
+                        0,
+                    )
+                }
+                Some(why) => {
+                    eprintln!("{why}");
+                    (vec![], 2)
+                }
             }
-            Some(why) => {
-                eprintln!("{why}");
-                (vec![], 2)
-            }
-        },
+        }
         guard::Verdict::Refuse(refusal) => {
             eprintln!("{refusal}");
             (vec![], 2)

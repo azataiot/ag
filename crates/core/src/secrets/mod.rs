@@ -5,6 +5,7 @@ pub mod dotenv;
 pub mod expiry;
 pub mod guard;
 pub mod keys;
+mod message_text;
 pub mod run;
 pub mod stamp;
 pub mod store;

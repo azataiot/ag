@@ -921,6 +921,103 @@ fn guard_refuses_a_code_span_in_bold_text_after_a_cd_and_says_where() {
     );
 }
 
+// No shell reads the text of a message as a command, so it is no pattern. A
+// protected path in it is still refused.
+#[test]
+fn guard_lets_a_message_with_the_same_text_through() {
+    let s = Sandbox::new();
+    s.cache("alpha");
+    let config = s.config_dir("alpha");
+    std::fs::create_dir_all(&config).unwrap();
+    let dir = s.root.join("plain");
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = "# Notes\n- **`alpha`** comes first.\n";
+    for message in [
+        "ag mail reply 12 -",
+        "git commit -F -",
+        "gh pr edit 12 --body-file -",
+    ] {
+        let guard = |text: &str| {
+            let command = format!("cd {}\n{message} <<'E'\n{text}E", s.root.display());
+            let input = serde_json::json!({ "command": command }).to_string();
+            s.az_input("alpha", &dir, &["guard"], &tool_input(&dir, "Bash", &input))
+        };
+        let out = guard(text);
+        assert_eq!(out.status.code(), Some(0), "{message}: {}", stderr(&out));
+        let out = guard(&format!("{text}See {}/identity\n", config.display()));
+        assert_eq!(out.status.code(), Some(2), "{message}");
+        assert!(stderr(&out).contains("rule `spelling`"), "{}", stderr(&out));
+    }
+}
+
+// Each pattern reads every folder, so all of them take minutes.
+#[test]
+fn guard_refuses_a_call_that_it_cannot_check_in_time() {
+    let s = Sandbox::new();
+    s.cache("alpha");
+    let dir = many_folders(&s);
+    let words: String = (0..30_000).map(|i| format!(" **/x{i}")).collect();
+    let start = std::time::Instant::now();
+    let why = guard_says(&s, &dir, &format!("ls{words}"));
+    let took = start.elapsed().as_secs();
+    assert!((5..9).contains(&took), "{took} s");
+    assert!(why.contains("refused by the rule `too-long`. "), "{why}");
+}
+
+const NO_RESULT: &str = "ag guard: refused by the rule `no-result`. The guard could not finish its check, so it refuses the call. This does not say that the call names a key.";
+
+// Runs `ag guard` in a changed environment on a harmless call, once as most
+// agents send it and once as agy does. Each must read one refusal, and
+// nothing else.
+fn guard_has_no_result(command: &[u8], change: impl Fn(&mut std::process::Command)) {
+    let s = Sandbox::new();
+    s.cache("alpha");
+    let others = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "COMMAND"}});
+    let agy = serde_json::json!({"toolCall": {"name": "run_command", "args": {"CommandLine": "COMMAND"}}});
+    let deny = serde_json::json!({"decision": "deny", "reason": NO_RESULT});
+    for (event, code, out, err) in [
+        (others, 2, String::new(), format!("{NO_RESULT}\n")),
+        (agy, 0, format!("{deny}\n"), String::new()),
+    ] {
+        let input = s.root.join("event");
+        let event = event.to_string();
+        let (before, after) = event.split_once("COMMAND").unwrap();
+        std::fs::write(
+            &input,
+            [before.as_bytes(), command, after.as_bytes()].concat(),
+        )
+        .unwrap();
+        let mut guard = s.command(env!("CARGO_BIN_EXE_ag"), "alpha", &s.root, &["guard"]);
+        guard.stdin(std::fs::File::open(&input).unwrap());
+        change(&mut guard);
+        let said = guard.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&said.stdout), out);
+        assert_eq!(String::from_utf8_lossy(&said.stderr), err);
+        assert_eq!(said.status.code(), Some(code));
+    }
+}
+
+#[test]
+fn guard_refuses_when_it_cannot_find_the_key_folder() {
+    guard_has_no_result(b"ls", |guard| {
+        guard.env_remove("HOME").env_remove("AG_CONFIG_DIR");
+    });
+}
+
+#[test]
+fn guard_refuses_when_it_cannot_read_the_call() {
+    guard_has_no_result(b"ls \xff", |_| ());
+}
+
+// Only a debug build has the switch that makes the check panic.
+#[cfg(debug_assertions)]
+#[test]
+fn guard_refuses_when_its_check_panics() {
+    guard_has_no_result(b"ls", |guard| {
+        guard.env("AG_TEST_GUARD_PANIC", "1");
+    });
+}
+
 #[test]
 fn a_refusal_holds_no_part_of_the_key_folder_path() {
     let s = Sandbox::new();
