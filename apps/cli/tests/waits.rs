@@ -11,7 +11,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::Output;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SUB: &str = "a39ab582287388e57";
 const OTHER: &str = "aaeede5dc86fe0303";
@@ -632,6 +632,36 @@ fn a_late_block_does_not_come_back_after_the_answer() {
     assert_eq!(s.state(), "working");
     s.hook("stop", json!({}));
     assert_eq!(s.state(), "idle");
+}
+
+// A step of an agent waits for its hook, so a server that does not answer
+// holds it only for a moment. The next prompt tells the state again.
+#[test]
+fn a_server_that_does_not_answer_holds_no_step() {
+    let s = Session::new();
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", silent.local_addr().unwrap());
+    let took = |event: &str, input: Value| {
+        let began = Instant::now();
+        let out = s.through(&base, event, input).wait_with_output().unwrap();
+        assert_ok(&out);
+        assert!(out.stdout.is_empty(), "{event}: {out:?}");
+        assert_ne!(stderr(&out), "", "{event}: the server answered");
+        began.elapsed()
+    };
+    s.prompt("go");
+    s.asks(None);
+    s.notified("permission_prompt");
+    let step = took("answered", of(None));
+    assert!(step < Duration::from_secs(5), "{step:?}");
+    s.dialog();
+    s.notified("elicitation_dialog");
+    let kind = json!({"notification_type": "elicitation_response"});
+    let answer = took("notify", kind);
+    assert!(answer < Duration::from_secs(5), "{answer:?}");
+    assert_eq!(s.state(), "blocked");
+    s.prompt("and this");
+    assert_eq!(s.state(), "working");
 }
 
 #[test]

@@ -1330,6 +1330,10 @@ fn ended_agents(input: &[u8]) -> Option<Vec<String>> {
     )
 }
 
+// The most time that a report may take from an agent in the middle of its
+// turn. When it is lost, the next prompt or the end of the turn tells again.
+const STEP: Duration = Duration::from_secs(2);
+
 fn tell(
     remote: &Remote,
     report: Option<Report>,
@@ -1356,7 +1360,7 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
         HookEvent::Answered => {
             if let Some(agent) = agent_of(input) {
                 let report = waits.goes_on(|held| held.answered(agent.as_deref()));
-                tell(remote, report, None, at)?;
+                tell(&remote.until(Instant::now() + STEP), report, None, at)?;
             }
             return Ok(Vec::new());
         }
@@ -1381,7 +1385,8 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
         HookEvent::Notify => {
             match notified(input) {
                 Some(("answered", _)) => {
-                    tell(remote, waits.dialog_answered(), None, at)?;
+                    let report = waits.dialog_answered();
+                    tell(&remote.until(Instant::now() + STEP), report, None, at)?;
                 }
                 Some(("blocked", note)) => {
                     let report = waits.blocked(|held| {
