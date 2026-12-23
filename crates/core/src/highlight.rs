@@ -213,6 +213,43 @@ mod tests {
         assert!(!mermaid.contains("data-copy-code"));
     }
 
+    // Another regex engine must not change what a reader sees.
+    #[test]
+    fn the_colored_output_of_a_few_languages_stays_the_same() {
+        let cases = [
+            (
+                "rust",
+                "let raw = r#\"a \"quoted\" part\"#;\nfn len<'a>(s: &'a str) -> usize { s.len() }\n",
+                "<code class=\"language-rust\"><span class=\"syn-keyword\">let</span> raw <span class=\"syn-quiet\">= </span><span class=\"syn-keyword\">r</span><span class=\"syn-string\">#&quot;a &quot;quoted&quot; part&quot;#</span><span class=\"syn-quiet\">;\n</span><span class=\"syn-keyword\">fn </span><span class=\"syn-function\">len</span><span class=\"syn-quiet\">&lt;</span><span class=\"syn-keyword\">&#39;a</span><span class=\"syn-quiet\">&gt;(</span><span class=\"syn-name\">s</span><span class=\"syn-quiet\">: &amp;</span><span class=\"syn-keyword\">&#39;a str</span><span class=\"syn-quiet\">) -&gt; </span><span class=\"syn-keyword\">usize </span><span class=\"syn-quiet\">{</span> s.<span class=\"syn-function\">len</span><span class=\"syn-quiet\">() }\n</span></code></pre></div>\n",
+            ),
+            (
+                "bash",
+                "cat <<'END' | sort -u\nplain $text\nEND\nif [ -n \"${1:-x}\" ]; then echo ok; fi\n",
+                "<code class=\"language-bash\"><span class=\"syn-function\">cat </span><span class=\"syn-quiet\">&lt;&lt;</span><span class=\"syn-string\">&#39;</span><span class=\"syn-keyword\">END</span><span class=\"syn-string\">&#39; </span><span class=\"syn-quiet\">| </span><span class=\"syn-function\">sort</span><span class=\"syn-quiet\"> -</span><span class=\"syn-name\">u\n</span><span class=\"syn-string\">plain $text\n</span><span class=\"syn-keyword\">END\n</span><span class=\"syn-keyword\">if </span><span class=\"syn-function\">[ </span><span class=\"syn-quiet\">-</span><span class=\"syn-name\">n </span><span class=\"syn-string\">&quot;</span><span class=\"syn-quiet\">${</span><span class=\"syn-name\">1</span><span class=\"syn-quiet\">:-</span><span class=\"syn-string\">x</span><span class=\"syn-quiet\">}</span><span class=\"syn-string\">&quot; </span><span class=\"syn-function\">]</span><span class=\"syn-quiet\">; </span><span class=\"syn-keyword\">then </span><span class=\"syn-function\">echo</span> ok<span class=\"syn-quiet\">; </span><span class=\"syn-keyword\">fi\n</span></code></pre></div>\n",
+            ),
+            (
+                "python",
+                "@cache\ndef area(r: float) -> str:\n    return f\"{r ** 2:.2f}\"  # é\n",
+                "<code class=\"language-python\"><span class=\"syn-quiet\">@</span><span class=\"syn-name\">cache\n</span><span class=\"syn-keyword\">def </span><span class=\"syn-function\">area</span><span class=\"syn-quiet\">(</span><span class=\"syn-name\">r</span><span class=\"syn-quiet\">: </span><span class=\"syn-type\">float</span><span class=\"syn-quiet\">) -&gt; </span><span class=\"syn-type\">str</span><span class=\"syn-quiet\">:\n</span>    <span class=\"syn-keyword\">return f</span><span class=\"syn-string\">&quot;</span><span class=\"syn-quiet\">{</span>r <span class=\"syn-quiet\">** </span><span class=\"syn-number\">2</span><span class=\"syn-constant\">:.2f</span><span class=\"syn-quiet\">}</span><span class=\"syn-string\">&quot;  </span><span class=\"syn-quiet\"># é\n</span></code></pre></div>\n",
+            ),
+            (
+                "js",
+                "const re = /a(b|c)+$/gi, n = 0x1f;\nconst f = async (x) => `${x}: ${n}`;\n",
+                "<code class=\"language-js\"><span class=\"syn-keyword\">const </span><span class=\"syn-name\">re </span><span class=\"syn-quiet\">= </span><span class=\"syn-string\">/a</span><span class=\"syn-quiet\">(</span><span class=\"syn-string\">b</span><span class=\"syn-quiet\">|</span><span class=\"syn-string\">c</span><span class=\"syn-quiet\">)+</span><span class=\"syn-keyword\">$</span><span class=\"syn-string\">/</span><span class=\"syn-keyword\">gi</span><span class=\"syn-quiet\">, </span><span class=\"syn-name\">n </span><span class=\"syn-quiet\">= </span><span class=\"syn-number\">0x1f</span><span class=\"syn-quiet\">;\n</span><span class=\"syn-keyword\">const </span><span class=\"syn-function\">f </span><span class=\"syn-quiet\">= </span><span class=\"syn-keyword\">async </span><span class=\"syn-quiet\">(</span><span class=\"syn-name\">x</span><span class=\"syn-quiet\">) </span><span class=\"syn-keyword\">=&gt; </span><span class=\"syn-string\">`</span><span class=\"syn-quiet\">${</span><span class=\"syn-name\">x</span><span class=\"syn-quiet\">}</span><span class=\"syn-string\">: </span><span class=\"syn-quiet\">${</span><span class=\"syn-name\">n</span><span class=\"syn-quiet\">}</span><span class=\"syn-string\">`</span><span class=\"syn-quiet\">;\n</span></code></pre></div>\n",
+            ),
+            (
+                "yaml",
+                "on: &a [push, 'x']\nrun: |\n  echo hi\nsize: 1.5\n",
+                "<code class=\"language-yaml\"><span class=\"syn-constant\">on</span><span class=\"syn-quiet\">: &amp;</span><span class=\"syn-type\">a </span><span class=\"syn-quiet\">[</span><span class=\"syn-string\">push</span><span class=\"syn-quiet\">, </span><span class=\"syn-string\">&#39;x&#39;</span><span class=\"syn-quiet\">]\n</span><span class=\"syn-name\">run</span><span class=\"syn-quiet\">: </span><span class=\"syn-keyword\">|\n</span><span class=\"syn-string\">  echo hi\n</span><span class=\"syn-name\">size</span><span class=\"syn-quiet\">: </span><span class=\"syn-number\">1.5\n</span></code></pre></div>\n",
+            ),
+        ];
+        for (info, code, expected) in cases {
+            let html = render_code_block(info, code);
+            let (_, code) = html.split_once("<pre>").unwrap();
+            assert_eq!(code, expected, "{info}");
+        }
+    }
+
     #[test]
     fn each_part_of_code_has_a_class_and_its_text_stays() {
         assert_eq!(highlighter().parts.len(), PARTS.len());

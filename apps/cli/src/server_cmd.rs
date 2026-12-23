@@ -163,6 +163,9 @@ pub enum TokenAction {
 }
 
 pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
+    if matches!(action, ServerAction::Start { .. }) {
+        server::malloc::keep_less();
+    }
     let server = Server::locate(data.as_deref())?;
     let lines = match action {
         ServerAction::Init => {

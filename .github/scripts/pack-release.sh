@@ -10,7 +10,9 @@ trap 'rm -rf "$stage"' EXIT
 cp "$1" "$stage/ag"
 chmod 755 "$stage/ag"
 cp "$stage/ag" "$stage/az"
+cp "$(dirname "$0")/../../THIRD_PARTY_NOTICES" "$stage/"
+chmod 644 "$stage/THIRD_PARTY_NOTICES"
 mkdir -p "$3"
-tar -czf "$3/ag-$2.tar.gz" -C "$stage" ag az
+tar -czf "$3/ag-$2.tar.gz" -C "$stage" ag az THIRD_PARTY_NOTICES
 # The same bytes under the name that older updaters ask for.
 cp "$3/ag-$2.tar.gz" "$3/az-$2.tar.gz"

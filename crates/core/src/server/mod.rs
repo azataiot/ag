@@ -8,6 +8,7 @@ pub mod actor;
 pub mod db;
 pub mod history;
 pub mod import;
+pub mod malloc;
 pub mod rename;
 pub mod statuses;
 pub mod token;
