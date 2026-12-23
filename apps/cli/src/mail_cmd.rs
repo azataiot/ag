@@ -326,6 +326,8 @@ pub enum HookEvent {
     Asks,
     /// An agent that may have asked goes on, or ended
     Answered,
+    /// An MCP server asks the person for something
+    Dialog,
     /// The session ended
     End,
 }
@@ -1263,7 +1265,8 @@ fn hook(cwd: &Path, event: HookEvent) -> Vec<String> {
 const PERMISSION: &str = "waits for a permission";
 
 // What a notification says of its agent: blocked, and why,
-// when it asks its person, and idle when it only waits for the next prompt.
+// when it asks its person, answered when a dialog of an MCP server closed, and
+// idle when it only waits for the next prompt.
 // Any other says nothing, such as a sign-in that worked. The message can hold
 // a secret, so it never leaves this machine.
 fn notified(input: &[u8]) -> Option<(&'static str, Option<&'static str>)> {
@@ -1273,6 +1276,7 @@ fn notified(input: &[u8]) -> Option<(&'static str, Option<&'static str>)> {
         // The second is of the pi extension, for a prompt of any other.
         "elicitation_dialog" | "ui_prompt" => Some(("blocked", Some("asks a question"))),
         "elicitation_url_dialog" => Some(("blocked", Some("asks you to open a link"))),
+        "elicitation_response" => Some(("answered", None)),
         "idle_prompt" => Some(("idle", None)),
         _ => None,
     }
@@ -1356,6 +1360,10 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
             }
             return Ok(Vec::new());
         }
+        HookEvent::Dialog => {
+            waits.note(|held| held.dialog_asked());
+            return Ok(Vec::new());
+        }
         HookEvent::Prompt => {
             let ended = ended_agents(input);
             let report = waits.free("working", |held| {
@@ -1372,6 +1380,9 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
         // long.
         HookEvent::Notify => {
             match notified(input) {
+                Some(("answered", _)) => {
+                    tell(remote, waits.dialog_answered(), None, at)?;
+                }
                 Some(("blocked", note)) => {
                     let report = waits.blocked(|held| {
                         if note != Some(PERMISSION) {

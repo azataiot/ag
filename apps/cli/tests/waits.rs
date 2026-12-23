@@ -91,6 +91,11 @@ impl Session {
         self.hook("notify", json!({"notification_type": kind}));
     }
 
+    // An MCP server asks for something, and its dialog opens.
+    fn dialog(&self) {
+        self.hook("dialog", json!({"mcp_server_name": "forms"}));
+    }
+
     fn starts(&self, source: &str) {
         self.hook("session-start", json!({"source": source}));
     }
@@ -278,12 +283,6 @@ fn only_a_prompt_of_the_next_turn_answers_for_the_main_agent() {
     s.prompt("no, do that");
     assert_eq!(s.state(), "working");
     assert_eq!(s.kept(), 0);
-
-    s.notified("elicitation_dialog");
-    s.typed("and then this");
-    assert_eq!(s.state(), "blocked");
-    s.prompt("no, do that");
-    assert_eq!(s.state(), "working");
 }
 
 // The end of a turn names the work that goes on without it.
@@ -359,15 +358,105 @@ fn a_stopped_agent_does_not_wait_any_more() {
     assert_eq!(s.state(), "working");
 }
 
-// What a dialog of an MCP server belongs to is not known, so the end of some
-// agent's tools does not end the block.
+// A dialog of an MCP server can outlive the turn and every agent. Only the
+// event of an answer ends it.
 #[test]
-fn a_dialog_holds_the_block_until_the_turn_ends() {
+fn a_dialog_holds_the_block_until_its_answer() {
     let s = Session::new();
+    s.prompt("go");
     s.asks(Some(SUB));
+    s.dialog();
+    assert_eq!(s.state(), "working");
     s.notified("elicitation_dialog");
     s.answered(Some(SUB));
+    s.answered(None);
     assert_eq!(s.state(), "blocked");
+    s.prompt("and something else");
+    assert_eq!(s.state(), "blocked");
+    s.hook("stop", json!({}));
+    s.hook("stop", json!({"background_tasks": []}));
+    s.notified("idle_prompt");
+    assert_eq!(s.state(), "blocked");
+    // The turn had ended, so the session is idle again.
+    s.notified("elicitation_response");
+    assert_eq!(s.state(), "idle");
+    assert_eq!(s.kept(), 0);
+}
+
+// The answer does not say which dialog it is of. Claude Code can also tell of
+// one dialog twice.
+#[test]
+fn as_many_answers_as_dialogs_end_the_block() {
+    let s = Session::new();
+    s.prompt("go");
+    s.dialog();
+    s.dialog();
+    for _ in 0..3 {
+        s.notified("elicitation_url_dialog");
+    }
+    s.notified("elicitation_response");
+    s.prompt("and something else");
+    assert_eq!(s.state(), "blocked");
+    s.notified("elicitation_response");
+    assert_eq!(s.state(), "working");
+    assert_eq!(s.kept(), 0);
+
+    // Answered before a notification told of it.
+    s.dialog();
+    s.notified("elicitation_response");
+    assert_eq!(s.kept(), 0);
+}
+
+#[test]
+fn a_dialog_and_a_permission_each_need_their_answer() {
+    for dialog_first in [true, false] {
+        let s = Session::new();
+        s.prompt("go");
+        s.dialog();
+        s.notified("elicitation_dialog");
+        s.asks(Some(SUB));
+        s.notified("permission_prompt");
+        let answer = |dialog: bool| match dialog {
+            true => s.notified("elicitation_response"),
+            false => s.answered(Some(SUB)),
+        };
+        answer(dialog_first);
+        assert_eq!(s.state(), "blocked", "dialog first: {dialog_first}");
+        answer(!dialog_first);
+        assert_eq!(s.state(), "working", "dialog first: {dialog_first}");
+    }
+}
+
+// A hook of the person can answer an MCP server. No dialog opens then, and no
+// event says that the request is over.
+#[test]
+fn a_request_that_a_hook_answers_holds_no_other_block() {
+    let s = Session::new();
+    s.prompt("go");
+    s.dialog();
+    s.asks(None);
+    s.notified("permission_prompt");
+    s.answered(None);
+    assert_eq!(s.state(), "working");
+    s.hook("stop", json!({"background_tasks": []}));
+    assert_eq!(s.state(), "idle");
+    s.hook("end", json!({}));
+    assert_eq!(s.kept(), 0);
+}
+
+// With the hook entries of an earlier ag nothing counts the dialogs.
+#[test]
+fn a_dialog_that_was_not_counted_ends_as_it_did() {
+    let s = Session::new();
+    s.prompt("go");
+    s.notified("elicitation_dialog");
+    s.answered(None);
+    s.notified("elicitation_response");
+    s.typed("and then this");
+    assert_eq!(s.state(), "blocked");
+    s.prompt("and something else");
+    assert_eq!(s.state(), "working");
+    s.notified("elicitation_dialog");
     s.hook("stop", json!({}));
     assert_eq!(s.state(), "idle");
 }

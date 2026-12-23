@@ -24,6 +24,8 @@ const FOLDER: &str = "waits";
 const LAST: &str = "last";
 const MAIN: &str = "waits.main";
 const DIALOG: &str = "waits.dialog";
+// One for each dialog that an MCP server asked for and that has no answer.
+const COUNTED: &str = "dialog.";
 const TOLD: &str = "blocked";
 const HERE: &str = "here";
 // `ps` gives whole seconds, and a clock can be set.
@@ -101,6 +103,15 @@ impl Waits {
         })
     }
 
+    /// A dialog of an MCP server has its answer. After the last one the
+    /// process does what it did before.
+    pub fn dialog_answered(&self) -> Option<Report> {
+        self.turn(|held| {
+            let ends = held.dialog_answered() && held.told() && held.unblock();
+            ends.then(|| held.does())
+        })
+    }
+
     /// The process leaves the session, which is gone when no other has it
     /// open.
     pub fn leave(&self) -> Option<Report> {
@@ -144,10 +155,39 @@ impl Held<'_> {
         }
     }
 
+    /// An MCP server asks for a dialog. A hook of the person can still
+    /// answer it, so it blocks nothing by itself.
+    pub fn dialog_asked(&self) {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let now = now.unwrap_or_default().as_nanos();
+        self.put(&format!("{COUNTED}{}-{now}", std::process::id()), "");
+    }
+
     /// A dialog of an MCP server is open. Which agent it belongs to is not
     /// known.
     pub fn dialog(&self, turn: &str) {
         self.put(DIALOG, turn);
+    }
+
+    // The answer does not say which dialog it is of, so the last one ends
+    // the wait. Without a count nothing says which is the last.
+    fn dialog_answered(&self) -> bool {
+        let counted = self.counted();
+        let Some(one) = counted.first() else {
+            return false;
+        };
+        self.take(one) && counted.len() == 1 && self.take(DIALOG)
+    }
+
+    fn counted(&self) -> Vec<String> {
+        let Some(s) = self.session else {
+            return Vec::new();
+        };
+        marks(&s.folder)
+            .into_iter()
+            .filter(|m| m.pid == s.pid && m.mark.starts_with(COUNTED))
+            .map(|m| m.mark)
+            .collect()
     }
 
     /// The agent goes on, or ended. Says whether it was known to wait.
@@ -155,19 +195,21 @@ impl Held<'_> {
         mark_of(agent).is_some_and(|mark| self.take(&mark))
     }
 
+    /// The turn ended. A dialog that is counted waits for its answer all the
+    /// same.
     pub fn dialog_closed(&self) {
-        self.take(DIALOG);
+        if self.counted().is_empty() {
+            self.take(DIALOG);
+        }
     }
 
     /// The main agent is at a turn. What it asked in another turn is over,
-    /// and so is a dialog when the person began the turn. A prompt can also
-    /// join the turn that waits, and then nothing is.
+    /// and so is a dialog that is not counted when the person began the turn.
+    /// A prompt can also join the turn that waits, and then nothing is.
     pub fn at_turn(&self, turn: &str, by_person: bool) {
         let Some(s) = self.session else { return };
-        for mark in [Some(MAIN), by_person.then_some(DIALOG)]
-            .into_iter()
-            .flatten()
-        {
+        let dialog = by_person && self.counted().is_empty();
+        for mark in [Some(MAIN), dialog.then_some(DIALOG)].into_iter().flatten() {
             let file = s.folder.join(format!("{}.{mark}", s.pid));
             let asked = std::fs::read_to_string(&file).unwrap_or_default();
             if !turn.is_empty() && !asked.is_empty() && asked != turn {
@@ -176,9 +218,10 @@ impl Held<'_> {
         }
     }
 
-    /// No agent of the process runs, so none waits.
+    /// No agent of the process runs, so none waits. A dialog can stay open.
     pub fn nobody(&self) {
-        self.remove(|mark| mark.starts_with("waits."));
+        self.remove(|mark| mark.starts_with("waits.") && mark != DIALOG);
+        self.dialog_closed();
     }
 
     /// The process is there. One that was not known yet is at work.
@@ -212,6 +255,17 @@ impl Held<'_> {
         for folder in folders {
             // Only an empty folder goes.
             let _ = std::fs::remove_dir(folder);
+        }
+    }
+
+    // What the process did last, apart from a block.
+    fn does(&self) -> &'static str {
+        let state = self
+            .session
+            .and_then(|s| std::fs::read_to_string(s.folder.join(format!("{}.{HERE}", s.pid))).ok());
+        match state.as_deref() {
+            Some("idle") => "idle",
+            _ => "working",
         }
     }
 

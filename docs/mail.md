@@ -180,14 +180,18 @@ The block ends when every agent of the session has its answer. The main agent an
 | No to a subagent | At once |
 | No to the main agent | With your next prompt, since Claude Code 2.1.334 and older has no event for it |
 | A prompt you type before you answer | It does not end the block |
-| A dialog of an MCP server | When the turn ends and no subagent runs, or with your next prompt, since the event does not say which agent asked |
+| A dialog of an MCP server | When you answer or close it. The event does not say which dialog it is of, so with more than one open the block ends with the last answer |
 | A subagent that you stop | When the main agent hears of it |
+
+A new prompt, the end of the turn and the end of an agent do not answer a dialog of an MCP server.
+
+One limit: when you have an `Elicitation` hook of your own that answers some requests of MCP servers, Claude Code sends no event for those. ag then counts more dialogs than you see, and the next dialog that you do see keeps the session blocked until its process ends.
 
 A pi session is blocked while an extension asks you something and the agent runs.
 
 You can have one session open in two terminals. It is blocked while an agent waits in either, and gone when the last of them ends. A process that was killed does not count.
 
-Who waits is noted in `~/.ag/waits/` with the ID of the turn, and no text of a request is kept or sent. Where ag cannot write there, and with the hook entries of an ag before these, a block ends with the turn or your next prompt. Run `ag mail hooks --all` again after an update to get the entries.
+Who waits is noted in `~/.ag/waits/` with the ID of the turn, and no text of a request is kept or sent. Where ag cannot write there, and with the hook entries of an ag before these, a block ends with the turn or your next prompt, also that of a dialog. Run `ag mail hooks --all` again after an update to get the entries.
 
 #### At the start of a session
 
