@@ -168,6 +168,31 @@ ag mail hooks claude --remove
 
 pi has no hooks file, so `ag mail hooks pi` writes the extension `~/.pi/agent/extensions/ag-mail.ts`, which runs the same commands. It hands new mail to a session when it starts and when the agent ends a turn, as the Claude Code stop hook does. pi loads it in a new session, or after `/reload`. ag writes the file whole, and `--remove` deletes it. A file of that name that ag did not write stays as it is.
 
+#### When an agent waits on you
+
+The hooks also tell the server what a session does: working, idle, blocked or gone. A Claude Code session is blocked from the notification that an agent of it waits for a permission, about six seconds after the request. A request that a rule or another hook answers sends no notification and blocks nothing.
+
+The block ends when every agent of the session has its answer. The main agent and each subagent count apart, so a session stays blocked while one of them still waits. ag learns of an answer this way:
+
+| Answer | The block ends |
+|---|---|
+| Yes, or a question answered | When the tool ends |
+| No to a subagent | At once |
+| No to the main agent | With your next prompt, since Claude Code 2.1.334 and older has no event for it |
+| A prompt you type before you answer a permission | It does not end the block |
+| A dialog of an MCP server | When you answer or close it, or with your next prompt |
+| A subagent that you stop | When the main agent hears of it |
+
+One limit: when another dialog of an MCP server is still open after an answer or your prompt, the session shows as working for about 6 seconds. Then Claude Code tells of the open dialog again, and the session is blocked.
+
+A pi session is blocked while an extension asks you something and the agent runs.
+
+You can have one session open in two terminals. It is blocked while an agent waits in either, working while either works, and gone when the last of them ends. A process that was killed does not count.
+
+Who waits is noted in `~/.ag/waits/` with the ID of the turn, and no text of a request is kept or sent. Where ag cannot write there, and with the hook entries of an ag before these, a block ends with the turn or your next prompt. Run `ag mail hooks --all` again after an update to get the entries.
+
+#### At the start of a session
+
 The session start hook also hands an agent the captain's log of every open room it leads, in an `<ag-log>` envelope, even when no mail waits. Claude Code and Codex run it again after compaction (`source: "compact"`), and the pi extension on `session_compact`, so a lead gets its log back whenever its context is cut. Pinned entries and the rules that bind always load, then open items, then the newest decisions and summaries up to about 6 KB, with a line naming what did not fit. A rule an agent proposed loads as a proposal until a person confirms it. Run `ag mail hooks --all` again after an update, so pi gets the new extension.
 
 Besides delivering mail, the hooks tell the server what the agent does: working, idle, waiting on its person, or gone. `ag mail agents` and the web view show it.

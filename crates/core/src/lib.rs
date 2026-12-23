@@ -40,6 +40,7 @@ pub mod tags;
 pub mod ui_feedback;
 pub mod update;
 pub mod user_settings;
+pub mod waits;
 pub mod worktree;
 
 pub use error::{Error, ErrorKind, Result};

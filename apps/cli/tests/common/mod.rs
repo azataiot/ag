@@ -132,7 +132,8 @@ pub const REPO_VARS: [&str; 16] = [
 
 // A test may run inside an agent shell, which exports these. Inherited, they
 // give every reply and record the name of that agent.
-pub const AGENT_VARS: [&str; 7] = [
+pub const AGENT_VARS: [&str; 8] = [
+    "CLAUDE_PID",
     "AG_AGENT",
     "A3T_AGENT",
     "CODEX_THREAD_ID",
