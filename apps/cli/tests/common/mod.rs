@@ -687,6 +687,10 @@ pub fn start(sb: &Sandbox, data: &str) -> Running {
 
 // Starts the server with more `ag server start` flags, such as --allow-host.
 pub fn start_with(sb: &Sandbox, data: &str, flags: &[&str]) -> Running {
+    start_with_env(sb, data, flags, &[])
+}
+
+pub fn start_with_env(sb: &Sandbox, data: &str, flags: &[&str], env: &[(&str, &str)]) -> Running {
     use std::io::BufRead;
     let mut args = vec!["server", "--data", data, "start", "--listen", "127.0.0.1:0"];
     args.extend_from_slice(flags);
@@ -696,6 +700,7 @@ pub fn start_with(sb: &Sandbox, data: &str, flags: &[&str]) -> Running {
     let log = logs.join(format!("{number} that did not start"));
     let mut child = sb
         .command(env!("CARGO_BIN_EXE_ag"), "host", &sb.root, &args)
+        .envs(env.iter().copied())
         .stdout(std::process::Stdio::piped())
         .stderr(std::fs::File::create(&log).unwrap())
         .spawn()
