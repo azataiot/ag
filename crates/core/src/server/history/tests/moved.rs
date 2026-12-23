@@ -73,6 +73,9 @@ pub(super) fn small() -> Data {
     let tmp = tempfile::tempdir().unwrap();
     let server = Server::locate(Some(&tmp.path().join("data"))).unwrap();
     server.init().unwrap();
+    // The maintenance that git starts after a commit holds a lock file in .git
+    // for a moment, which a snapshot would see.
+    git::run(server.root(), &["config", "maintenance.auto", "false"]).unwrap();
     put(
         server.root(),
         "projects/demo/docs/plan/index.md",
