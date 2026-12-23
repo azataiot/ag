@@ -386,6 +386,25 @@ fn approvals_is_an_item_of_the_main_menu_right_below_the_inbox() {
     assert!(!main.contains(r#"href="/approvals""#), "{main}");
 }
 
+// These lead to a page with a slash at its end, and lay one out themselves
+// only to say no.
+#[test]
+fn a_page_name_that_is_none_shows_the_whole_sidebar() {
+    let store = Store::full();
+    let (_, old) = store.page("/legacy");
+    let label = old.split(r#"href="/legacy/"#).nth(1).expect(&old);
+    let label = label.split(['/', '"']).next().unwrap();
+    for path in [
+        "/p/alpha/pages/.none",
+        "/legacy/none/p/alpha/pages/report",
+        &format!("/legacy/{label}/p/alpha/pages/.none"),
+    ] {
+        let (status, html) = store.page(path);
+        assert_eq!(status, 404, "{path}");
+        assert!(side(&html).contains(r#"href="/p/alpha""#), "{path}: {html}");
+    }
+}
+
 #[test]
 fn every_item_of_the_sidebar_has_its_icon_or_its_letter() {
     let store = Store::full();

@@ -129,6 +129,7 @@ pub(super) async fn page_slash(
         return resp;
     }
     if docs::check_part(&project).is_err() || docs::check_part(&name).is_err() {
+        super::side::load();
         return fail(StatusCode::NOT_FOUND, "not a page name");
     }
     Redirect::permanent(&format!("/p/{project}/pages/{name}/")).into_response()

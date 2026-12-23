@@ -121,6 +121,9 @@ pub(super) fn on_a_page(method: &Method, path: &str) -> bool {
             | ["ui-feedback", "target", _]
             | ["notifications", "push", "key"]
             | ["p", _, "runs", _, "log"]
+            | ["board" | "tasks" | "agents" | "runs"]
+            | ["p", _, "pages", _]
+            | ["legacy", _, "p", _, "pages", _]
             | [
                 "p",
                 _,
@@ -195,7 +198,8 @@ pub(super) fn of(home: &Home, mode: &ServerMode, actor: &Actor, uri: &Uri) -> Si
     }
 }
 
-// The project whose page this is: its own pages, and its work.
+// The project whose page this is: its own pages, and its work. What answers
+// the form of an install is the page of the skills.
 fn here(uri: &Uri) -> Option<String> {
     let decoded = |raw: &str| {
         percent_encoding::percent_decode_str(raw)
@@ -203,7 +207,9 @@ fn here(uri: &Uri) -> Option<String> {
             .into_owned()
     };
     if let Some(rest) = uri.path().strip_prefix("/p/") {
-        return rest.split('/').next().map(decoded);
+        let mut parts = rest.split('/');
+        let project = parts.next().map(decoded);
+        return project.filter(|_| parts.next() != Some("installs"));
     }
     if uri.path() != "/work" && !uri.path().starts_with("/work/") {
         return None;
@@ -229,7 +235,6 @@ mod tests {
             "/p/demo/docs/plan",
             "/p/demo/runs/1",
             "/p/demo/sheets/costs",
-            "/p/demo/pages/report",
             "/u/docs/plan",
             "/legacy/old/p/demo/docs/plan",
         ] {
@@ -258,8 +263,30 @@ mod tests {
             "/p/demo/docs/plan/preview/img/chart.png",
             "/u/docs/plan/preview/chart.png",
             "/p/demo/runs/1/log",
+            // These only lead to another address.
+            "/board",
+            "/tasks",
+            "/agents",
+            "/runs",
+            "/p/demo/pages/report",
+            "/legacy/old/p/demo/pages/report",
         ] {
             assert!(!on_a_page(&Method::GET, path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_page_is_of_one_project_or_of_none() {
+        for (path, project) in [
+            ("/p/demo", Some("demo")),
+            ("/p/demo/docs/plan", Some("demo")),
+            ("/work/tasks?project=demo", Some("demo")),
+            ("/work", None),
+            ("/p/demo/installs", None),
+            ("/p/demo/installs/release", None),
+        ] {
+            let uri: Uri = path.parse().unwrap();
+            assert_eq!(here(&uri).as_deref(), project, "{path}");
         }
     }
 

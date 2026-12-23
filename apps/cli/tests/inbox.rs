@@ -965,6 +965,24 @@ fn an_approval_waits_only_on_those_who_may_decide_it() {
     assert!(seen.contains("production"), "Sam sees it: {seen}");
 }
 
+#[test]
+fn a_refused_install_marks_one_page_as_the_current_one() {
+    let store = Store::new(|_| ());
+    let (status, html) = store.sent("/p/demo/installs/none", &[("on", "yes")]);
+    assert!((400..500).contains(&status), "{status}: {html}");
+    let marked: Vec<&str> = html
+        .split("<a ")
+        .filter(|a| {
+            a.split('>')
+                .next()
+                .unwrap()
+                .contains(r#"aria-current="page""#)
+        })
+        .collect();
+    assert_eq!(marked.len(), 1, "{marked:?}");
+    assert!(marked[0].contains(r#"href="/skills""#), "{marked:?}");
+}
+
 // Every page is laid out with the count, so it is there without scripts.
 #[test]
 fn every_page_counts_the_approvals_that_its_reader_may_decide() {
