@@ -71,7 +71,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 21;
+pub(super) const VERSION: i64 = 21;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -889,6 +889,13 @@ impl Db {
         let conn = Connection::open(path).map_err(sql)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(sql)?;
+        // The number of the version does not say it alone, since another ag
+        // may have given that number to another step.
+        if super::history::is_marked(&conn)? {
+            return Err(Error::new(
+                "the server database holds the history, and this ag still writes it to git: update ag",
+            ));
+        }
         conn.pragma_update(None, "foreign_keys", "ON")
             .map_err(sql)?;
         conn.pragma_update(None, "journal_mode", "WAL")

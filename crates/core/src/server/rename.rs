@@ -345,7 +345,12 @@ pub fn rename_project(server: &Server, from: &str, to: &str) -> Result<Renamed> 
 // Refuses to serve while a rename is moving or committed but not recorded,
 // because the folder and the rows may then name the project differently.
 pub fn check_settled(server: &Server) -> Result<()> {
-    match pending(server)? {
+    refuse_halfway(server.open()?.setting(RENAME_KEY)?.as_deref())
+}
+
+// As `check_settled`, for the text of the setting that names a rename.
+pub(super) fn refuse_halfway(setting: Option<&str>) -> Result<()> {
+    match setting.map(parse_pending).transpose()? {
         Some(p) if p.phase != Phase::Staged => Err(Error::conflict(format!(
             "a rename of project {} to {} stopped before its end: run `ag server project rename {} {}` to finish it, and `ag server project state {} {}` to see where each part is",
             p.from, p.to, p.from, p.to, p.from, p.to
@@ -359,9 +364,13 @@ pub fn pending(server: &Server) -> Result<Option<Pending>> {
 }
 
 fn pending_in(db: &Db) -> Result<Option<Pending>> {
-    let Some(text) = db.setting(RENAME_KEY)? else {
-        return Ok(None);
-    };
+    db.setting(RENAME_KEY)?
+        .as_deref()
+        .map(parse_pending)
+        .transpose()
+}
+
+fn parse_pending(text: &str) -> Result<Pending> {
     let mut lines = text.lines();
     let (Some(from), Some(to), Some(phase)) = (lines.next(), lines.next(), lines.next()) else {
         return Err(Error::new(format!(
@@ -378,11 +387,11 @@ fn pending_in(db: &Db) -> Result<Option<Pending>> {
             )));
         }
     };
-    Ok(Some(Pending {
+    Ok(Pending {
         from: from.to_string(),
         to: to.to_string(),
         phase,
-    }))
+    })
 }
 
 impl Phase {
