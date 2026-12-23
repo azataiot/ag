@@ -1,5 +1,6 @@
 use crate::init::{LEGACY_LINK_NAME, LINK_NAME};
 use crate::remote::Remote;
+use crate::server::db::Device;
 use crate::{Home, Project};
 use std::path::{Path, PathBuf};
 
@@ -107,14 +108,15 @@ pub fn report(home: &Home, cwd: &Path, emit: &mut dyn FnMut(String)) -> bool {
         lines.extend(dataset_lines(remote, cwd));
         lines.extend(secret_name_lines(remote, cwd));
     }
-    let key = crate::secrets::keys::check_identity();
-    if remote.is_some() || key.failed {
-        lines.push(key.line);
+    let key = crate::secrets::keys::check_identity(remote.is_some());
+    let healthy = key.as_ref().is_none_or(|k| !k.failed);
+    let device = remote.as_ref().and_then(this_device);
+    if let Some(key) = key {
+        let registered = device.as_ref().and_then(|d| d.as_ref().ok());
+        lines.push(key.compared(registered.map(|(d, _)| d.recipient.as_str())));
     }
-    if let Some(remote) = &remote {
-        lines.extend(device_line(remote));
-    }
-    !key.failed
+    lines.extend(device.map(device_line));
+    healthy
 }
 
 // Whether the server answers, and as whom: every shared command needs it.
@@ -132,22 +134,28 @@ fn server_line(remote: Option<&Remote>) -> String {
 }
 
 // This machine's device on the ag server, once it has a signing key: the
-// device that secrets are sealed to.
-fn device_line(remote: &Remote) -> Option<String> {
+// device that secrets are sealed to, and whether this machine trusts it.
+fn this_device(remote: &Remote) -> Option<crate::Result<(Device, bool)>> {
     use crate::secrets::cache::Vault;
     crate::secrets::device::own_signer().ok()?;
-    let found = Vault::open(remote).and_then(|vault| {
+    Some(Vault::open(remote).and_then(|vault| {
         let trust = vault.trust()?;
         let device = vault.this_device(&trust.devices)?;
-        Ok((device.id, device.label(), trust.live.contains(&device.id)))
-    });
-    Some(match found {
-        Ok((id, label, true)) => format!("device: {label} (device {id}), trusted"),
-        Ok((id, label, false)) => format!(
-            "device: {label} (device {id}), not trusted yet: run `ag devices trust` on a trusted machine"
+        let trusted = trust.live.contains(&device.id);
+        Ok((device, trusted))
+    }))
+}
+
+fn device_line(found: crate::Result<(Device, bool)>) -> String {
+    match found {
+        Ok((d, true)) => format!("device: {} (device {}), trusted", d.label(), d.id),
+        Ok((d, false)) => format!(
+            "device: {} (device {}), not trusted yet: run `ag devices trust` on a trusted machine",
+            d.label(),
+            d.id
         ),
         Err(e) => format!("device: {e}"),
-    })
+    }
 }
 
 struct Out<'a>(&'a mut dyn FnMut(String));

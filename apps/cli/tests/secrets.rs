@@ -1378,6 +1378,8 @@ fn key_init_changes_nothing_when_the_keychain_and_the_file_differ() {
     assert!(!out.status.success(), "{}", stdout(&out));
     let said = format!("{}{}", stdout(&out), stderr(&out));
     assert!(said.contains("hold different keys"), "{said}");
+    keeps_both(&said);
+    assert!(said.contains("`ag doctor`"), "{said}");
     assert!(
         !said.contains(&other) && !said.contains(stored.trim()),
         "{said}"
@@ -1390,7 +1392,7 @@ fn key_init_changes_nothing_when_the_keychain_and_the_file_differ() {
 
     let doctor = doctor_fails(&s, "east", &east);
     assert!(doctor.contains("a different key is a file at"), "{doctor}");
-    assert!(doctor.contains("ag deletes neither by itself"), "{doctor}");
+    keeps_both(key_line(&doctor));
     assert!(
         !doctor.contains(&other) && !doctor.contains(stored.trim()),
         "{doctor}"
@@ -1398,25 +1400,98 @@ fn key_init_changes_nothing_when_the_keychain_and_the_file_differ() {
     assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), other);
 }
 
-// What `ag doctor` tells a person to examine when the two keys differ: ag
-// uses the key in the keychain, so a run shows whether that one opens secrets.
+// No text says which key is old or tells a person to delete one: either can
+// be the only key that opens a secret somewhere.
+fn keeps_both(said: &str) {
+    assert!(said.contains("Keep both"), "{said}");
+    for word in ["delete the", "delete it", "remove", "likely", "old key"] {
+        assert!(!said.contains(word), "{word}: {said}");
+    }
+}
+
+fn key_line(doctor: &str) -> &str {
+    doctor
+        .lines()
+        .find(|l| l.contains("machine key: "))
+        .unwrap_or_else(|| panic!("{doctor}"))
+}
+
 #[test]
-fn a_run_shows_which_of_two_different_keys_opens_the_secrets() {
+fn doctor_compares_two_different_keys_with_the_registered_device() {
     let s = Sandbox::new();
     let server = s.app_server();
     let east = s.machine(&server, "east");
-    assert_ok(&s.az_input("east", &east, &["secrets", "set", "API_KEY"], SECRET));
     let slot = s.identity_file("east");
     let registered = std::fs::read_to_string(&slot).unwrap();
-    let run = ["secrets", "run", "--", "true"];
+    // Only another environment holds a secret, so a run in the base one
+    // succeeds with any key and proves nothing.
+    assert_ok(&s.az_input(
+        "east",
+        &east,
+        &["secrets", "set", "API_KEY", "--env", "dev"],
+        SECRET,
+    ));
 
     write_key_file(&s, "east", &new_age_key());
-    assert_ok(&s.az("east", &east, &run));
+    let doctor = doctor_fails(&s, "east", &east);
+    let line = key_line(&doctor);
+    assert!(line.contains("keychain: matches"), "{line}");
+    assert!(line.contains("file: does not match"), "{line}");
+    keeps_both(line);
 
+    let other = new_age_key();
     write_key_file(&s, "east", registered.trim());
-    std::fs::write(&slot, new_age_key()).unwrap();
-    let out = s.az("east", &east, &run);
-    assert!(!out.status.success(), "{}", stdout(&out));
+    std::fs::write(&slot, &other).unwrap();
+    assert_ok(&s.az("east", &east, &["secrets", "run", "--", "true"]));
+    let doctor = doctor_fails(&s, "east", &east);
+    let line = key_line(&doctor);
+    assert!(line.contains("keychain: does not match"), "{line}");
+    assert!(line.contains("file: matches"), "{line}");
+    assert!(
+        !doctor.contains(&other) && !doctor.contains(registered.trim()),
+        "{doctor}"
+    );
+    keeps_both(line);
+
+    write_key_file(&s, "east", "not a key");
+    let doctor = doctor_fails(&s, "east", &east);
+    let line = key_line(&doctor);
+    assert!(line.contains("file: holds no ag key"), "{line}");
+    keeps_both(line);
+}
+
+#[test]
+fn doctor_names_the_next_step_when_no_device_can_be_compared() {
+    let s = Sandbox::new();
+    std::fs::write(s.identity_file("east"), new_age_key()).unwrap();
+    write_key_file(&s, "east", &new_age_key());
+    let doctor = doctor_fails(&s, "east", &s.root);
+    let line = key_line(&doctor);
+    assert!(line.contains("run `ag doctor` again"), "{line}");
+    keeps_both(line);
+}
+
+// With no server and no key file there is nothing to report, so macOS is not
+// asked for the key: a FIFO with no writer would make that read wait.
+#[test]
+fn doctor_leaves_the_keychain_alone_with_no_server_and_no_file() {
+    let s = Sandbox::new();
+    let slot = s.identity_file("east");
+    std::fs::create_dir_all(slot.parent().unwrap()).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&slot)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let mut cmd = s.command(env!("CARGO_BIN_EXE_ag"), "east", &s.root, &["doctor"]);
+    let out = cmd.env("AG_KEYCHAIN_WAIT_MS", "300").output().unwrap();
+    assert_ok(&out);
+    assert!(
+        !stderr(&out).contains("waiting on the keychain"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!stdout(&out).contains("machine key"), "{}", stdout(&out));
 }
 
 #[test]

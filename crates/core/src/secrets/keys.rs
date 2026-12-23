@@ -236,7 +236,7 @@ fn migrate_identity(slot: &KeySlot, file: &Path) -> Result<String> {
             ))
         }
         Some(_) => Err(Error::new(format!(
-            "{} and {} hold different keys. Nothing was changed: keep the key that this machine registered on the ag server, and delete the other",
+            "{} and {} hold different keys. Nothing was changed. Keep both: each can be the only key that opens a secret. `ag doctor` compares each with the device that this machine registered",
             slot.describe(),
             file.display()
         ))),
@@ -258,27 +258,73 @@ fn migrate_identity(slot: &KeySlot, file: &Path) -> Result<String> {
 pub struct IdentityCheck {
     pub line: String,
     pub failed: bool,
+    // The public parts of the two keys, when the keychain and the file hold
+    // different ones. None for a text that is no ag key.
+    differ: Option<[Option<String>; 2]>,
 }
 
-pub fn check_identity() -> IdentityCheck {
-    let found = identity_path().and_then(|file| Ok((file, identity_slot()?)));
-    match found {
+impl IdentityCheck {
+    // The line, and for two different keys which one the registered device of
+    // this machine has. That does not show that the other has no use.
+    pub fn compared(self, registered: Option<&str>) -> String {
+        let Some([keychain, file]) = self.differ else {
+            return self.line;
+        };
+        let Some(registered) = registered else {
+            return format!(
+                "{} This machine's device is not known now: when the ag server answers, run `ag doctor` again to compare the public part of each key with it",
+                self.line
+            );
+        };
+        let says = |public: Option<String>| match public {
+            Some(public) if public == registered.trim() => "matches",
+            Some(_) => "does not match",
+            None => "holds no ag key",
+        };
+        format!(
+            "{} The public part of each key against the device that this machine registered: keychain: {}, file: {}",
+            self.line,
+            says(keychain),
+            says(file)
+        )
+    }
+}
+
+// None when there is nothing to say. With no server and no key file, the
+// keychain is not read, as macOS can answer a read with a dialog.
+pub fn check_identity(with_server: bool) -> Option<IdentityCheck> {
+    let places = identity_path().and_then(|file| Ok((file, identity_slot()?)));
+    let check = match places {
+        Ok((file, _)) if !with_server && matches!(file.try_exists(), Ok(false)) => return None,
         Ok((file, slot)) => check_places(slot.as_ref(), &file),
         Err(e) => IdentityCheck {
             line: format!("machine key: {e}"),
             failed: false,
+            differ: None,
         },
-    }
+    };
+    Some(check).filter(|c| with_server || c.failed)
+}
+
+fn public_part(text: &str) -> Option<String> {
+    Some(
+        Identity::from_str(text.trim())
+            .ok()?
+            .to_public()
+            .to_string(),
+    )
 }
 
 fn check_places(slot: Option<&KeySlot>, file: &Path) -> IdentityCheck {
     let fine = |text: String| IdentityCheck {
         line: format!("machine key: {text}"),
         failed: false,
+        differ: None,
     };
     let wrong = |text: String| IdentityCheck {
         line: format!("error: machine key: {text}"),
         failed: true,
+        differ: None,
     };
     let at = file.display();
     let Some(slot) = slot else {
@@ -289,17 +335,28 @@ fn check_places(slot: Option<&KeySlot>, file: &Path) -> IdentityCheck {
         });
     };
     let place = slot.describe();
-    match (slot.find(), file.exists()) {
+    let there = match file.try_exists() {
+        Ok(there) => there,
+        Err(e) => {
+            return wrong(format!(
+                "cannot tell whether a key is still a file at {at}: {e}. Make its folder readable for your user, then run `ag doctor` again"
+            ));
+        }
+    };
+    match (slot.find(), there) {
         (Ok(Some(_)), false) => fine(format!("in {place}")),
         (Ok(Some(stored)), true) => match std::fs::read_to_string(file).map(Zeroizing::new) {
             Ok(text) if text.trim() == stored.trim() => wrong(format!(
                 "in {place}, and the same key is still a file at {at}. Run `ag key init` to delete the file"
             )),
-            Ok(_) => wrong(format!(
-                "in {place}, and a different key is a file at {at}. ag deletes neither by itself, and uses the one in {place}. Run `ag secrets run -- true` in a project that has secrets: if it works, the keychain key opens them and the file is likely an old key. If it fails, keep the file, as it can be the only key that opens your secrets"
-            )),
+            Ok(text) => IdentityCheck {
+                differ: Some([public_part(&stored), public_part(&text)]),
+                ..wrong(format!(
+                    "in {place}, and a different key is a file at {at}. Commands use the one in {place}. Keep both: each can be the only key that opens a secret, such as one of another environment or an older version."
+                ))
+            },
             Err(e) => wrong(format!(
-                "in {place}, and the file at {at} cannot be read: {e}. Examine it before you delete it"
+                "in {place}, and the file at {at} cannot be read: {e}. Keep it, make it readable for your user, then run `ag doctor` again"
             )),
         },
         (Ok(None), true) => wrong(format!(
@@ -307,7 +364,7 @@ fn check_places(slot: Option<&KeySlot>, file: &Path) -> IdentityCheck {
         )),
         (Ok(None), false) => fine("none, run `ag key init`".to_string()),
         (Err(e), true) => wrong(format!(
-            "cannot read {place}: {e}. Commands use the file at {at} until it can be read. Then run `ag key init` to move the key or to delete the file"
+            "cannot read {place}: {e}. Commands use the file at {at} until it can be read. Then run `ag key init`: it moves the key, or deletes the file when the keychain holds the same key"
         )),
         (Err(e), false) => fine(format!("cannot read {place}: {e}")),
     }
@@ -684,6 +741,26 @@ mod tests {
             )
         );
         assert!(!found.failed);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_looked_up_is_not_an_absent_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("hidden");
+        let folder = dir.join("config");
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("identity");
+        std::fs::write(&file, new_key()).unwrap();
+        let slot = KeySlot::StandIn(dir.join("keychain"));
+        slot.store(&new_key()).unwrap();
+        let mode = |m| std::fs::set_permissions(&folder, PermissionsExt::from_mode(m)).unwrap();
+
+        mode(0o400);
+        let found = check_places(Some(&slot), &file);
+        mode(0o700);
+        assert!(found.failed, "{}", found.line);
+        assert!(found.line.contains("cannot tell"), "{}", found.line);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
