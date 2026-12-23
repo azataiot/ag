@@ -14,11 +14,15 @@ Agent memory lives on the ag server, as markdown files under its `memory/` folde
 
 | Agent | Folder of the agent | Files on the server | How |
 |---|---|---|---|
-| Claude | `~/.claude/projects/<checkout>/memory` | `claude/…` in the project's memory | a link to a cache in `~/.ag/store` |
+| Claude | `~/.claude/projects/<main checkout>/memory` | `claude/…` in the project's memory | a link to a cache in `~/.ag/store` |
 | Grok | `~/.grok/memory-v2` | `grok/<machine>/…` in your own memory | a link to a cache in `~/.ag/store` |
 | Codex | `~/.codex/memories` | `codex/<machine>/…` in your own memory | sent one way from its folder |
 
 The session hooks write the agent's memory files to the server and fetch what other machines wrote. See [Agent memory on a server machine](server.md#agent-memory-on-a-server-machine).
+
+Claude keeps one memory folder for each repository. Thus the worktrees of a repository use the link of its main checkout.
+
+After a [rename of a project](server.md), the next session start, or `ag memory link claude`, moves the links from the old name to the new one. The memory files that the server never got come along. A file that changed in both places is merged, or waits when both changed the same lines. This happens only when the server has the new name and no longer the old one. The old cache folder stays, and `ag doctor` names it.
 
 The benefit for Claude: its own folder belongs to one checkout path on one machine. The memory files on the server belong to the project. Thus each checkout that you link, on each machine, reads and writes the same memory.
 

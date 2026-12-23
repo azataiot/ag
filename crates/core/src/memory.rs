@@ -49,6 +49,35 @@ pub fn claude_slug(checkout: &Path) -> String {
     checkout.display().to_string().replace(['/', '.'], "-")
 }
 
+// The checkout whose path names Claude's memory folder: Claude keeps one for
+// each repository, so its worktrees and subfolders use the main checkout's.
+fn claude_checkout(checkout: &Path) -> PathBuf {
+    let args = [
+        "rev-parse",
+        "--path-format=absolute",
+        "--show-toplevel",
+        "--git-common-dir",
+    ];
+    let Ok(dirs) = crate::git::run(checkout, &args) else {
+        return checkout.to_path_buf();
+    };
+    let mut dirs = dirs.lines().map(Path::new);
+    let (Some(top), Some(common)) = (dirs.next(), dirs.next()) else {
+        return checkout.to_path_buf();
+    };
+    // The git folder of a submodule or a bare repository is in no checkout.
+    let main = match common.parent() {
+        Some(parent) if common.ends_with(".git") => parent,
+        _ => top,
+    };
+    // git prints the real path: a checkout reached through a link keeps the
+    // path it was reached by.
+    if checkout.canonicalize().is_ok_and(|real| real == main) {
+        return checkout.to_path_buf();
+    }
+    main.to_path_buf()
+}
+
 // The agent's own folder on this machine. Claude needs the checkout it runs in.
 pub fn native(agent: Agent, checkout: Option<&Path>) -> Result<PathBuf> {
     native_in(agent, checkout, &user_home()?)
@@ -62,7 +91,7 @@ pub fn native_in(agent: Agent, checkout: Option<&Path>, home: &Path) -> Result<P
             let checkout =
                 checkout.ok_or_else(|| Error::new("claude memory needs a repo with ag.toml"))?;
             base.join("projects")
-                .join(claude_slug(checkout))
+                .join(claude_slug(&claude_checkout(checkout)))
                 .join("memory")
         }
         Agent::Codex => base.join("memories"),
@@ -111,6 +140,40 @@ fn same_dir(native: &Path, link: &Path, target: &Path) -> bool {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     }
+}
+
+// Each link in Claude's folders that leads to `target`, whichever checkout it
+// is for.
+fn claude_links_to(target: &Path, user_home: &Path) -> Result<Vec<PathBuf>> {
+    let base = Agent::Claude.config_dir(user_home).join("projects");
+    let entries = match std::fs::read_dir(&base) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(Error::io(&base, e)),
+    };
+    let mut links = Vec::new();
+    for entry in entries {
+        let link = entry
+            .map_err(|e| Error::io(&base, e))?
+            .path()
+            .join("memory");
+        if std::fs::read_link(&link).is_ok_and(|t| t == target) {
+            links.push(link);
+        }
+    }
+    links.sort();
+    Ok(links)
+}
+
+// Points a link at another folder in one step, so that no session finds the
+// place empty.
+fn point_link(link: &Path, target: &Path) -> Result<()> {
+    let staged = link.with_file_name(format!(".memory-{}", crate::fs_util::unique_tag()));
+    std::os::unix::fs::symlink(target, &staged).map_err(|e| Error::io(&staged, e))?;
+    std::fs::rename(&staged, link).map_err(|e| {
+        let _ = std::fs::remove_file(&staged);
+        Error::io(link, e)
+    })
 }
 
 pub fn link_state(native: &Path, target: &Path) -> LinkState {
