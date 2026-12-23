@@ -1,32 +1,21 @@
 {% extends "base.html" %}
-{% import "macros.html" as m %}
-{% block main_class %} class="console approvals-page" data-live{% endblock %}
+{% import "split.html" as s %}
+{% import "request.html" as r %}
+{% block main_class %} class="{% if tab == Tab::Rules %}console approvals-page{% else %}split-page{% if reading %} is-reading{% endif %}{% endif %}" data-live{% if tab != Tab::Rules %} data-split{% endif %}{% endblock %}
+{% macro tabs() %}
+<nav class="tabs-line" aria-label="Approvals">
+<a href="/approvals"{% if tab == Tab::Waiting %} class="on" aria-current="page"{% endif %}>Waiting <span class="tab-n">{{ waiting }}</span></a>
+<a href="/approvals?show=answered"{% if tab == Tab::Answered %} class="on" aria-current="page"{% endif %}>Answered</a>
+<a href="/approvals/rules"{% if tab == Tab::Rules %} class="on" aria-current="page"{% endif %}>Rules</a>
+</nav>
+{% endmacro %}
 {% block content %}
-<p class="sub">{% if open.is_empty() %}No agent waits for a yes.{% else if open.len() == 1 %}1 question is open.{% else %}{{ open.len() }} questions are open.{% endif %} Agents ask before a risky step, a merge into a protected branch, the use of guarded secrets, or opening a mail room they may not open on their own. A yes is good once, for 30 minutes.</p>
+{% if tab == Tab::Rules %}
+{% call tabs() %}{% endcall %}
 {%- if let Some(error) = error %}
 <p class="sign-in-error" role="alert">{{ error }}</p>
 {%- endif %}
-
-<section aria-labelledby="open">
-<div class="sec"><h2 id="open">Waiting for a yes</h2>{% if !open.is_empty() %}<span class="count">{{ open.len() }}</span>{% endif %}</div>
-{% if open.is_empty() %}
-<p class="calm">Nothing to answer. An agent's question shows here as soon as it asks.</p>
-{% else %}
-<ul class="list">{% for a in open %}{% call approval_row(a) %}{% endcall %}{% endfor %}</ul>
-<p class="key-hint"><kbd>J</kbd> <kbd>K</kbd> pick a question, <kbd>A</kbd> approve or <kbd>D</kbd> deny with a note, then <kbd>↵</kbd>. <kbd>Esc</kbd> backs out.</p>
-{% endif %}
-</section>
-
-{% if !answered.is_empty() %}
-<section aria-labelledby="answered">
-<div class="sec"><h2 id="answered">Answered lately</h2></div>
-<ul class="list">{% for a in answered %}{% call approval_row(a) %}{% endcall %}{% endfor %}</ul>
-</section>
-{% endif %}
-
-{% if !rules.is_empty() %}
-<section aria-labelledby="rules">
-<div class="sec"><h2 id="rules">Approval rules</h2></div>
+<section aria-label="Approval rules">
 <p class="sub">An agent waits for a yes before a push or merge into a protected branch, a guarded command, or the use of a guarded secrets layer. A project's ag.toml can add rules but never loosen these, and only a person changes them.</p>
 <ul class="list">{% for r in rules %}
 <li id="rules-{{ r.project }}"><div class="row">
@@ -61,84 +50,45 @@
 </div></li>
 {% endfor %}</ul>
 </section>
+{% else %}
+<div class="split" data-now="{{ crate::view::now() }}">
+{% if let Some(answered) = answered %}<p class="split-said" role="status" tabindex="-1">{{ answered }}</p>{% endif %}
+<section class="split-list" aria-label="Questions">
+{% call tabs() %}{% endcall %}
+{%- if waiting == 0 && tab == Tab::Waiting %}
+{% call s::nothing("No agent waits for your yes.", "Agents ask before a risky step, a merge into a protected branch or the use of guarded secrets. A question shows here as soon as an agent asks it.") %}{% endcall %}
+{%- else if groups.is_empty() %}
+{% call s::nothing("Nothing was answered yet.", "What you and others decide shows here.") %}{% endcall %}
+{%- endif %}
+{%- for g in groups %}
+<div class="split-group" role="group" aria-labelledby="{{ g.id }}">
+{% call s::heading(g.id, g.title, g.rows.len()) %}{% endcall %}
+<ul class="list">{% for a in g.rows %}
+{%- let on = self.is_open(&a.id) %}
+<li id="a{{ a.id }}"><a class="row split-row{% if on %} is-on{% endif %}{% if a.ground == "over" %} is-calm{% endif %}" href="/approvals/{{ a.id }}{% if tab == Tab::Answered %}?show=answered{% endif %}"{% if on %} aria-current="true"{% endif %} data-ui-key="approval" data-ui-item="a{{ a.id }}">
+{% call s::tile(a.kind, a.ground) %}{% endcall %}
+<span class="row-main">
+{% call s::subject(a.subject) %}{% endcall %}
+<span class="row-meta">{% call s::letter(a.project_mark) %}{% endcall %}<span>{{ a.project }}</span>{% if a.state.as_str() != "pending" %}<span>{{ a.mark.word }}</span>{% else %}<span dir="auto" title="{{ a.asked_by.full }}">{{ a.asked_by.shown }}</span>{% endif %}<span>#{{ a.id }}</span></span>
+</span>
+<span class="row-side">{% if let Some(left) = a.left %}{% call s::left(left) %}{% endcall %}{% else %}<time title="{{ a.when.full }}">{{ a.when.short }}</time>{% endif %}</span>
+</a></li>
+{%- endfor %}</ul>
+</div>
+{%- endfor %}
+{% if !groups.is_empty() %}{% call s::keys() %}{% endcall %}{% endif %}
+</section>
+<section class="split-pane" data-pane aria-label="The open question">
+{% call s::back("/approvals", "Approvals") %}{% endcall %}
+{%- if let Some(a) = open %}
+{% call r::request(a, "approvals", error) %}{% endcall %}
+{%- else if let Some(id) = missing %}
+{% call s::nothing("This question is not here.", "It may be in a project that you do not read.") %}{% endcall %}
+{%- else if !groups.is_empty() %}
+{% call s::nothing("Nothing to answer.", "The question that you open shows here in full.") %}{% endcall %}
+{%- endif %}
+</section>
+</div>
 {% endif %}
 {% endblock %}
-
-{% macro approval_row(a) %}
-<li id="a{{ a.id }}"><div class="row" data-ui-key="approval" data-ui-item="{{ a.id }}">
-<span class="row-main">
-<span class="row-title is-exact" dir="auto">#{{ a.id }} {{ a.subject }}</span>
-<span class="row-meta"><span class="badge {{ a.badge.class }}">{{ a.badge.label }}</span><span>{{ a.does }}</span><a class="dot-sep" href="/p/{{ a.project }}">{{ a.project }}</a>{% call m::by(a.asked_by) %}{% endcall %}<span class="dot-sep" title="{{ a.when.full }}">{{ a.when.short }}</span></span>
-{%- if let Some(more) = a.more %}
-<pre class="approval-subject"><code>{{ more }}</code></pre>
-{%- endif %}
-{%- if let Some(card) = a.tag %}
-<div class="tag-card">
-<p class="tag-card-head">{% call m::tag_links(std::slice::from_ref(card.chip)) %}{% endcall %} <span class="calm">is proposed, and only the sessions on the proposal use it until it is decided.</span></p>
-<ul class="tag-reasons">{% for r in card.reasons %}<li><span dir="auto">{{ r.reason }}</span> <span class="calm">· {{ r.by }}, <span title="{{ r.when.full }}">{{ r.when.short }}</span></span></li>{% endfor %}</ul>
-</div>
-{%- else if !a.details.is_empty() %}
-{%- if a.kind == "skill" %}
-<pre class="approval-subject"><code>{{ a.details }}</code></pre>
-{%- else %}
-<span class="snippet" dir="auto">{{ a.details }}</span>
-{%- endif %}
-{%- endif %}
-{%- if let Some(answer) = a.answer %}
-<span class="snippet" dir="auto">{{ a.badge.label }} by {{ answer }}</span>
-{%- endif %}
-{%- if let Some(change) = a.note %}
-<pre class="approval-subject note-diff" dir="auto"><code>{% for (class, words) in change.pieces %}{% if *class == "removed" %}<del>{{ words }}</del>{% else if *class == "added" %}<ins>{{ words }}</ins>{% else %}{{ words }}{% endif %}{% endfor %}</code></pre>
-{%- if change.changed %}
-<span class="snippet">The note changed since the agent read it: accepting replaces what is there now.</span>
-{%- endif %}
-{%- endif %}
-{%- if a.may_decide && a.kind == "note" %}
-<form method="post" action="/approvals/{{ a.id }}/approve" class="decide">
-<label class="sr-only" for="ag_note-{{ a.id }}">Note</label>
-<input id="ag_note-{{ a.id }}" name="note" maxlength="1000" placeholder="Note (optional)" autocomplete="off">
-{%- if let Some(change) = a.note %}{% if change.changed %}
-<label class="check"><input type="checkbox" name="confirm" value="1"> Replace it</label>
-{%- endif %}{% endif %}
-<button type="submit" title="Accept (A, then Enter)">Accept</button>
-<button type="submit" class="quiet" formaction="/approvals/{{ a.id }}/deny" data-deny title="Decline (D, then Enter)">Decline</button>
-</form>
-{%- if let Some(change) = a.note %}
-<details><summary>Edit, then accept</summary>
-<form method="post" action="/approvals/{{ a.id }}/edit" class="compose">
-<div class="field"><label for="ag_text-{{ a.id }}">The note's new text</label>
-<textarea id="ag_text-{{ a.id }}" name="text" autocomplete="off" dir="auto">{{ change.text }}</textarea></div>
-{%- if change.changed %}
-<div class="field"><label class="check"><input type="checkbox" name="confirm" value="1"> Replace the note as it is now</label></div>
-{%- endif %}
-<div class="actions"><button type="submit">Accept with these changes</button></div>
-</form>
-</details>
-{%- endif %}
-{%- else if a.may_decide %}
-<form method="post" action="/approvals/{{ a.id }}/approve" class="decide">
-<label class="sr-only" for="ag_note-{{ a.id }}">Note</label>
-<input id="ag_note-{{ a.id }}" name="note" maxlength="1000" placeholder="Note (optional)" autocomplete="off">
-<button type="submit" title="Approve (A, then Enter)">Approve</button>
-{%- if a.kind == "room" %}
-<button type="submit" class="quiet" formaction="/approvals/{{ a.id }}/always" title="Approve, and let this agent open rooms on its own from now on">Always allow</button>
-{%- endif %}
-<button type="submit" class="quiet" formaction="/approvals/{{ a.id }}/deny" data-deny title="Deny (D, then Enter)">{% if a.tag.is_some() %}Decline{% else %}Deny{% endif %}</button>
-</form>
-{%- if let Some(card) = a.tag %}
-<details class="tag-other"><summary>Approve under another name</summary>
-<form method="post" action="/approvals/{{ a.id }}/alias" class="decide">
-<label class="sr-only" for="ag_to-{{ a.id }}">Tag</label>
-<input id="ag_to-{{ a.id }}" name="to" list="ag_tags-{{ a.id }}" maxlength="40" placeholder="Tag name" autocomplete="off" required>
-<datalist id="ag_tags-{{ a.id }}">{% for t in card.tags %}<option value="{{ t }}">{% endfor %}</datalist>
-<button type="submit" title="Make #{{ card.chip.name }} an alias of this tag in use: its items move to it">Alias of a tag</button>
-<button type="submit" class="quiet" formaction="/approvals/{{ a.id }}/rename" title="Approve it under this new name: its items move to it">Rename and approve</button>
-</form>
-</details>
-{%- endif %}
-{%- else if a.badge.label == "pending" %}
-<span class="snippet">For {{ a.decider }} to answer.</span>
-{%- endif %}
-</span>
-</div></li>
-{% endmacro %}
+{% block scripts %}{% if tab != Tab::Rules %}<script defer src="{{ split_script }}"></script>{% endif %}{% endblock %}

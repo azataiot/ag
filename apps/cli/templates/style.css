@@ -284,7 +284,7 @@ a:hover { color: var(--accent-ink); }
   :root:not([data-scripts]) .side:target + .side-scrim { display: block; }
   .side { width: min(300px, 86vw); }
 }
-:root:not([data-scripts]) :is(button.side-close, .side-more, [data-needs-filter]) { display: none; }
+:root:not([data-scripts]) :is(button.side-close, .side-more, [data-needs] .tabs-line) { display: none; }
 .side-head { flex: none; display: flex; align-items: center; justify-content: space-between; height: 54px; margin-bottom: var(--s-2); padding-left: var(--s-4); }
 .side-brand { display: flex; align-items: center; gap: 10px; min-height: var(--touch); color: var(--ink); }
 .side-brand:hover { color: var(--ink); }
@@ -450,15 +450,8 @@ a.row-title:hover, .row-title > a:not(.tag-chip):hover { text-decoration: underl
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-.need { align-items: flex-start; min-height: 67px; padding-block: var(--s-3); }
-.need .row-side { align-self: center; }
-.need-kind { flex: none; width: 88px; color: var(--muted); font: 600 var(--t-detail)/21px var(--sans); }
 .row-also { display: flex; align-items: center; min-height: 36px; margin: -8px 0 0; padding: 0 0 var(--s-2) 104px; font-size: var(--t-detail); overflow-wrap: anywhere; }
 @media (max-width: 639.98px) {
-  .need { flex-wrap: wrap; }
-  .need .row-main { flex-basis: 100%; }
-  .need .row-side { flex: 1; }
-  .need .act { min-height: var(--touch); min-width: 96px; margin-left: auto; font-size: 14.5px; }
   .row-also { min-height: var(--touch); margin: 0; padding-left: 0; }
   .older a { min-height: var(--touch); }
 }
@@ -477,9 +470,6 @@ a.row-title:hover, .row-title > a:not(.tag-chip):hover { text-decoration: underl
 .blocked a { font-weight: 600; font-size: 14px; }
 @media (min-width: 640px) { .blocked a { margin-left: auto; } }
 @media (max-width: 639.98px) {
-  /* The types of what waits do not show on a phone, but one that was chosen
-     on a wider page says so, and can be let go. */
-  [data-needs]:not([data-filtered]) .tabs-line { display: none; }
   .blocked { justify-content: space-between; padding: 0 var(--s-4); }
   .blocked b { padding: 0; background: none; font: 650 var(--t-row)/1.4 var(--sans); }
   .blocked a { display: inline-flex; align-items: center; min-height: var(--touch); }
@@ -1597,7 +1587,6 @@ del.diff-del { background: var(--diff-cut); color: var(--diff-cut-ink); border-r
 .decide input { flex: 1 1 200px; min-height: 44px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); color: var(--ink); font: 14px/1.2 var(--sans); }
 .decide input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); background: var(--surface); }
 .approval-subject { margin: 6px 0 0; padding: 8px 10px; max-height: 12em; overflow: auto; background: var(--sunk); border-radius: 8px; font: 12.5px/1.45 var(--mono); white-space: pre-wrap; }
-.note-diff { max-height: 24em; }
 .note-diff del { color: var(--no); text-decoration: line-through; }
 .note-diff ins { color: var(--ok); text-decoration: none; font-weight: 600; }
 
@@ -1605,6 +1594,119 @@ del.diff-del { background: var(--diff-cut); color: var(--diff-cut-ink); border-r
 /* Rows the keyboard walks with j and k. */
 .list .row.is-cursor, [data-row].is-cursor { background: var(--here); box-shadow: inset 3px 0 0 var(--ink); outline: none; }
 .list .row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 0; }
+
+/* A list beside the item that is open: Approvals and the Inbox. Wide, the two
+   fill the window and each scrolls alone, so the answer is always in view.
+   Narrow, there is one at a time. split.js changes the item in place. */
+main.split-page { container: split / inline-size; padding-bottom: 0; }
+.split-page .split { display: grid; grid-template-columns: minmax(0, 1fr); }
+.split-page .split > section { min-width: 0; margin: 0; }
+.split-said { grid-column: 1 / -1; margin: 0 0 var(--s-3); padding: 10px var(--s-3); border-radius: var(--radius); background: var(--surface-2); color: var(--ink-2); font-size: 14px; overflow-wrap: anywhere; }
+.split-said:focus { outline: none; }
+.split-list { padding-bottom: var(--s-6); }
+.split-list .tabs-line { margin-top: 0; }
+.split-title { margin: var(--s-5) 0 var(--s-2); color: var(--muted); font: 600 var(--t-detail)/1.4 var(--sans); }
+.split-title .count { margin-left: 2px; font-weight: 500; }
+.split-list .list > li + li { border-top: 0; margin-top: 2px; }
+.split-row { gap: 0 var(--s-3); min-height: 64px; margin-inline: calc(-1 * var(--s-2)); padding: 10px var(--s-2); border-radius: 10px; }
+.split-list .split-row:hover { box-shadow: none; }
+.split-list .split-row:focus-visible { border-radius: 10px; }
+/* A command may be long, and it stands in full in the item. */
+.split-row .row-title.is-exact { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.split-row .row-side { align-self: center; }
+.split-row .left { color: var(--attn); font-weight: 650; }
+.split-row.is-calm .left { color: var(--muted); font-weight: 400; }
+.row-line { display: block; overflow: hidden; color: var(--ink-2); font: 12.5px/1.6 var(--mono); white-space: nowrap; text-overflow: ellipsis; }
+.split-list .row-also { margin: -4px 0 0; padding: 0 0 var(--s-2) 52px; }
+.split-list .alert { margin: var(--s-4) 0 0; }
+.split-list .needs-still { border: 0; }
+.split-list [data-needs-group] { margin: 0; }
+.split-list [data-needs-group] > .list { border: 0; }
+.split-more { display: block; width: 100%; min-height: 36px; margin: calc(-1 * var(--s-4)) 0 var(--s-3); padding: 0 var(--s-4); border-radius: 0 0 var(--radius) var(--radius); background: var(--sunk); color: var(--ink); font-size: 13px; }
+.split-more:hover { background: var(--here); }
+.split-more[hidden] { display: none; }
+.split-row .side-dot { width: 16px; height: 16px; border-radius: 4px; font-size: 10px; }
+/* The dot between two details stands left of the second one, and the edge of
+   the line cuts it off where a line starts. */
+:is(.split-row, .request-who) .row-meta { gap: 2px 0; margin-left: -16px; clip-path: inset(-4px -4px -4px 16px); }
+:is(.split-row, .request-who) .row-meta > :not(.side-dot) { position: relative; padding-left: 16px; }
+:is(.split-row, .request-who) .row-meta > :not(.side-dot)::before { content: "·"; position: absolute; left: 6px; margin: 0; color: var(--faint); }
+.split-row .row-meta > .side-dot { margin: 0 -10px 0 16px; }
+.split-row .row-meta > .side-dot + *::before { content: none; }
+.tile { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: var(--surface-2); color: var(--ink-2); }
+.tile svg { width: 21px; height: 21px; }
+.split-row:is(.is-on, :hover) .tile:not(.attn, .ok, .no) { background: var(--surface); }
+.tile.attn, .mark.attn { background: var(--attn-bg); color: var(--attn); }
+.tile.ok, .mark.ok { background: var(--ok-bg); color: var(--ok); }
+.tile.no, .mark.no { background: var(--no-bg); color: var(--no); }
+.mark { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 var(--s-3); border-radius: var(--radius); background: var(--sunk); color: var(--ink-2); font: 650 14px/1.2 var(--sans); font-variant-numeric: tabular-nums; }
+.mark svg { flex: none; width: 17px; height: 17px; }
+.split-nothing { padding: var(--s-6) var(--s-4); color: var(--muted); text-align: center; }
+.split-nothing p { max-width: 44ch; margin: 0 auto; text-wrap: balance; }
+.split-nothing b { color: var(--ink); font-size: var(--t-section); font-weight: 650; }
+.split-back { display: inline-flex; align-items: center; gap: 6px; min-height: var(--touch); margin-left: -4px; font-size: 14.5px; font-weight: 600; }
+.split-back svg { width: 18px; height: 18px; }
+
+/* One question of an agent: who asks, all of what a yes allows, and the
+   answer at the foot. */
+.request-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3) var(--s-4); padding: var(--s-4); border-radius: 12px; background: var(--surface-2); }
+.request-head > .side-dot { width: 44px; height: 44px; border-radius: 10px; font-size: 19px; }
+.request-who { flex: 1 1 200px; min-width: 0; }
+.request-who h2 { margin: 0; font: 680 19px/1.3 var(--sans); letter-spacing: -0.01em; }
+.request-who .row-meta { margin-bottom: 0; }
+.request-who h2:focus { outline: none; }
+.request-body > :first-child { margin-top: var(--s-4); }
+.request-body h3 { margin: var(--s-5) 0 var(--s-2); color: var(--muted); font: 600 var(--t-detail)/1.4 var(--sans); }
+.request-body h3 .count { float: right; font-weight: 500; }
+.request-body > details { margin-top: var(--s-4); }
+.request-body > details > summary { min-height: 32px; cursor: pointer; font-size: 14px; font-weight: 600; }
+.ask { margin: 0; padding: 14px var(--s-4); border: 1px solid var(--line-strong); border-left: 3px solid var(--ink); border-radius: var(--radius); background: var(--surface); color: var(--ink); font: 500 14px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask.is-text { border: 0; background: var(--surface-2); font-weight: 400; font-size: 13px; }
+.ask code { padding: 0; background: none; font: inherit; }
+.request-questions { display: grid; gap: var(--s-2); margin: 0; padding: 0; list-style: none; }
+.request-questions li { padding: var(--s-3) var(--s-4); border: 1px solid var(--line-strong); border-left: 3px solid var(--ink); border-radius: var(--radius); overflow-wrap: anywhere; }
+.request-questions span { display: block; color: var(--muted); font-size: 14px; }
+.request-start { max-width: 68ch; font-size: var(--t-row); }
+.request-start > :first-child { margin-top: 0; }
+.request-why { max-width: 68ch; margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.request-answer { position: sticky; bottom: 0; margin-top: var(--s-5); padding: var(--s-4) 0; border-top: 1px solid var(--line-strong); background: var(--bg); }
+.request-answer .decide { margin: 0; }
+.request-answer button { display: inline-flex; align-items: center; gap: var(--s-2); }
+.request-answer button:disabled, .request-answer button:disabled:hover { background: var(--sunk); color: var(--muted); cursor: default; }
+.request-answer button:disabled kbd { display: none; }
+.request-answer .is-yes { background: var(--ok); }
+.request-answer .is-yes:hover:not(:disabled) { background: var(--ok-hover); }
+.request-answer .quiet { box-shadow: inset 0 0 0 1px var(--line-strong); }
+.request-answer .is-yes kbd { border-color: transparent; background: var(--ok-bg); color: var(--ok); }
+.request-over { color: var(--ink-2); overflow-wrap: anywhere; }
+.request-over + .decide { margin-top: var(--s-3); }
+.request-over p { margin: 0; }
+.request-over time { color: var(--muted); }
+@media (hover: none) { .request-answer kbd { display: none; } }
+@container split (max-width: 819.98px) {
+  .split-page:not(.is-reading) .split > .split-pane, .split-page.is-reading .split > .split-list { display: none; }
+  .split-row.is-on:not(:hover, .is-cursor) { background: none; }
+  .request-answer .decide input:not([type=checkbox]) { flex-basis: 100%; }
+  .request-answer .decide button { flex: 1; justify-content: center; }
+}
+@container split (min-width: 820px) {
+  .split-page .split { grid-template-columns: minmax(300px, 2fr) minmax(0, 3fr); grid-template-rows: auto minmax(0, 1fr); height: calc(100dvh - 88px); }
+  main.split-page .split > :is(.split-list, .split-pane) { grid-row: 2; display: block; min-height: 0; overflow-y: auto; }
+  main.split-page .split > .split-list { margin-left: calc(-1 * var(--s-2)); padding: 0 var(--s-4) var(--s-6) var(--s-2); }
+  .split-list .key-hint { margin-top: var(--s-5); }
+  .split-pane { padding-left: var(--s-5); border-left: 1px solid var(--line); }
+  .split-back { display: none; }
+  /* With no item at all, the list says so alone. */
+  main.split-page .split:not(:has(.split-row, [data-item], .split-pane .split-nothing)) > .split-list { grid-column: 1 / -1; padding-right: 0; }
+  main.split-page .split:not(:has(.split-row, [data-item], .split-pane .split-nothing)) > .split-pane { display: none; }
+  main.split-page .split > .split-pane:has(> .request) { overflow: hidden; }
+  .request { display: flex; flex-direction: column; max-height: 100%; }
+  .request-head { flex: none; }
+  .request-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+  .request-answer { flex: none; position: relative; }
+  /* The row that is open. A narrow window shows no item beside the list. */
+  .split-row.is-on, .split-list .split-row.is-on:is(:hover, .is-cursor) { background: var(--here); box-shadow: inset 3px 0 0 var(--ink); }
+}
 
 /* Palette groups and commands. */
 .find-group { padding: 10px 10px 4px; font: 600 12.5px/1 var(--sans); color: var(--muted); }

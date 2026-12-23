@@ -100,6 +100,7 @@ impl ServerMode {
             let runners = super::api::runs::pulse(&db, viewer, &reach)?;
             let mut asked = DefaultHasher::new();
             to_decide.as_ref().ok().hash(&mut asked);
+            db.lapsing_approvals(&reach).ok().hash(&mut asked);
             Ok(format!(
                 "{}.{writes}.{version}.{written}.{runners:x}.{:x}",
                 self.started,

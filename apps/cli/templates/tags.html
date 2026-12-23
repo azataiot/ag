@@ -30,7 +30,7 @@
 <li id="tag-{{ p.chip.name }}"><div class="row">
 <span class="row-main">
 <span class="row-title">{% call m::tag_links(std::slice::from_ref(p.chip)) %}{% endcall %} <span class="calm">waits on a person's approval</span></span>
-<span class="row-meta"><a href="/p/{{ p.project }}">{{ p.project }}</a>{% call counts(p.counts) %}{% endcall %}<a class="dot-sep" href="/approvals#a{{ p.approval }}">Decide on the approvals page</a></span>
+<span class="row-meta"><a href="/p/{{ p.project }}">{{ p.project }}</a>{% call counts(p.counts) %}{% endcall %}<a class="dot-sep" href="/approvals/{{ p.approval }}">Decide on the approvals page</a></span>
 <ul class="tag-reasons">{% for r in p.reasons %}<li><span dir="auto">{{ r.reason }}</span> <span class="calm">· {{ r.by }}, <span title="{{ r.when.full }}">{{ r.when.short }}</span></span></li>{% endfor %}</ul>
 </span>
 </div></li>

@@ -378,6 +378,16 @@ pub(crate) static SKILLS_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
     )
 });
 
+// A page with a list beside the item that is open.
+pub(crate) static SPLIT_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
+    StaticAsset::new(
+        "split",
+        "js",
+        JS_TYPE,
+        include_str!("../templates/split.js"),
+    )
+});
+
 pub(crate) static SKILL_EDITOR_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
     StaticAsset::js_module(
         "skill-editor",
@@ -386,7 +396,7 @@ pub(crate) static SKILL_EDITOR_JS: LazyLock<StaticAsset> = LazyLock::new(|| {
     )
 });
 
-pub(crate) fn all() -> [&'static StaticAsset; 23] {
+pub(crate) fn all() -> [&'static StaticAsset; 24] {
     [
         &NOTO_NASKH_ARABIC,
         &NOTO_SANS_ARABIC,
@@ -411,6 +421,7 @@ pub(crate) fn all() -> [&'static StaticAsset; 23] {
         &SKILLCHECK_WASM,
         &SKILL_EDITOR_JS,
         &SKILLS_JS,
+        &SPLIT_JS,
     ]
 }
 

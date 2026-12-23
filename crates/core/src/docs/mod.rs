@@ -34,7 +34,7 @@ pub use questions::{
 pub use render::{
     CachedLinks, Heading, LinkIdentity, MarkdownLinkCache, MermaidBlock, RenderedDoc,
     mermaid_blocks, render, render_diff_block, render_mail, render_mail_questions, render_markdown,
-    render_rich,
+    render_rich, render_start,
 };
 pub use route::Route;
 pub use status::{

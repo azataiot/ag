@@ -35,7 +35,11 @@ const PAGES: [(&str, &str); 20] = [
 ];
 
 // The pages that open from a row of another.
-const INNER: [(&str, &str); 12] = [
+const INNER: [(&str, &str); 16] = [
+    ("inbox-item", "/?on=p/alpha/docs/search"),
+    ("approval", "/approvals/1"),
+    ("approvals-answered", "/approvals?show=answered"),
+    ("approvals-rules", "/approvals/rules"),
     ("doc", "/p/alpha/docs/search"),
     ("sheet", "/p/alpha/sheets/sizes"),
     ("task", "/p/alpha/tasks/1"),
@@ -402,6 +406,22 @@ fn a_page_name_that_is_none_shows_the_whole_sidebar() {
         let (status, html) = store.page(path);
         assert_eq!(status, 404, "{path}");
         assert!(side(&html).contains(r#"href="/p/alpha""#), "{path}: {html}");
+    }
+}
+
+#[test]
+fn the_pages_with_a_pane_are_seen_with_an_item_in_it() {
+    let store = Store::full();
+    for path in [
+        "/",
+        "/?on=p/alpha/docs/search",
+        "/approvals",
+        "/approvals/1",
+    ] {
+        let (status, html) = store.page(path);
+        assert_eq!(status, 200, "{path}");
+        let pane = html.split("data-pane").nth(1).expect(path);
+        assert!(pane.contains("data-item="), "{path}: {pane}");
     }
 }
 

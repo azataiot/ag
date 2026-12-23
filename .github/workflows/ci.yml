@@ -98,6 +98,8 @@ jobs:
           grep -q '1 passed;' "$log"
           cargo test -p ag-cli --test inbox -- --ignored --exact a_live_page_keeps_a_draft_and_shows_the_news_after_it_in_a_browser | tee "$log"
           grep -q '1 passed;' "$log"
+          cargo test -p ag-cli --test inbox -- --ignored --exact a_question_is_answered_beside_its_list_by_key_mouse_and_no_script_in_a_browser | tee "$log"
+          grep -q '1 passed;' "$log"
           AG_SCREENSHOTS="$RUNNER_TEMP/screenshots" cargo test -p ag-cli --test look -- --ignored --exact every_page_fits_a_phone_and_a_desktop_in_a_browser | tee "$log"
           grep -q '1 passed;' "$log"
           AG_SCREENSHOTS="$RUNNER_TEMP/screenshots" cargo test -p ag-cli --test look -- --ignored --exact every_color_on_a_page_is_of_the_palette_in_a_browser | tee "$log"

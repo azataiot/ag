@@ -307,10 +307,12 @@
     if (!set.length && !el.multiple) return el.selectedIndex > 0;
     return Array.prototype.some.call(el.options, function (o) { return o.selected !== o.defaultSelected; });
   }
+  // The forms of an item beside its list hold nothing back: split.js patches
+  // around what is in them.
   function busy() {
-    var a = document.activeElement;
-    return layerOpen() || (a && editable(a)) || !!document.querySelector("main form[data-mode]")
-      || Array.prototype.some.call(document.querySelectorAll("main form"), function (f) { return Array.prototype.some.call(f.elements, unsent); });
+    var a = document.activeElement, own = ag.split ? ":not([data-pane] form)" : "";
+    return layerOpen() || (a && editable(a) && !(ag.split && a.closest("[data-pane] form"))) || !!document.querySelector("main form[data-mode]" + own)
+      || Array.prototype.some.call(document.querySelectorAll("main form" + own), function (f) { return Array.prototype.some.call(f.elements, unsent); });
   }
   function key(li) {
     var row = li.querySelector("[data-ui-item], [data-row]");
@@ -384,24 +386,33 @@
     clearTimeout(idleTimer);
     idleTimer = setTimeout(patch, 1000);
   }
+  function later() {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(patch, 300);
+  }
+  ag.patchInto = patchInto;
   function patch() {
     var main = document.querySelector("main[data-live]:not(.mail-page)");
     if (patching) return;
     if (!main) shown = state;
     if (shown === state) return;
+    if (ag.split && ag.split.loading()) return later();
     if (busy()) return wait();
-    var next = state;
+    var next = state, at = location.href;
     patching = true;
     fetch(location.href, { headers: { Accept: "text/html" }, cache: "no-store", signal: AbortSignal.timeout(DEADLINE) })
-      .then(function (r) { if (!r.ok) throw new Error(); return r.text(); })
+      // An item that is gone has a page that says so.
+      .then(function (r) { if (!r.ok && !(ag.split && r.status === 404)) throw new Error(); return r.text(); })
       .then(function (html) {
         var page = new DOMParser().parseFromString(html, "text/html").querySelector("main[data-live]");
         if (!page) throw new Error();
         heard();
         patching = false;
+        // The person went on to another item meanwhile.
+        if (ag.split && (ag.split.loading() || location.href !== at)) return later();
         if (busy()) return wait();
         ag.carry.forEach(function (f) { f(main, page); });
-        var count = patchInto(main, page);
+        var count = ag.split ? ag.split.patch(page) : patchInto(main, page);
         if (count && said) said.textContent = count === 1 ? "1 row updated" : count + " rows updated";
         if (fresh) fresh.hidden = true;
         shown = next;
@@ -486,11 +497,13 @@
     el.scrollIntoView({ block: "nearest" });
     document.dispatchEvent(new CustomEvent("ag-select", { detail: el }));
   }
+  ag.select = select;
   ag.step = function (delta) {
     var list = rows();
     if (!list.length) return false;
     var i = list.indexOf(cursor);
     if (i < 0) i = list.indexOf(document.activeElement);
+    if (i < 0 && ag.split && ag.split.wide()) i = list.indexOf(ag.split.openRow());
     select(list[i < 0 ? (delta > 0 ? 0 : list.length - 1) : Math.max(0, Math.min(list.length - 1, i + delta))]);
     return true;
   };
@@ -577,7 +590,8 @@
   // through its note field, and Enter sends the answer.
   function decideForm() {
     var picked = ag.selected();
-    return (picked && picked.querySelector("form.decide")) || document.querySelector("main form.decide");
+    var form = (picked && picked.querySelector("form.decide")) || document.querySelector("main form[data-decide]");
+    return form && !form.closest("[inert]") && form.getClientRects().length ? form : null;
   }
   function decide(form, mode) {
     var note = form.querySelector("input[name=note]");
@@ -1062,7 +1076,6 @@
       b.classList.toggle("on", on);
       b.setAttribute("aria-pressed", String(on));
     });
-    needs.toggleAttribute("data-filtered", mode !== "all");
     needs.querySelectorAll("li[data-reason]").forEach(function (li) {
       li.hidden = mode !== "all" && li.dataset.reason !== mode;
     });

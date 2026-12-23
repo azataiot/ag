@@ -1,42 +1,57 @@
-// The approvals page: the questions agents ask people, with a yes and a no
-// for each one the viewer may decide, then the ones answered lately, then
-// each project's approval rules, with a form for a person who writes in it.
+// The approvals page: the questions agents ask people in a list, and beside it
+// the one that is open, with a yes and a no when the viewer may decide it.
+// Each project's approval rules are a tab of it, with a form for a person who
+// writes there.
 // A decision or a change of rules is a form post from this page, checked as
 // one of this site's own pages, and it is the signed-in person's, never an
 // agent's.
 
-use super::{App, Shared, Viewer, blocking, home_crumb, render, same_origin};
-use crate::view::{self, Ago, Badge, Crumb, Layout};
+use super::split::{self, Left, Mark};
+use super::{App, Shared, Viewer, blocking, home_crumb, inbox, render, same_origin, side};
+use crate::view::{self, Ago, Crumb, Layout};
 use ag_core::ErrorKind;
 use ag_core::gate::Rules;
 use ag_core::server::Actor;
-use ag_core::server::db::{Approval, ApprovalFilter, ApprovalState, Db, Level, Reach};
+use ag_core::server::db::{
+    Approval, ApprovalFilter, ApprovalKind, ApprovalState, Db, Level, Reach,
+};
 use askama::Template;
-use axum::extract::{Form, Path, State};
+use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 const ANSWERED_SHOWN: usize = 20;
+// An answer stays under the questions that wait for this long.
+const LATELY: i64 = 24 * 3600;
 
 pub(super) struct ApprovalRow {
     pub(super) id: i64,
     // What a yes lets happen, in the words of a notice.
     pub(super) what: String,
-    // The first line of what the agent asks, as the agent sent it.
-    pub(super) subject: String,
-    // The rest of a subject that runs over more than one line.
-    pub(super) more: Option<String>,
+    pub(super) subject: Subject,
+    // All of it.
+    pub(super) ask: String,
     pub(super) details: String,
     pub(super) project: String,
+    pub(super) project_mark: side::Mark,
     // The agent session that asks.
     pub(super) session: String,
     pub(super) kind: &'static str,
-    // What a yes does, where the kind alone does not say it.
-    pub(super) does: &'static str,
-    pub(super) badge: Badge,
+    pub(super) heading: &'static str,
+    pub(super) state: ApprovalState,
+    pub(super) mark: Mark,
+    // The color of a question that waits is for those who may answer it.
+    pub(super) ground: &'static str,
+    // The agent by its name in the crew. A list shortens it.
     pub(super) asked_by: view::Who,
+    pub(super) asked: Ago,
+    // When it was decided or lapsed, or else asked.
     pub(super) when: Ago,
+    at: i64,
+    // What expires first is at the top, and then the newest.
+    order: (i64, std::cmp::Reverse<i64>),
+    pub(super) left: Option<Left>,
     // Who decided it, and their note.
     pub(super) answer: Option<String>,
     pub(super) may_decide: bool,
@@ -46,6 +61,45 @@ pub(super) struct ApprovalRow {
     pub(super) tag: Option<TagCard>,
     // A proposed change to one of the viewer's notes, as a word diff.
     pub(super) note: Option<NoteChange>,
+}
+
+// What a row calls a question: a command as the agent sent it, or else what
+// a yes lets happen. A script has no line that says it all, so it is called
+// one, with the first line that does something under it.
+pub(super) struct Subject {
+    pub(super) title: String,
+    pub(super) line: Option<String>,
+    // The title is a command.
+    pub(super) exact: bool,
+}
+
+impl Subject {
+    pub(super) fn of(a: &Approval) -> Subject {
+        let exact = matches!(a.kind, ApprovalKind::Merge | ApprovalKind::Step);
+        let lines: Vec<&str> = a.subject.trim_end().lines().collect();
+        match lines[..] {
+            [_, _, ..] if exact => {
+                let sets_up = |l: &&&str| {
+                    let l = l.trim_start();
+                    l.is_empty() || l.starts_with('#') || l.starts_with("set -")
+                };
+                let line = lines.iter().find(|l| !sets_up(l)).unwrap_or(&lines[0]);
+                Subject {
+                    title: format!("Script, {} lines", lines.len()),
+                    line: Some(line.to_string()),
+                    exact: false,
+                }
+            }
+            _ => Subject {
+                title: match exact {
+                    true => lines.first().unwrap_or(&"").to_string(),
+                    false => a.what(),
+                },
+                line: None,
+                exact,
+            },
+        }
+    }
 }
 
 // What a person reads to decide a proposed tag, and the tags it may be
@@ -132,15 +186,68 @@ impl RulesRow {
     }
 }
 
+// The part of the page that shows.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Tab {
+    #[default]
+    Waiting,
+    Answered,
+    Rules,
+}
+
+struct Group {
+    id: &'static str,
+    title: &'static str,
+    rows: Vec<ApprovalRow>,
+}
+
 #[derive(Template)]
 #[template(path = "approvals.html")]
-struct ApprovalsPage {
+struct ApprovalsPage<'a> {
     layout: Layout,
-    open: Vec<ApprovalRow>,
-    answered: Vec<ApprovalRow>,
+    split_script: &'static str,
+    tab: Tab,
+    // How many the viewer may decide, as the sidebar counts them.
+    waiting: usize,
+    groups: &'a [Group],
+    // The question in the pane.
+    open: Option<&'a ApprovalRow>,
+    // The address names a question, so a narrow window shows it.
+    reading: bool,
+    // It names one that is not here.
+    missing: Option<i64>,
+    // The question that was answered to come here, and how it stands.
+    answered: Option<String>,
     rules: Vec<RulesRow>,
-    // A message after a decision that the server refused.
+    // Why the server refused an answer or a change of rules.
     error: Option<String>,
+}
+
+impl ApprovalsPage<'_> {
+    fn is_open(&self, id: &i64) -> bool {
+        self.open.is_some_and(|o| o.id == *id)
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct Asked {
+    #[serde(default)]
+    show: String,
+    answered: Option<i64>,
+}
+
+// What a request for the page asks to see.
+#[derive(Default)]
+struct Sight {
+    tab: Tab,
+    id: Option<i64>,
+    answered: Option<i64>,
+    error: Option<String>,
+}
+
+// Where a question is on the web.
+pub(super) fn href(id: i64) -> String {
+    format!("/approvals/{id}")
 }
 
 #[derive(Deserialize)]
@@ -178,23 +285,47 @@ pub(super) struct DecideForm {
     // A checkbox: present when ticked, to replace a note that changed.
     #[serde(default)]
     confirm: Option<String>,
+    // The page that the answer came from, "inbox" or this one.
+    #[serde(default)]
+    from: String,
+    // The state of the question on the page that the answer was given on.
+    #[serde(default)]
+    seen: String,
 }
 
-fn badge(state: ApprovalState) -> Badge {
-    let class = match state {
-        ApprovalState::Pending => "attn",
-        ApprovalState::Approved => "draft",
-        ApprovalState::Used => "ok",
-        ApprovalState::Denied | ApprovalState::Expired => "no",
+fn mark(state: ApprovalState) -> Mark {
+    let (icon, word, class) = match state {
+        ApprovalState::Pending => ("clock", "waits", "attn"),
+        ApprovalState::Approved => ("check", "approved", "ok"),
+        ApprovalState::Used => ("check", "approved and used", "ok"),
+        ApprovalState::Denied => ("cross", "denied", "no"),
+        ApprovalState::Expired => ("dash", "expired", "over"),
     };
-    Badge {
-        label: state.as_str().to_string(),
-        class,
+    Mark { icon, word, class }
+}
+
+fn heading(kind: ApprovalKind) -> &'static str {
+    match kind {
+        ApprovalKind::Merge => "Wants to merge",
+        ApprovalKind::Step => "Wants to run a command",
+        ApprovalKind::Secret => "Wants to use secrets",
+        ApprovalKind::Skill => "Wants to change shared skills and rules",
+        ApprovalKind::Room => "Wants to open a mail room",
+        ApprovalKind::Tag => "Wants to add a tag",
+        ApprovalKind::Note => "Wants to change your note",
     }
 }
 
 pub(super) fn row(db: &Db, viewer: &Viewer, now: i64, a: &Approval) -> ApprovalRow {
-    let (subject, more) = a.subject.split_once('\n').unwrap_or((&a.subject, ""));
+    let expires = (a.state == ApprovalState::Pending && !a.is_lasting()).then_some(a.expires_at);
+    let lapsed = a.state == ApprovalState::Expired && a.expires_at <= now;
+    let at = a
+        .decided_at
+        .unwrap_or(if lapsed { a.expires_at } else { a.created_at });
+    let may_decide = viewer
+        .0
+        .as_ref()
+        .is_some_and(|by| db.may_decide_approval(by, a));
     let answer = a.decided_by.as_ref().map(|who| match &a.note {
         Some(note) => format!("{who}: {note}"),
         None => who.clone(),
@@ -202,21 +333,28 @@ pub(super) fn row(db: &Db, viewer: &Viewer, now: i64, a: &Approval) -> ApprovalR
     ApprovalRow {
         id: a.id,
         what: a.what(),
-        subject: subject.to_string(),
-        more: (!more.trim().is_empty()).then(|| more.to_string()),
+        subject: Subject::of(a),
+        ask: a.subject.trim_end().to_string(),
         details: a.details.clone(),
+        project_mark: side::Mark::of(&a.project),
         project: a.project.clone(),
         session: a.session.clone(),
         kind: a.kind.as_str(),
-        does: super::inbox::kind_of(a.kind).unwrap_or(a.kind.as_str()),
-        badge: badge(a.state),
-        asked_by: view::Who::new(a.asked_by.clone()),
-        when: view::ago(now, a.decided_at.unwrap_or(a.created_at)),
+        heading: heading(a.kind),
+        state: a.state,
+        mark: mark(a.state),
+        ground: match a.state {
+            ApprovalState::Pending if !may_decide => "over",
+            state => mark(state).class,
+        },
+        asked_by: asker(db, a),
+        asked: view::ago(now, a.created_at),
+        when: view::ago(now, at),
+        at,
+        order: order(a),
+        left: expires.map(|at| Left::of(now, at)),
         answer,
-        may_decide: viewer
-            .0
-            .as_ref()
-            .is_some_and(|by| db.may_decide_approval(by, a)),
+        may_decide,
         decider: match a.kind {
             ag_core::server::db::ApprovalKind::Secret
             | ag_core::server::db::ApprovalKind::Skill
@@ -231,6 +369,15 @@ pub(super) fn row(db: &Db, viewer: &Viewer, now: i64, a: &Approval) -> ApprovalR
         tag: tag_card(db, now, a),
         note: None,
     }
+}
+
+fn order(a: &Approval) -> (i64, std::cmp::Reverse<i64>) {
+    let expires = if a.is_lasting() {
+        i64::MAX
+    } else {
+        a.expires_at
+    };
+    (expires, std::cmp::Reverse(a.id))
 }
 
 // The diff of a proposed note change, for its person alone.
@@ -365,38 +512,174 @@ fn rules_rows(app: &App, viewer: &Viewer) -> ag_core::Result<Vec<RulesRow>> {
         .collect()
 }
 
-pub(super) async fn page(State(app): Shared, viewer: Viewer) -> Response {
-    blocking(move || render_page(&app, &viewer, None)).await
+pub(super) async fn page(
+    State(app): Shared,
+    viewer: Viewer,
+    Query(asked): Query<Asked>,
+) -> Response {
+    let sight = Sight::of(asked, None);
+    blocking(move || render_page(&app, &viewer, sight)).await
 }
 
-fn render_page(app: &App, viewer: &Viewer, error: Option<String>) -> Response {
-    super::side::load();
-    let (open, mut answered) = match rows(app, viewer, None) {
-        Ok(found) => found,
-        Err(e) => return app.fail_error(&e),
+pub(super) async fn one(
+    State(app): Shared,
+    viewer: Viewer,
+    Path(id): Path<i64>,
+    Query(asked): Query<Asked>,
+) -> Response {
+    let sight = Sight::of(asked, Some(id));
+    blocking(move || render_page(&app, &viewer, sight)).await
+}
+
+pub(super) async fn rules(State(app): Shared, viewer: Viewer) -> Response {
+    let sight = Sight {
+        tab: Tab::Rules,
+        ..Sight::default()
     };
-    let rules = match rules_rows(app, viewer) {
-        Ok(found) => found,
-        Err(e) => return app.fail_error(&e),
+    blocking(move || render_page(&app, &viewer, sight)).await
+}
+
+impl Sight {
+    fn of(asked: Asked, id: Option<i64>) -> Sight {
+        Sight {
+            tab: match asked.show.as_str() {
+                "answered" => Tab::Answered,
+                _ => Tab::Waiting,
+            },
+            id,
+            answered: asked.answered,
+            error: None,
+        }
+    }
+}
+
+// A question that the viewer sees, however old it is.
+fn seen(db: &Db, reach: &Reach, viewer: &Viewer, id: i64) -> ag_core::Result<Option<Approval>> {
+    match db.approval(id) {
+        Ok(a) => Ok(Some(a).filter(|a| {
+            reach.can(&a.project, Level::Read)
+                && super::api::approvals::may_see(db, viewer.0.as_ref(), a)
+        })),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+// How a question that was just answered stands, in words.
+pub(super) fn answer_given(app: &App, viewer: &Viewer, id: i64) -> ag_core::Result<Option<String>> {
+    let reach = app.reach(viewer)?;
+    let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
+    let found = seen(&db, &reach, viewer, id)?;
+    Ok(found.map(|a| format!("#{id} is {}: {}", mark(a.state).word, Subject::of(&a).title)))
+}
+
+// One question in full, with its note change.
+pub(super) fn in_full(app: &App, viewer: &Viewer, id: i64) -> ag_core::Result<Option<ApprovalRow>> {
+    let reach = app.reach(viewer)?;
+    let found = {
+        let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
+        seen(&db, &reach, viewer, id)?.map(|a| row(&db, viewer, view::now(), &a))
     };
-    // A question that waits shows in full who asks it.
-    view::tell_apart(answered.iter_mut().map(|a| &mut a.asked_by));
+    Ok(found.map(|mut row| {
+        if row.kind == "note" && row.state == ApprovalState::Pending {
+            row.note = note_change(app, viewer, id);
+        }
+        row
+    }))
+}
+
+// The list of a tab: what waits for the viewer, what waits for others and
+// what was answered.
+fn groups(tab: Tab, open: Vec<ApprovalRow>, answered: Vec<ApprovalRow>, now: i64) -> Vec<Group> {
+    let mut groups = Vec::new();
+    let mut add = |id, title, mut rows: Vec<ApprovalRow>| {
+        if !rows.is_empty() {
+            view::tell_apart(rows.iter_mut().map(|r| &mut r.asked_by));
+            groups.push(Group { id, title, rows });
+        }
+    };
+    if tab == Tab::Waiting {
+        let (mut mine, mut theirs): (Vec<_>, Vec<_>) = open.into_iter().partition(|r| r.may_decide);
+        mine.sort_by_key(|r| r.order);
+        theirs.sort_by_key(|r| r.order);
+        add("open", "Waiting for your yes", mine);
+        add("others", "For someone else to answer", theirs);
+    }
+    let lately = |r: &ApprovalRow| {
+        tab == Tab::Answered || r.state == ApprovalState::Approved || now - r.at < LATELY
+    };
+    let mut answered: Vec<_> = answered.into_iter().filter(lately).collect();
+    answered.sort_by_key(|r| std::cmp::Reverse(r.at));
+    add("answered", "Answered lately", answered);
+    groups
+}
+
+fn render_page(app: &App, viewer: &Viewer, sight: Sight) -> Response {
+    side::load();
+    match lay_out(app, viewer, sight) {
+        Ok(page) => page,
+        Err(e) => app.fail_error(&e),
+    }
+}
+
+fn lay_out(app: &App, viewer: &Viewer, sight: Sight) -> ag_core::Result<Response> {
+    let (open, answered) = rows(app, viewer, None)?;
     let waiting = open.iter().filter(|r| r.may_decide).count();
+    let groups = match sight.tab {
+        Tab::Rules => Vec::new(),
+        tab => groups(tab, open, answered, view::now()),
+    };
+    let first = groups
+        .iter()
+        .filter(|g| sight.tab == Tab::Answered || g.id != "answered")
+        .find_map(|g| g.rows.first());
+    let shown = match sight.id.or(first.map(|r| r.id)) {
+        Some(id) => in_full(app, viewer, id)?,
+        None => None,
+    };
+    let missing = sight.id.filter(|_| shown.is_none());
+    let refused = sight.error.is_some();
     let layout = Layout::new("Approvals", vec![home_crumb(), Crumb::here("Approvals")])
         .with_badge(waiting)
         .with_section("approvals")
         .headed();
     let mut response = render(ApprovalsPage {
         layout,
-        open,
-        answered,
-        rules,
-        error: error.clone(),
+        split_script: &crate::assets::SPLIT_JS.href,
+        tab: sight.tab,
+        waiting,
+        groups: &groups,
+        open: shown.as_ref(),
+        reading: sight.id.is_some(),
+        missing,
+        answered: match sight.answered {
+            Some(id) => answer_given(app, viewer, id)?,
+            None => None,
+        },
+        rules: match sight.tab {
+            Tab::Rules => rules_rows(app, viewer)?,
+            _ => Vec::new(),
+        },
+        error: sight.error,
     });
-    if error.is_some() {
+    if refused {
         *response.status_mut() = StatusCode::CONFLICT;
+    } else if missing.is_some() {
+        *response.status_mut() = StatusCode::NOT_FOUND;
     }
-    response
+    Ok(response)
+}
+
+// The questions that the viewer may decide, in the order of the page.
+fn queue(app: &App, viewer: &Viewer) -> ag_core::Result<Vec<i64>> {
+    let Some(by) = &viewer.0 else {
+        return Ok(Vec::new());
+    };
+    let reach = app.reach(viewer)?;
+    let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
+    let mut found = to_decide(&db, &reach, by)?;
+    found.sort_by_key(order);
+    Ok(found.iter().map(|a| a.id).collect())
 }
 
 pub(super) async fn decide(
@@ -442,9 +725,27 @@ pub(super) async fn decide(
                 .filter(|a| super::api::approvals::may_see(&db, Some(&actor), a))
         };
         let kind = question.as_ref().map(|a| a.kind);
+        // The answer is to the question as it stood on the person's page.
+        let now = question.as_ref().map(|a| a.state.as_str()).unwrap_or("gone");
+        let moved = !input.seen.is_empty() && input.seen != now;
+        let in_inbox = input.from == "inbox";
+        let next = match in_inbox {
+            true => inbox::after(&app, &viewer, id).map(|key| match key {
+                Some(key) => format!("{}&", inbox::address(&key)),
+                None => "/?".to_string(),
+            }),
+            false => queue(&app, &viewer).map(|all| match split::after(&all, &id) {
+                Some(next) => format!("{}?", href(next)),
+                None => "/approvals?".to_string(),
+            }),
+        };
         let tag_question = question.filter(|a| a.kind == ag_core::server::db::ApprovalKind::Tag);
         let to = input.to.trim().trim_start_matches('#').to_string();
-        let decided = if kind == Some(ag_core::server::db::ApprovalKind::Note) {
+        let decided = if moved {
+            Err(ag_core::Error::conflict(format!(
+                "approval {id} is {now} now, so your answer did not count"
+            )))
+        } else if kind == Some(ag_core::server::db::ApprovalKind::Note) {
             if always || action == "alias" || action == "rename" {
                 Err(ag_core::Error::invalid(
                     "a proposed note change is accepted or declined",
@@ -503,11 +804,33 @@ pub(super) async fn decide(
             }
         };
         match decided {
-            Ok(_) => Redirect::to(&format!("/approvals#a{id}")).into_response(),
+            Ok(_) => {
+                // The answer counts, so a list that cannot be read is no
+                // failure of it.
+                let next = next.unwrap_or_else(|_| match in_inbox {
+                    true => "/?".to_string(),
+                    false => "/approvals?".to_string(),
+                });
+                Redirect::to(&format!("{next}answered={id}")).into_response()
+            }
             // A question that was answered or lapsed meanwhile shows the
             // page again with why; anything else is an error page.
             Err(e) if matches!(e.kind(), ErrorKind::Conflict | ErrorKind::Invalid) => {
-                render_page(&app, &viewer, Some(super::shown(&app.home, &e.to_string())))
+                let error = Some(super::shown(&app.home, &e.to_string()));
+                if in_inbox {
+                    let sight = super::docs::Sight {
+                        on: Some(inbox::approval_key(id)),
+                        error,
+                        ..Default::default()
+                    };
+                    return super::docs::render_index(&app, &viewer, sight);
+                }
+                let sight = Sight {
+                    id: Some(id),
+                    error,
+                    ..Sight::default()
+                };
+                render_page(&app, &viewer, sight)
             }
             Err(e) if e.kind() == ErrorKind::Permission => {
                 app.fail(StatusCode::FORBIDDEN, &e.to_string())
@@ -575,9 +898,14 @@ pub(super) async fn set_rules(
             db.set_approval_rules(&actor, &project, &rules)
         };
         match set {
-            Ok(_) => Redirect::to(&format!("/approvals#rules-{project}")).into_response(),
+            Ok(_) => Redirect::to(&format!("/approvals/rules#rules-{project}")).into_response(),
             Err(e) if e.kind() == ErrorKind::Invalid => {
-                render_page(&app, &viewer, Some(super::shown(&app.home, &e.to_string())))
+                let sight = Sight {
+                    tab: Tab::Rules,
+                    error: Some(super::shown(&app.home, &e.to_string())),
+                    ..Sight::default()
+                };
+                render_page(&app, &viewer, sight)
             }
             Err(e) if e.kind() == ErrorKind::Permission => {
                 app.fail(StatusCode::FORBIDDEN, &e.to_string())

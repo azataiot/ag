@@ -4,12 +4,15 @@
 // all read it here, so they agree. A source that cannot be read is named,
 // since an empty list says that nothing waits.
 
+use super::approvals::{ApprovalRow, Subject};
 use super::docs::Entry;
 use super::mail::Waiting;
+use super::side::Mark;
+use super::split::{self, Left};
 use super::{App, Unindexed, Viewer, approvals, mail};
 use crate::view::{self, Ago, Also};
 use ag_core::search::{Catalog, Listing, Unread};
-use ag_core::server::db::{Approval, ApprovalKind};
+use ag_core::server::db::Approval;
 use ag_core::{Error, docs};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,18 +42,18 @@ enum What {
 // their counts add up to the whole.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ask {
-    Permission,
+    Approval,
     Question,
     Review,
     Mail,
 }
 
 impl Ask {
-    pub(super) const ALL: [Ask; 4] = [Ask::Permission, Ask::Question, Ask::Review, Ask::Mail];
+    pub(super) const ALL: [Ask; 4] = [Ask::Approval, Ask::Question, Ask::Review, Ask::Mail];
 
     pub(super) fn word(self) -> &'static str {
         match self {
-            Ask::Permission => "permission",
+            Ask::Approval => "approval",
             Ask::Question => "question",
             Ask::Review => "review",
             Ask::Mail => "mail",
@@ -59,7 +62,7 @@ impl Ask {
 
     pub(super) fn one(self) -> &'static str {
         match self {
-            Ask::Permission => "Permission",
+            Ask::Approval => "Approval",
             Ask::Question => "Question",
             Ask::Review => "Review",
             Ask::Mail => "Mail",
@@ -68,19 +71,10 @@ impl Ask {
 
     pub(super) fn many(self) -> &'static str {
         match self {
-            Ask::Permission => "Permissions",
+            Ask::Approval => "Approvals",
             Ask::Question => "Questions",
             Ask::Review => "Reviews",
             Ask::Mail => "Mail",
-        }
-    }
-
-    // What the row's button says.
-    pub(super) fn action(self) -> &'static str {
-        match self {
-            Ask::Permission | Ask::Mail => "Open",
-            Ask::Question => "Answer",
-            Ask::Review => "Review",
         }
     }
 }
@@ -88,15 +82,67 @@ impl Ask {
 // One row of the start page.
 pub(super) struct Need {
     pub(super) ask: Ask,
+    // The name of the item in the address of the page, and that address.
+    pub(super) key: String,
     pub(super) href: String,
-    pub(super) title: String,
-    // Where it comes from, from the project down.
+    // The page of its own that a doc or a mail has.
+    pub(super) page: Option<String>,
+    pub(super) icon: &'static str,
+    pub(super) subject: Subject,
+    pub(super) project: String,
+    pub(super) mark: Mark,
+    // The rest of where it comes from.
     pub(super) from: Vec<String>,
     pub(super) when: Ago,
     // How long it still waits, when it does not wait for ever.
-    pub(super) left: Option<String>,
+    pub(super) left: Option<Left>,
     // Links of their own under the row.
     pub(super) also: Vec<Also>,
+}
+
+// The start of a doc or a mail, for the pane beside the list. It is read and
+// answered on its own page.
+pub(super) struct Preview {
+    pub(super) need: Need,
+    pub(super) page: String,
+    pub(super) action: &'static str,
+    // The questions in it, when all of them wait.
+    pub(super) questions: Vec<Question>,
+    pub(super) html: String,
+    pub(super) more: bool,
+}
+
+pub(super) struct Question {
+    pub(super) prompt: String,
+    pub(super) options: String,
+}
+
+// What the pane shows: a question to answer here, or the start of an item.
+pub(super) enum Pane {
+    Approval(Box<ApprovalRow>),
+    Preview(Box<Preview>),
+}
+
+// How much of a text the pane shows, in letters.
+const START: usize = 1200;
+
+pub(super) fn approval_key(id: i64) -> String {
+    format!("a{id}")
+}
+
+// Where an item is open beside the list.
+pub(super) fn address(key: &str) -> String {
+    format!("/?on={}", super::query_value(key))
+}
+
+impl Need {
+    // The color of its tile: what lapses without an answer stands out.
+    pub(super) fn ground(&self) -> &'static str {
+        match self.ask {
+            Ask::Approval => "attn",
+            _ => "",
+        }
+    }
 }
 
 pub(super) struct Item {
@@ -123,6 +169,14 @@ impl Item {
             what,
             mail: Vec::new(),
             unsure: false,
+        }
+    }
+
+    pub(super) fn key(&self) -> String {
+        match &self.what {
+            What::Doc(d) => d.href().trim_start_matches('/').to_string(),
+            What::Approval(a, _) => approval_key(a.id),
+            What::Mail(m) => format!("m{}", m.thread),
         }
     }
 
@@ -180,15 +234,30 @@ impl Item {
             })
             .collect();
         let several = |n: i64| (n > 1).then(|| format!("{n} questions"));
+        let named = |title: &str| Subject {
+            title: title.to_string(),
+            line: None,
+            exact: false,
+        };
+        let key = self.key();
+        let href = address(&key);
         match &self.what {
             What::Doc(d) => Need {
                 ask: match d.waiting {
                     0 => Ask::Review,
                     _ => Ask::Question,
                 },
-                href: d.href(),
-                title: d.title.clone(),
-                from: [d.context(), view::kind(&d.kind).label]
+                key,
+                href,
+                page: Some(d.href()),
+                icon: match d.waiting {
+                    0 => "doc",
+                    _ => "question",
+                },
+                subject: named(&d.title),
+                mark: Mark::of(&d.context()),
+                project: d.context(),
+                from: [view::kind(&d.kind).label]
                     .into_iter()
                     .chain(several(d.waiting as i64))
                     .collect(),
@@ -197,21 +266,17 @@ impl Item {
                 also,
             },
             What::Approval(a, name) => Need {
-                ask: Ask::Permission,
-                href: format!("/approvals#a{}", a.id),
-                title: a.subject.lines().next().unwrap_or_default().to_string(),
-                from: [a.project.clone()]
-                    .into_iter()
-                    .chain(kind_of(a.kind).map(str::to_string))
-                    .chain(match a.subject.trim_end().lines().count() {
-                        0 | 1 => None,
-                        2 => Some("1 more line".to_string()),
-                        n => Some(format!("{} more lines", n - 1)),
-                    })
-                    .chain([format!("asked by {}", name.shown)])
-                    .collect(),
+                ask: Ask::Approval,
+                key,
+                href,
+                page: None,
+                icon: a.kind.as_str(),
+                subject: Subject::of(a),
+                mark: Mark::of(&a.project),
+                project: a.project.clone(),
+                from: vec![format!("asked by {}", name.shown)],
                 when: view::ago(now, a.created_at),
-                left: self.expires().map(|at| left(at - now)),
+                left: self.expires().map(|at| Left::of(now, at)),
                 also,
             },
             What::Mail(m) => Need {
@@ -219,17 +284,21 @@ impl Item {
                     0 => Ask::Mail,
                     _ => Ask::Question,
                 },
-                href: m.href(),
-                title: m.subject.clone(),
-                from: [
-                    m.project.clone(),
-                    m.room.clone(),
-                    format!("from {}", m.author),
-                ]
-                .into_iter()
-                .chain(several(m.questions))
-                .chain((m.questions == 0 && m.task).then(|| "a task for you".to_string()))
-                .collect(),
+                key,
+                href,
+                page: Some(m.href()),
+                icon: match m.questions {
+                    0 => "mail",
+                    _ => "question",
+                },
+                subject: named(&m.subject),
+                mark: Mark::of(&m.project),
+                project: m.project.clone(),
+                from: [m.room.clone(), format!("from {}", m.author)]
+                    .into_iter()
+                    .chain(several(m.questions))
+                    .chain((m.questions == 0 && m.task).then(|| "a task for you".to_string()))
+                    .collect(),
                 when: view::ago(now, m.at),
                 left: None,
                 also,
@@ -238,25 +307,81 @@ impl Item {
     }
 }
 
-// What a yes does, where the subject alone does not say it: the name of a
-// secrets layer, a room, a tag or a note, or a merge by its command.
-pub(super) fn kind_of(kind: ApprovalKind) -> Option<&'static str> {
-    match kind {
-        ApprovalKind::Secret => Some("use of secrets"),
-        ApprovalKind::Merge => Some("merge"),
-        ApprovalKind::Step => None,
-        ApprovalKind::Skill => Some("shared skills and rules"),
-        ApprovalKind::Room => Some("new mail room"),
-        ApprovalKind::Tag => Some("new tag"),
-        ApprovalKind::Note => Some("note"),
-    }
+// The parts of the list, in its order: what expires soon, the rest, and the
+// docs that nobody wrote to lately.
+pub(super) fn parts(items: &[Item], now: i64) -> [Vec<&Item>; 3] {
+    let (still, rest): (Vec<&Item>, Vec<&Item>) = items.iter().partition(|i| i.folds(now));
+    let (soon, rest) = rest.into_iter().partition(|i| i.is_soon(now));
+    [soon, rest, still]
 }
 
-fn left(seconds: i64) -> String {
-    match seconds {
-        s if s < 60 => "under 1 min left".to_string(),
-        s if s < 3600 => format!("{} min left", s / 60),
-        s => format!("{} h left", s / 3600),
+// What opens after an answer to this approval.
+pub(super) fn after(app: &App, viewer: &Viewer, id: i64) -> ag_core::Result<Option<String>> {
+    let inbox = find(app, viewer)?;
+    let [soon, rest, _] = parts(&inbox.items, view::now());
+    let keys: Vec<String> = soon.iter().chain(&rest).map(|i| i.key()).collect();
+    Ok(split::after(&keys, &approval_key(id)))
+}
+
+// The item of a key in full, or none when there is nothing to show of it. An
+// approval shows how it stands after it stopped waiting.
+pub(super) fn pane(
+    app: &App,
+    viewer: &Viewer,
+    inbox: &Inbox,
+    key: &str,
+) -> ag_core::Result<Option<Pane>> {
+    if let Some(id) = key.strip_prefix('a').and_then(|id| id.parse().ok()) {
+        let found = approvals::in_full(app, viewer, id)?;
+        return Ok(found.map(|row| Pane::Approval(Box::new(row))));
+    }
+    let item = inbox.items.iter().find(|i| i.key() == key);
+    Ok(item
+        .and_then(|i| i.preview(app))
+        .map(|p| Pane::Preview(Box::new(p))))
+}
+
+impl Item {
+    fn preview(&self, app: &App) -> Option<Preview> {
+        let (text, waiting) = match &self.what {
+            What::Approval(..) => return None,
+            What::Doc(d) => (d.text(app), d.waiting),
+            What::Mail(m) => (Ok(m.body.clone()), m.questions as usize),
+        };
+        let need = self.need(view::now());
+        let page = need.page.clone()?;
+        let action = match (&self.what, need.ask) {
+            (What::Doc(_), Ask::Question) => "Answer in the doc",
+            (What::Doc(_), _) => "Review the doc",
+            (_, Ask::Question) => "Answer in Mail",
+            _ => "Open in Mail",
+        };
+        // The list names a doc that cannot be read, so the pane has no more
+        // to say about it than its button.
+        let text = text.unwrap_or_default();
+        let asked = docs::document_questions(&text).blocks;
+        let questions = asked
+            .iter()
+            .filter(|_| asked.len() == waiting)
+            .map(|q| Question {
+                prompt: q.prompt.clone(),
+                options: q
+                    .options
+                    .iter()
+                    .map(|o| o.label.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            })
+            .collect();
+        let (html, more) = docs::render_start(&text, START);
+        Some(Preview {
+            need,
+            page,
+            action,
+            questions,
+            html,
+            more,
+        })
     }
 }
 

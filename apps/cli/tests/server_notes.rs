@@ -614,7 +614,7 @@ fn an_agent_proposes_and_its_person_accepts_or_declines() {
     );
     let shown = ok(&sb.az("dev", &cwd, &["note", "proposal", &revision.to_string()]));
     assert!(shown.contains("[-soon.-]{+today.+}"), "{shown}");
-    let page = server.get("/approvals").1;
+    let page = server.get(&format!("/approvals/{approval}")).1;
     assert!(page.contains("<del>soon.</del><ins>today.</ins>"), "{page}");
     assert!(page.contains("Edit, then accept"), "{page}");
     let via_approvals = ok(&sb.az(

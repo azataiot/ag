@@ -180,8 +180,8 @@ impl Parts<'_> {
             .and_then(|all| all.iter().find(|a| a.session == session.id));
         if let Some(a) = asks {
             return Reason {
-                text: format!("waits for a yes: {}", a.subject),
-                href: Some(format!("/approvals#a{}", a.id)),
+                text: format!("waits for a yes: {}", a.subject.title),
+                href: Some(super::approvals::href(a.id)),
             };
         }
         let text = match (note, self.approvals) {

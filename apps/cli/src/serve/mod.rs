@@ -23,6 +23,7 @@ mod settings;
 pub(crate) mod side;
 mod sign_in;
 mod skills;
+mod split;
 mod tags_page;
 mod tasks;
 pub(crate) mod vault_pages;
@@ -121,7 +122,9 @@ pub(crate) fn serve(
             .route("/feedback/{id}/{action}", post(agent_feedback::change))
             .route("/tags", get(tags_page::page))
             .route("/approvals", get(approvals::page))
+            .route("/approvals/rules", get(approvals::rules))
             .route("/approvals/rules/{project}", post(approvals::set_rules))
+            .route("/approvals/{id}", get(approvals::one))
             .route("/approvals/{id}/{action}", post(approvals::decide))
             .route("/notifications", get(notifications::page))
             .route("/notifications/settings", post(notifications::save))
