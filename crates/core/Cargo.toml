@@ -9,6 +9,7 @@ publish.workspace = true
 ag-skillcheck.workspace = true
 age = "0.13.0"
 base64 = "0.23.1"
+flate2 = "1.1.11"
 getrandom = "0.4"
 jsonschema = { version = "0.64.1", default-features = false }
 libc = "0.2.191"
@@ -17,10 +18,11 @@ percent-encoding = "2.3.2"
 pulldown-cmark = "0.13.6"
 pulldown-cmark-escape = "0.11.0"
 regex = "1.13.2"
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["backup", "bundled"] }
 serde.workspace = true
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 shlex = "2.0.1"
+sha1 = "0.11.0"
 sha2 = "0.11.3"
 signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
 similar = { version = "3.2.1", features = ["inline"] }

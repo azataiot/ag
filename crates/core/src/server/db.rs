@@ -67,11 +67,12 @@ use super::actor::{self, Actor, AgentSeat};
 use super::token::{self, Kind};
 use crate::{Error, Result};
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-const VERSION: i64 = 22;
+pub(super) const VERSION: i64 = 22;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -900,11 +901,37 @@ fn like_clause(words: usize, columns: &[&str]) -> String {
         .join(" AND ")
 }
 
+// An empty database as ag made it at `version`.
+pub(super) fn fresh(version: i64) -> Result<Connection> {
+    let conn = Connection::open_in_memory().map_err(sql)?;
+    for (step, _) in STEPS.iter().zip(0..version) {
+        conn.execute_batch(step).map_err(sql)?;
+    }
+    Ok(conn)
+}
+
+// Each column of each table, as the table's name and its own.
+pub(super) fn columns(conn: &Connection) -> Result<BTreeSet<(String, String)>> {
+    conn.prepare(
+        "SELECT t.name, c.name FROM sqlite_master t, pragma_table_info(t.name) c
+         WHERE t.type = 'table'",
+    )
+    .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+    .map_err(sql)
+}
+
 impl Db {
     pub fn open(path: &Path) -> Result<Db> {
         let conn = Connection::open(path).map_err(sql)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(sql)?;
+        // The number of the version does not say it alone, since another ag
+        // may have given that number to another step.
+        if super::history::is_marked(&conn)? {
+            return Err(Error::new(
+                "the server database holds the history, and this ag still writes it to git: update ag",
+            ));
+        }
         conn.pragma_update(None, "foreign_keys", "ON")
             .map_err(sql)?;
         conn.pragma_update(None, "journal_mode", "WAL")

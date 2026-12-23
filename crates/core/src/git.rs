@@ -77,6 +77,25 @@ fn output_offline(dir: &Path, args: &[&str]) -> Result<Output> {
     )
 }
 
+// A git that reads the history of `dir` exactly as it was written, for a
+// caller that talks to it over pipes: no replaced objects, no network, and no
+// lock or index that git would refresh by the way.
+pub(crate) fn reader(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = git();
+    cmd.arg("-C")
+        .arg(dir)
+        // Git otherwise maps a whole pack of the history into memory.
+        .args(["-c", "core.packedGitWindowSize=8m"])
+        .args(["-c", "core.packedGitLimit=32m"])
+        .args(["-c", "core.deltaBaseCacheLimit=16m"])
+        .args(args)
+        .env("GIT_DIR", dir.join(".git"))
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    cmd
+}
+
 pub fn run_offline(dir: &Path, args: &[&str]) -> Result<String> {
     stdout_of(dir, args, output_offline(dir, args)?)
 }
