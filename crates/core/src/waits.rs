@@ -12,7 +12,8 @@
 //
 // All of it is best effort: where the folder takes no file, nobody is known
 // to wait, and a block ends with the turn or the next prompt. A hook that
-// does not get the lock in time cannot know who waits, so it ends no block.
+// does not get the lock in time, or cannot list the files, does not know who
+// waits, so it ends no block.
 // Only the last process to leave says so without the lock: no hook comes after
 // it, and a process that comes later takes a higher number.
 
@@ -132,7 +133,7 @@ impl Waits {
 
     /// Changes who waits, with nothing to tell.
     pub fn note(&self, change: impl FnOnce(&Held)) {
-        self.turn(change, |_, ()| None);
+        self.turn(change, |_, ()| Ok(None));
     }
 
     /// A notification says that the session is blocked, and why.
@@ -142,7 +143,7 @@ impl Waits {
             held.put(TOLD, note);
         };
         let block = || ("blocked", Some(note.to_string()));
-        self.turn(change, |_, ()| Some(block()))
+        self.turn(change, |_, ()| Ok(Some(block())))
             .unwrap_or_else(|| Report {
                 state: "blocked",
                 note: Some(note.to_string()),
@@ -157,14 +158,15 @@ impl Waits {
             change(held);
             held.put(HERE, state);
         };
-        self.turn(change, |held, ()| Some(held.all(state)))
+        self.turn(change, |held, ()| held.all(state).map(Some))
     }
 
     /// The process goes on. That is only worth a report when it ends a
     /// block, which `change` says it can.
     pub fn goes_on(&self, change: impl FnOnce(&Held) -> bool) -> Option<Report> {
         self.turn(change, |held, ends| {
-            (ends && held.told() && held.unblock()).then_some(("working", None))
+            let ends = ends && held.told()? && held.unblock()?;
+            Ok(ends.then_some(("working", None)))
         })
     }
 
@@ -173,8 +175,10 @@ impl Waits {
     pub fn dialog_answered(&self) -> Option<Report> {
         let change = |held: &Held| held.dialog_closed();
         self.turn(change, |held, ends| {
-            let ends = ends && held.told() && held.unblock();
-            ends.then(|| held.all(held.does()))
+            if ends && held.told()? && held.unblock()? {
+                return held.all(held.does()).map(Some);
+            }
+            Ok(None)
         })
     }
 
@@ -187,7 +191,7 @@ impl Waits {
         held.leave();
         let (state, note) = match held.others() {
             Ok(None) => ("gone", None),
-            Ok(Some(state)) if !matches!(lock, Lock::Busy) => held.all(state),
+            Ok(Some(state)) if !matches!(lock, Lock::Busy) => held.all(state).ok()?,
             // Another process has the session, or it is not known whether one
             // has.
             _ => return None,
@@ -198,7 +202,7 @@ impl Waits {
     fn turn<T>(
         &self,
         change: impl FnOnce(&Held) -> T,
-        decide: impl FnOnce(&Held, T) -> Option<State>,
+        decide: impl FnOnce(&Held, T) -> std::io::Result<Option<State>>,
     ) -> Option<Report> {
         let session = self.session.as_ref();
         let held = Held { session };
@@ -207,7 +211,7 @@ impl Waits {
         if matches!(lock, Lock::Busy) {
             return None;
         }
-        let (state, note) = decide(&held, changed)?;
+        let (state, note) = decide(&held, changed).ok()??;
         self.report(lock, state, note)
     }
 
@@ -296,14 +300,14 @@ impl Held<'_> {
 
     // The state of the session when this process is in `own`: blocked while an
     // agent of any process waits, and at work while any process is.
-    fn all(&self, own: &'static str) -> State {
-        if !self.unblock() {
-            return ("blocked", self.why());
+    fn all(&self, own: &'static str) -> std::io::Result<State> {
+        if !self.unblock()? {
+            return Ok(("blocked", self.why()));
         }
-        match self.others() {
-            Ok(Some("working")) => ("working", None),
+        Ok(match self.others()? {
+            Some("working") => ("working", None),
             _ => (own, None),
-        }
+        })
     }
 
     fn does(&self) -> &'static str {
@@ -312,7 +316,7 @@ impl Held<'_> {
 
     fn why(&self) -> Option<String> {
         let folder = &self.session?.folder;
-        let live = self.live();
+        let live = self.scan().ok()?;
         let told = live.iter().filter(|m| m.mark == TOLD);
         let last = told.max_by_key(|m| m.at)?;
         std::fs::read_to_string(folder.join(&last.name))
@@ -320,16 +324,16 @@ impl Held<'_> {
             .filter(|note| !note.is_empty())
     }
 
-    fn told(&self) -> bool {
-        self.live().iter().any(|m| m.mark == TOLD)
+    fn told(&self) -> std::io::Result<bool> {
+        Ok(self.scan()?.iter().any(|m| m.mark == TOLD))
     }
 
     // Whether the session is not blocked, now that an agent has its answer.
-    fn unblock(&self) -> bool {
-        let live = self.live();
+    fn unblock(&self) -> std::io::Result<bool> {
+        let live = self.scan()?;
         let told = live.iter().any(|m| m.mark == TOLD);
         if told && live.iter().any(|m| m.mark.starts_with("waits.")) {
-            return false;
+            return Ok(false);
         }
         // The server was told once for all processes.
         if let Some(s) = self.session {
@@ -337,7 +341,7 @@ impl Held<'_> {
                 let _ = std::fs::remove_file(s.folder.join(&mark.name));
             }
         }
-        true
+        Ok(true)
     }
 
     // What the other processes of the session do, when there are any. One that
@@ -387,10 +391,6 @@ impl Held<'_> {
             }
         }
         found
-    }
-
-    fn live(&self) -> Vec<Mark> {
-        self.scan().unwrap_or_default()
     }
 
     // The marks of the processes that are there.

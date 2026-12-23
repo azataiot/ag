@@ -1420,11 +1420,7 @@ fn hooked(
             tell(remote, waits.leave(), at)?;
             return Ok(Vec::new());
         }
-        HookEvent::SessionStart => waits.note(|held| {
-            held.sweep();
-            held.here();
-        }),
-        HookEvent::Stop => {}
+        HookEvent::SessionStart | HookEvent::Stop => {}
     }
     // A session with no name in the project reads no mail there, and has a
     // state all the same.
@@ -1438,7 +1434,8 @@ fn hooked(
         return lines;
     }
     let hurried = step();
-    // After the mail, so that none of it wakes an agent that just got it.
+    // After the mail, so that none of it wakes an agent that just got it, and
+    // so that the mail does not wait for the files.
     let report = match event {
         HookEvent::Stop => {
             let stops = |held: &Held| {
@@ -1450,8 +1447,14 @@ fn hooked(
             // New mail keeps the agent going.
             waits.free(if mail { "working" } else { "idle" }, stops)
         }
-        _ if starts(input) => waits.free("idle", |_| {}),
-        _ => None,
+        _ if starts(input) => waits.free("idle", |held| held.sweep()),
+        _ => {
+            waits.note(|held| {
+                held.sweep();
+                held.here();
+            });
+            None
+        }
     };
     if mail {
         if let Err(e) = tell(&hurried, report, at) {

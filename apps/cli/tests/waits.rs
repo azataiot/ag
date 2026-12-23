@@ -242,9 +242,9 @@ fn forward(request: &str, own: &str, to: &str) -> Vec<u8> {
     answer
 }
 
-// An address of the server that gives the inbox only after a while, and says
-// when it was asked for.
-fn slow_inbox(server: &str, wait: Duration) -> (String, Receiver<()>) {
+// An address of the server that holds back its answer to one kind of request,
+// and says when it was asked.
+fn slow(server: &str, kind: &'static str, wait: Duration) -> (String, Receiver<()>) {
     let to = server.trim_start_matches("http://").to_string();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let own = listener.local_addr().unwrap().to_string();
@@ -255,7 +255,7 @@ fn slow_inbox(server: &str, wait: Duration) -> (String, Receiver<()>) {
             let mut client = client.unwrap();
             let request = whole_request(&mut client);
             let answer = forward(&request, &own, &to);
-            if request.lines().next().unwrap().contains("/mail?") {
+            if request.lines().next().unwrap().contains(kind) {
                 tell.send(()).unwrap();
                 std::thread::sleep(wait);
             }
@@ -817,21 +817,22 @@ fn mail_reaches_the_agent_when_its_state_does_not_reach_the_server() {
     }
 }
 
-// The mail comes when the hook has little time left, and then another hook
-// holds the files. Claude Code stops a hook after 15 s and drops its output.
-fn late_mail(event: &str) {
+// The mail comes when the hook has little time left, and another hook holds
+// the files. Claude Code stops a hook after 15 s and drops its output.
+fn late_mail(event: &str, kind: &'static str, held_before: bool) {
     let s = Session::new();
     s.prompt("go");
     s.gets_mail();
     let late = Duration::from_millis(13_500);
-    let (base, asked) = slow_inbox(&s.server.as_ref().unwrap().base, late);
+    let (base, asked) = slow(&s.server.as_ref().unwrap().base, kind, late);
+    let before = held_before.then(|| s.holds_files());
     let began = Instant::now();
     let hook = s.through(&base, event, json!({"source": "startup"}));
     asked.recv_timeout(Duration::from_secs(5)).unwrap();
-    let last = s.holds_files();
+    let after = (!held_before).then(|| s.holds_files());
     let out = hook.wait_with_output().unwrap();
     let took = began.elapsed();
-    drop(last);
+    drop((before, after));
     assert_ok(&out);
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(text.contains("Try the cache"), "{out:?}");
@@ -841,12 +842,48 @@ fn late_mail(event: &str) {
 
 #[test]
 fn late_mail_at_a_stop_is_handed_over_in_time() {
-    late_mail("stop");
+    late_mail("stop", "/mail?", false);
 }
 
 #[test]
 fn late_mail_at_a_start_is_handed_over_in_time() {
-    late_mail("session-start");
+    late_mail("session-start", "/mail?", false);
+}
+
+#[test]
+fn a_start_collects_its_mail_before_it_waits_for_the_files() {
+    late_mail("session-start", "/read ", true);
+}
+
+// Who waits is not known then.
+#[test]
+fn a_stop_that_cannot_list_the_files_ends_no_block() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut s = Session::new();
+    let mut other = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    s.pid = Some(other.id());
+    s.prompt("go");
+    s.asks(None);
+    s.notified("permission_prompt");
+    s.pid = Some(std::process::id());
+    s.starts("resume");
+    let folder = s.waits().join("claude-c-1");
+    let mode = |mode| std::fs::set_permissions(&folder, PermissionsExt::from_mode(mode));
+    mode(0o300).unwrap();
+    s.hook("stop", json!({}));
+    let state = s.state();
+    mode(0o700).unwrap();
+    assert_eq!(state, "blocked");
+    s.hook("stop", json!({}));
+    assert_eq!(s.state(), "blocked");
+    s.pid = Some(other.id());
+    s.answered(None);
+    assert_eq!(s.state(), "working");
+    other.kill().unwrap();
+    other.wait().unwrap();
 }
 
 // Who else has the session open is not known then.
