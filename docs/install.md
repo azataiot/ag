@@ -132,7 +132,7 @@ On macOS a source build has no stable signature by default, so macOS asks for th
 | `AG_CODESIGN_IDENTITY` | the SHA-1 hash of the certificate, from `security find-identity -v -p codesigning` |
 | `APPLE_TEAM_ID` | the ID of the team that the certificate must belong to |
 
-`just install` then signs the build as `ag-cli`, checks the signature, and only then replaces the installed `ag`. After a failure, the installed `ag` stays as it was. When macOS asks whether `codesign` may use the signing key, answer **Allow**. With **Always Allow**, each program with your user account can sign software in your name.
+`just install` then signs the build as `ag-cli`, checks the signature, and only then replaces the installed `ag`. If signing or verification fails, the installed `ag` stays as it was. When macOS asks whether `codesign` may use the signing key, answer **Allow**. With **Always Allow**, each program with your user account can sign software in your name.
 
 A source build has no release source, so `ag update` stops. Run `just update` in the checkout, or set `AG_RELEASE_REPO` to `owner/name` at build time. A debug build also reads `AG_RELEASE_REPO` at run time.
 
