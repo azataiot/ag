@@ -108,7 +108,7 @@ pub fn run(project: String, name: Option<String>, room: Option<String>) -> Resul
         }
     }
     // The session closed its end: the agent is gone.
-    let _ = remote.set_agent_state("gone", None, None);
+    let _ = remote.set_agent_state("gone", None, None, None);
     Ok(Vec::new())
 }
 

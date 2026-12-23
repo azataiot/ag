@@ -7,7 +7,7 @@ use super::super::import::{
 use super::super::source::Repo;
 use super::super::*;
 use super::moved::*;
-use crate::server::Server;
+use crate::server::{Server, db};
 use rusqlite::Connection;
 
 type Break = fn(&Path);
@@ -119,7 +119,10 @@ fn a_restore_takes_only_a_database_of_ag() {
         make("other.sqlite", "CREATE TABLE songs (name TEXT)"),
         make(
             "same-number.sqlite",
-            "CREATE TABLE people (id INTEGER, name TEXT); PRAGMA user_version = 21",
+            &format!(
+                "CREATE TABLE people (id INTEGER, name TEXT); PRAGMA user_version = {}",
+                db::VERSION
+            ),
         ),
         newer,
         empty,

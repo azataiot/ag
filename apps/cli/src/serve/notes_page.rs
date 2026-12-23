@@ -160,6 +160,7 @@ fn listed(
 }
 
 fn render_list(app: &App, actor: &Actor, query: ListQuery, draft: Draft) -> Response {
+    super::side::load();
     let q = query.q.trim().to_string();
     let tag = query
         .tag
@@ -431,6 +432,7 @@ fn render_note(
     at: Option<&str>,
     refused: Option<(StatusCode, String, String)>,
 ) -> Response {
+    super::side::load();
     let owner = actor.person_id;
     let current = match notes::read(&app.home, owner, name) {
         Ok(note) => note,

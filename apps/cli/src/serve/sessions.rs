@@ -80,8 +80,7 @@ pub(super) struct SessionRow {
 const UNKNOWN: &str = "state not known";
 
 impl SessionRow {
-    // Hooks tell the state of the names that a session holds, so ag knows
-    // none of a session without a name.
+    // Its hooks have not said what it does.
     pub(super) fn is_unknown(&self) -> bool {
         self.badge.label == UNKNOWN
     }
@@ -143,9 +142,39 @@ fn mail_href(project: &str, room: Option<&str>) -> String {
     href
 }
 
+// What a session's hooks last said. A session that has said nothing itself has
+// the state of the name it holds.
+struct Said<'a> {
+    state: Option<&'a str>,
+    note: Option<&'a str>,
+    at: Option<i64>,
+}
+
+impl<'a> Said<'a> {
+    fn of(session: &'a Session, name: Option<&'a AgentName>) -> Said<'a> {
+        match (&session.state, name) {
+            (Some(state), _) => Said {
+                state: Some(state),
+                note: session.state_note.as_deref(),
+                at: session.state_at,
+            },
+            (None, Some(name)) => Said {
+                state: name.state.as_deref(),
+                note: name.state_note.as_deref(),
+                at: name.state_at,
+            },
+            (None, None) => Said {
+                state: None,
+                note: None,
+                at: None,
+            },
+        }
+    }
+}
+
 // What a session's hooks last said, or, without that, whether it ended.
-fn badge(working: bool, session: &Session, name: Option<&AgentName>) -> Badge {
-    let said = name.and_then(|n| n.state.as_deref()).filter(|_| working);
+fn badge(working: bool, session: &Session, said: &Said) -> Badge {
+    let said = said.state.filter(|_| working);
     let (label, class) = match (said, working, session.ended_at) {
         (Some("working"), _, _) => ("working", "ok"),
         (Some("idle"), _, _) => ("idle", "draft"),
@@ -196,11 +225,11 @@ impl Parts<'_> {
     }
 
     fn row(&self, s: &Session, working: bool) -> SessionRow {
-        let own: Vec<&AgentName> = self
+        let (own, closed): (Vec<&AgentName>, Vec<&AgentName>) = self
             .names
             .iter()
-            .filter(|n| n.session.as_deref() == Some(s.id.as_str()) && self.reach.reads(&n.project))
-            .collect();
+            .filter(|n| n.session.as_deref() == Some(s.id.as_str()))
+            .partition(|n| self.reach.reads(&n.project));
         // The name it goes by: the one it holds in the project it works in,
         // else any it holds.
         let main = own
@@ -222,11 +251,14 @@ impl Parts<'_> {
         rooms.sort_by_key(|r| {
             main.is_none_or(|n| n.project != r.project || n.room.as_ref() != Some(&r.name))
         });
-        let badge = badge(working, s, main);
-        let note = main
-            .filter(|_| working)
-            .and_then(|n| n.state_note.clone())
-            .filter(|n| !n.trim().is_empty());
+        let said = Said::of(s, main);
+        let badge = badge(working, s, &said);
+        // Its words may be about a project that the viewer may not read.
+        let theirs = main.is_some() || (closed.is_empty() && s.project.is_some());
+        let note = said
+            .note
+            .filter(|n| working && theirs && !n.trim().is_empty())
+            .map(str::to_string);
         let blocked = badge.label == "blocked";
         // Only a person ends sessions here, and only their own.
         let me = self.viewer.0.as_ref().filter(|by| by.agent.is_none());
@@ -247,9 +279,9 @@ impl Parts<'_> {
             worktree: s.worktree.clone(),
             reason: blocked.then(|| self.reason(s, note.as_deref())),
             note: note.filter(|_| !blocked),
-            blocked_for: main
+            blocked_for: said
+                .at
                 .filter(|_| blocked)
-                .and_then(|n| n.state_at)
                 .and_then(|at| since(self.now, at)),
             badge,
             seen: view::ago(self.now, s.last_seen_at),
@@ -443,6 +475,7 @@ pub(super) async fn page(State(app): Shared, viewer: Viewer, Path(id): Path<Stri
 }
 
 fn render_end(s: SessionRow, refused: bool) -> Response {
+    super::side::load();
     let mut crumbs = crumbs(&s);
     crumbs.push(Crumb::link(&s.name, format!("/work/sessions/{}", s.id)));
     crumbs.push(Crumb::here("End"));

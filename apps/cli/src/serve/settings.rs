@@ -6,12 +6,7 @@ use crate::view::{Crumb, Layout};
 use askama::Template;
 use axum::response::Response;
 
-const LINKS: [(&str, &str, &str); 8] = [
-    (
-        "/approvals",
-        "Approvals",
-        "What agents asked, what was answered, and the rules on when they must ask",
-    ),
+const LINKS: [(&str, &str, &str); 7] = [
     (
         "/secrets",
         "Secrets",

@@ -89,7 +89,7 @@ export function initMermaidAndZoom(onLayout) {
   }
 
   function draw() {
-    window.mermaid.initialize({ startOnLoad: false, theme: "neutral" });
+    window.mermaid.initialize(window.agConsole.diagrams());
     var divs = Array.prototype.slice.call(document.querySelectorAll("#a3t_doc .mermaid"));
     Promise.all(divs.map(function (div) {
       return window.mermaid.parse(div.textContent).then(function () {}, function (e) { broken(div, e); });

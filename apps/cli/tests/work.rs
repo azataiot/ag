@@ -355,10 +355,10 @@ fn an_old_block_shows_its_age_and_a_harness_that_tells_of_none_is_named() {
     let store = Store::new();
     let old = store.named(&store.ana, "alpha", "lead", None);
     store.says(&old, "blocked", None);
-    store.sql("UPDATE agent_names SET state_at = state_at - 7200");
+    store.sql("UPDATE sessions SET state_at = state_at - 7200");
     let html = store.page("/work");
     assert!(row(&html, &old.id).contains(">for 2h</span>"), "{html}");
-    store.sql("UPDATE agent_names SET state_at = state_at + 6720");
+    store.sql("UPDATE sessions SET state_at = state_at + 6720");
     let html = store.page("/work");
     assert!(row(&html, &old.id).contains(">for 8 min</span>"), "{html}");
     // In the first minute the time it was seen says enough.
@@ -660,6 +660,78 @@ fn a_runner_that_goes_away_reaches_only_those_who_may_know_of_it() {
     assert_eq!(ids, [state.as_str().unwrap()], "{heard:?}");
 }
 
+// A question that lapses writes nothing either. The pages of the person who
+// may answer it change, and those of everyone else stay as they are.
+#[test]
+fn a_question_that_lapses_reaches_only_those_who_may_answer_it() {
+    let store = Store::new();
+    let agent = store.session(&store.ana, "laptop", "alpha");
+    let body = json!({"kind": "secret", "subject": "DEPLOY_KEY"});
+    store.call("POST", "/p/alpha/approvals", &agent.token, body);
+    store.sql("UPDATE approvals SET expires_at = strftime('%s','now') + 8");
+    let nav = |token: &str| {
+        let (status, text, _) = store.get("/nav", token);
+        assert_eq!(status, 200, "{text}");
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let readers = [&store.ana, &store.sam];
+    let (ana, sam) = (store.events(&store.ana), store.events(&store.sam));
+    let before = readers.map(|token| nav(token));
+    assert_eq!(before[0]["counts"]["approvals"], 1);
+    assert_eq!(before[1]["counts"]["approvals"], 0);
+    assert_eq!(before, readers.map(|token| nav(token)));
+
+    std::thread::sleep(std::time::Duration::from_secs(9));
+    let after = readers.map(|token| nav(token));
+    assert_eq!(after[0]["counts"]["approvals"], 0);
+    assert_ne!(before[0]["state"], after[0]["state"]);
+    let heard = ana.until("event: changed");
+    let id = format!("id: {}", after[0]["state"].as_str().unwrap());
+    assert!(heard.contains(&id), "{id}: {heard:?}");
+    assert!(
+        heard.iter().any(|l| l.contains(r#""approvals":0"#)),
+        "{heard:?}"
+    );
+    assert_eq!(before[1], after[1]);
+    let heard = sam.until("event: still");
+    assert!(!heard.iter().any(|l| l == "event: changed"), "{heard:?}");
+}
+
+// A runner says that it is there every half minute, and an open page has
+// nothing to fetch for that.
+#[test]
+fn a_runner_that_only_says_it_is_there_moves_no_page() {
+    let store = Store::new();
+    let nav = |token: &str| store.get("/nav", token).1;
+    let quiet = || store.sql("UPDATE runners SET last_seen_at = last_seen_at - 60");
+    let seen = || {
+        let all = store.call("GET", "/runners", &store.ana, json!({}));
+        all[0]["last_seen_at"].as_i64().unwrap()
+    };
+    store.runner(&store.ana, "laptop");
+    let run = store.run("Fix the export");
+    let claim = "/runners/laptop/claim?wait=0";
+    store.call("POST", claim, &store.ana, json!({}));
+    let output = format!("/runs/{run}/output");
+    for path in [output.as_str(), claim] {
+        quiet();
+        let (before, at) = ([nav(&store.ana), nav(&store.sam)], seen());
+        let pushed = http()
+            .post(&format!("{}/api/v1{path}", store.server.base))
+            .header("Authorization", &format!("Bearer {}", store.ana))
+            .send_empty()
+            .unwrap();
+        assert!(pushed.status().is_success(), "{path}: {}", pushed.status());
+        assert!(seen() > at, "{path}");
+        assert_eq!(before, [nav(&store.ana), nav(&store.sam)], "{path}");
+    }
+
+    let before = nav(&store.ana);
+    let ended = json!({"exit_code": 0});
+    store.call("POST", &format!("/runs/{run}/end"), &store.ana, ended);
+    assert_ne!(before, nav(&store.ana));
+}
+
 // A wake run needs no project of its runner, so one that a reader may not
 // know of keeps the red line away until it stops.
 #[test]
@@ -705,8 +777,7 @@ fn the_red_line_of_one_project_speaks_of_its_own_runners() {
     assert!(html.contains("No runner works for alpha"), "{html}");
 }
 
-// Hooks tell the state of the names that a session holds, so without one
-// there is no state to show.
+// A session whose hooks have said nothing has no state to show.
 #[test]
 fn a_session_of_unknown_state_never_passes_for_a_working_one() {
     let store = Store::new();
@@ -737,6 +808,55 @@ fn a_session_of_unknown_state_never_passes_for_a_working_one() {
         html.contains("The state of 1 session is not known."),
         "{html}"
     );
+}
+
+#[test]
+fn a_session_without_a_name_shows_what_its_hooks_said() {
+    let store = Store::new();
+    let nameless = store.session(&store.ana, "laptop", "alpha");
+    store.says(&nameless, "blocked", Some("waits for a permission"));
+    let html = store.page("/work");
+    let blocked = section(&html, "blocked");
+    assert!(
+        row(blocked, &nameless.id).contains("waits for a permission"),
+        "{blocked}"
+    );
+    assert!(!html.contains("is not known."), "{html}");
+    let inbox = store.page("/");
+    assert!(inbox.contains("1 blocked"), "{inbox}");
+    store.says(&nameless, "idle", None);
+    let html = store.page("/work");
+    assert!(row(&html, &nameless.id).contains(">idle</span>"), "{html}");
+
+    // A name takes its state from the session that holds it now.
+    let first = store.named(&store.ana, "alpha", "lead", None);
+    store.says(&first, "blocked", Some("asks a question"));
+    store.says(&first, "gone", None);
+    let next = store.named(&store.ana, "alpha", "lead", None);
+    let html = store.page("/work");
+    assert!(row(&html, &next.id).contains(">working</span>"), "{html}");
+    assert!(row(&html, &first.id).contains(">gone</span>"), "{html}");
+    store.says(&next, "idle", None);
+    store.says(&first, "blocked", Some("asks a question"));
+    let html = store.page("/work");
+    assert!(row(&html, &next.id).contains(">idle</span>"), "{html}");
+    assert!(row(&html, &first.id).contains(">blocked</span>"), "{html}");
+}
+
+// A session may hold a name only in a project that a reader may not read.
+// They see its state, and not the words that its agent gave with it.
+#[test]
+fn the_note_of_a_session_named_in_a_closed_project_stays_there() {
+    let store = Store::new();
+    let agent = store.session(&store.ana, "laptop", "alpha");
+    store.call("PUT", "/p/closed/agents/keeper", &agent.token, json!({}));
+    store.says(&agent, "blocked", Some("reads the closed plan"));
+    assert!(store.page("/work").contains("reads the closed plan"));
+    let html = store.page_as("/work", &store.sam);
+    let row = row(&html, &agent.id);
+    assert!(row.contains(">blocked</span>"), "{row}");
+    assert!(row.contains("no reason given"), "{row}");
+    assert!(!html.contains("closed plan"), "{html}");
 }
 
 // The question that blocks a session shows only to those who may read it.

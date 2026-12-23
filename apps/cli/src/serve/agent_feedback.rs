@@ -149,6 +149,7 @@ pub(super) async fn page(
 }
 
 fn render_page(app: &App, viewer: &Viewer, query: &ListQuery, error: Option<String>) -> Response {
+    super::side::load();
     let state = query
         .state
         .as_deref()

@@ -34,12 +34,13 @@ In **Viewer options** (⋯ at the foot of the sidebar), enable **UI review mode*
 
 Every page has a sidebar with these entries:
 
-- **Inbox**: what waits for you, with the count.
+- **Inbox**: what waits for you, approvals too, with the count.
+- **Approvals**: the questions of agents, with the count of those that you may answer. A `!` in place of the count says that the server could not read them.
 - **Work**: who works on what, in the views Overview, Tasks, Sessions and Runs.
 - **Mail**: your mail, with the count of unread messages.
 - **Projects**: each project that you can read, with the count of what waits for you in it.
 - **Library**: Docs, Skills, Notes and Memory.
-- **Settings**: a page of links to each other page, such as Approvals, Tags, Feedback and Notifications.
+- **Settings**: a page of links to each other page, such as Secrets, Tags, Feedback and Notifications.
 
 Press `\` to hide the sidebar. The menu button at the top left then brings it back, and the choice stays in the browser. On a narrow screen the sidebar opens from the menu button, without scripts too. The three dots at its foot open **Viewer options**: UI review mode, **Hide the sidebar** and **Keyboard shortcuts**. A doc shows its comments beside the text when there is room. If there is not, they open in place of the doc, and hiding the sidebar can make the room.
 
@@ -66,7 +67,7 @@ The page says that nothing waits only when it read all three sources (docs, appr
 
 **Work** (`/work`) has four views: Overview, Tasks, Sessions and Runs. Each has a filter by project (`/work?project=<name>`). The older addresses `/board`, `/tasks`, `/agents` and `/runs` lead to their view and keep the filter. A view that cannot read a source names it, and never counts it as nothing.
 
-**Overview** starts with the blocked sessions. Each shows its task, its project and room, how long it has been blocked and the reason. The reason is the question that waits for a yes, if you may read it, or what the agent's hooks said, such as "waits for a permission". The hooks never send the text of a notification, since it can hold a secret. Without a reason, the row says "no reason given". The other sessions stand by project and then by room, and you can fold a project. Sessions without a task stand folded in one line with their count. The hooks tell the state of a mail name, so a session without a name shows "state not known", and a line counts such sessions. Only the hooks of Claude Code report a block, so a line names each other harness that the list has. A red line shows when runs are queued and no runner that is online can take them. A runner is online while it asks for work or sends output, and for two minutes after that.
+**Overview** starts with the blocked sessions. Each shows its task, its project and room, how long it has been blocked and the reason. The reason is the question that waits for a yes, if you may read it, or what the agent's hooks said, such as "waits for a permission". The hooks never send the text of a notification, since it can hold a secret. Without a reason, the row says "no reason given". The other sessions stand by project and then by room, and you can fold a project. Sessions without a task stand folded in one line with their count. A session whose hooks have said nothing yet shows "state not known", and a line counts such sessions. Only the hooks of Claude Code and pi report a block, so a line names each other harness that the list has. [How a block ends](mail.md#when-an-agent-waits-on-you) is with the hooks. A red line shows when runs are queued and no runner that is online can take them. A runner is online while it asks for work or sends output, and for two minutes after that.
 
 **Tasks** (`/work/tasks`) lists the tasks of the projects you read: open, claimed and done. Each task opens its page at `/p/<project>/tasks/<n>`: what it asks, with Markdown rendered, who added it and who holds it or whom it was handed to, every step it took (claims, hand-offs, releases, finishes and reopenings, with who, when and the note), and the runs that worked on it. Where you write in the project, the page has the buttons that fit: **Claim** an open task, **Finish** it with a note, **Let it go**, **Hand off** to a person who writes in the project (or to anyone, left empty) with where it stands, and **Reopen** a done one. They follow the same rules as `ag tasks`, and a refusal, such as a task someone else holds, shows on the page.
 
@@ -114,3 +115,42 @@ On an ag server, **Notifications** in Settings picks what you hear about (mail a
 
 Each browser shows in the list on the page, where **Remove** forgets it. The server signs pushes with a key of its own, made the first time a browser turns push on and kept in its database, and drops a browser its push service no longer knows. A browser belongs to the last person who turned push on in it. The server sends only to push services on the public internet and follows no redirect. The same settings count for `ag mail watch` (see [Mail](mail.md#notifications)).
 
+
+## Design system
+
+The web view has a light theme only. Its colors are values of [Flexoki](https://stephango.com/flexoki) by Steph Ango, under the MIT license (`apps/cli/assets/flexoki.LICENSE`). They stand in one place, as variables in `:root` of `apps/cli/templates/style.css`. A rule, a template or a script names the variable, never the value. Code, diagrams, patches and the skill editor read the same variables. Tests fail on a color that is not in the palette, on a color outside `:root`, and on text with a contrast below 4.5:1.
+
+### Colors by role
+
+| Role | Variables | Flexoki |
+|---|---|---|
+| Page and cards | `--bg`, `--surface` | paper |
+| Sidebar, code, hovered row | `--surface-2`, `--code-head` | base-50 |
+| Current item, sunk field | `--here`, `--sunk` | base-100 |
+| Border, strong border | `--line`, `--line-strong` | base-100, base-200 |
+| Text, second text, details | `--ink`, `--ink-2`, `--muted` | black, base-800, base-700 |
+| Marks only, never text | `--faint` | base-300 |
+| Link and active state | `--accent`, `--accent-ink` | cyan-700, cyan-800 |
+| Something waits | `--attn` | orange-700 |
+| Something is wrong | `--no` | red-600 |
+| Something is done | `--ok` | green-700 |
+| Kinds, projects and the parts of code | `--k0` to `--k6` | blue, cyan, yellow, magenta, purple, base, green |
+
+A ground has the color of the text on it: `--attn-bg`, `--no-bg` and `--ok-bg` are 50 steps, and `--k0-bg` to `--k6-bg` are 100 steps. Text takes the 600 step, or the next one that is readable on each ground it stands on. Only black and paper are ever see-through, as in a shadow, a scrim or the top bar.
+
+### Parts of a page
+
+| Part | Class | Use it for |
+|---|---|---|
+| Sidebar item | `.side-link` | A page that is one step away from every other page |
+| Row | `.row` in `.list` | One thing in a list, with a title, its details and one action |
+| Project mark | `.side-dot` with `.k0` to `.k6` | The letter of a project in the sidebar |
+| Kind icon | `.kind.sm` with `.k0` to `.k6` | The letter of a doc's type, above its title |
+| Count | `.count`, `.side-count` | How many a section or a sidebar item holds. `.hot` and `.attn` say that they wait for you |
+| Status badge | `.badge` | A state among the details. Only `.attn` and `.no` have a ground |
+| Button | `button`, `.quiet`, `.danger` | The main action, a second action, and one that deletes |
+| Action of a row | `.act`, `.act.is-main` | The one thing to do with a row. `.is-main` is for the first one that waits |
+| Tabs | `.tabs-line` | The parts of one page, one at a time |
+| Filter | `.chip` in `.chips` | A choice that makes a list shorter |
+| Empty state | `.calm` | One line that says that a list has nothing, and why |
+| Empty state with a command | `.empty` | The same, with the command that adds the first thing |

@@ -370,6 +370,7 @@ pub(super) async fn page(State(app): Shared, viewer: Viewer) -> Response {
 }
 
 fn render_page(app: &App, viewer: &Viewer, error: Option<String>) -> Response {
+    super::side::load();
     let (open, mut answered) = match rows(app, viewer, None) {
         Ok(found) => found,
         Err(e) => return app.fail_error(&e),

@@ -316,16 +316,18 @@ impl Remote {
 
     // This shell's agent session says what it is doing.
     // `folder` is where the session works, so a runner can resume it there.
+    // A report with a number does not replace one with a higher number.
     pub fn set_agent_state(
         &self,
         state: &str,
         note: Option<&str>,
         folder: Option<&str>,
+        order: Option<i64>,
     ) -> Result<()> {
         let _: serde_json::Value = self.send(
             "POST",
             "/agents/state",
-            &json!({"state": state, "note": note, "folder": folder}),
+            &json!({"state": state, "note": note, "folder": folder, "order": order}),
         )?;
         Ok(())
     }

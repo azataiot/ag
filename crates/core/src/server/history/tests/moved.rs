@@ -5,7 +5,7 @@ use super::super::import::{Copy, Held, accept, compare, scan_folder, write};
 use super::super::source::Repo;
 use super::super::*;
 use crate::server::actor::AgentSeat;
-use crate::server::{Db, Server};
+use crate::server::{Db, Server, db};
 use rusqlite::Connection;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -666,7 +666,7 @@ fn only_an_ag_that_knows_the_history_opens_the_database() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     // 0.29.0 knows only the number.
-    assert!(version > 21);
+    assert_eq!(version, db::VERSION + 1);
     let refused = |data: &Data| data.server.open().err().unwrap().to_string();
     assert!(refused(&data).contains("this ag still writes it to git"));
     assert!(
@@ -677,7 +677,7 @@ fn only_an_ag_that_knows_the_history_opens_the_database() {
     );
     // An ag whose own step has the number of the history sees the mark.
     database(&data)
-        .pragma_update(None, "user_version", 21)
+        .pragma_update(None, "user_version", db::VERSION)
         .unwrap();
     assert!(refused(&data).contains("this ag still writes it to git"));
     database(&data)

@@ -1,4 +1,54 @@
-import { FileDiff, parsePatchFiles } from "@pierre/diffs";
+import { FileDiff, parsePatchFiles, registerCustomTheme } from "@pierre/diffs";
+
+// The colors come from the page's stylesheet, whose variables reach into the
+// viewer. The parts of code have the colors that its .syn- classes give them.
+const part = (color, ...scope) => ({ scope, settings: { foreground: `var(--${color})` } });
+registerCustomTheme("ag", async () => ({
+  name: "ag",
+  type: "light",
+  colors: {
+    "editor.background": "var(--surface-2)",
+    "editor.foreground": "var(--ink)",
+    "gitDecoration.addedResourceForeground": "var(--ok)",
+    "gitDecoration.deletedResourceForeground": "var(--no)",
+    "gitDecoration.modifiedResourceForeground": "var(--accent)",
+  },
+  tokenColors: [
+    part("muted", "comment", "punctuation", "keyword.operator"),
+    part("k6", "keyword", "storage"),
+    part("k1", "string", "punctuation.definition.string", "markup.inline.raw"),
+    part("k4", "constant.numeric"),
+    part("k2", "constant", "support.constant", "variable.language"),
+    part("attn", "entity.name.function", "support.function", "support.macro"),
+    part("k3", "entity.name", "entity.other.inherited-class", "support.type", "support.class"),
+    part("k0", "variable", "entity.name.tag", "entity.other.attribute-name"),
+    part("ok", "markup.inserted"),
+    part("no", "markup.deleted", "invalid"),
+  ],
+}));
+
+// The viewer blends the colors of a changed line on its own. These rules
+// give each ground the one that ag's own changes have.
+const LOOK = `
+:host {
+  --diffs-bg-buffer-override: var(--sunk);
+  --diffs-bg-context-override: var(--surface-2);
+  --diffs-bg-context-gutter-override: var(--surface-2);
+  --diffs-bg-separator-override: var(--sunk);
+  --diffs-bg-hover-override: var(--sunk);
+  --diffs-fg-number-override: var(--muted);
+  --diffs-fg-number-addition-override: var(--ok);
+  --diffs-fg-number-deletion-override: var(--no);
+  --diffs-bg-addition-override: var(--diff-add);
+  --diffs-bg-deletion-override: var(--diff-del);
+  --diffs-bg-addition-emphasis-override: var(--diff-ins);
+  --diffs-bg-deletion-emphasis-override: var(--diff-cut);
+}
+[data-background] [data-line-type=change-addition] { --diffs-computed-diff-line-bg: var(--diff-add); }
+[data-background] [data-line-type=change-deletion] { --diffs-computed-diff-line-bg: var(--diff-del); }
+[data-line-type=change-addition] :is([data-diff-span], [data-diff-span] *) { color: var(--diff-ins-ink) !important; }
+[data-line-type=change-deletion] :is([data-diff-span], [data-diff-span] *) { color: var(--diff-cut-ink) !important; }
+`;
 
 function enhance(block) {
   const raw = block.querySelector("pre");
@@ -10,7 +60,7 @@ function enhance(block) {
   controls.className = "patch-controls";
   controls.setAttribute("role", "group");
   controls.setAttribute("aria-label", "Patch layout");
-  const options = { diffStyle: "unified", theme: "pierre-light", themeType: "light", overflow: "wrap", disableErrorHandling: true };
+  const options = { diffStyle: "unified", theme: "ag", themeType: "light", unsafeCSS: LOOK, overflow: "wrap", disableErrorHandling: true };
   const instances = [];
   const buttons = new Map();
   let layout;

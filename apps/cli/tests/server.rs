@@ -6401,6 +6401,7 @@ fn a_live_page_patches_its_rows_from_the_event_stream_in_a_browser() {
         .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/live-events.cjs"))
         .arg(&server.base)
         .arg(&token)
+        .arg(&data_dir)
         .status()
         .unwrap();
     assert!(status.success());

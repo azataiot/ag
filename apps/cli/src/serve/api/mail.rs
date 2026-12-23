@@ -865,6 +865,9 @@ struct AgentState {
     // The folder the session works in, where a runner resumes it.
     #[serde(default)]
     folder: Option<String>,
+    // The number of the report, from hooks that give one.
+    #[serde(default)]
+    order: Option<i64>,
 }
 
 // An agent session's hooks say what it is doing.
@@ -881,6 +884,7 @@ async fn set_state(
             &input.state,
             input.note.as_deref(),
             input.folder.as_deref(),
+            input.order,
         )?;
         Ok(serde_json::json!({ "names": names }))
     })
