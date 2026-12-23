@@ -544,3 +544,44 @@ fn a_late_block_does_not_come_back_after_the_answer() {
     s.hook("stop", json!({}));
     assert_eq!(s.state(), "idle");
 }
+
+#[test]
+fn a_session_is_gone_with_its_last_process() {
+    let mut s = Session::new();
+    let mut first = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let own = std::process::id();
+    let first_pid = first.id();
+
+    // The one that does not wait leaves first.
+    s.pid = Some(first_pid);
+    s.starts("startup");
+    s.asks(None);
+    s.notified("permission_prompt");
+    s.pid = Some(own);
+    s.starts("resume");
+    s.hook("end", json!({}));
+    assert_eq!(s.state(), "blocked");
+
+    // The one that waits leaves first, and the other works.
+    s.starts("resume");
+    s.prompt("go");
+    assert_eq!(s.state(), "blocked");
+    s.pid = Some(first_pid);
+    s.hook("end", json!({}));
+    assert_eq!(s.state(), "working");
+    s.pid = Some(own);
+    s.hook("stop", json!({}));
+    assert_eq!(s.state(), "idle");
+
+    // One that was killed keeps nothing alive.
+    s.pid = Some(first_pid);
+    s.starts("resume");
+    first.kill().unwrap();
+    first.wait().unwrap();
+    s.pid = Some(own);
+    s.hook("end", json!({}));
+    assert_eq!(s.state(), "gone");
+}

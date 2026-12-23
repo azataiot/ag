@@ -185,6 +185,8 @@ The block ends when every agent of the session has its answer. The main agent an
 
 A pi session is blocked while an extension asks you something and the agent runs.
 
+You can have one session open in two terminals. It is blocked while an agent waits in either, and gone when the last of them ends. A process that was killed does not count.
+
 Who waits is noted in `~/.ag/waits/` with the ID of the turn, and no text of a request is kept or sent. Where ag cannot write there, and with the hook entries of an ag before these, a block ends with the turn or your next prompt. Run `ag mail hooks --all` again after an update to get the entries.
 
 #### At the start of a session

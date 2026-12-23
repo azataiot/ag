@@ -1,7 +1,8 @@
 // Which agents of a Claude Code session wait on their person. The hooks of
 // one session run as separate commands, and its main agent and subagents ask
 // at the same time, so a folder of the session holds one file for each that
-// waits. One more file says that the server was told of the block. Each name starts with the process of Claude
+// waits. One more file says that the server was told of the block, and one
+// that the process is there. Each name starts with the process of Claude
 // Code, so what a killed session left behind counts no more.
 //
 // A hook changes these files and decides what to tell the server under one
@@ -13,9 +14,10 @@
 // to wait, a report has no number, and a block ends with the turn or the next
 // prompt.
 
+use std::collections::HashMap;
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 const FOLDER: &str = "waits";
 // The number of the last report. It is also the lock.
@@ -23,6 +25,10 @@ const LAST: &str = "last";
 const MAIN: &str = "waits.main";
 const DIALOG: &str = "waits.dialog";
 const TOLD: &str = "blocked";
+const HERE: &str = "here";
+// `ps` gives whole seconds, and a clock can be set.
+const SLACK: Duration = Duration::from_secs(5);
+
 /// What to tell the server, and the number of the report.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Report {
@@ -81,6 +87,7 @@ impl Waits {
     pub fn free(&self, state: &'static str, change: impl FnOnce(&Held)) -> Option<Report> {
         self.turn(|held| {
             change(held);
+            held.put(HERE, state);
             held.unblock().then_some(state)
         })
     }
@@ -94,11 +101,15 @@ impl Waits {
         })
     }
 
-    /// The process ended or left the session.
+    /// The process leaves the session, which is gone when no other has it
+    /// open.
     pub fn leave(&self) -> Option<Report> {
         self.turn(|held| {
             held.leave();
-            Some("gone")
+            match held.others() {
+                None => Some("gone"),
+                Some(state) => held.unblock().then_some(state),
+            }
         })
     }
 
@@ -170,6 +181,14 @@ impl Held<'_> {
         self.remove(|mark| mark.starts_with("waits."));
     }
 
+    /// The process is there. One that was not known yet is at work.
+    pub fn here(&self) {
+        let Some(s) = self.session else { return };
+        if !s.folder.join(format!("{}.{HERE}", s.pid)).exists() {
+            self.put(HERE, "working");
+        }
+    }
+
     /// Takes out what processes left that are there no more, in every
     /// session.
     pub fn sweep(&self) {
@@ -184,8 +203,9 @@ impl Held<'_> {
             .iter()
             .flat_map(|folder| marks(folder).into_iter().map(|m| (folder.clone(), m)))
             .collect();
+        let started = started(all.iter().map(|(_, m)| m.pid));
         for (folder, mark) in &all {
-            if !runs(mark.pid) {
+            if !mark.counts(&started) {
                 let _ = std::fs::remove_file(folder.join(&mark.name));
             }
         }
@@ -213,6 +233,24 @@ impl Held<'_> {
             }
         }
         true
+    }
+
+    // What the other processes of the session do, when there are any.
+    fn others(&self) -> Option<&'static str> {
+        let s = self.session?;
+        let states: Vec<String> = self
+            .live()
+            .iter()
+            .filter(|m| m.pid != s.pid && m.mark == HERE)
+            .map(|m| std::fs::read_to_string(s.folder.join(&m.name)).unwrap_or_default())
+            .collect();
+        if states.is_empty() {
+            None
+        } else if states.iter().any(|state| state == "working") {
+            Some("working")
+        } else {
+            Some("idle")
+        }
     }
 
     fn leave(&self) {
@@ -252,7 +290,8 @@ impl Held<'_> {
             return Vec::new();
         };
         let mut all = marks(&s.folder);
-        all.retain(|m| runs(m.pid));
+        let others = started(all.iter().map(|m| m.pid).filter(|pid| *pid != s.pid));
+        all.retain(|m| m.pid == s.pid || m.counts(&others));
         all
     }
 }
@@ -285,6 +324,17 @@ struct Mark {
     name: String,
     pid: u32,
     mark: String,
+    at: SystemTime,
+}
+
+impl Mark {
+    // A process that began after the file was written only has the number of
+    // the one that wrote it.
+    fn counts(&self, started: &HashMap<u32, SystemTime>) -> bool {
+        started
+            .get(&self.pid)
+            .is_some_and(|began| *began <= self.at + SLACK)
+    }
 }
 
 fn marks(folder: &Path) -> Vec<Mark> {
@@ -294,9 +344,60 @@ fn marks(folder: &Path) -> Vec<Mark> {
             let name = file.file_name().into_string().ok()?;
             let (pid, mark) = name.split_once('.')?;
             let (pid, mark) = (pid.parse().ok()?, mark.to_string());
-            Some(Mark { name, pid, mark })
+            let at = file.metadata().ok()?.modified().ok()?;
+            Some(Mark {
+                name,
+                pid,
+                mark,
+                at,
+            })
         })
         .collect()
+}
+
+// When each of the processes that are there began. Without `ps`, one that is
+// there counts as an old one.
+fn started(pids: impl Iterator<Item = u32>) -> HashMap<u32, SystemTime> {
+    let mut there: Vec<u32> = pids.filter(|pid| runs(*pid)).collect();
+    there.sort_unstable();
+    there.dedup();
+    if there.is_empty() {
+        return HashMap::new();
+    }
+    let list: Vec<String> = there.iter().map(u32::to_string).collect();
+    let now = SystemTime::now();
+    let out = std::process::Command::new("ps")
+        .args(["-o", "pid=,etime=", "-p", &list.join(",")])
+        .output();
+    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let ages: HashMap<u32, Duration> = text
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            Some((words.next()?.parse().ok()?, age(words.next()?)?))
+        })
+        .collect();
+    there
+        .into_iter()
+        .map(|pid| {
+            let began = ages.get(&pid).and_then(|age| now.checked_sub(*age));
+            (pid, began.unwrap_or(SystemTime::UNIX_EPOCH))
+        })
+        .collect()
+}
+
+// The elapsed time that `ps` gives: [[days-]hours:]minutes:seconds.
+fn age(text: &str) -> Option<Duration> {
+    let (days, time) = match text.split_once('-') {
+        Some((days, time)) => (days.parse::<u64>().ok()?, time),
+        None => (0, text),
+    };
+    let mut seconds = 0;
+    for part in time.split(':') {
+        seconds = seconds * 60 + part.parse::<u64>().ok()?;
+    }
+    Some(Duration::from_secs(days * 86_400 + seconds))
 }
 
 fn runs(pid: u32) -> bool {
@@ -313,6 +414,47 @@ fn runs(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_age_reads_in_each_form() {
+        for (text, seconds) in [
+            ("00:07", 7),
+            ("02:03", 123),
+            ("01:00:01", 3_601),
+            ("2-01:00:00", 176_400),
+        ] {
+            assert_eq!(age(text), Some(Duration::from_secs(seconds)), "{text}");
+        }
+        assert_eq!(age("no"), None);
+    }
+
+    #[test]
+    fn a_process_that_only_has_the_number_of_a_dead_one_does_not_count() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut other = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let first = Waits::of(tmp.path(), "c-1", other.id());
+        let own = Waits::of(tmp.path(), "c-1", std::process::id());
+        first.blocked(|held| held.asks(None, "t")).unwrap();
+        assert_eq!(own.free("idle", |_| {}), None);
+
+        let folder = tmp.path().join("waits/claude-c-1");
+        let old = SystemTime::now() - Duration::from_secs(3_600);
+        for mark in marks(&folder) {
+            let file = std::fs::File::options()
+                .write(true)
+                .open(folder.join(&mark.name))
+                .unwrap();
+            file.set_modified(old).unwrap();
+        }
+        assert_eq!(own.free("idle", |_| {}).unwrap().state, "idle");
+        own.note(|held| held.sweep());
+        assert_eq!(own.leave().unwrap().state, "gone");
+        other.kill().unwrap();
+        other.wait().unwrap();
+    }
 
     #[test]
     fn a_number_never_goes_back() {

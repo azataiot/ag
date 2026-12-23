@@ -1396,6 +1396,7 @@ fn hooked(remote: &Remote, folder: &Path, event: HookEvent, input: &[u8]) -> Res
         }
         HookEvent::SessionStart => waits.note(|held| {
             held.sweep();
+            held.here();
         }),
         HookEvent::Stop => {}
     }
