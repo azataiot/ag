@@ -42,6 +42,14 @@ class Signing(unittest.TestCase):
     def test_publish_keeps_the_artifacts_apart(self):
         self.assertNotIn("merge-multiple", self.jobs["publish"])
 
+    # The verify job runs the build, which could then upload other bytes.
+    def test_the_hashes_come_from_the_job_that_never_runs_the_build(self):
+        self.assertIn("checksums: ${{ steps.sign.outputs.checksums }}", self.jobs["sign"])
+        for job in ("verify", "publish"):
+            self.assertIn("${{ needs.sign.outputs.checksums }}", self.jobs[job])
+        verify = self.jobs["verify"]
+        self.assertLess(verify.index("shasum -a 256 -c"), verify.index("smoke-release.sh"))
+
     # A recovered release can be older than the scripts, so the checkout of
     # its commit does not have them.
     def test_a_recovered_release_uses_the_scripts_of_the_workflow(self):

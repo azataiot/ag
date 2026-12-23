@@ -88,6 +88,14 @@ def checksums(directory):
     return "".join(lines).encode("ascii")
 
 
+def verify_signed(built, signed):
+    """Stop unless the macOS archives are the ones that the sign job packed."""
+    macos = [line for line in built.decode("ascii").splitlines()
+             if line.endswith("-apple-darwin.tar.gz")]
+    if sorted(signed.splitlines()) != sorted(macos):
+        raise ValueError("The macOS archives differ from the signed ones")
+
+
 def verify_download(directory, checksum_name, expected):
     actual = checksums(directory)
     if actual != (directory / checksum_name).read_bytes():
@@ -106,7 +114,7 @@ def verify_assets(tag, info, checksum_name, expected):
         verify_download(directory, checksum_name, expected)
 
 
-def publish(tag, expected_sha, artifacts):
+def publish(tag, expected_sha, artifacts, signed):
     sha, info = release(tag, expected_sha)
     checksum_name = f"az_{tag[1:]}_checksums.txt"
     if not info["isDraft"]:
@@ -115,6 +123,7 @@ def publish(tag, expected_sha, artifacts):
     directory = artifacts.with_name("release-archives")
     collect(artifacts, directory)
     expected = checksums(directory)
+    verify_signed(expected, signed)
     checksum_file = directory / checksum_name
     checksum_file.write_bytes(expected)
     gh("release", "upload", tag, *(str(directory / name) for name in ARCHIVES),
@@ -133,6 +142,6 @@ if __name__ == "__main__":
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             output.write(f"tag={tag}\nsha={sha}\ndraft={str(info['isDraft']).lower()}\n")
     elif command == "publish":
-        publish(tag, expected_sha, Path(sys.argv[4]))
+        publish(tag, expected_sha, Path(sys.argv[4]), os.environ["SIGNED_CHECKSUMS"])
     else:
         raise SystemExit("Expected resolve or publish")

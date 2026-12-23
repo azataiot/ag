@@ -115,6 +115,17 @@ class Collect(unittest.TestCase):
         (self.artifacts / "ag-aarch64-apple-darwin/az-aarch64-apple-darwin.tar.gz").unlink()
         self.refused()
 
+    def test_archives_that_differ_from_the_signed_ones_are_refused(self):
+        release_assets.collect(self.artifacts, self.dist)
+        built = release_assets.checksums(self.dist)
+        signed = "\n".join(line for line in built.decode().splitlines() if "darwin" in line)
+        release_assets.verify_signed(built, signed)
+        (self.dist / "az-aarch64-apple-darwin.tar.gz").write_bytes(b"other bytes")
+        changed = release_assets.checksums(self.dist)
+        for expected, wanted in ((changed, signed), (built, ""), (built, signed.splitlines()[0])):
+            with self.assertRaises(ValueError):
+                release_assets.verify_signed(expected, wanted)
+
 
 if __name__ == "__main__":
     unittest.main()
