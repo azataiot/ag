@@ -377,9 +377,11 @@ async fn sheet(
 
 async fn page_slash(State(app): Shared, Path(path): Path<PagePath>) -> Response {
     if app.legacy_store(&path.store).is_none() {
+        super::side::load();
         return no_store(&app, &path.store);
     }
     if docs::check_part(&path.project).is_err() || docs::check_part(&path.page).is_err() {
+        super::side::load();
         return app.fail(StatusCode::NOT_FOUND, "not a page name");
     }
     Redirect::permanent(&format!(

@@ -1,24 +1,29 @@
 {% extends "base.html" %}
-{% block main_class %} data-live{% endblock %}
-{% macro need(n, first) %}
-<li data-reason="{{ n.ask.word() }}"><a class="row need" data-ui-key="need-row" data-ui-item="{{ n.href }}" data-ui-label="{{ n.title }}" href="{{ n.href }}">
-<span class="need-kind only-wide">{{ n.ask.one() }}</span>
+{% import "split.html" as s %}
+{% import "request.html" as r %}
+{% block main_class %} class="split-page{% if reading %} is-reading{% endif %}" data-live data-split{% endblock %}
+{% macro need(n) %}
+{%- let on = self.is_open(&n.key) %}
+<li id="{{ n.key }}" data-reason="{{ n.ask.word() }}"><a class="row split-row{% if on %} is-on{% endif %}" data-ui-key="need-row" data-ui-item="{{ n.key }}" data-ui-label="{{ n.subject.title }}" href="{{ n.href }}"{% if on %} aria-current="true"{% endif %}{% if let Some(page) = n.page %} data-page="{{ page }}"{% endif %}>
+{% call s::tile(n.icon, n.ground()) %}{% endcall %}
 <span class="row-main">
-<span class="row-title{% if n.ask.word() == "permission" %} is-exact{% endif %}" dir="auto">{{ n.title }}</span>
-<span class="row-meta"><span class="only-phone">{{ n.ask.one() }}</span>{% for part in n.from %}<span dir="auto">{{ part }}</span>{% endfor %}<time title="{{ n.when.full }}">{{ n.when.short }}</time></span>
+{% call s::subject(n.subject) %}{% endcall %}
+<span class="row-meta">{% call s::letter(n.mark) %}{% endcall %}<span>{{ n.project }}</span><span>{{ n.ask.one() }}</span>{% for part in n.from %}<span dir="auto">{{ part }}</span>{% endfor %}</span>
 </span>
-<span class="row-side">{% if let Some(left) = n.left %}<span class="badge attn">{{ left }}</span>{% endif %}<span class="act{% if first %} is-main{% endif %}">{{ n.ask.action() }}</span></span>
+<span class="row-side">{% if let Some(left) = n.left %}{% call s::left(left) %}{% endcall %}{% else %}<time title="{{ n.when.full }}">{{ n.when.short }}</time>{% endif %}</span>
 </a>
 {%- for a in n.also %}<a class="row-also" href="{{ a.href }}" dir="auto">{{ a.label }}</a>{% endfor %}</li>
 {% endmacro %}
 {% block content %}
-<section aria-labelledby="needs" data-needs>
-<p class="sub" id="needs">{% if waiting > 0 %}{{ waiting }} <span class="only-wide">{% if waiting == 1 %}thing{% else %}things{% endif %} </span>{% if waiting == 1 %}waits{% else %}wait{% endif %} for you<span class="only-wide">.{% if !soon.is_empty() %} {{ soon.len() }} {% if soon.len() == 1 %}expires{% else %}expire{% endif %} soon.{% endif %}</span>{% else %}What waits for you{% endif %}</p>
+<div class="split" data-now="{{ crate::view::now() }}">
+{% if let Some(answered) = answered %}<p class="split-said" role="status" tabindex="-1">{{ answered }}</p>{% endif %}
+<section class="split-list" aria-labelledby="needs" data-needs>
+<p class="sr-only" id="needs">{% if waiting > 0 %}{{ waiting }} {% if waiting == 1 %}thing waits{% else %}things wait{% endif %} for you.{% else %}What waits for you{% endif %}</p>
 {% if !asks.is_empty() %}
 <div class="tabs-line" role="group" aria-label="Filter what waits">
-<button type="button" class="on" data-needs-filter="all" aria-pressed="true">All {{ waiting }}</button>
+<button type="button" class="on" data-needs-filter="all" aria-pressed="true">All <span class="tab-n">{{ waiting }}</span></button>
 {%- for (ask, n) in asks %}
-<button type="button" data-needs-filter="{{ ask.word() }}" aria-pressed="false">{{ ask.many() }} {{ n }}</button>
+<button type="button" data-needs-filter="{{ ask.word() }}" aria-pressed="false">{{ ask.many() }} <span class="tab-n">{{ n }}</span></button>
 {%- endfor %}
 </div>
 {% endif %}
@@ -26,30 +31,48 @@
 <div class="alert" role="alert"><p>{{ f.source }} could not be read, so this list may be incomplete:</p><ul>{% for w in f.why %}<li>{{ w }}</li>{% endfor %}</ul></div>
 {% endfor %}
 {% if waiting == 0 && failed.is_empty() %}
-<p class="calm">Nothing waits for you. Docs, approvals and mail that need you show here.</p>
+{% call s::nothing("Nothing waits for you.", "Docs, approvals and mail that need you show here.") %}{% endcall %}
 {% endif %}
 {% if !soon.is_empty() %}
-<div data-needs-group>
-<h2 class="sec-title">Expires soon</h2>
-<ul class="list" id="needs-soon">{% for n in soon %}{% call need(n, true) %}{% endcall %}{% endfor %}</ul>
+<div data-needs-group role="group" aria-labelledby="needs-soon-title">
+{% call s::heading("needs-soon-title", "Expires soon", soon.len()) %}{% endcall %}
+<ul class="list" id="needs-soon">{% for n in soon %}{% call need(n) %}{% endcall %}{% endfor %}</ul>
 </div>
 {% endif %}
 {% if !needs.is_empty() %}
-<div data-needs-group>
-<h2 class="sec-title">Waiting for you</h2>
-<ul class="list" id="needs-list">{% for n in needs %}{% call need(n, false) %}{% endcall %}{% endfor %}</ul>
+<div data-needs-group role="group" aria-labelledby="needs-title">
+{% call s::heading("needs-title", "Waiting for you", needs.len()) %}{% endcall %}
+<ul class="list" id="needs-list">{% for n in needs %}{% call need(n) %}{% endcall %}{% endfor %}</ul>
 </div>
 {% endif %}
 {% if !still.is_empty() %}
 <details class="needs-still" id="needs-still" data-needs-group>
-<summary><b>{{ still.len() }} older than 7 days</b> <span>counted in the {{ waiting }} above</span></summary>
-<ul class="list">{% for n in still %}{% call need(n, false) %}{% endcall %}{% endfor %}</ul>
+<summary><span class="split-title">Older than 7 days <span class="count">{{ still.len() }}</span></span></summary>
+<ul class="list">{% for n in still %}{% call need(n) %}{% endcall %}{% endfor %}</ul>
 </details>
 {% endif %}
 {% if let Some(n) = blocked %}{% if *n > 0 %}
-<p class="blocked"><b>{{ n }} blocked<span class="only-phone"> {% if *n == 1 %}session{% else %}sessions{% endif %}</span></b> <span class="only-wide">{% if *n == 1 %}session{% else %}sessions{% endif %} cannot continue</span> <a href="/work#blocked"><span class="only-wide">See {% if *n == 1 %}it{% else %}them{% endif %} in </span>Work<span class="only-phone" aria-hidden="true">&nbsp;›</span></a></p>
+<p class="blocked"><b>{{ n }} blocked {% if *n == 1 %}session{% else %}sessions{% endif %}</b> <span>cannot continue.</span> <a href="/work#blocked">See {% if *n == 1 %}it{% else %}them{% endif %} in Work</a></p>
 {% endif %}{% else %}
 <p class="blocked"><span>The blocked sessions could not be counted.</span> <a href="/work">See Work</a></p>
 {% endif %}
+{% if waiting > 0 %}{% call s::keys() %}{% endcall %}{% endif %}
 </section>
+<section class="split-pane" data-pane aria-label="The open item">
+{% call s::back("/", "Inbox") %}{% endcall %}
+{%- match pane %}
+{%- when Some(Pane::Approval(a)) %}
+{% call r::request(a, "inbox", error) %}{% endcall %}
+{%- when Some(Pane::Preview(p)) %}
+{% call r::preview(p) %}{% endcall %}
+{%- when None %}
+{%- if reading %}
+{% call s::nothing("This does not wait for you any more.", "It was answered, or someone changed it. The list shows what still waits.") %}{% endcall %}
+{%- else if waiting > 0 %}
+{% call s::nothing("Nothing new.", "What you open shows here.") %}{% endcall %}
+{%- endif %}
+{%- endmatch %}
+</section>
+</div>
 {% endblock %}
+{% block scripts %}<script defer src="{{ split_script }}"></script>{% endblock %}

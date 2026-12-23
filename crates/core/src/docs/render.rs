@@ -39,6 +39,82 @@ pub fn render_markdown(markdown: &str) -> String {
     render_body(body(markdown), Links::AsWritten, false).html
 }
 
+// The first blocks of a text, for a page that shows what a doc or a mail is
+// about beside a link to it: some `room` of letters, and whether more comes.
+// Nothing in it can be pressed or loads anything, a heading is a bold line,
+// and the title and the questions are left out, since the page has them.
+pub fn render_start(markdown: &str, room: usize) -> (String, bool) {
+    use pulldown_cmark::{CowStr, Event, HeadingLevel, Parser, Tag, TagEnd};
+    let questions = extract_questions(markdown, 0);
+    let mut text = questions.markdown;
+    for i in 0..questions.blocks.len() {
+        text = text.replace(&question_token(i), "");
+    }
+    let mut out: Vec<Event> = Vec::new();
+    let mut open: Vec<TagEnd> = Vec::new();
+    let (mut length, mut title, mut more) = (0, false, false);
+    for event in Parser::new_ext(&text, markdown_options()) {
+        let block_ends = matches!(event, Event::End(_)) && open.len() <= 1;
+        match event {
+            Event::Start(Tag::Heading { level, .. })
+                if level == HeadingLevel::H1 && length == 0 =>
+            {
+                title = true;
+            }
+            Event::End(TagEnd::Heading(_)) if title => title = false,
+            _ if title => {}
+            _ if length >= 2 * room => {
+                more = true;
+                break;
+            }
+            Event::Start(Tag::Heading { .. }) => {
+                out.extend([Event::Start(Tag::Paragraph), Event::Start(Tag::Strong)]);
+                open.extend([TagEnd::Paragraph, TagEnd::Strong]);
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                out.extend([Event::End(TagEnd::Strong), Event::End(TagEnd::Paragraph)]);
+                open.truncate(open.len() - 2);
+            }
+            Event::Start(Tag::Link { .. } | Tag::Image { .. } | Tag::HtmlBlock)
+            | Event::End(TagEnd::Link | TagEnd::Image | TagEnd::HtmlBlock) => {}
+            Event::Html(raw) | Event::InlineHtml(raw) => {
+                length += raw.len();
+                out.push(Event::Text(raw));
+            }
+            Event::Text(words) => {
+                length += words.len();
+                out.push(Event::Text(words));
+            }
+            Event::Code(words) => {
+                length += words.len();
+                out.push(Event::Code(words));
+            }
+            // The number of a footnote leads nowhere here.
+            Event::FootnoteReference(_) => {}
+            Event::Start(tag) => {
+                open.push(tag.to_end());
+                out.push(Event::Start(tag));
+            }
+            Event::End(tag) => {
+                open.pop();
+                out.push(Event::End(tag));
+            }
+            other => out.push(other),
+        }
+        if more || (block_ends && open.is_empty() && length >= room) {
+            more = true;
+            break;
+        }
+    }
+    if !open.is_empty() {
+        out.push(Event::Text(CowStr::Borrowed(" …")));
+    }
+    out.extend(open.into_iter().rev().map(Event::End));
+    let mut html = String::new();
+    pulldown_cmark::html::push_html(&mut html, out.into_iter());
+    (html, more)
+}
+
 // Renders the body of a mail message: the same Markdown as a doc, with raw
 // HTML shown as text and unsafe links emptied. A mail has no frontmatter, so
 // a body that starts with `---` keeps it. An image the server serves, at a
@@ -787,6 +863,27 @@ fn file_link<'a>(
 #[cfg(test)]
 mod mail_tests {
     use super::*;
+
+    #[test]
+    fn the_start_of_a_text_is_whole_blocks_that_nothing_can_press() {
+        let text = "# The plan\n\nRead [this](https://example.com) and ![a flow](x.png).\n\n## Risk\n\n<script>alert(1)</script>\n\n:::question mode=single key=a\nWhich?\n- [ ] One\n:::\n\nThe end.\n";
+        let (html, more) = render_start(text, 1000);
+        assert!(!more);
+        assert!(html.contains("<p>Read this and a flow.</p>"), "{html}");
+        assert!(html.contains("<p><strong>Risk</strong></p>"), "{html}");
+        assert!(html.contains("&lt;script&gt;"), "{html}");
+        assert!(html.contains("The end."), "{html}");
+        for gone in ["The plan", "<a", "<img", "<script", "TOKEN", "Which?"] {
+            assert!(!html.contains(gone), "{gone} in {html}");
+        }
+        let (html, more) = render_start("One two.\n\nThree four.\n", 5);
+        assert_eq!((html.trim(), more), ("<p>One two.</p>", true));
+        let list = "- a word\n".repeat(50);
+        let (html, more) = render_start(&list, 30);
+        assert!(more && html.len() < 400, "{html}");
+        assert_eq!(html.matches("<li>").count(), html.matches("</li>").count());
+        assert!(html.trim_end().ends_with("</ul>"), "{html}");
+    }
 
     #[test]
     fn mail_renders_markdown_and_keeps_raw_html_as_text() {

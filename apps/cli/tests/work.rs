@@ -294,7 +294,7 @@ fn blocked_sessions_come_first_with_their_reason() {
     assert!(scout.contains("no reason given"), "{scout}");
     let asker = row(blocked, &asks.id);
     assert!(asker.contains("publish the notes"), "{asker}");
-    assert!(asker.contains(r#"href="/approvals#a1""#), "{asker}");
+    assert!(asker.contains(r#"href="/approvals/1""#), "{asker}");
     // Each session shows once.
     for agent in [&busy, &told, &silent, &asks] {
         let mark = format!(r#"data-ui-item="{}""#, agent.id);
@@ -661,13 +661,14 @@ fn a_runner_that_goes_away_reaches_only_those_who_may_know_of_it() {
 }
 
 // A question that lapses writes nothing either. The pages of the person who
-// may answer it change, and those of everyone else stay as they are.
+// may answer it change, and those of a person who does not read it stay as
+// they are.
 #[test]
-fn a_question_that_lapses_reaches_only_those_who_may_answer_it() {
+fn a_question_that_lapses_reaches_nobody_who_does_not_read_it() {
     let store = Store::new();
-    let agent = store.session(&store.ana, "laptop", "alpha");
+    let agent = store.session(&store.ana, "laptop", "closed");
     let body = json!({"kind": "secret", "subject": "DEPLOY_KEY"});
-    store.call("POST", "/p/alpha/approvals", &agent.token, body);
+    store.call("POST", "/p/closed/approvals", &agent.token, body);
     store.sql("UPDATE approvals SET expires_at = strftime('%s','now') + 8");
     let nav = |token: &str| {
         let (status, text, _) = store.get("/nav", token);

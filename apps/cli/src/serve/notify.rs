@@ -85,7 +85,7 @@ pub(super) fn between(
                 id: row.id,
                 title: format!("{} asks for a yes in {}", row.asked_by.full, row.project),
                 body: clip(&row.what),
-                path: format!("/approvals#a{}", row.id),
+                path: super::approvals::href(row.id),
                 project: row.project,
                 at: ag_core::server::db::now(),
             });

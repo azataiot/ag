@@ -3470,7 +3470,7 @@ fn tags_show_as_chips_with_their_own_page_and_cards_in_the_web_view() {
     assert!(tags.contains(r#"id="tag-macos""#), "{tags}");
     assert!(tags.contains("#osx"), "{tags}");
     assert!(tags.contains("notes for macOS 15"), "{tags}");
-    assert!(tags.contains(r#"href="/approvals#a1""#), "{tags}");
+    assert!(tags.contains(r#"href="/approvals/1""#), "{tags}");
 
     // The approvals queue shows a tag card that can make it an alias.
     let approvals = page("/approvals");
@@ -4207,7 +4207,9 @@ fn a_person_answers_an_agent_in_the_web_view() {
         got.body_mut().read_to_string().unwrap()
     };
     let approvals = page("/approvals");
-    assert!(approvals.contains("#1 git push origin main"), "{approvals}");
+    assert!(approvals.contains("Wants to merge"), "{approvals}");
+    let command = "<code>git push origin main</code>";
+    assert!(approvals.contains(command), "{approvals}");
     assert!(approvals.contains("the login fix"), "{approvals}");
     assert!(
         approvals.contains(r#"action="/approvals/1/approve""#),
@@ -4215,7 +4217,7 @@ fn a_person_answers_an_agent_in_the_web_view() {
     );
     let work = page("/work");
     assert!(work.contains("1 question waits for a yes"), "{work}");
-    assert!(page("/").contains(r#"<li data-reason="permission">"#));
+    assert!(page("/").contains(r#"data-reason="approval">"#));
 
     // A post from another site is refused.
     let foreign = http
@@ -4251,7 +4253,10 @@ fn a_person_answers_an_agent_in_the_web_view() {
         .send_form([("note", "ship it")])
         .unwrap();
     assert_eq!(yes.status().as_u16(), 303);
-    assert_eq!(yes.headers().get("location").unwrap(), "/approvals#a1");
+    assert_eq!(
+        yes.headers().get("location").unwrap(),
+        "/approvals?answered=1"
+    );
     let read = call(
         "read_approval",
         serde_json::json!({"project": "demo", "approval": 1, "wait": 0}),
@@ -4264,20 +4269,16 @@ fn a_person_answers_an_agent_in_the_web_view() {
     // for a yes, on the page and on Work, and shows as answered.
     let approvals = page("/approvals");
     assert!(
-        approvals.contains("No agent waits for a yes."),
+        approvals.contains("No agent waits for your yes."),
         "{approvals}"
     );
-    assert!(
-        !approvals.contains(r#"<span class="count">"#),
-        "{approvals}"
-    );
-    let answered = approvals
-        .split(r#"<h2 id="answered">Answered lately</h2>"#)
-        .nth(1)
-        .unwrap_or_else(|| panic!("no answered section: {approvals}"));
-    assert!(answered.contains("#1 git push origin main"), "{approvals}");
-    assert!(answered.contains("approved by Ana: ship it"), "{approvals}");
-    assert!(!approvals.contains(r#"action="/approvals/1/approve""#));
+    assert!(!approvals.contains("Waiting for your yes"), "{approvals}");
+    let answered = page("/approvals?show=answered");
+    assert!(answered.contains(r#"<li id="a1">"#), "{answered}");
+    let answered = page("/approvals/1");
+    assert!(answered.contains(command), "{answered}");
+    assert!(answered.contains("approved by Ana: ship it"), "{answered}");
+    assert!(!answered.contains(r#"action="/approvals/1/approve""#));
     let work = page("/work");
     assert!(!work.contains("for a yes"), "{work}");
     let listed = call("list_approvals", serde_json::json!({"state": "pending"}));
@@ -4322,7 +4323,7 @@ fn a_person_answers_an_agent_in_the_web_view() {
         serde_json::json!({"project": "demo", "approval": id, "wait": 5}),
     );
     assert_eq!(read["state"], "denied", "{read}");
-    assert!(page("/approvals").contains("Answered lately"));
+    assert!(page("/approvals?show=answered").contains("terraform apply"));
 }
 
 #[test]
@@ -4801,7 +4802,7 @@ fn approval_rules_live_on_the_server_where_an_agent_cannot_loosen_them() {
         .unwrap()
         .to_string();
     let mut page = http
-        .get(&format!("{}/approvals", server.base))
+        .get(&format!("{}/approvals/rules", server.base))
         .header("Cookie", &cookie)
         .call()
         .unwrap();
@@ -4836,7 +4837,7 @@ fn approval_rules_live_on_the_server_where_an_agent_cannot_loosen_them() {
     assert_eq!(saved.status().as_u16(), 303);
     assert_eq!(
         saved.headers().get("location").unwrap(),
-        "/approvals#rules-demo"
+        "/approvals/rules#rules-demo"
     );
     let (_, read) = send("GET", "/p/demo/approval-rules", &ana, None);
     assert_eq!(read["commands"], serde_json::json!(["make deploy"]));

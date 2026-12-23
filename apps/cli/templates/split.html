@@ -1,0 +1,56 @@
+{# The parts of a page with a list beside the item that is open. The page is
+   `main.split-page` with data-split, a `.split` in it, and split.js. #}
+
+{% macro clock() %}<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7"/><path d="M10 6v4.3l2.8 1.6"/></svg>{% endmacro %}
+
+{% macro icon(name) %}
+{%- if name == "clock" %}{% call clock() %}{% endcall %}
+{%- else if name == "check" %}<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 10.5 3.6 3.6 7.4-8"/></svg>
+{%- else if name == "cross" %}<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5.5 5.5 9 9M14.5 5.5l-9 9"/></svg>
+{%- else if name == "merge" %}<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="4.8" r="2"/><circle cx="6" cy="15.2" r="2"/><circle cx="14.2" cy="11" r="2"/><path d="M6 6.8v6.4M6 6.8c.3 2.7 2.8 4.2 6.2 4.2"/></svg>
+{%- else if name == "step" %}<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="15" height="12" rx="2"/><path d="m6 8 2.3 2L6 12M10.5 12.5H14"/></svg>
+{%- else if name == "secret" %}<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="13" r="3.2"/><path d="m9.3 10.7 6.2-6.2M12.8 7.2l2.2 2.2"/></svg>
+{%- else if name == "skill" %}<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3.5h9l3 3v10H4z"/><path d="M7 9h6M7 12h6M7 6h3"/></svg>
+{%- else if name == "room" %}<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 4.5h13v9H9.5l-3.5 3v-3H3.5z"/></svg>
+{%- else if name == "tag" %}<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 3.5h6l7 7-6 6-7-7z"/><circle cx="7" cy="7" r=".9"/></svg>
+{%- else if name == "note" %}<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5h7l3 3v10H5z"/><path d="M12 3.5v3h3"/><path d="M7.5 10h5M7.5 13h3.5"/></svg>
+{%- else if name == "doc" %}<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h12M4 10h12M4 15h7"/></svg>
+{%- else if name == "question" %}<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7"/><path d="M8 8.2a2 2 0 1 1 2.8 1.8c-.5.3-.8.6-.8 1.2"/><path d="M10 13.7v.1"/></svg>
+{%- else if name == "mail" %}<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="15" height="11" rx="2"/><path d="m3 5.5 7 5.5 7-5.5"/></svg>
+{%- else %}<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 10h9"/></svg>
+{%- endif %}
+{%- endmacro %}
+
+{# What an item is, as a tile before its row, on the color of how it stands.
+   The row says both in words, so the tile has no name of its own. #}
+{% macro tile(name, ground) %}<span class="tile {{ ground }}" aria-hidden="true">{% call icon(name) %}{% endcall %}</span>{% endmacro %}
+
+{% macro subject(subject) %}<span class="row-title{% if subject.exact %} is-exact{% endif %}" dir="auto">{{ subject.title }}</span>{% if let Some(line) = subject.line %}<span class="row-line" dir="auto">{{ line }}</span>{% endif %}{% endmacro %}
+
+{# How an item stands, as an icon with its word. #}
+{% macro mark(mark) %}<span class="mark {{ mark.class }}">{% call icon(mark.icon) %}{% endcall %}<span>{{ mark.word }}</span></span>{% endmacro %}
+
+{% macro left(left) %}<span class="left" data-left="{{ left.at }}">{{ left.label }}</span>{% endmacro %}
+
+{# The letter of a project. Its name is always beside it. #}
+{% macro letter(mark) %}<span class="side-dot {{ mark.tone }}" aria-hidden="true">{{ mark.initial }}</span>{% endmacro %}
+
+{% macro heading(id, title, count) %}
+<h2 class="split-title" id="{{ id }}">{{ title }} <span class="count">{{ count }}</span></h2>
+{% endmacro %}
+
+{# A list, or a pane, with nothing in it. #}
+{% macro nothing(title, text) %}
+<div class="split-nothing"><p><b>{{ title }}</b></p><p>{{ text }}</p></div>
+{% endmacro %}
+
+{% macro back(href, name) %}
+<a class="split-back" href="{{ href }}" data-back title="Back to the list (U)"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5 6.5 10l5.5 5.5"/></svg>{{ name }}</a>
+{% endmacro %}
+
+{% macro keys() %}
+<p class="key-hint"><kbd>J</kbd> <kbd>K</kbd> next or previous, <kbd>A</kbd> approve, <kbd>D</kbd> deny, then <kbd>↵</kbd> sends it. <kbd>Esc</kbd> backs out.</p>
+{% endmacro %}
+
+{# At the edge of a text that goes on below it. split.js shows it. #}
+{% macro more() %}<button type="button" class="split-more" data-more hidden></button>{% endmacro %}

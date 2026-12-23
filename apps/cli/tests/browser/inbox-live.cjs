@@ -41,11 +41,11 @@ async function check() {
     const held = new Promise((done) => { go = done; });
     await page.route("**" + line, async (route) => { await held; await route.continue(); });
     await enter(page, "/");
-    assert.equal(await page.locator("main .need", { hasText: subject }).count(), 0);
+    assert.equal(await page.locator("main .split-row", { hasText: subject }).count(), 0);
     await page.evaluate(() => { window.__sameLoad = true; });
     await ask(subject);
     go();
-    await page.locator("main .need", { hasText: subject }).waitFor({ timeout: 10000 });
+    await page.locator("main .split-row", { hasText: subject }).waitFor({ timeout: 10000 });
     assert.doesNotMatch(await page.locator("main").innerText(), /Nothing waits for you/);
     assert.equal(await page.evaluate(() => window.__sameLoad), true, "the page reloaded");
     await page.close();
@@ -123,10 +123,10 @@ async function check() {
     await reads(before);
     await page.close();
   };
-  const waits = (id) => 'section[aria-labelledby="open"] li#a' + id;
-  // Opens Approvals with one question that waits. With `held`, the first
+  const waits = (id) => ".split-list li#a" + id;
+  // Opens Approvals, or its rules, with one question that waits. With `held`, the first
   // word of the server waits for the function that comes back.
-  const approvals = async (held) => {
+  const approvals = async (held, path = "/approvals") => {
     const first = await ask("first question");
     const page = await open();
     await enter(page, "/approvals");
@@ -135,17 +135,19 @@ async function check() {
       const wait = new Promise((done) => { go = done; });
       await page.route("**/events", async (route) => { await wait; await route.continue(); });
     }
-    await page.goto(base + "/approvals");
+    await page.goto(base + path);
     if (!held) await page.waitForFunction(() => window.agConsole.nav.counts);
     await page.evaluate(() => { window.__sameLoad = true; });
     return { page, first, go };
   };
   const news = (page) => page.locator("#ag_fresh").waitFor({ state: "visible", timeout: 10000 });
   // What the person put in a form stays while news comes, with no focus in
-  // it, and the news comes by itself once the form is as it was.
+  // it, and the news comes by itself once the form is as it was. The rules
+  // are such a page, and its news is the count of what waits.
   const draft = (held, fill, holds, clear) => async () => {
-    const { page, first, go } = await approvals(held);
-    const row = page.locator(waits(first));
+    const { page, first, go } = await approvals(held, "/approvals/rules");
+    const row = page.locator("#rules-demo"), tab = page.locator(".tabs-line .tab-n");
+    await row.locator("summary").click();
     await fill(row, page);
     await page.evaluate(() => document.activeElement.blur());
     const second = await ask("second question");
@@ -153,10 +155,10 @@ async function check() {
     await news(page);
     await page.waitForTimeout(1500);
     assert.equal(await holds(row, page), true, "the draft is gone");
-    assert.equal(await page.locator(waits(second)).count(), 0);
+    assert.equal(await tab.innerText(), "1");
     await clear(row, page);
     await page.evaluate(() => document.activeElement.blur());
-    await page.locator(waits(second)).waitFor({ timeout: 10000 });
+    await tab.filter({ hasText: "2" }).waitFor({ timeout: 10000 });
     assert.equal(await page.locator("#ag_fresh").isVisible(), false);
     assert.equal(await page.evaluate(() => window.__sameLoad), true, "the page reloaded");
     await page.close();
@@ -164,13 +166,13 @@ async function check() {
     await deny(second);
   };
   const note = [
-    (row) => row.locator("[name=note]").fill("Only after lunch"),
-    async (row) => await row.locator("[name=note]").inputValue() === "Only after lunch",
-    (row) => row.locator("[name=note]").fill(""),
+    (row) => row.locator("[name=commands]").fill("Only after lunch"),
+    async (row) => await row.locator("[name=commands]").inputValue() === "Only after lunch",
+    (row) => row.locator("[name=commands]").fill(""),
   ];
   const box = (page) => page.locator("#rules-demo [name=green_merges]");
   const checked = [
-    async (row, page) => { await page.locator("#rules-demo summary").click(); await box(page).check(); },
+    (row, page) => box(page).check(),
     (row, page) => box(page).isChecked(),
     (row, page) => box(page).uncheck(),
   ];
@@ -189,7 +191,7 @@ async function check() {
     let go, seen;
     const held = new Promise((done) => { go = done; });
     const fetched = new Promise((done) => { seen = done; });
-    await page.route(base + "/approvals", async (route) => {
+    await page.route(base + "/approvals/" + first, async (route) => {
       seen();
       await held;
       await route.continue();
@@ -198,7 +200,7 @@ async function check() {
     await fetched;
     await page.keyboard.press("/");
     await page.locator("#a3t_find[open]").waitFor();
-    const answered = page.waitForResponse(base + "/approvals");
+    const answered = page.waitForResponse(base + "/approvals/" + first);
     go();
     await answered;
     await news(page);
@@ -214,7 +216,7 @@ async function check() {
   const swap = (bare) => async () => {
     const other = await ask("other question");
     const { page, first, go } = await approvals(true);
-    if (bare) await page.locator('section[aria-labelledby="open"] .list > li').evaluateAll((all) => all.forEach((li) => {
+    if (bare) await page.locator('[aria-labelledby="open"] .list > li').evaluateAll((all) => all.forEach((li) => {
       li.removeAttribute("id");
       li.firstElementChild.removeAttribute("data-ui-item");
     }));
@@ -222,7 +224,7 @@ async function check() {
     const second = await ask("second question");
     go();
     await page.locator(waits(second)).waitFor({ timeout: 10000 });
-    const ids = await page.locator('section[aria-labelledby="open"] .list > li').evaluateAll((all) => all.map((li) => li.id));
+    const ids = await page.locator('[aria-labelledby="open"] .list > li').evaluateAll((all) => all.map((li) => li.id));
     assert.deepEqual(ids.sort(), ["a" + first, "a" + second].sort());
     await page.close();
     await deny(first);
@@ -248,7 +250,7 @@ async function check() {
   const stalling = async (inBody) => {
     const seen = { refreshes: 0, release: () => {} };
     const server = http.createServer((req, res) => {
-      const refresh = req.url === "/" && req.headers["sec-fetch-dest"] === "empty";
+      const refresh = /^\/(\?on=|$)/.test(req.url) && req.headers["sec-fetch-dest"] === "empty";
       const held = refresh && ++seen.refreshes === 1;
       const up = http.request(base + req.url, { method: req.method, headers: { ...req.headers, host: new URL(base).host } }, (from) => {
         if (!held) {
@@ -284,7 +286,7 @@ async function check() {
       await page.waitForFunction(() => window.agConsole.nav.counts);
       await page.evaluate(() => { window.__sameLoad = true; });
       const id = await ask("deploy the site");
-      const lost = page.locator("#ag_lost"), row = page.locator("main .need", { hasText: "deploy the site" });
+      const lost = page.locator("#ag_lost"), row = page.locator("main .split-row", { hasText: "deploy the site" });
       await lost.waitFor({ state: "visible", timeout: 20000 });
       assert.equal(proxy.refreshes, 1);
       assert.equal(await row.count(), 0);

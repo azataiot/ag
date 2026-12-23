@@ -324,10 +324,7 @@ fn an_approval_and_mail_wait_in_a_store_with_no_docs() {
     let open = store.page(&format!("/p/demo/mail?m={mail}"));
     assert!(open.contains(&format!(r#"id="m{mail}""#)), "{open}");
     let row = row(&html, "deploy the site");
-    assert!(
-        row.contains(&format!(r#"href="/approvals#a{id}""#)),
-        "{row}"
-    );
+    assert!(row.contains(&format!(r#"href="/?on=a{id}""#)), "{row}");
     assert!(row.contains(" left</span>"), "{row}");
     let approvals = store.page("/approvals");
     assert!(approvals.contains(&format!(r#"id="a{id}""#)), "{approvals}");
@@ -343,7 +340,7 @@ fn a_question_in_mail_waits_until_it_is_answered_and_its_row_says_how_many() {
     let asked = row(&html, "Two choices");
     assert!(asked.contains("2 questions"), "{asked}");
     assert!(
-        asked.contains(&format!(r##"href="/p/demo/mail?m={id}#m{id}""##)),
+        asked.contains(&format!(r##"data-page="/p/demo/mail?m={id}#m{id}""##)),
         "{asked}"
     );
 
@@ -416,15 +413,18 @@ fn requesters_of_one_agent_name_are_told_apart_and_a_subject_stands_as_it_was_se
         json!({"kind": "step", "subject": format!("{command}\necho done")}),
     );
     let ana = "claude, started by Ana, on dev";
-    let title = format!(r#">#1 {command}</span>"#);
     let approvals = store.page("/approvals");
     assert!(approvals.contains(&format!(">{ana}</span>")), "{approvals}");
-    assert!(approvals.contains(&title), "{approvals}");
-    assert!(approvals.contains("<code>echo done</code>"), "{approvals}");
+    let titled = |html: &str| {
+        assert!(html.contains(">Script, 2 lines</span>"), "{html}");
+        assert!(html.contains(&format!(">{command}</span>")), "{html}");
+    };
+    titled(&approvals);
+    let whole = format!("<code>{command}\necho done</code>");
+    assert!(approvals.contains(&whole), "{approvals}");
     let html = store.inbox();
     let alone = row(&html, command);
-    assert!(alone.contains(&format!(">{command}</span>")), "{alone}");
-    assert!(alone.contains("1 more line"), "{alone}");
+    titled(alone);
     assert!(alone.contains(">asked by claude</span>"), "{alone}");
 
     let started = ok(
@@ -445,10 +445,7 @@ fn requesters_of_one_agent_name_are_told_apart_and_a_subject_stands_as_it_was_se
         store.page("/approvals"),
         store.page("/work/sessions"),
     );
-    assert!(
-        !row(&html, "deploy the site").contains("more line"),
-        "{html}"
-    );
+    assert!(!row(&html, "deploy the site").contains("Script"), "{html}");
     for who in [ana, sam] {
         assert!(html.contains(&format!(">asked by {who}</span>")), "{html}");
         assert!(approvals.contains(&format!(">{who}</span>")), "{approvals}");
@@ -550,7 +547,10 @@ fn old_mail_still_waits_and_its_link_opens_its_whole_conversation() {
     let html = store.inbox();
     let old = row(&html, "The oldest letter");
     let href = format!("/p/demo/mail?m={first}");
-    assert!(old.contains(&format!(r#"href="{href}#m{first}""#)), "{old}");
+    assert!(
+        old.contains(&format!(r#"data-page="{href}#m{first}""#)),
+        "{old}"
+    );
     for path in [href.clone(), format!("/mail?m={first}")] {
         let open = store.page(&path);
         for id in [first, answer] {
@@ -781,9 +781,10 @@ fn a_write_that_the_index_did_not_take_makes_the_page_partial() {
 }
 
 // The filters over what waits, in order, each with its count.
-fn filters(html: &str) -> Vec<&str> {
+fn filters(html: &str) -> Vec<String> {
     let tabs = html.split("data-needs-filter=").skip(2);
-    tabs.map(|t| &t[t.find('>').unwrap() + 1..t.find('<').unwrap()])
+    tabs.map(|t| &t[t.find('>').unwrap() + 1..t.find("</span></button>").unwrap()])
+        .map(|t| t.replace(r#"<span class="tab-n">"#, ""))
         .collect()
 }
 
@@ -808,7 +809,11 @@ fn each_filter_counts_one_type_and_the_counts_add_up() {
     ok(&store.server, "PUT", "/p/demo/docs/plan", &store.ana, body);
     let html = store.inbox();
     assert_eq!(filters(&html), ["Questions 1", "Reviews 1", "Mail 1"]);
-    assert!(needs(&html).contains(">All 3</button>"), "{}", needs(&html));
+    assert!(
+        needs(&html).contains(r#">All <span class="tab-n">3</span></button>"#),
+        "{}",
+        needs(&html)
+    );
     assert_eq!(rows(&html).len(), 3);
 }
 
@@ -965,6 +970,258 @@ fn an_approval_waits_only_on_those_who_may_decide_it() {
     assert!(seen.contains("production"), "Sam sees it: {seen}");
 }
 
+// The part of a page beside its list: the one request that is open.
+fn pane(html: &str) -> &str {
+    let from = html.find("data-pane").expect(html);
+    &html[from..html.find("</main>").unwrap()]
+}
+
+// The requests that the list of the Approvals page holds, in its order.
+fn listed(html: &str) -> Vec<i64> {
+    html[..html.find("data-pane").expect(html)]
+        .split(r#"<li id="a"#)
+        .skip(1)
+        .map(|li| li[..li.find('"').unwrap()].parse().unwrap())
+        .collect()
+}
+
+impl Store {
+    // Where the browser goes after a form.
+    fn led_to(&self, path: &str, fields: &[(&str, &str)]) -> String {
+        let got = http()
+            .post(&format!("{}{path}", self.server.base))
+            .header("Authorization", &format!("Bearer {}", self.ana))
+            .header("Origin", &self.server.base)
+            .send_form(fields.iter().copied())
+            .unwrap();
+        assert_eq!(got.status().as_u16(), 303, "{path}");
+        let location = got.headers().get("location").unwrap();
+        location.to_str().unwrap().to_string()
+    }
+
+    fn expires_at(&self, id: i64, at: i64) {
+        rusqlite::Connection::open(self.server.data.join("server.sqlite"))
+            .unwrap()
+            .execute(
+                "UPDATE approvals SET expires_at = ?2 WHERE id = ?1",
+                [id, at],
+            )
+            .unwrap();
+    }
+}
+
+const ANSWER: [(&str, &str); 3] = [("note", ""), ("from", "approvals"), ("seen", "pending")];
+
+#[test]
+fn each_request_has_an_address_and_what_expires_first_is_at_the_top() {
+    let store = Store::new(|_| ());
+    let agent = session(&store.server, &store.ana, "claude");
+    let ask = |subject: &str, ttl: i64| {
+        let details = format!("Why {subject}");
+        let body = json!({"kind": "step", "subject": subject, "ttl": ttl, "details": details});
+        store.ask(&agent, body)
+    };
+    let (soon, late) = (ask("publish the notes", 600), ask("deploy the site", 1500));
+    let html = store.page("/approvals");
+    assert_eq!(listed(&html), [soon, late]);
+    assert!(
+        html.contains(&format!(r#"href="/approvals/{late}""#)),
+        "{html}"
+    );
+    assert!(
+        pane(&html).contains("Why publish the notes"),
+        "the first one is open: {html}"
+    );
+    assert!(!html.contains("is-reading"), "a phone shows the list");
+
+    let html = store.page(&format!("/approvals/{late}"));
+    assert_eq!(listed(&html), [soon, late]);
+    assert!(pane(&html).contains("Why deploy the site"), "{html}");
+    assert!(!pane(&html).contains("Why publish the notes"), "{html}");
+    assert!(html.contains("is-reading"), "a phone shows the request");
+    assert_eq!(html.matches(r#"aria-current="true""#).count(), 1, "{html}");
+
+    let (status, html) = page_as(&store.server, "/approvals/99", &store.ana);
+    assert_eq!(status, 404);
+    assert_eq!(listed(&html), [soon, late], "the list is still there");
+}
+
+#[test]
+fn an_answer_goes_on_to_the_next_request_and_says_what_was_answered() {
+    let store = Store::new(|_| ());
+    let agent = session(&store.server, &store.ana, "claude");
+    let ids = [600, 900, 1200].map(|ttl| {
+        let subject = format!("step {ttl}");
+        store.ask(
+            &agent,
+            json!({"kind": "step", "subject": subject, "ttl": ttl}),
+        )
+    });
+    let to = |id: i64, action: &str| store.led_to(&format!("/approvals/{id}/{action}"), &ANSWER);
+    let next = to(ids[1], "approve");
+    assert_eq!(next, format!("/approvals/{}?answered={}", ids[2], ids[1]));
+    let html = store.page(&next);
+    assert!(html.contains(&format!("#{} is approved", ids[1])), "{html}");
+    assert!(pane(&html).contains("step 1200"), "{html}");
+    // After the last of the list comes the first one that still waits.
+    assert_eq!(
+        to(ids[2], "deny"),
+        format!("/approvals/{}?answered={}", ids[0], ids[2])
+    );
+    assert_eq!(
+        to(ids[0], "deny"),
+        format!("/approvals?answered={}", ids[0])
+    );
+}
+
+#[test]
+fn an_answer_to_a_request_that_is_over_is_refused_and_its_state_shows() {
+    let store = Store::new(|_| ());
+    let agent = session(&store.server, &store.ana, "claude");
+    let ask = |subject: &str| store.ask(&agent, json!({"kind": "step", "subject": subject}));
+    let (gone, denied) = (ask("deploy the site"), ask("publish the notes"));
+    store.expires_at(gone, 1);
+    let deny = format!("/p/demo/approvals/{denied}/deny");
+    ok(&store.server, "POST", &deny, &store.ana, json!({}));
+    for (id, state) in [(gone, "expired"), (denied, "denied")] {
+        let (status, html) = store.sent(&format!("/approvals/{id}/approve"), &ANSWER);
+        assert_eq!(status, 409, "{html}");
+        let shown = pane(&html);
+        assert!(
+            shown.contains(&format!(r#"data-state="{state}""#)),
+            "{shown}"
+        );
+        assert!(shown.contains(r#"role="alert""#), "{shown}");
+        assert!(!shown.contains("data-decide"), "nothing to answer: {shown}");
+    }
+}
+
+#[test]
+fn the_inbox_opens_what_waits_beside_its_list() {
+    let store = Store::new(|data| {
+        doc(
+            data,
+            "demo",
+            "plan",
+            "awaiting_approval",
+            "# plan title\n\nFirst words of the plan. [Elsewhere](https://example.com)",
+        )
+    });
+    let agent = session(&store.server, &store.ana, "claude");
+    let ids = [600, 900].map(|ttl| {
+        let subject = format!("step {ttl}");
+        store.ask(
+            &agent,
+            json!({"kind": "step", "subject": subject, "ttl": ttl}),
+        )
+    });
+    let mail = store.mail(&format!("Two choices\n\n{QUESTION}"));
+
+    let html = store.inbox();
+    assert!(pane(&html).contains("step 600"), "{html}");
+    let html = store.page("/?on=p/demo/docs/plan");
+    let shown = pane(&html);
+    assert!(shown.contains("First words of the plan."), "{shown}");
+    assert_eq!(shown.matches("class=\"act").count(), 1, "{shown}");
+    assert!(
+        shown.contains(r#"class="act is-main" href="/p/demo/docs/plan""#),
+        "{shown}"
+    );
+    assert!(!shown.contains("https://example.com"), "{shown}");
+    let html = store.page(&format!("/?on=m{mail}"));
+    let shown = pane(&html);
+    assert!(shown.contains("Which paint?"), "{shown}");
+    assert!(
+        shown.contains(&format!(r##"href="/p/demo/mail?m={mail}#m{mail}""##)),
+        "{shown}"
+    );
+    let html = store.page("/?on=m99999");
+    assert!(
+        pane(&html).contains("This does not wait for you any more."),
+        "{html}"
+    );
+
+    // An answer given in the Inbox stays there.
+    let answer = [("from", "inbox"), ("seen", "pending")];
+    let next = store.led_to(&format!("/approvals/{}/approve", ids[0]), &answer);
+    assert_eq!(next, format!("/?on=a{}&answered={}", ids[1], ids[0]));
+    let html = store.page(&next);
+    assert!(html.contains(&format!("#{} is approved", ids[0])), "{html}");
+    let deny = format!("/p/demo/approvals/{}/deny", ids[1]);
+    ok(&store.server, "POST", &deny, &store.ana, json!({}));
+    let (status, html) = store.sent(&format!("/approvals/{}/approve", ids[1]), &answer);
+    assert_eq!(status, 409, "{html}");
+    assert!(html.contains("data-needs"), "it stays in the Inbox: {html}");
+    let shown = pane(&html);
+    assert!(shown.contains(r#"data-state="denied""#), "{shown}");
+    assert!(shown.contains(r#"role="alert""#), "{shown}");
+}
+
+#[test]
+fn what_waits_for_someone_else_stands_apart_and_is_not_counted() {
+    let store = Store::new(|_| ());
+    let of_sam = session(&store.server, &store.sam, "claude");
+    let of_ana = session(&store.server, &store.ana, "claude");
+    let theirs = store.ask(&of_sam, json!({"kind": "secret", "subject": "production"}));
+    let mine = store.ask(
+        &of_ana,
+        json!({"kind": "step", "subject": "deploy the site"}),
+    );
+    let html = store.page("/approvals");
+    assert_eq!(listed(&html), [mine, theirs]);
+    assert!(
+        html.contains(r#"Waiting <span class="tab-n">1</span>"#),
+        "{html}"
+    );
+    assert!(html.contains("For someone else to answer"), "{html}");
+    let html = store.page(&format!("/approvals/{theirs}"));
+    assert!(!pane(&html).contains("data-decide"), "{html}");
+    assert!(pane(&html).contains("For Sam to answer"), "{html}");
+}
+
+// The state that a live page compares moves when a question lapses, for each
+// reader of it, and tells nobody about one that they may not see.
+#[test]
+fn a_lapsed_question_moves_the_live_state_of_those_who_see_it_alone() {
+    let store = Store::new(|_| ());
+    let agent = session(&store.server, &store.sam, "claude");
+    let state = || store.side(&store.ana)["state"].clone();
+    let lapse = |layer: &str| {
+        let id = store.ask(&agent, json!({"kind": "secret", "subject": layer}));
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        store.expires_at(id, now.as_secs() as i64 + 2);
+        let before = state();
+        std::thread::sleep(Duration::from_millis(3100));
+        (before, state())
+    };
+    let (before, after) = lapse("production");
+    assert_ne!(before, after, "Ana sees it, and may not decide it");
+    let args = ["access", "grant", "Sam", "demo"];
+    assert_ok(&store.sb.server_cmd(&store.server.data, &args));
+    let (before, after) = lapse("staging");
+    assert_eq!(before, after, "Ana does not read this project");
+}
+
+#[test]
+fn a_refused_install_marks_one_page_as_the_current_one() {
+    let store = Store::new(|_| ());
+    let (status, html) = store.sent("/p/demo/installs/none", &[("on", "yes")]);
+    assert!((400..500).contains(&status), "{status}: {html}");
+    let marked: Vec<&str> = html
+        .split("<a ")
+        .filter(|a| {
+            a.split('>')
+                .next()
+                .unwrap()
+                .contains(r#"aria-current="page""#)
+        })
+        .collect();
+    assert_eq!(marked.len(), 1, "{marked:?}");
+    assert!(marked[0].contains(r#"href="/skills""#), "{marked:?}");
+}
+
 // Every page is laid out with the count, so it is there without scripts.
 #[test]
 fn every_page_counts_the_approvals_that_its_reader_may_decide() {
@@ -1028,7 +1285,10 @@ fn a_doc_unchanged_for_a_week_folds_under_a_line_that_counts_it() {
         assert!(!shown.contains(name), "{name}: {shown}");
     }
     let summary = &folded[..folded.find("</summary>").unwrap()];
-    assert!(summary.contains("2 older than 7 days"), "{summary}");
+    assert!(
+        summary.contains(r#"Older than 7 days <span class="count">2</span>"#),
+        "{summary}"
+    );
     assert!(!summary.contains(" open"), "{summary}");
 }
 
@@ -1044,7 +1304,10 @@ fn a_mail_that_points_at_a_doc_here_joins_its_row() {
     let html = store.inbox();
     assert_eq!(rows(&html).len(), 1, "{html}");
     let joined = row(&html, "plan title");
-    assert!(joined.contains(r#"href="/p/demo/docs/plan""#), "{joined}");
+    assert!(
+        joined.contains(r#"data-page="/p/demo/docs/plan""#),
+        "{joined}"
+    );
     assert!(
         joined.contains(&format!(r##"href="/p/demo/mail?m={id}#m{id}""##)),
         "{joined}"
@@ -1294,6 +1557,28 @@ fn a_live_page_keeps_a_draft_and_shows_the_news_after_it_in_a_browser() {
     in_browser(&store, &agent, "draft");
 }
 
+#[test]
+#[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
+fn a_question_is_answered_beside_its_list_by_key_mouse_and_no_script_in_a_browser() {
+    let store = Store::new(|data| {
+        let text = "First words of the plan.";
+        doc(data, "demo", "plan", "awaiting_approval", text);
+    });
+    let agent = session(&store.server, &store.ana, "claude");
+    let lapsing = store.ask(&agent, json!({"kind": "step", "subject": "lapse soon"}));
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap();
+    store.expires_at(lapsing, now.as_secs() as i64 + 12);
+    let status = std::process::Command::new("node")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/split.cjs"))
+        .args([&store.server.base, &store.ana, &agent])
+        .arg(lapsing.to_string())
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 // A page and its live line see a write by the state of the server. The log
 // is a part of it, so a doc must reach them when its line in the log fails.
 #[test]
@@ -1500,7 +1785,8 @@ fn a_refused_form_shows_its_page_with_the_whole_sidebar() {
         let (status, text) = store.sent(path, fields);
         assert_eq!(status, 303, "{path}: {text}");
     }
-    let refused: [(&str, &[(&str, &str)]); 7] = [
+    let refused: [(&str, &[(&str, &str)]); 8] = [
+        (&approve, &[("from", "inbox")]),
         (&reopen, &[]),
         ("/notes/plan", &[("text", "Late."), ("base", "stale")]),
         ("/p/demo/mail", &[("room", "fix")]),

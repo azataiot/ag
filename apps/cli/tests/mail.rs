@@ -2333,7 +2333,14 @@ fn a_person_lets_an_agent_open_a_room_from_the_approvals_page() {
     // The question shows the room, the agent and its purpose, with a yes,
     // an always and a no.
     let approvals = page();
-    assert!(approvals.contains("#1 sentry-fixes"), "{approvals}");
+    assert!(
+        approvals.contains("Wants to open a mail room"),
+        "{approvals}"
+    );
+    assert!(
+        approvals.contains("<code>sentry-fixes</code>"),
+        "{approvals}"
+    );
     assert!(
         approvals.contains("@captain: Fix the Sentry errors"),
         "{approvals}"
@@ -2387,7 +2394,7 @@ fn a_person_lets_an_agent_open_a_room_from_the_approvals_page() {
     api.ok("POST", "/p/demo/rooms", &captain, json!({"name": "later"}));
     let approvals = page();
     assert!(
-        approvals.contains("No agent waits for a yes."),
+        approvals.contains("No agent waits for your yes."),
         "{approvals}"
     );
     // Always is for room questions only: an unknown answer is refused.
@@ -2508,7 +2515,7 @@ fn a_person_hears_of_mail_to_them_and_questions_that_wait_on_them() {
             .contains("Run the migration"),
         "{told}"
     );
-    assert_eq!(notices[0]["path"], format!("/approvals#a{}", asked["id"]));
+    assert_eq!(notices[0]["path"], format!("/approvals/{}", asked["id"]));
     let cursor = told["cursor"].as_str().unwrap().to_string();
 
     // Turned off, nothing is told.

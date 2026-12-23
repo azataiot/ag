@@ -727,8 +727,12 @@ pub(super) struct Waiting {
     pub(super) project: String,
     pub(super) room: String,
     pub(super) subject: String,
-    // Its oldest message that waits, and who wrote the newest of them, when.
+    // The message that the conversation starts with.
+    pub(super) thread: i64,
+    // Its oldest message that waits, with its text, and who wrote the newest
+    // of them, when.
     pub(super) first: i64,
+    pub(super) body: String,
     pub(super) author: String,
     pub(super) at: i64,
     // Questions in it that wait on the viewer's answers.
@@ -756,10 +760,12 @@ impl Waiting {
     }
 }
 
-// The approvals a mail links by their place on the Approvals page.
+// The approvals a mail links by their address, or by their former place on
+// the Approvals page.
 fn linked_approvals(body: &str) -> Vec<i64> {
-    body.split("/approvals#a")
+    body.split("/approvals")
         .skip(1)
+        .filter_map(|rest| rest.strip_prefix("#a").or(rest.strip_prefix('/')))
         .filter_map(|rest| {
             let digits = rest.find(|c: char| !c.is_ascii_digit());
             rest[..digits.unwrap_or(rest.len())].parse().ok()
@@ -823,7 +829,9 @@ pub(super) fn waiting(
                 project: m.project.clone(),
                 room: m.room.clone(),
                 subject: threads::subject(&first.body),
+                thread: first.id,
                 first: m.id,
+                body: m.body.clone(),
                 author: String::new(),
                 at: 0,
                 questions: 0,

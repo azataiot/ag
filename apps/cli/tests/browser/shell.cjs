@@ -103,14 +103,14 @@ async function check() {
   const filter = async () => {
     const page = await open({ viewport: phone });
     const choices = page.locator("[data-needs] .tabs-line");
-    assert.equal(await choices.isVisible(), false, "a phone starts with all that waits");
+    assert.equal(await choices.isVisible(), true, "a phone has the filters too");
     await page.setViewportSize(wide);
     await page.locator('[data-needs-filter="mail"]').click();
     await page.setViewportSize(phone);
     assert.equal(await choices.isVisible(), true, "the page says that a filter is on");
     assert.equal(await page.locator('[data-needs-filter="mail"]').getAttribute("aria-pressed"), "true");
     await page.locator('[data-needs-filter="all"]').click();
-    assert.equal(await choices.isVisible(), false);
+    assert.equal(await page.locator('[data-needs-filter="all"]').getAttribute("aria-pressed"), "true");
     await page.close();
   };
   try {

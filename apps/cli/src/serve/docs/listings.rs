@@ -1,5 +1,5 @@
 use super::in_store;
-use crate::serve::inbox::{self, Ask, Failure, Item, Need};
+use crate::serve::inbox::{self, Ask, Failure, Item, Need, Pane};
 use crate::serve::pages::pages_origin;
 use crate::serve::{App, Shared, Viewer, blocking, home_crumb, project_crumb, query_value, render};
 use crate::view::{self, Ago, Chip, Crumb, Layout, Row};
@@ -94,6 +94,16 @@ impl Entry {
             open: self.open,
             when: view::ago(now, self.at),
         }
+    }
+
+    // What the doc says, without its frontmatter.
+    pub(in crate::serve) fn text(&self, app: &App) -> ag_core::Result<String> {
+        let scope = self
+            .project
+            .as_deref()
+            .map_or(docs::Scope::User, docs::Scope::Project);
+        let doc = docs::find(&app.home, scope, &self.name)?;
+        Ok(docs::body(&docs::read(&doc)?).to_string())
     }
 
     pub(in crate::serve) fn context(&self) -> String {
@@ -214,6 +224,15 @@ impl Shelf {
 #[template(path = "index.html")]
 struct IndexPage {
     layout: Layout,
+    split_script: &'static str,
+    // The item in the pane, by its key, and whether the address names one.
+    on: Option<String>,
+    pane: Option<Pane>,
+    reading: bool,
+    // The approval that was answered to come here, and how it stands.
+    answered: Option<String>,
+    // Why the server refused an answer.
+    error: Option<String>,
     // What waits for the viewer: what expires soon, the rest, and the docs
     // no one wrote to lately.
     soon: Vec<Need>,
@@ -230,6 +249,20 @@ struct IndexPage {
     blocked: Option<usize>,
 }
 
+impl IndexPage {
+    fn is_open(&self, key: &str) -> bool {
+        self.on.as_deref() == Some(key)
+    }
+}
+
+// What a request for the start page asks to see.
+#[derive(Default)]
+pub(in crate::serve) struct Sight {
+    pub(in crate::serve) on: Option<String>,
+    pub(in crate::serve) answered: Option<i64>,
+    pub(in crate::serve) error: Option<String>,
+}
+
 pub(in crate::serve) async fn index(
     State(app): Shared,
     viewer: Viewer,
@@ -243,17 +276,42 @@ pub(in crate::serve) async fn index(
     if !list.is_empty() {
         return Redirect::to(&format!("/search?{}", list.join("&"))).into_response();
     }
-    blocking(move || render_index(&app, &viewer)).await
+    let sight = Sight {
+        on: query.get("on").cloned(),
+        answered: query.get("answered").and_then(|id| id.parse().ok()),
+        error: None,
+    };
+    blocking(move || render_index(&app, &viewer, sight)).await
 }
 
-fn render_index(app: &App, viewer: &Viewer) -> Response {
+pub(in crate::serve) fn render_index(app: &App, viewer: &Viewer, sight: Sight) -> Response {
+    crate::serve::side::load();
     let inbox = match inbox::find(app, viewer) {
         Ok(inbox) => inbox,
         Err(e) => return app.fail_error(&e),
     };
     let now = view::now();
-    let (still, rest): (Vec<&Item>, Vec<&Item>) = inbox.items.iter().partition(|i| i.folds(now));
-    let (soon, rest): (Vec<&Item>, Vec<&Item>) = rest.into_iter().partition(|i| i.is_soon(now));
+    let [soon, rest, still] = inbox::parts(&inbox.items, now);
+    let reading = sight.on.is_some();
+    let first = soon.first().or(rest.first()).map(|i| i.key());
+    let on = sight.on.or(first);
+    let pane = match on
+        .as_deref()
+        .map(|key| inbox::pane(app, viewer, &inbox, key))
+    {
+        Some(Err(e)) => return app.fail_error(&e),
+        Some(Ok(pane)) => pane,
+        None => None,
+    };
+    let answered = match sight
+        .answered
+        .map(|id| crate::serve::approvals::answer_given(app, viewer, id))
+    {
+        Some(Err(e)) => return app.fail_error(&e),
+        Some(Ok(answered)) => answered,
+        None => None,
+    };
+    let refused = sight.error.is_some();
     let rows = |items: Vec<&Item>| -> Vec<Need> { items.iter().map(|i| i.need(now)).collect() };
     let (soon, needs, still) = (rows(soon), rows(rest), rows(still));
     let all = || soon.iter().chain(&needs).chain(&still);
@@ -280,8 +338,14 @@ fn render_index(app: &App, viewer: &Viewer) -> Response {
     let blocked = crate::serve::sessions::blocked(app, viewer)
         .inspect_err(|e| eprintln!("ag: cannot count the blocked sessions: {e}"))
         .ok();
-    render(IndexPage {
+    let mut response = render(IndexPage {
         layout,
+        split_script: &crate::assets::SPLIT_JS.href,
+        on,
+        pane,
+        reading,
+        answered,
+        error: sight.error,
         waiting: inbox.items.len(),
         soon,
         needs,
@@ -289,7 +353,11 @@ fn render_index(app: &App, viewer: &Viewer) -> Response {
         blocked,
         asks,
         failed,
-    })
+    });
+    if refused {
+        *response.status_mut() = StatusCode::CONFLICT;
+    }
+    response
 }
 
 struct DatasetRow {

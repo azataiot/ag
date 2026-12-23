@@ -41,7 +41,7 @@ async function check() {
     assert.equal(await menu.locator("#ag_side-close").isVisible(), false, "a button that needs scripts does not show without them");
     await menu.locator("a.side-close").click();
     await menu.waitFor({ state: "hidden" });
-    const old = plain.locator('#needs-still a.row[href="/p/demo/docs/old"]');
+    const old = plain.locator('#needs-still a.row[data-page="/p/demo/docs/old"]');
     assert.equal(await old.isVisible(), false);
     await plain.locator("#needs-still > summary").click();
     assert.equal(await old.isVisible(), true);
@@ -105,7 +105,7 @@ async function check() {
       body: JSON.stringify({ text: "---\ntitle: Fresh plan\ntype: plan\nstatus: awaiting_approval\n---\n\nText.\n", base: "new" }),
     });
     assert.ok(wrote.ok, "the write failed: " + wrote.status);
-    await page.waitForSelector('#needs-list a.row[href="/p/demo/docs/fresh"]', { timeout: 15000 });
+    await page.waitForSelector('#needs-list a.row[data-page="/p/demo/docs/fresh"]', { timeout: 15000 });
     await page.waitForFunction(() => document.querySelector('#ag_side [data-count="inbox"]').textContent === "5");
     assert.equal(await page.evaluate(() => window.__sameLoad), true, "the page reloaded");
     assert.equal(await page.locator("#needs-list > li:visible").count(), 2, "the filter holds");

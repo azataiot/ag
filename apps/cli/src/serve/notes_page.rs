@@ -420,7 +420,7 @@ fn proposals(app: &App, actor: &Actor, name: &str) -> ag_core::Result<Vec<Propos
             reason: p.reason,
             by: p.proposed_by,
             when: view::ago(now, p.created_at),
-            href: format!("/approvals#a{}", p.approval),
+            href: super::approvals::href(p.approval),
         })
         .collect())
 }

@@ -638,6 +638,36 @@ impl Db {
         Ok(found)
     }
 
+    // The questions of the projects in reach that time alone can end, by their
+    // ids: pending, or with a yes that nobody used yet. A page that lists them
+    // is out of date when one lapses, which is no write. A note question never
+    // does, and shows to its person alone, so none is here.
+    pub fn lapsing_approvals(&self, reach: &Reach) -> Result<Vec<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT a.id, a.project FROM approvals a
+                 JOIN sessions s ON s.id = a.session_id
+                 WHERE a.state IN ('pending', 'approved')
+                 AND a.kind NOT IN ('tag', 'note')
+                 AND s.ended_at IS NULL AND a.expires_at > ?1 ORDER BY a.id",
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([now()], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(sql)?;
+        let mut found = Vec::new();
+        for row in rows {
+            let (id, project) = row.map_err(sql)?;
+            if reach.reads(&project) {
+                found.push(id);
+            }
+        }
+        Ok(found)
+    }
+
     // Whether this actor sees this question at all. A note question shows
     // only to the person whose note it is, and to their agents, since the
     // name, the reason and the text are theirs alone; every other kind
