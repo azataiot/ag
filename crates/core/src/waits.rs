@@ -49,6 +49,17 @@ struct Session {
     pid: u32,
 }
 
+impl Session {
+    // What a process did last, apart from a block.
+    fn does(&self, pid: u32) -> &'static str {
+        let state = std::fs::read_to_string(self.folder.join(format!("{pid}.{HERE}")));
+        match state.as_deref() {
+            Ok("idle") => "idle",
+            _ => "working",
+        }
+    }
+}
+
 // The files of a session, while the lock is held.
 pub struct Held<'a> {
     session: Option<&'a Session>,
@@ -108,7 +119,7 @@ impl Waits {
     pub fn dialog_answered(&self) -> Option<Report> {
         self.turn(|held| {
             let ends = held.dialog_answered() && held.told() && held.unblock();
-            ends.then(|| held.does())
+            ends.then(|| held.session.map_or("working", |s| s.does(s.pid)))
         })
     }
 
@@ -258,17 +269,6 @@ impl Held<'_> {
         }
     }
 
-    // What the process did last, apart from a block.
-    fn does(&self) -> &'static str {
-        let state = self
-            .session
-            .and_then(|s| std::fs::read_to_string(s.folder.join(format!("{}.{HERE}", s.pid))).ok());
-        match state.as_deref() {
-            Some("idle") => "idle",
-            _ => "working",
-        }
-    }
-
     fn told(&self) -> bool {
         self.live().iter().any(|m| m.mark == TOLD)
     }
@@ -289,18 +289,15 @@ impl Held<'_> {
         true
     }
 
-    // What the other processes of the session do, when there are any.
+    // What the other processes of the session do, when there are any. One that
+    // left no word of it, from an earlier ag, is at work.
     fn others(&self) -> Option<&'static str> {
         let s = self.session?;
-        let states: Vec<String> = self
-            .live()
-            .iter()
-            .filter(|m| m.pid != s.pid && m.mark == HERE)
-            .map(|m| std::fs::read_to_string(s.folder.join(&m.name)).unwrap_or_default())
-            .collect();
-        if states.is_empty() {
+        let mut others: Vec<u32> = self.live().iter().map(|m| m.pid).collect();
+        others.retain(|pid| *pid != s.pid);
+        if others.is_empty() {
             None
-        } else if states.iter().any(|state| state == "working") {
+        } else if others.iter().any(|pid| s.does(*pid) == "working") {
             Some("working")
         } else {
             Some("idle")

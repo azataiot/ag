@@ -695,6 +695,15 @@ fn a_session_is_gone_with_its_last_process() {
     s.hook("stop", json!({}));
     assert_eq!(s.state(), "idle");
 
+    // Its turn began with an earlier ag, which left no mark of the process.
+    s.pid = Some(first_pid);
+    s.asks(None);
+    s.notified("permission_prompt");
+    s.pid = Some(own);
+    s.starts("resume");
+    s.hook("end", json!({}));
+    assert_eq!(s.state(), "blocked");
+
     // One that was killed keeps nothing alive.
     s.pid = Some(first_pid);
     s.starts("resume");
