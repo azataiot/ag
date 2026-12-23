@@ -1,7 +1,9 @@
 // The parts that the first import got wrong: refs that git leaves out, a
 // database that is replaced while others use it, and files that a rule hid.
 
-use super::super::import::{Copy, Held, accept, saved_copy, scan_folder, which_is_there, write};
+use super::super::import::{
+    Copy, Held, accept, restore_with, saved_copy, scan_folder, which_is_there, write,
+};
 use super::super::source::Repo;
 use super::super::*;
 use super::moved::*;
@@ -162,7 +164,7 @@ fn a_kill_during_the_replacement_leaves_the_old_or_the_new_database() {
     let data = small();
     let saved = large(&data);
     let server = killed(&data, "Ana");
-    let copy = saved_copy(&saved.db_file(), server.root()).unwrap();
+    let copy = saved_copy(&saved.db_file(), server.root(), || Ok(())).unwrap();
     let held = Held::over(&server.db_file()).unwrap();
     let before = as_killed(&data, &server, "before");
     assert_eq!(people(&before.db_file()), ["Sam", "Ana"]);
@@ -196,7 +198,7 @@ fn a_replacement_that_ends_in_an_error_says_which_database_is_there() {
     let data = small();
     let saved = large(&data);
     let server = killed(&data, "Ana");
-    let copy = saved_copy(&saved.db_file(), server.root()).unwrap();
+    let copy = saved_copy(&saved.db_file(), server.root(), || Ok(())).unwrap();
     let mut parts = 0;
     let held = Held::over(&server.db_file()).unwrap();
     let error = held
@@ -229,7 +231,7 @@ fn a_writer_waits_until_the_replacement_is_complete() {
     let saved = large(&data);
     let server = killed(&data, "Ana");
     let database = server.db_file();
-    let copy = saved_copy(&saved.db_file(), server.root()).unwrap();
+    let copy = saved_copy(&saved.db_file(), server.root(), || Ok(())).unwrap();
     let held = Held::over(&database).unwrap();
     let (tell, told) = std::sync::mpsc::channel();
     let writer = std::thread::spawn({
@@ -265,7 +267,7 @@ fn a_command_that_waits_for_the_import_finds_the_history() {
     let root = data.server.root();
     let repo = Repo::open(root).unwrap();
     let held = Held::take(&data.server.db_file()).unwrap();
-    let copy = Copy::of(&held.conn, root).unwrap();
+    let copy = Copy::of(&held.conn, root, || Ok(())).unwrap();
     let scan = scan_folder(&repo, root).unwrap();
     write(&copy.open().unwrap(), &repo, root, scan).unwrap();
     let server = data.server.clone();
@@ -353,4 +355,69 @@ fn a_replacement_that_fails_keeps_the_rows_of_the_wal_file() {
     flag("nouchg");
     restored.unwrap_err();
     assert_eq!(people(&server.db_file()), ["Sam", "Ana"]);
+}
+
+fn add(database: &Path, name: &str) -> rusqlite::Result<usize> {
+    let conn = Connection::open(database)?;
+    conn.busy_timeout(std::time::Duration::from_millis(50))?;
+    conn.execute(
+        "INSERT INTO people (name, created_at) VALUES (?1, 0)",
+        [name],
+    )
+}
+
+#[test]
+fn writes_to_the_saved_database_do_not_restart_its_copy() {
+    let data = small();
+    let saved = large(&data);
+    let server = killed(&data, "Ana");
+    let mut parts = 0;
+    restore_with(&server, &saved.db_file(), || {
+        parts += 1;
+        assert!(parts < 50, "the copy starts again after each write");
+        add(&saved.db_file(), &format!("Late {parts}")).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    assert!(parts > 2, "{parts}");
+    // The saved database as it was when the copy began.
+    assert_eq!(people(&server.db_file()), ["Sam"]);
+}
+
+#[test]
+fn nobody_writes_to_the_old_database_while_a_restore_prepares() {
+    let data = small();
+    let saved = large(&data);
+    let server = killed(&data, "Ana");
+    let mut parts = 0;
+    restore_with(&server, &saved.db_file(), || {
+        parts += 1;
+        let written = add(&server.db_file(), "Eve");
+        assert!(written.is_err(), "the restore loses this write");
+        Ok(())
+    })
+    .unwrap();
+    assert!(parts > 2, "{parts}");
+    assert_eq!(people(&server.db_file()), ["Sam"]);
+}
+
+#[test]
+fn a_linked_worktree_stops_the_import() {
+    for gone in [false, true] {
+        let data = small();
+        let root = data.server.root();
+        let side = data._tmp.path().join("side");
+        let path = side.to_string_lossy().to_string();
+        git::run(root, &["worktree", "add", "--quiet", "--detach", &path]).unwrap();
+        // Its commit is under no ref of the repo.
+        put(&side, "user/docs/side.md", "only here");
+        commit_as(&side, "side");
+        if gone {
+            std::fs::remove_dir_all(&side).unwrap();
+        }
+        let error = import(&data.server).unwrap_err().to_string();
+        assert!(error.contains("worktree"), "{error}");
+        assert!(error.contains("/side"), "{error}");
+        assert!(data.server.open().is_ok());
+    }
 }

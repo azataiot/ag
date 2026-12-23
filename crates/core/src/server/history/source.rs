@@ -69,7 +69,9 @@ impl Repo {
     // Each ref with the commit it names, by name. Git leaves out a ref that it
     // cannot read, and ends well, so its list has to be that of the files.
     pub fn refs(&self) -> Result<BTreeMap<String, String>> {
-        let stored = stored_refs(&self.root.join(".git"))?;
+        let git = self.root.join(".git");
+        no_worktrees(&git)?;
+        let stored = stored_refs(&git)?;
         let listed = self.listed_refs()?;
         let differs = |name: &&String| stored.get(*name) != listed.get(*name);
         if let Some(name) = stored.keys().chain(listed.keys()).find(differs) {
@@ -288,6 +290,31 @@ impl Repo {
     fn line(&self, args: &[&str]) -> Result<String> {
         Ok(self.text(args)?.trim_end().to_string())
     }
+}
+
+// A linked worktree has a HEAD and refs of its own, which no list of the refs
+// here names, also when its folder is gone.
+fn no_worktrees(git: &Path) -> Result<()> {
+    let dir = git.join("worktrees");
+    let entries = match std::fs::read_dir(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        read => read.map_err(|e| Error::io(&dir, e))?,
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|e| Error::io(&dir, e))?.path();
+        let at = std::fs::read_to_string(path.join("gitdir")).unwrap_or_default();
+        let at = at.trim_end().trim_end_matches("/.git");
+        found.push(format!("{} at {at}", path.display()));
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    found.sort();
+    Err(Error::conflict(format!(
+        "the git history has linked worktrees, whose commits may be nowhere else: keep what they hold, then remove them with `git worktree remove`:\n{}",
+        found.join("\n")
+    )))
 }
 
 // Every ref as the files of a git folder hold it: packed-refs, and over it a

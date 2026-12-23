@@ -43,7 +43,7 @@ pub(super) fn mode(root: &Path, path: &str, mode: u32) {
 
 // Every commit of the tests has the same time, so only the order tells them
 // apart.
-fn commit_as(root: &Path, message: &str) {
+pub(super) fn commit_as(root: &Path, message: &str) {
     git::run(root, &["add", "--all"]).unwrap();
     let args = [
         "-c",
@@ -336,7 +336,7 @@ fn the_check_names_each_difference() {
     put(root, "projects/demo/docs/plan/build.log", "hidden");
     let repo = Repo::open(root).unwrap();
     let held = Held::take(&data.server.db_file()).unwrap();
-    let copy = Copy::of(&held.conn, root).unwrap();
+    let copy = Copy::of(&held.conn, root, || Ok(())).unwrap();
     let scan = scan_folder(&repo, root).unwrap();
     write(&copy.open().unwrap(), &repo, root, scan).unwrap();
     let conn = copy.open().unwrap();
@@ -418,7 +418,7 @@ fn a_copy_that_differs_never_takes_the_place() {
     let (root, file) = (data.server.root(), data.server.db_file());
     let repo = Repo::open(root).unwrap();
     let held = Held::take(&file).unwrap();
-    let copy = Copy::of(&held.conn, root).unwrap();
+    let copy = Copy::of(&held.conn, root, || Ok(())).unwrap();
     let scan = scan_folder(&repo, root).unwrap();
     write(&copy.open().unwrap(), &repo, root, scan).unwrap();
     copy.open()

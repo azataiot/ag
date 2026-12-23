@@ -74,7 +74,7 @@ pub fn import(server: &Server) -> Result<Report> {
     let repo = Repo::open(server.root())?;
     // A folder that is not as committed stops the import before the long part.
     let scan = scan_folder(&repo, server.root())?;
-    let copy = Copy::of(&held.conn, server.root())?;
+    let copy = Copy::of(&held.conn, server.root(), || Ok(()))?;
     let report = write(&copy.open()?, &repo, server.root(), scan)?;
     accept(&copy, held, &repo, server.root())?;
     Ok(report)
@@ -89,15 +89,33 @@ pub(super) fn accept(copy: &Copy, held: Held, repo: &Repo, root: &Path) -> Resul
 /// Puts a saved database of a stopped server back in its place. What was
 /// written to the current one since is lost.
 pub fn restore(server: &Server, saved: &Path) -> Result<()> {
+    restore_with(server, saved, || Ok(()))
+}
+
+// `each` runs between two parts of the copy of `saved`.
+pub(super) fn restore_with(
+    server: &Server,
+    saved: &Path,
+    each: impl FnMut() -> Result<()>,
+) -> Result<()> {
     let _lock = server.take_lock()?;
-    let copy = saved_copy(saved, server.root())?;
-    Held::over(&server.db_file())?.replace_with(&copy, || Ok(()))
+    // Before the copy, or a write in between would be lost without a word.
+    let held = Held::over(&server.db_file())?;
+    let copy = saved_copy(saved, server.root(), each)?;
+    held.replace_with(&copy, || Ok(()))
 }
 
 // A copy of a saved database, once it is proved to be one of ag.
-pub(super) fn saved_copy(saved: &Path, root: &Path) -> Result<Copy> {
+pub(super) fn saved_copy(
+    saved: &Path,
+    root: &Path,
+    each: impl FnMut() -> Result<()>,
+) -> Result<Copy> {
     let from = read_only(saved)?;
-    let copy = Copy::of(&from, root)?;
+    // One view of it to the end: without it, SQLite starts the copy again
+    // after each write of another program. The first read fixes the view.
+    begin(&from, "BEGIN; SELECT count(*) FROM sqlite_master")?;
+    let copy = Copy::of(&from, root, each)?;
     let to = copy.open()?;
     let lacks = not_of_ag(&to).unwrap_or_else(|e| vec![e.to_string()]);
     if !lacks.is_empty() {
@@ -312,14 +330,19 @@ fn lock(database: &Path) -> Result<Connection> {
     ] {
         conn.pragma_update(None, name, value).map_err(sql)?;
     }
-    conn.execute_batch("BEGIN EXCLUSIVE; COMMIT")
+    begin(&conn, "BEGIN EXCLUSIVE; COMMIT")?;
+    Ok(conn)
+}
+
+fn begin(conn: &Connection, statements: &str) -> Result<()> {
+    conn.execute_batch(statements)
         .map_err(|e| match e.sqlite_error_code() {
             Some(rusqlite::ErrorCode::DatabaseBusy) => Error::conflict(format!(
-                "nothing changed, because another program uses the server database: stop it, then run this again ({e})"
+                "nothing changed, because another program uses {}: stop it, then run this again ({e})",
+                conn.path().unwrap_or("the database")
             )),
             _ => sql(e),
-        })?;
-    Ok(conn)
+        })
 }
 
 // The copy that is written, which goes when it is no longer needed.
@@ -329,7 +352,11 @@ pub(super) struct Copy {
 
 impl Copy {
     // A whole copy by SQLite, which also reads the rows of the -wal file.
-    pub fn of(from: &Connection, root: &Path) -> Result<Copy> {
+    pub fn of(
+        from: &Connection,
+        root: &Path,
+        mut each: impl FnMut() -> Result<()>,
+    ) -> Result<Copy> {
         let ignored = ["check-ignore", "--quiet", "--no-index", "--", COPY];
         if !git::succeeds(root, &ignored) {
             return Err(Error::conflict(format!(
@@ -343,7 +370,7 @@ impl Copy {
         copy.remove()?;
         create(&copy.path)?;
         let mut to = Connection::open(&copy.path).map_err(sql)?;
-        copy_all(from, &mut to, &mut || Ok(()))?;
+        copy_all(from, &mut to, &mut each)?;
         Ok(copy)
     }
 
