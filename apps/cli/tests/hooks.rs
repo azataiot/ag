@@ -813,6 +813,95 @@ fn guard_refuses_a_key_folder_named_by_pattern_quoting_or_cd() {
     );
 }
 
+// What `ag guard` says on stderr when it refuses this shell command.
+fn guard_says(s: &Sandbox, cwd: &Path, command: &str) -> String {
+    let input = serde_json::json!({ "command": command }).to_string();
+    let out = s.az_input("alpha", cwd, &["guard"], &tool_input(cwd, "Bash", &input));
+    assert_eq!(out.status.code(), Some(2), "{command}");
+    stderr(&out)
+}
+
+// Folders four deep, so that each unknown `-C` target multiplies them.
+fn many_folders(s: &Sandbox) -> PathBuf {
+    let dir = s.root.join("many");
+    for a in 0..18 {
+        for b in 0..5 {
+            for c in 0..5 {
+                std::fs::create_dir_all(dir.join(format!("a{a}/b{b}/c{c}/d"))).unwrap();
+            }
+        }
+    }
+    dir
+}
+
+const GIT_READS: &str = "W=~/trees/alpha; git -C $W status --short; git -C $W log --oneline origin/main..HEAD; git -C $W merge-base HEAD origin/main; git -C $W diff --stat c0ffee HEAD | tail -40";
+
+#[test]
+fn guard_says_that_git_reads_on_a_worktree_name_too_many_folders() {
+    let s = Sandbox::new();
+    s.cache("alpha");
+    let dir = many_folders(&s);
+    let command = format!(
+        "git fetch -q; git log origin/main --oneline -4; gh run list --branch main --limit 4; {GIT_READS}"
+    );
+    let why = guard_says(&s, &dir, &command);
+    assert!(why.contains("rule `too-many-folders`"), "{why}");
+    assert!(why.contains("in `command`, line 1, column "), "{why}");
+    assert!(why.contains("`-C *`"), "{why}");
+    assert!(!why.contains("names an ag key"), "{why}");
+}
+
+#[test]
+fn guard_says_the_same_when_mail_follows_the_git_reads() {
+    let s = Sandbox::new();
+    s.cache("alpha");
+    let dir = many_folders(&s);
+    let command = format!(
+        "git fetch -q\n{GIT_READS}\nag mail send --to @alpha - <<'E'\nRead-only. The author's note is above.\n- Head: `git diff c0ffee HEAD`.\nE"
+    );
+    let why = guard_says(&s, &dir, &command);
+    assert!(why.contains("rule `too-many-folders`"), "{why}");
+    assert!(why.contains("in `command`, line 2, column "), "{why}");
+    assert!(why.contains("`-C *`"), "{why}");
+}
+
+// The report gave no command text: this one is built from its description.
+#[test]
+fn guard_says_which_pattern_a_download_of_public_files_matched() {
+    let s = Sandbox::new();
+    s.cache("alpha");
+    std::fs::create_dir_all(s.config_dir("alpha")).unwrap();
+    let command = format!(
+        "cd {}; B=https://example.com/raw; for f in schema.sql README.md; do curl -fsSL $B/$f | grep -nE 'CREATE TABLE'; done",
+        s.root.display()
+    );
+    let why = guard_says(&s, &s.root, &command);
+    let column = command.find("$B/$f").unwrap() + 1;
+    assert!(why.contains("rule `pattern`"), "{why}");
+    assert!(
+        why.contains(&format!("in `command`, line 1, column {column}: `*/*`")),
+        "{why}"
+    );
+}
+
+#[test]
+fn guard_tells_agy_the_rule_too() {
+    let s = Sandbox::new();
+    s.cache("alpha");
+    let dir = many_folders(&s);
+    let input = serde_json::json!({
+        "cwd": dir,
+        "toolCall": {"name": "run_command", "args": {"CommandLine": GIT_READS}},
+    });
+    let out = s.az_input("alpha", &dir, &["guard"], &input.to_string());
+    assert_eq!(out.status.code(), Some(0));
+    let answer: serde_json::Value = serde_json::from_str(stdout(&out).trim()).unwrap();
+    assert_eq!(answer["decision"], "deny");
+    let why = answer["reason"].as_str().unwrap();
+    assert!(why.contains("rule `too-many-folders`"), "{why}");
+    assert!(why.contains("in `CommandLine`, line 1, column "), "{why}");
+}
+
 #[test]
 fn hooks_install_replaces_an_entry_of_an_older_shape() {
     let s = Sandbox::new();

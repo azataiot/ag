@@ -5,8 +5,6 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-pub const MESSAGE: &str = "ag guard: this call names an ag key or a decrypted secret, so it is refused. Use `ag secrets run -- <command>` to pass secrets to a command.";
-
 fn home_tilde_needle(config: &Path, home: &Path) -> Option<String> {
     let rest = config.strip_prefix(home).ok()?;
     if rest.as_os_str().is_empty() {
@@ -39,19 +37,26 @@ fn needles(config: &Path, home: Option<&Path>) -> Vec<String> {
         .collect()
 }
 
-fn names_needle(text: &str, needles: &[String]) -> bool {
+fn named_needle<'a>(text: &str, needles: &'a [String]) -> Option<&'a str> {
     let text = text.replace("\\/", "/").to_lowercase();
-    needles.iter().any(|n| text.contains(n.as_str()))
+    needles
+        .iter()
+        .map(String::as_str)
+        .find(|n| text.contains(*n))
+}
+
+// Where the needle starts in the text, in characters.
+fn needle_position(text: &str, needle: &str) -> Option<usize> {
+    let lower: String = text.chars().flat_map(char::to_lowercase).collect();
+    let before = &lower[..lower.find(needle)?];
+    Some(before.chars().count())
 }
 
 // Fail closed and stay simple: refuse any hook input that names the key
 // folder or a run folder, however the command around it is written.
 pub fn check(input: &str) -> Result<bool> {
     let config = config_dir()?;
-    Ok(names_needle(
-        input,
-        &needles(&config, home_dir().as_deref()),
-    ))
+    Ok(named_needle(input, &needles(&config, home_dir().as_deref())).is_some())
 }
 
 // The tools that write a file carry its new text. That text can name the key
@@ -197,23 +202,89 @@ fn resolves_to_secret(path: &str, cwd: &Path, secret: &Secret, home: Option<&Pat
     }
 }
 
-fn strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+// The names of fields that a refusal may say. Any other name is text of the
+// call, which can be a secret.
+const FIELDS: [&str; 14] = [
+    "command",
+    "CommandLine",
+    "description",
+    "file_path",
+    "notebook_path",
+    "path",
+    "Path",
+    "pattern",
+    "glob",
+    "cwd",
+    "transcript_path",
+    "url",
+    "prompt",
+    "query",
+];
+
+// Every text in the value, with the name of the field that holds it.
+fn strings<'a>(
+    value: &'a Value,
+    field: Option<&'static str>,
+    out: &mut Vec<(Option<&'static str>, &'a str)>,
+) {
     match value {
-        Value::String(text) => out.push(text),
-        Value::Array(items) => items.iter().for_each(|v| strings(v, out)),
-        Value::Object(map) => map.values().for_each(|v| strings(v, out)),
+        Value::String(text) => out.push((field, text)),
+        Value::Array(items) => items.iter().for_each(|v| strings(v, field, out)),
+        Value::Object(map) => map.iter().for_each(|(key, v)| {
+            let field = FIELDS.iter().find(|name| *name == key).copied();
+            strings(v, field, out);
+        }),
         _ => {}
+    }
+}
+
+// A word of a command, and where it starts in the whole text, in characters.
+struct Word {
+    text: String,
+    at: usize,
+}
+
+// Where a text that is read as a command comes from in the whole text.
+#[derive(Clone, Copy)]
+enum Origin {
+    // Copied as it is, from this place on.
+    Copied(usize),
+    // Made by removing the quotes of the word that starts here.
+    Unquoted(usize),
+}
+
+impl Origin {
+    fn at(self, i: usize) -> usize {
+        match self {
+            Origin::Copied(from) => from + i,
+            Origin::Unquoted(word) => word,
+        }
+    }
+
+    fn inner(self, i: usize) -> Origin {
+        match self {
+            Origin::Copied(from) => Origin::Copied(from + i),
+            Origin::Unquoted(_) => self,
+        }
     }
 }
 
 // The plain split at quotes and operators. It stays beside the shell reading
 // below as a second view of the same text.
-fn split_words(text: &str, out: &mut Vec<String>) {
-    out.extend(
-        text.split(|c: char| c.is_whitespace() || WORD_BREAKS.contains(c))
-            .filter(|w| !w.is_empty())
-            .map(str::to_string),
-    );
+fn split_words(text: &str, out: &mut Vec<Word>) {
+    let mut word = String::new();
+    let mut at = 0;
+    for (i, c) in text.chars().chain([' ']).enumerate() {
+        if !c.is_whitespace() && !WORD_BREAKS.contains(c) {
+            word.push(c);
+            continue;
+        }
+        if !word.is_empty() {
+            let text = std::mem::take(&mut word);
+            out.push(Word { text, at });
+        }
+        at = i + 1;
+    }
 }
 
 // Index of the bracket that closes the one at `open`, or the end of the text.
@@ -242,9 +313,10 @@ fn slice(chars: &[char], from: usize, to: usize) -> String {
 // removed, `$HOME` is filled in, and anything else the shell fills in at run
 // time becomes a wildcard. Commands inside `$(...)`, backticks and quoted
 // arguments (as in `sh -c '...'`) are read as commands of their own too.
-fn shell_words(text: &str, home: Option<&str>, out: &mut Vec<String>, depth: usize) {
+fn shell_words(text: &str, origin: Origin, home: Option<&str>, out: &mut Vec<Word>, depth: usize) {
     let chars: Vec<char> = text.chars().collect();
     let mut word = String::new();
+    let mut start = 0;
     let mut quoted = false;
     let mut quote: Option<char> = None;
     let mut i = 0;
@@ -266,6 +338,8 @@ fn shell_words(text: &str, home: Option<&str>, out: &mut Vec<String>, depth: usi
                     && next != '\n'
                 {
                     word.push(next);
+                } else if word.is_empty() && !quoted {
+                    start = i + 2;
                 }
                 i += 2;
             }
@@ -279,20 +353,22 @@ fn shell_words(text: &str, home: Option<&str>, out: &mut Vec<String>, depth: usi
                 quoted = true;
                 i += 1;
             }
-            '$' => i = expansion(&chars, i, home, &mut word, out, depth),
+            '$' => i = expansion(&chars, i, home, &mut word, out, depth, origin),
             '`' => {
                 let end = chars[i + 1..]
                     .iter()
                     .position(|&c| c == '`')
                     .map_or(chars.len(), |p| i + 1 + p);
-                nested(&slice(&chars, i + 1, end), home, out, depth);
+                let inner = slice(&chars, i + 1, end);
+                nested(&inner, origin.inner(i + 1), home, out, depth);
                 word.push_str(UNKNOWN);
                 i = end + 1;
             }
             c if !in_double && (c.is_whitespace() || SHELL_BREAKS.contains(c)) => {
-                finish(&mut word, quoted, home, out, depth);
+                finish(&mut word, origin.at(start), quoted, home, out, depth);
                 quoted = false;
                 i += 1;
+                start = i;
             }
             c => {
                 word.push(c);
@@ -300,30 +376,31 @@ fn shell_words(text: &str, home: Option<&str>, out: &mut Vec<String>, depth: usi
             }
         }
     }
-    finish(&mut word, quoted, home, out, depth);
+    finish(&mut word, origin.at(start), quoted, home, out, depth);
 }
 
 fn finish(
     word: &mut String,
+    at: usize,
     quoted: bool,
     home: Option<&str>,
-    out: &mut Vec<String>,
+    out: &mut Vec<Word>,
     depth: usize,
 ) {
     if word.is_empty() {
         return;
     }
-    let word = std::mem::take(word);
+    let text = std::mem::take(word);
     // A quoted word can be a whole command (`sh -c 'cat ...'`).
     if quoted {
-        nested(&word, home, out, depth);
+        nested(&text, Origin::Unquoted(at), home, out, depth);
     }
-    out.push(word);
+    out.push(Word { text, at });
 }
 
-fn nested(text: &str, home: Option<&str>, out: &mut Vec<String>, depth: usize) {
+fn nested(text: &str, origin: Origin, home: Option<&str>, out: &mut Vec<Word>, depth: usize) {
     if depth < MAX_NESTING {
-        shell_words(text, home, out, depth + 1);
+        shell_words(text, origin, home, out, depth + 1);
     }
 }
 
@@ -333,8 +410,9 @@ fn expansion(
     i: usize,
     home: Option<&str>,
     word: &mut String,
-    out: &mut Vec<String>,
+    out: &mut Vec<Word>,
     depth: usize,
+    origin: Origin,
 ) -> usize {
     let value = |name: &str| match (name, home) {
         ("HOME", Some(home)) => home.to_string(),
@@ -343,7 +421,8 @@ fn expansion(
     match chars.get(i + 1) {
         Some('(') => {
             let end = closing(chars, i + 1, '(', ')');
-            nested(&slice(chars, i + 2, end), home, out, depth);
+            let inner = slice(chars, i + 2, end);
+            nested(&inner, origin.inner(i + 2), home, out, depth);
             word.push_str(UNKNOWN);
             end + 1
         }
@@ -352,7 +431,7 @@ fn expansion(
             let inner = slice(chars, i + 2, end);
             word.push_str(&value(&inner));
             // A default such as `${X:-path}` can hold a path of its own.
-            nested(&inner, home, out, depth);
+            nested(&inner, origin.inner(i + 2), home, out, depth);
             end + 1
         }
         Some('\'') => {
@@ -711,18 +790,28 @@ impl Scope {
 
     // Each word gets the full budget, so one large folder does not use up
     // what the next word needs.
-    fn word_names_secret(&self, word: &str, bases: &[PathBuf]) -> bool {
+    fn word_hit(&self, word: &Word, bases: &[PathBuf]) -> Option<Hit> {
         self.budget.set(WALK_BUDGET);
-        brace_alternatives(word).iter().any(|alt| {
-            names_needle(alt, &self.needles)
-                || if has_glob(alt) {
-                    self.pattern_names_secret(alt, bases)
-                } else {
-                    bases.iter().any(|base| {
-                        resolves_to_secret(alt, base, &self.secret, self.home.as_deref())
-                    })
-                }
-        })
+        let hit = brace_alternatives(&word.text).iter().find_map(|alt| {
+            if let Some(needle) = named_needle(alt, &self.needles) {
+                let needle = Some(needle.to_string());
+                return Some(Hit::new(Rule::Spelling, Some(word.at), needle));
+            }
+            let (rule, found) = if has_glob(alt) {
+                (Rule::Pattern, self.pattern_names_secret(alt, bases))
+            } else {
+                let found = bases
+                    .iter()
+                    .any(|base| resolves_to_secret(alt, base, &self.secret, self.home.as_deref()));
+                (Rule::Path, found)
+            };
+            found.then(|| Hit::new(rule, Some(word.at), self.shown(alt)))
+        });
+        if self.spent() {
+            let shown = self.shown(&word.text);
+            return Some(Hit::new(Rule::TooManyFiles, Some(word.at), shown));
+        }
+        hit
     }
 
     // The folders a word in the command may be read from: the working folder,
@@ -732,22 +821,22 @@ impl Scope {
     // a `cd` command from a `cd` argument: home is added after every `cd` or
     // `pushd`, and the next word that is not an option is taken as its
     // target. Both only add folders, so they can refuse more, never less.
-    // None when there are too many folders, or a pattern target runs out of
+    // A hit when there are too many folders, or a pattern target runs out of
     // budget.
-    fn bases(&self, words: &[String], cwd: &Path) -> Option<Vec<PathBuf>> {
+    fn bases(&self, words: &[Word], cwd: &Path) -> std::result::Result<Vec<PathBuf>, Hit> {
         let mut all = vec![cwd.to_path_buf()];
         let mut current = vec![cwd.to_path_buf()];
         for (i, word) in words.iter().enumerate() {
-            if !DIR_WORDS.contains(&word.as_str()) {
+            if !DIR_WORDS.contains(&word.text.as_str()) {
                 continue;
             }
-            if word != "-C"
+            if word.text != "-C"
                 && let Some(home) = &self.home
                 && !all.contains(home)
             {
                 all.push(home.clone());
             }
-            let Some(target) = words[i + 1..].iter().find(|w| !w.starts_with('-')) else {
+            let Some(target) = words[i + 1..].iter().find(|w| !w.text.starts_with('-')) else {
                 continue;
             };
             let mut from = current.clone();
@@ -756,7 +845,7 @@ impl Scope {
             }
             let mut next = Vec::new();
             self.budget.set(WALK_BUDGET);
-            for alt in brace_alternatives(target) {
+            for alt in brace_alternatives(&target.text) {
                 let Some(path) = expand_tilde(&alt, self.home.as_deref()) else {
                     continue;
                 };
@@ -780,19 +869,27 @@ impl Scope {
                 }
             }
             if all.len() > MAX_BASES || self.spent() {
-                return None;
+                let rule = if all.len() > MAX_BASES {
+                    Rule::TooManyFolders
+                } else {
+                    Rule::TooManyFiles
+                };
+                let target = self.shown(&target.text);
+                let matched = format!("{} {}", word.text, target.as_deref().unwrap_or(HIDDEN));
+                return Err(Hit::new(rule, Some(word.at), Some(matched)));
             }
             current = next;
         }
-        Some(all)
+        Ok(all)
     }
 
-    fn command_names_secret(&self, text: &str, cwd: &Path) -> bool {
+    fn command_hit(&self, text: &str, cwd: &Path) -> Option<Hit> {
         let home = self.home.as_ref().map(|h| h.to_string_lossy().into_owned());
         let mut words = Vec::new();
-        shell_words(text, home.as_deref(), &mut words, 0);
-        let Some(bases) = self.bases(&words, cwd) else {
-            return true;
+        shell_words(text, Origin::Copied(0), home.as_deref(), &mut words, 0);
+        let bases = match self.bases(&words, cwd) {
+            Ok(bases) => bases,
+            Err(hit) => return Some(hit),
         };
         // A cruder split as well, for text the shell reading mangles; a word
         // both readings give is checked once.
@@ -800,8 +897,134 @@ impl Scope {
         let mut checked = HashSet::new();
         words
             .iter()
-            .filter(|w| checked.insert(w.as_str()))
-            .any(|w| self.word_names_secret(w, &bases) || self.spent())
+            .filter(|w| checked.insert(w.text.as_str()))
+            .find_map(|w| self.word_hit(w, &bases))
+    }
+
+    // The word with only the parts that cannot be a secret: patterns, and
+    // pieces of the key folder's own path. Any other part becomes `...`.
+    // None when nothing of it can be shown.
+    fn shown(&self, word: &str) -> Option<String> {
+        let known = |part: &str| {
+            part.chars().all(|c| "*?.~".contains(c))
+                || !part.contains('[') && self.keys.iter().flatten().any(|k| glob_match(part, k))
+        };
+        let mut parts: Vec<&str> = word
+            .split('/')
+            .map(|part| if known(part) { part } else { HIDDEN })
+            .collect();
+        parts.dedup_by(|a, b| *a == HIDDEN && *b == HIDDEN);
+        parts
+            .iter()
+            .any(|part| !part.is_empty() && *part != HIDDEN)
+            .then(|| parts.join("/"))
+    }
+}
+
+const HIDDEN: &str = "...";
+
+// The rule of the guard that refused a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rule {
+    Spelling,
+    Path,
+    Pattern,
+    TooManyFolders,
+    TooManyFiles,
+}
+
+impl Rule {
+    fn name(self) -> &'static str {
+        match self {
+            Rule::Spelling => "spelling",
+            Rule::Path => "path",
+            Rule::Pattern => "pattern",
+            Rule::TooManyFolders => "too-many-folders",
+            Rule::TooManyFiles => "too-many-files",
+        }
+    }
+
+    fn why(self) -> &'static str {
+        match self {
+            Rule::Spelling => {
+                "The call names the ag key folder or a folder of decrypted secrets. Use `ag secrets run -- <command>` to pass secrets to a command."
+            }
+            Rule::Path => {
+                "This path leads to the ag key folder or a folder of decrypted secrets. Use `ag secrets run -- <command>` to pass secrets to a command."
+            }
+            Rule::Pattern => {
+                "This pattern can match the ag key folder or a folder of decrypted secrets. A variable or `$(...)` counts as `*`, because the guard cannot know its value."
+            }
+            Rule::TooManyFolders => {
+                "The folders after `cd`, `pushd` and `-C` can be more than 256, so the guard cannot check the call. This does not say that the call names a key. A variable or `$(...)` counts as `*`, because the guard cannot know its value."
+            }
+            Rule::TooManyFiles => {
+                "This pattern covers too many files for the guard to check. This does not say that the call names a key."
+            }
+        }
+    }
+}
+
+// What a rule matched in one text. `at` counts characters from its start.
+struct Hit {
+    rule: Rule,
+    at: Option<usize>,
+    matched: Option<String>,
+}
+
+impl Hit {
+    fn new(rule: Rule, at: Option<usize>, matched: Option<String>) -> Hit {
+        Hit { rule, at, matched }
+    }
+}
+
+// Why the guard refused a call. It holds no other text of the call: a part
+// that can be a secret is named by its place only.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Refusal {
+    rule: Rule,
+    field: Option<&'static str>,
+    place: Option<(usize, usize)>,
+    matched: Option<String>,
+}
+
+impl Refusal {
+    fn new(hit: Hit, field: Option<&'static str>, text: &str) -> Refusal {
+        let place = hit.at.map(|at| {
+            let before: Vec<char> = text.chars().take(at).collect();
+            let line = before.iter().filter(|&&c| c == '\n').count() + 1;
+            let column = before.iter().rev().take_while(|&&c| c != '\n').count() + 1;
+            (line, column)
+        });
+        Refusal {
+            rule: hit.rule,
+            field,
+            place,
+            matched: hit.matched,
+        }
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ag guard: refused by the rule `{}`", self.rule.name())?;
+        if let Some(field) = self.field {
+            write!(f, ", in `{field}`")?;
+        }
+        if let Some((line, column)) = self.place {
+            write!(f, ", line {line}, column {column}")?;
+        }
+        match &self.matched {
+            Some(matched) if matched.contains(HIDDEN) => {
+                write!(f, ": `{matched}`. `{HIDDEN}` hides other text of the call.")?
+            }
+            Some(matched) => write!(f, ": `{matched}`.")?,
+            None => write!(
+                f,
+                ". The matched text can hold a secret, so it is not shown."
+            )?,
+        }
+        write!(f, " {}", self.rule.why())
     }
 }
 
@@ -822,7 +1045,7 @@ pub fn tool_call(event: &Value) -> (Option<&str>, Option<&Value>) {
     )
 }
 
-fn names_secret(input: &str, event: Option<&Value>, cwd: &Path, scope: &Scope) -> bool {
+fn refusal(input: &str, event: Option<&Value>, cwd: &Path, scope: &Scope) -> Option<Refusal> {
     let (tool, tool_input) = event.map(tool_call).unwrap_or((None, None));
     if let (Some(tool), Some(tool_input)) = (tool, tool_input)
         && WRITERS.contains(&tool)
@@ -831,39 +1054,52 @@ fn names_secret(input: &str, event: Option<&Value>, cwd: &Path, scope: &Scope) -
         for field in PATH_FIELDS {
             if let Some(path) = tool_input.get(field).and_then(Value::as_str) {
                 saw_path = true;
-                if names_needle(path, &scope.needles)
-                    || resolves_to_secret(path, cwd, &scope.secret, scope.home.as_deref())
-                {
-                    return true;
-                }
+                let hit = if let Some(needle) = named_needle(path, &scope.needles) {
+                    Hit::new(Rule::Spelling, None, Some(needle.to_string()))
+                } else if resolves_to_secret(path, cwd, &scope.secret, scope.home.as_deref()) {
+                    Hit::new(Rule::Path, None, scope.shown(path))
+                } else {
+                    continue;
+                };
+                return Some(Refusal::new(hit, Some(field), path));
             }
         }
         if saw_path {
-            return false;
+            return None;
         }
-    }
-    if names_needle(input, &scope.needles) {
-        return true;
     }
     let mut texts = Vec::new();
     if let Some(event) = event {
-        strings(event, &mut texts);
+        strings(event, None, &mut texts);
     }
-    texts
-        .iter()
-        .any(|text| scope.command_names_secret(text, cwd))
+    if let Some(needle) = named_needle(input, &scope.needles) {
+        let hit = |at| Hit::new(Rule::Spelling, at, Some(needle.to_string()));
+        return Some(
+            texts
+                .iter()
+                .find_map(|(field, text)| {
+                    let at = needle_position(text, needle)?;
+                    Some(Refusal::new(hit(Some(at)), *field, text))
+                })
+                .unwrap_or_else(|| Refusal::new(hit(None), None, "")),
+        );
+    }
+    texts.iter().find_map(|(field, text)| {
+        let hit = scope.command_hit(text, cwd)?;
+        Some(Refusal::new(hit, *field, text))
+    })
 }
 
-pub fn deny_as_json() -> String {
-    serde_json::json!({"decision": "deny", "reason": MESSAGE}).to_string()
+pub fn deny_as_json(refusal: &Refusal) -> String {
+    serde_json::json!({"decision": "deny", "reason": refusal.to_string()}).to_string()
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
     Pass,
-    Refuse,
+    Refuse(Refusal),
     // agy reads the decision from stdout and ignores the exit code.
-    RefuseAsJson,
+    RefuseAsJson(Refusal),
 }
 
 // Keys in ~/.config/a3t open every project's vault, so the guard protects
@@ -876,21 +1112,21 @@ pub fn decide(input: &str, process_cwd: &Path) -> Result<Verdict> {
         .map(PathBuf::from);
     let cwd = session_cwd.as_deref().unwrap_or(process_cwd);
     let scope = Scope::new(&config_dir()?, home_dir().as_deref());
-    if !names_secret(input, event.as_ref(), cwd, &scope) {
+    let Some(refusal) = refusal(input, event.as_ref(), cwd, &scope) else {
         return Ok(Verdict::Pass);
-    }
+    };
     let agy = event.is_some_and(|e| e.get("toolCall").is_some());
     Ok(if agy {
-        Verdict::RefuseAsJson
+        Verdict::RefuseAsJson(refusal)
     } else {
-        Verdict::Refuse
+        Verdict::Refuse(refusal)
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Scope, Secret, brace_alternatives, glob_match, home_tilde_needle, names_secret,
+        Scope, Secret, brace_alternatives, glob_match, home_tilde_needle, refusal,
         resolve_with_ancestor, resolves_to_secret,
     };
     use std::path::{Path, PathBuf};
@@ -1064,7 +1300,7 @@ mod tests {
             "cwd": f.work,
             "tool_input": {"command": command},
         });
-        names_secret(&event.to_string(), Some(&event), &f.work, &f.scope)
+        refusal(&event.to_string(), Some(&event), &f.work, &f.scope).is_some()
     }
 
     // pi's `tool_call` event, as ag's pi extension hands it to `ag guard`.
@@ -1076,7 +1312,7 @@ mod tests {
             "input": input,
             "cwd": f.work,
         });
-        names_secret(&event.to_string(), Some(&event), &f.work, &f.scope)
+        refusal(&event.to_string(), Some(&event), &f.work, &f.scope).is_some()
     }
 
     #[test]
@@ -1237,10 +1473,119 @@ mod tests {
                 "cwd": work,
                 "tool_input": {"command": command},
             });
-            names_secret(&event.to_string(), Some(&event), &work, &scope)
+            refusal(&event.to_string(), Some(&event), &work, &scope).is_some()
         };
         assert!(check("cat ~/**/a3t/identity"));
         assert!(!check("ls **/*.md"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn says(f: &Fixture, command: &str) -> String {
+        let command = command.replace("{root}", &f.root.display().to_string());
+        let event = serde_json::json!({
+            "tool_name": "Bash",
+            "cwd": f.work,
+            "tool_input": {"command": command},
+        });
+        refusal(&event.to_string(), Some(&event), &f.work, &f.scope)
+            .unwrap_or_else(|| panic!("should refuse: {command}"))
+            .to_string()
+    }
+
+    #[test]
+    fn a_refusal_names_its_rule_and_the_place_it_matched() {
+        let f = fixture();
+        for (command, rule, place) in [
+            (
+                "ls; cat ~/.config/a3t/identity",
+                "spelling",
+                "line 1, column 11: `.config/a3t`",
+            ),
+            (
+                "ls /tmp/a3t-run-1/x.json",
+                "spelling",
+                "line 1, column 9: `a3t-run-`",
+            ),
+            (
+                "ls\ncat ~/.config/*/identity",
+                "pattern",
+                "line 2, column 5: `~/.config/*/...`",
+            ),
+            (
+                "ls \\\n  ~/.config/a?t",
+                "pattern",
+                "line 2, column 3: `~/.config/a?t`",
+            ),
+            (
+                "echo \"$(cat ~/.conf*/a3t)\"",
+                "pattern",
+                "line 1, column 13: `~/.conf*/a3t`",
+            ),
+            (
+                "bash -c 'cat ~/.config/a*'",
+                "pattern",
+                "line 1, column 9: `~/.config/a*`",
+            ),
+            (
+                "cd ~/.config && cat a3t/identity",
+                "path",
+                "line 1, column 21: `a3t/...`",
+            ),
+        ] {
+            let why = says(&f, command);
+            assert!(
+                why.contains(&format!("rule `{rule}`, in `command`, {place}.")),
+                "{command}: {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusal_never_repeats_other_text_of_the_call() {
+        let f = fixture();
+        for command in [
+            "cat {root}/links/keys-l*/hunter2",
+            "cat {root}/links/keys-link/hunter2",
+            "cd {root}/home/.config; use hunter2/../a*",
+            "cd {root}/home/.config; use [hunter2a]3t",
+            "cd {root}/home/.config; use {hunter2,a3t}/x",
+            "TOKEN=hunter2 cat ~/.config/a3t/hunter2",
+            "cat ~/.config/a*/hunter2",
+        ] {
+            let why = says(&f, command);
+            assert!(!why.contains("hunter2"), "{command}: {why}");
+            assert!(!why.contains("keys-l"), "{command}: {why}");
+            assert!(why.contains("line 1, column "), "{command}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_for_a_file_names_the_field() {
+        let f = fixture();
+        for (path, rule) in [
+            ("~/.config/a3t/identity".to_string(), "spelling"),
+            (format!("{}/links/keys-link/x", f.root.display()), "path"),
+        ] {
+            let event = serde_json::json!({
+                "tool_name": "Write",
+                "tool_input": {"file_path": path, "content": "x"},
+            });
+            let why = refusal(&event.to_string(), Some(&event), &f.work, &f.scope)
+                .unwrap()
+                .to_string();
+            assert!(
+                why.contains(&format!("rule `{rule}`, in `file_path`")),
+                "{why}"
+            );
+        }
+        // A field name comes from the call too, so only known ones are said.
+        let event = serde_json::json!({
+            "tool_name": "Other",
+            "tool_input": {"hunter2": "~/.config/a*"},
+        });
+        let why = refusal(&event.to_string(), Some(&event), &f.work, &f.scope)
+            .unwrap()
+            .to_string();
+        assert!(!why.contains("hunter2"), "{why}");
     }
 }
