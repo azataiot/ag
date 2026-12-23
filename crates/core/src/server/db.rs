@@ -67,6 +67,7 @@ use super::actor::{self, Actor, AgentSeat};
 use super::token::{self, Kind};
 use crate::{Error, Result};
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -882,6 +883,25 @@ fn like_clause(words: usize, columns: &[&str]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" AND ")
+}
+
+// An empty database as ag made it at `version`.
+pub(super) fn fresh(version: i64) -> Result<Connection> {
+    let conn = Connection::open_in_memory().map_err(sql)?;
+    for (step, _) in STEPS.iter().zip(0..version) {
+        conn.execute_batch(step).map_err(sql)?;
+    }
+    Ok(conn)
+}
+
+// Each column of each table, as the table's name and its own.
+pub(super) fn columns(conn: &Connection) -> Result<BTreeSet<(String, String)>> {
+    conn.prepare(
+        "SELECT t.name, c.name FROM sqlite_master t, pragma_table_info(t.name) c
+         WHERE t.type = 'table'",
+    )
+    .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+    .map_err(sql)
 }
 
 impl Db {

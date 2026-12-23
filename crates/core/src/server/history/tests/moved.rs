@@ -12,9 +12,9 @@ use std::path::PathBuf;
 
 const COPY: &str = ".a3t-pending-server.sqlite";
 
-struct Data {
-    _tmp: tempfile::TempDir,
-    server: Server,
+pub(super) struct Data {
+    pub _tmp: tempfile::TempDir,
+    pub server: Server,
 }
 
 fn ana() -> Actor {
@@ -30,13 +30,13 @@ fn ana() -> Actor {
     }
 }
 
-fn put(root: &Path, path: &str, bytes: impl AsRef<[u8]>) {
+pub(super) fn put(root: &Path, path: &str, bytes: impl AsRef<[u8]>) {
     let file = root.join(path);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(file, bytes).unwrap();
 }
 
-fn mode(root: &Path, path: &str, mode: u32) {
+pub(super) fn mode(root: &Path, path: &str, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(root.join(path), std::fs::Permissions::from_mode(mode)).unwrap();
 }
@@ -69,7 +69,7 @@ fn lines(from: usize, to: usize) -> String {
     (from..to).map(|n| format!("line {n}\n")).collect()
 }
 
-fn small() -> Data {
+pub(super) fn small() -> Data {
     let tmp = tempfile::tempdir().unwrap();
     let server = Server::locate(Some(&tmp.path().join("data"))).unwrap();
     server.init().unwrap();
@@ -84,7 +84,7 @@ fn small() -> Data {
 
 // A data folder whose history has each thing that git can say of a file, and
 // two imports of one store, which share the first commits of that store.
-fn full() -> Data {
+pub(super) fn full() -> Data {
     let data = small();
     let root = data.server.root();
     let home = &data.server.home;
@@ -146,7 +146,7 @@ fn full() -> Data {
     data
 }
 
-fn database(data: &Data) -> Connection {
+pub(super) fn database(data: &Data) -> Connection {
     Connection::open(data.server.db_file()).unwrap()
 }
 
@@ -336,7 +336,7 @@ fn the_check_names_each_difference() {
     put(root, "projects/demo/docs/plan/build.log", "hidden");
     let repo = Repo::open(root).unwrap();
     let held = Held::take(&data.server.db_file()).unwrap();
-    let copy = Copy::of(&data.server.db_file(), root).unwrap();
+    let copy = Copy::of(&held.conn, root).unwrap();
     let scan = scan_folder(&repo, root).unwrap();
     write(&copy.open().unwrap(), &repo, root, scan).unwrap();
     let conn = copy.open().unwrap();
@@ -418,7 +418,7 @@ fn a_copy_that_differs_never_takes_the_place() {
     let (root, file) = (data.server.root(), data.server.db_file());
     let repo = Repo::open(root).unwrap();
     let held = Held::take(&file).unwrap();
-    let copy = Copy::of(&file, root).unwrap();
+    let copy = Copy::of(&held.conn, root).unwrap();
     let scan = scan_folder(&repo, root).unwrap();
     write(&copy.open().unwrap(), &repo, root, scan).unwrap();
     copy.open()
@@ -426,9 +426,10 @@ fn a_copy_that_differs_never_takes_the_place() {
         .execute("UPDATE changes SET at = 0 WHERE subject = 'plan'", [])
         .unwrap();
     let before = std::fs::read(&file).unwrap();
-    let error = accept(copy, held, &repo, root, &file).unwrap_err();
+    let error = accept(&copy, held, &repo, root).unwrap_err();
     assert!(error.to_string().contains("has another time"), "{error}");
     assert!(before == std::fs::read(&file).unwrap());
+    drop(copy);
     assert!(!root.join(COPY).exists());
 }
 
@@ -485,11 +486,9 @@ fn files_that_git_never_had_come_in_and_the_rest_is_named() {
     );
     assert_eq!(
         left_out("a memory file that is not Markdown"),
-        ["memory/claude/state.json"]
+        ["memory/claude/state.json", "memory/claude/state.sqlite"]
     );
-    assert!(
-        left_out("a database or its side files").contains(&"memory/claude/state.sqlite".into())
-    );
+    assert!(left_out("a database or its side files").contains(&"server.sqlite".into()));
     assert_eq!(
         left_out("staging of a write"),
         ["skills/.review.old/run.log"]
@@ -688,7 +687,7 @@ fn only_an_ag_that_knows_the_history_opens_the_database() {
 }
 
 // The files of a server that was killed: they are copied while it is open.
-fn killed(data: &Data, name: &str) -> Server {
+pub(super) fn killed(data: &Data, name: &str) -> Server {
     let db = data.server.open().unwrap();
     db.add_person(name).unwrap();
     let to = data._tmp.path().join(format!("killed-{name}"));
@@ -713,7 +712,7 @@ fn killed(data: &Data, name: &str) -> Server {
     server
 }
 
-fn people(database: &Path) -> Vec<String> {
+pub(super) fn people(database: &Path) -> Vec<String> {
     let conn = Connection::open(database).unwrap();
     let mut names = conn.prepare("SELECT name FROM people ORDER BY id").unwrap();
     names
@@ -747,34 +746,6 @@ fn an_import_and_a_restore_keep_the_rows_that_wait_in_the_wal_file() {
     use std::os::unix::fs::PermissionsExt;
     let meta = std::fs::metadata(other.db_file()).unwrap();
     assert_eq!(meta.permissions().mode() & 0o777, 0o600);
-}
-
-#[test]
-fn a_stop_before_the_swap_leaves_a_whole_database() {
-    let data = small();
-    let server = killed(&data, "Ana");
-    let file = server.db_file();
-    let held = Held::take(&file).unwrap();
-    // Nobody else writes while the import reads.
-    let other = Connection::open(&file).unwrap();
-    other
-        .busy_timeout(std::time::Duration::from_millis(50))
-        .unwrap();
-    assert!(
-        other
-            .execute(
-                "INSERT INTO people (name, created_at) VALUES ('Eve', 0)",
-                []
-            )
-            .is_err()
-    );
-    drop(other);
-    held.settle().unwrap();
-    // The side files are gone and the copy is not there yet.
-    for side in ["server.sqlite-wal", "server.sqlite-shm"] {
-        let _ = std::fs::remove_file(server.root().join(side));
-    }
-    assert_eq!(people(&file), ["Ana"]);
 }
 
 #[test]

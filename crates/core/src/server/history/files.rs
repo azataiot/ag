@@ -2,6 +2,7 @@
 // of them belong in it, and which the server keeps out by a rule of its own.
 
 use super::{Entry, Kind, text_id};
+use crate::docs::TOOL_FOLDERS;
 use crate::{Error, Result};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -17,7 +18,8 @@ enum Place {
 
 #[derive(Debug, Default)]
 pub(super) struct Scan {
-    // Files of the tree that the folder holds in another version, or not.
+    // What stops the import: files of the tree that the folder holds in
+    // another version or not, and other git repositories.
     pub differ: Vec<String>,
     // Files that belong in the history and are not in the tree.
     pub added: Vec<(String, Entry)>,
@@ -31,6 +33,13 @@ pub(super) fn scan(root: &Path, tree: &BTreeMap<String, Entry>) -> Result<Scan> 
     let mut scan = Scan::default();
     let mut seen = HashSet::new();
     walk(root, "", &mut |path, entry| match tree.get(path) {
+        _ if path == ".git" => Ok(()),
+        _ if is_git(path.rsplit('/').next().unwrap_or(path)) => {
+            scan.differ.push(format!(
+                "{path} belongs to another git repository, whose history the import would lose"
+            ));
+            Ok(())
+        }
         Some(held) => {
             if entry()?.as_ref() != Some(held) {
                 scan.differ
@@ -73,6 +82,11 @@ pub(super) fn read(root: &Path, path: &str) -> Result<Vec<u8>> {
     std::fs::read(&file).map_err(|e| Error::io(&file, e))
 }
 
+// Also as a disk that ignores case may spell it.
+fn is_git(name: &str) -> bool {
+    name.eq_ignore_ascii_case(".git")
+}
+
 // Calls `each` with every path under the root that is no folder, and with a
 // way to read what it is: None for a git folder, and for what is neither a
 // file nor a link.
@@ -100,7 +114,7 @@ fn walk(
         let meta =
             std::fs::symlink_metadata(entry.path()).map_err(|e| Error::io(&entry.path(), e))?;
         let kind = meta.file_type();
-        if kind.is_dir() && name != ".git" {
+        if kind.is_dir() && !is_git(&name) {
             walk(root, &path, each)?;
             continue;
         }
@@ -123,47 +137,53 @@ fn walk(
     Ok(())
 }
 
-// A folder or a file that a replacement writes beside its target: `.x.new`,
-// `.x.old`, `.x.new-<tag>`, `.x.old-<tag>`, and what `write_atomic` stages.
+// The folder that a replacement of a skill or a page writes beside it:
+// `.x.new`, `.x.old`, `.x.new-<tag>` or `.x.old-<tag>`.
 fn is_staging(name: &str) -> bool {
     let beside = |mark: &str| {
         name.strip_prefix('.')
             .and_then(|rest| rest.rsplit_once(mark))
             .is_some_and(|(of, tag)| !of.is_empty() && (tag.is_empty() || tag.starts_with('-')))
     };
-    name.starts_with(".a3t-pending-") || beside(".new") || beside(".old")
+    beside(".new") || beside(".old")
 }
 
 // The same rules as the server's own .gitignore, which `Server::init`
 // writes, and what no history should hold. Any other ignore rule hid a file
-// from git by mistake.
+// from git by mistake. A rule holds only at the place where ag writes such a
+// file: elsewhere the same name is somebody's data.
 fn place(path: &str) -> Place {
     let parts: Vec<&str> = path.split('/').collect();
-    let name = parts[parts.len() - 1];
-    if parts.contains(&".git") {
-        return Place::LeftOut("a git folder");
-    }
-    if parts.iter().any(|p| is_staging(p)) {
+    let (name, folders) = parts.split_last().expect("a path has a name");
+    // What `write_atomic` stages, beside any file.
+    if name.starts_with(".a3t-pending-") {
         return Place::LeftOut("staging of a write");
     }
-    let database = [".sqlite", ".sqlite-wal", ".sqlite-shm", ".sqlite-journal"];
-    if database.iter().any(|end| name.ends_with(end)) {
-        return Place::LeftOut("a database or its side files");
-    }
-    if name.starts_with('.') && name.ends_with(".lock") {
-        return Place::LeftOut("a lock");
-    }
-    if name == ".DS_Store" {
+    if *name == ".DS_Store" {
         return Place::LeftOut("a file of the macOS Finder");
     }
+    let staged = |p: &&str| is_staging(p) || p.starts_with(".a3t-pending-");
+    let hidden_lock = name.starts_with('.') && name.ends_with(".lock");
     let of_a_tool = |inside: &[&str]| {
-        inside
-            .iter()
-            .any(|p| [".venv", "__pycache__", "node_modules"].contains(p))
+        let folders = &inside[..inside.len().saturating_sub(1)];
+        folders.iter().any(|p| TOOL_FOLDERS.contains(p))
     };
     let markdown = name.ends_with(".md");
     match parts[..] {
         ["config.toml"] => Place::LeftOut("the server's config"),
+        [file]
+            if ["server.sqlite", "index.sqlite"].iter().any(|of| {
+                file.strip_prefix(of)
+                    .is_some_and(|end| ["", "-wal", "-shm", "-journal"].contains(&end))
+            }) =>
+        {
+            Place::LeftOut("a database or its side files")
+        }
+        ["skills", of, _, ..] | ["projects", _, "skills" | "pages", of, _, ..]
+            if is_staging(of) =>
+        {
+            Place::LeftOut("staging of a write")
+        }
         ["projects", _, "local", _, ..] => Place::LeftOut("a project's local folder"),
         ["projects", _, "docs", ref inside @ ..] | ["user", "docs", ref inside @ ..]
             if of_a_tool(inside) =>
@@ -173,8 +193,10 @@ fn place(path: &str) -> Place {
         ["projects", _, "memory", _, ..] | ["memory", _, ..] if !markdown => {
             Place::LeftOut("a memory file that is not Markdown")
         }
+        // It looks like what a write leaves, and is not where ag leaves it.
+        _ if hidden_lock || folders.iter().any(staged) => Place::Unknown,
         ["vault", "global" | "projects", _, ..] => {
-            match name.ends_with(".age") || name.ends_with(".deleted") || name == "pin" {
+            match name.ends_with(".age") || name.ends_with(".deleted") || *name == "pin" {
                 true => Place::Managed,
                 false => Place::Unknown,
             }
@@ -200,6 +222,10 @@ mod tests {
             "user/AGENTS.md",
             "skills/review/.builtin",
             "skills/review/uv.lock",
+            "skills/review/data.sqlite",
+            "projects/demo/docs/plan/sample.sqlite",
+            "projects/demo/docs/plan/server.sqlite-wal",
+            "projects/demo/docs/plan/node_modules",
             "memory/claude/a.md",
             "notes/1/todo/index.md",
             "vault/global/api.age",
@@ -220,11 +246,13 @@ mod tests {
             "user/docs/plan/__pycache__/x.pyc",
             "projects/demo/memory/claude/state.json",
             "memory/claude/state.sqlite",
+            "server.sqlite-journal",
+            "projects/demo/skills/.review.old/SKILL.md",
+            "projects/demo/docs/plan/.a3t-pending-1-2",
             "memory/.memory-rename.lock",
             "skills/.review.old/SKILL.md",
             "skills/.review.new/SKILL.md",
             "projects/demo/pages/.site.new-12-3-0/index.html",
-            "projects/demo/docs/plan/.git",
         ] {
             let place = place(left_out);
             assert!(matches!(place, Place::LeftOut(_)), "{left_out}: {place:?}");
@@ -232,6 +260,11 @@ mod tests {
         for unknown in [
             "notes.txt",
             "backup/server.txt",
+            "server.sqlite.saved",
+            "backup.sqlite",
+            "projects/demo/docs/.plan.old/index.md",
+            "projects/demo/docs/plan/.a3t-pending-1/x",
+            "projects/demo/docs/plan/.x.lock",
             "vault/global/api.json",
             "vault/other.txt",
             "projects",

@@ -66,8 +66,24 @@ impl Repo {
         self.line(&["symbolic-ref", "HEAD"])
     }
 
-    // Each ref with the commit it names, by name.
+    // Each ref with the commit it names, by name. Git leaves out a ref that it
+    // cannot read, and ends well, so its list has to be that of the files.
     pub fn refs(&self) -> Result<BTreeMap<String, String>> {
+        let stored = stored_refs(&self.root.join(".git"))?;
+        let listed = self.listed_refs()?;
+        let differs = |name: &&String| stored.get(*name) != listed.get(*name);
+        if let Some(name) = stored.keys().chain(listed.keys()).find(differs) {
+            let say = |id: Option<&String>| id.map_or("nothing", String::as_str).to_string();
+            return Err(Error::conflict(format!(
+                "git lists the ref {name} as {}, and its file says {}",
+                say(listed.get(name)),
+                say(stored.get(name))
+            )));
+        }
+        Ok(listed)
+    }
+
+    fn listed_refs(&self) -> Result<BTreeMap<String, String>> {
         let listed = self.text(&[
             "for-each-ref",
             "--format=%(refname) %(objecttype) %(objectname)",
@@ -272,6 +288,79 @@ impl Repo {
     fn line(&self, args: &[&str]) -> Result<String> {
         Ok(self.text(args)?.trim_end().to_string())
     }
+}
+
+// Every ref as the files of a git folder hold it: packed-refs, and over it a
+// file for each ref that was written since.
+fn stored_refs(git: &Path) -> Result<BTreeMap<String, String>> {
+    let mut refs = BTreeMap::new();
+    let packed = git.join("packed-refs");
+    let text = match std::fs::read_to_string(&packed) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        read => read.map_err(|e| Error::io(&packed, e))?,
+    };
+    // A line with `^` is the commit that the tag above it names.
+    for line in text.lines().filter(|l| !l.starts_with(['#', '^'])) {
+        match line.split_once(' ') {
+            Some((id, name)) if is_id(id) => refs.insert(name.to_string(), id.to_string()),
+            _ => {
+                return Err(Error::invalid(format!(
+                    "{} has the line {line:?}, which names no ref",
+                    packed.display()
+                )));
+            }
+        };
+    }
+    loose_refs(git, "refs", &mut refs)?;
+    let names: Vec<String> = refs.keys().cloned().collect();
+    for name in names {
+        let mut value = refs[&name].clone();
+        // Git follows five of them.
+        for _ in 0..5 {
+            let Some(to) = value.strip_prefix("ref: ") else {
+                break;
+            };
+            value = refs.get(to).cloned().ok_or_else(|| {
+                Error::invalid(format!("the ref {name} leads to {to}, which is not there"))
+            })?;
+        }
+        refs.insert(name, value);
+    }
+    Ok(refs)
+}
+
+fn loose_refs(git: &Path, folder: &str, refs: &mut BTreeMap<String, String>) -> Result<()> {
+    let dir = git.join(folder);
+    for entry in std::fs::read_dir(&dir).map_err(|e| Error::io(&dir, e))? {
+        let path = entry.map_err(|e| Error::io(&dir, e))?.path();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| format!("{folder}/{n}"))
+            .ok_or_else(|| Error::invalid(format!("{} is not UTF-8", path.display())))?;
+        let kind = std::fs::symlink_metadata(&path).map_err(|e| Error::io(&path, e))?;
+        if kind.is_dir() {
+            loose_refs(git, &name, refs)?;
+            continue;
+        }
+        let text = match kind.is_file() {
+            true => std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?,
+            false => String::new(),
+        };
+        let value = text.trim_end();
+        if !is_id(value) && !value.starts_with("ref: refs/") {
+            return Err(Error::invalid(format!(
+                "{} is among the refs and names no commit",
+                path.display()
+            )));
+        }
+        refs.insert(name, value.to_string());
+    }
+    Ok(())
+}
+
+fn is_id(text: &str) -> bool {
+    text.len() == 40 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 // One git that hands out objects for as long as it is held.

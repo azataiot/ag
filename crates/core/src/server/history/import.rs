@@ -1,8 +1,11 @@
 // Moves the history of a server from git into its database, with the server
 // stopped. Everything is written into a copy of the database, which is then
 // opened again and compared with git, with the data folder and with the
-// database it was copied from. It takes the place of that one only when
-// nothing differs. Nothing is written into the git history.
+// database it was copied from. Only when nothing differs, SQLite writes it
+// over that one in a single transaction, so the file holds the old database
+// or the new one, never a part of both. One lock keeps every other program out
+// from the first read to the end of that transaction. Nothing is written into
+// the git history.
 
 use super::files::{self, Scan};
 use super::source::{FileChange, Repo};
@@ -10,6 +13,7 @@ use super::tree::Tree;
 use super::{Author, Change, Entry, History, MAIN, Row, Tables, sql};
 use crate::server::{Server, db, rename};
 use crate::{Error, Result, git};
+use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags, config::DbConfig};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -18,6 +22,7 @@ use std::path::{Path, PathBuf};
 // that starts after a stopped import does not commit it.
 const COPY: &str = ".a3t-pending-server.sqlite";
 const ADDED: &str = "history: files that git never had";
+const PAGES: i32 = 1000;
 
 #[derive(Debug, Default)]
 pub struct Report {
@@ -69,39 +74,72 @@ pub fn import(server: &Server) -> Result<Report> {
     let repo = Repo::open(server.root())?;
     // A folder that is not as committed stops the import before the long part.
     let scan = scan_folder(&repo, server.root())?;
-    let copy = Copy::of(&database, server.root())?;
+    let copy = Copy::of(&held.conn, server.root())?;
     let report = write(&copy.open()?, &repo, server.root(), scan)?;
-    accept(copy, held, &repo, server.root(), &database)?;
+    accept(&copy, held, &repo, server.root())?;
     Ok(report)
 }
 
-// Puts the copy in the place of the database when nothing differs.
-pub(super) fn accept(
-    copy: Copy,
-    held: Held,
-    repo: &Repo,
-    root: &Path,
-    database: &Path,
-) -> Result<()> {
+// Puts the copy over the database when nothing differs.
+pub(super) fn accept(copy: &Copy, held: Held, repo: &Repo, root: &Path) -> Result<()> {
     differ_or(compare(&copy.open()?, repo, root, &held.tables)?)?;
-    held.settle()?;
-    copy.put_at(database)
+    held.replace_with(copy, || Ok(()))
 }
 
 /// Puts a saved database of a stopped server back in its place. What was
 /// written to the current one since is lost.
 pub fn restore(server: &Server, saved: &Path) -> Result<()> {
     let _lock = server.take_lock()?;
-    let copy = Copy::of(saved, server.root())?;
-    let (from, to) = (read_only(saved)?, copy.open()?);
+    let copy = saved_copy(saved, server.root())?;
+    Held::over(&server.db_file())?.replace_with(&copy, || Ok(()))
+}
+
+// A copy of a saved database, once it is proved to be one of ag.
+pub(super) fn saved_copy(saved: &Path, root: &Path) -> Result<Copy> {
+    let from = read_only(saved)?;
+    let copy = Copy::of(&from, root)?;
+    let to = copy.open()?;
+    let lacks = not_of_ag(&to).unwrap_or_else(|e| vec![e.to_string()]);
+    if !lacks.is_empty() {
+        return Err(Error::invalid(format!(
+            "nothing changed, because {} is not a database of an ag server that this ag knows:\n{}",
+            saved.display(),
+            lacks.join("\n")
+        )));
+    }
     let mut found = tables_differ(
         &super::tables(&from, |_| true)?,
         &super::tables(&to, |_| true)?,
     );
     found.extend(History { conn: &to }.damage()?);
-    drop((from, to));
     differ_or(found)?;
-    copy.put_at(&server.db_file())
+    Ok(copy)
+}
+
+// What keeps a database from being one that ag made: its version, or a table
+// or a column that every database of that version has.
+fn not_of_ag(conn: &Connection) -> Result<Vec<String>> {
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(sql)?;
+    let marked = super::is_marked(conn)?;
+    let known = match marked {
+        true => version == db::VERSION + 1,
+        false => (1..=db::VERSION).contains(&version),
+    };
+    if !known {
+        return Ok(vec![format!("its version is {version}")]);
+    }
+    let fresh = db::fresh(version.min(db::VERSION))?;
+    if marked {
+        History::create(&fresh, version)?;
+    }
+    let have = db::columns(conn)?;
+    Ok(db::columns(&fresh)?
+        .into_iter()
+        .filter(|column| !have.contains(column))
+        .map(|(table, column)| format!("it lacks {column} of {table}"))
+        .collect())
 }
 
 fn differ_or(found: Vec<String>) -> Result<()> {
@@ -140,29 +178,20 @@ fn read_only(database: &Path) -> Result<Connection> {
     Connection::open_with_flags(database, flags).map_err(sql)
 }
 
-// The server's database while the import reads it: no other program writes to
-// it, and the import does not either.
+// The server's database under a lock that no other program can read or write
+// past, not even one that waits: it is let go only with the connection.
 pub(super) struct Held {
-    conn: Connection,
+    path: PathBuf,
+    pub conn: Connection,
     pub tables: Tables,
 }
 
 impl Held {
+    // The database that the import reads and then replaces.
     pub fn take(database: &Path) -> Result<Held> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(database, flags).map_err(sql)?;
-        // An import that ends in an error leaves the rows where they were,
-        // also those that wait in the -wal file.
-        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
-            .map_err(sql)?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(sql)?;
-        conn.execute_batch("BEGIN IMMEDIATE").map_err(|e| {
-            Error::conflict(format!(
-                "another program writes to the server database: {e}"
-            ))
-        })?;
-        if super::is_marked(&conn)? {
+        let mut held = Held::over(database)?;
+        let conn = &held.conn;
+        if super::is_marked(conn)? {
             return Err(Error::conflict(
                 "the server database holds its history already",
             ));
@@ -176,41 +205,131 @@ impl Held {
                 db::VERSION
             )));
         }
-        rename::refuse_halfway(super::setting(&conn, db::RENAME_KEY)?.as_deref())?;
-        let tables = super::other_tables(&conn)?;
-        Ok(Held { conn, tables })
+        rename::refuse_halfway(super::setting(conn, db::RENAME_KEY)?.as_deref())?;
+        held.tables = super::other_tables(conn)?;
+        Ok(held)
     }
 
-    // Lets go, with every row in the main file and none in the -wal file, so
-    // that the database stays whole when its side files go.
-    pub fn settle(self) -> Result<()> {
-        let version = |conn: &Connection| -> Result<i64> {
-            conn.pragma_query_value(None, "data_version", |r| r.get(0))
-                .map_err(sql)
+    // The database that a restore replaces, whatever it holds.
+    pub fn over(database: &Path) -> Result<Held> {
+        Ok(Held {
+            path: database.to_path_buf(),
+            conn: lock(database)?,
+            tables: Tables::new(),
+        })
+    }
+
+    // Writes the copy over the database, in one transaction of SQLite. A stop
+    // at any moment leaves the old rows, also those of the -wal file, or the
+    // new ones. `each` runs between two parts.
+    pub fn replace_with(self, copy: &Copy, mut each: impl FnMut() -> Result<()>) -> Result<()> {
+        let Held { path, mut conn, .. } = self;
+        let mut write = || {
+            // The journal of this mode is a file that the .gitignore of every
+            // server names, unlike that of the others.
+            conn.pragma_update(None, "journal_mode", "WAL")
+                .map_err(sql)?;
+            copy_all(&copy.open()?, &mut conn, &mut each)
         };
-        let before = version(&self.conn)?;
-        self.conn.execute_batch("ROLLBACK").map_err(sql)?;
-        let busy: i64 = self
-            .conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
-            .map_err(sql)?;
-        if busy != 0 || version(&self.conn)? != before {
-            return Err(Error::conflict(
-                "nothing changed, because another program uses the server database: stop it, then run this again",
-            ));
+        if let Err(error) = write() {
+            drop(conn);
+            return Err(which_is_there(&path, copy, &error));
         }
-        Ok(())
+        // The new database is in place now, and what follows only tidies up.
+        let busy: rusqlite::Result<i64> = conn
+            .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)
+            .and_then(|_| conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0)));
+        match busy {
+            Ok(0) => Ok(()),
+            other => Err(in_place(&format!(
+                "its rows still wait in the -wal file, which has to stay beside it ({other:?})"
+            ))),
+        }
     }
 }
 
-// The copy that is written, which goes when it never took its place.
+// Copies a whole database in one transaction, and calls `each` between two
+// parts. The loop of rusqlite would wait for ever for one that is locked.
+fn copy_all(
+    from: &Connection,
+    to: &mut Connection,
+    each: &mut impl FnMut() -> Result<()>,
+) -> Result<()> {
+    let parts = Backup::new(from, to).map_err(sql)?;
+    loop {
+        match parts.step(PAGES).map_err(sql)? {
+            StepResult::Done => return Ok(()),
+            StepResult::More => each()?,
+            _ => {
+                return Err(Error::conflict(
+                    "another program uses the database: stop it, then run this again",
+                ));
+            }
+        }
+    }
+}
+
+fn in_place(but: &str) -> Error {
+    Error::new(format!("the new database is in place, but {but}"))
+}
+
+// Tells which database a replacement left that ended in an error.
+pub(super) fn which_is_there(database: &Path, copy: &Copy, error: &Error) -> Error {
+    let new = lock(database).and_then(|conn| {
+        let all = |conn: &Connection| super::tables(conn, |_| true);
+        Ok(all(&conn)? == all(&copy.open()?)?)
+    });
+    match new {
+        Ok(true) => in_place(&format!("its replacement ended in an error: {error}")),
+        Ok(false) => Error::new(format!(
+            "nothing changed, and the old database is in place: {error}"
+        )),
+        Err(other) => Error::new(format!(
+            "the replacement ended in an error, and {} is the old database or the new one, whole once ag can open it. Keep its -wal file beside it: {error}; {other}",
+            database.display()
+        )),
+    }
+}
+
+// Opens a database for this connection alone. In this mode SQLite keeps the
+// lock between transactions, and gives it only when nobody else has the
+// database open.
+fn lock(database: &Path) -> Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(database, flags).map_err(sql)?;
+    // An import that ends in an error leaves the rows where they were, also
+    // those that wait in the -wal file.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .map_err(sql)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(sql)?;
+    // On macOS a plain sync leaves the bytes in the cache of the disk.
+    for (name, value) in [
+        ("fullfsync", "ON"),
+        ("checkpoint_fullfsync", "ON"),
+        ("synchronous", "FULL"),
+        ("locking_mode", "EXCLUSIVE"),
+    ] {
+        conn.pragma_update(None, name, value).map_err(sql)?;
+    }
+    conn.execute_batch("BEGIN EXCLUSIVE; COMMIT")
+        .map_err(|e| match e.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseBusy) => Error::conflict(format!(
+                "nothing changed, because another program uses the server database: stop it, then run this again ({e})"
+            )),
+            _ => sql(e),
+        })?;
+    Ok(conn)
+}
+
+// The copy that is written, which goes when it is no longer needed.
 pub(super) struct Copy {
     path: PathBuf,
 }
 
 impl Copy {
     // A whole copy by SQLite, which also reads the rows of the -wal file.
-    pub fn of(database: &Path, root: &Path) -> Result<Copy> {
+    pub fn of(from: &Connection, root: &Path) -> Result<Copy> {
         let ignored = ["check-ignore", "--quiet", "--no-index", "--", COPY];
         if !git::succeeds(root, &ignored) {
             return Err(Error::conflict(format!(
@@ -222,20 +341,9 @@ impl Copy {
             path: root.join(COPY),
         };
         copy.remove()?;
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&copy.path)
-                .map_err(|e| Error::io(&copy.path, e))?;
-        }
-        let from = read_only(database)?;
+        create(&copy.path)?;
         let mut to = Connection::open(&copy.path).map_err(sql)?;
-        rusqlite::backup::Backup::new(&from, &mut to)
-            .and_then(|b| b.run_to_completion(1000, std::time::Duration::ZERO, None))
-            .map_err(sql)?;
+        copy_all(from, &mut to, &mut || Ok(()))?;
         Ok(copy)
     }
 
@@ -245,26 +353,6 @@ impl Copy {
         conn.pragma_update(None, "foreign_keys", "ON")
             .map_err(sql)?;
         Ok(conn)
-    }
-
-    // Takes the place of `database`, whose side files go first: SQLite would
-    // read them into the new one.
-    pub fn put_at(self, database: &Path) -> Result<()> {
-        for side in side_files(&self.path) {
-            if std::fs::metadata(&side).is_ok_and(|m| m.len() > 0) {
-                return Err(Error::new(format!(
-                    "the copy of the database is still open: {} holds rows",
-                    side.display()
-                )));
-            }
-            remove_file(&side)?;
-        }
-        sync(&self.path)?;
-        for side in side_files(database) {
-            remove_file(&side)?;
-        }
-        std::fs::rename(&self.path, database).map_err(|e| Error::io(database, e))?;
-        database.parent().map_or(Ok(()), sync)
     }
 
     fn remove(&self) -> Result<()> {
@@ -281,9 +369,14 @@ impl Drop for Copy {
     }
 }
 
-fn sync(path: &Path) -> Result<()> {
-    std::fs::File::open(path)
-        .and_then(|f| f.sync_all())
+fn create(path: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map(|_| ())
         .map_err(|e| Error::io(path, e))
 }
 

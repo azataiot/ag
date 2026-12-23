@@ -1,4 +1,5 @@
 mod moved;
+mod replaced;
 
 use super::*;
 use crate::server::actor::AgentSeat;
