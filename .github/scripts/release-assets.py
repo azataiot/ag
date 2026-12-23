@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -61,6 +62,23 @@ def release(tag, expected_sha):
     return sha, info
 
 
+def collect(artifacts, directory):
+    """Take each archive only from the artifact of its own target.
+
+    A build job runs the code of all dependencies, so its artifact can hold
+    any file, also one with the name of the signed macOS archive.
+    """
+    expected = sorted(f"ag-{target}/{name}-{target}.tar.gz"
+                      for target in TARGETS for name in ("ag", "az"))
+    found = sorted(str(path.relative_to(artifacts)) for path in artifacts.rglob("*")
+                   if not path.is_dir() or not any(path.iterdir()))
+    if found != expected:
+        raise ValueError(f"Expected the artifacts {expected}, found {found}")
+    directory.mkdir()
+    for name in expected:
+        shutil.copy(artifacts / name, directory)
+
+
 def checksums(directory):
     lines = []
     for name in ARCHIVES:
@@ -88,12 +106,14 @@ def verify_assets(tag, info, checksum_name, expected):
         verify_download(directory, checksum_name, expected)
 
 
-def publish(tag, expected_sha, directory):
+def publish(tag, expected_sha, artifacts):
     sha, info = release(tag, expected_sha)
     checksum_name = f"az_{tag[1:]}_checksums.txt"
     if not info["isDraft"]:
         verify_assets(tag, info, checksum_name, None)
         return
+    directory = artifacts.with_name("release-archives")
+    collect(artifacts, directory)
     expected = checksums(directory)
     checksum_file = directory / checksum_name
     checksum_file.write_bytes(expected)

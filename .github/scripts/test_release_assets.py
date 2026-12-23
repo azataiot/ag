@@ -77,5 +77,44 @@ class Archives(unittest.TestCase):
             release_assets.verify_assets("v1.2.3", info, "az_1.2.3_checksums.txt", None)
 
 
+
+class Collect(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.artifacts = Path(temp.name) / "artifacts"
+        self.dist = Path(temp.name) / "dist"
+        for target in release_assets.TARGETS:
+            folder = self.artifacts / f"ag-{target}"
+            folder.mkdir(parents=True)
+            for name in ("ag", "az"):
+                (folder / f"{name}-{target}.tar.gz").write_bytes(f"{name} {target}".encode())
+
+    def refused(self):
+        with self.assertRaises(ValueError):
+            release_assets.collect(self.artifacts, self.dist)
+        self.assertFalse(self.dist.exists())
+
+    def test_every_archive_comes_from_the_artifact_of_its_target(self):
+        release_assets.collect(self.artifacts, self.dist)
+        self.assertEqual(sorted(p.name for p in self.dist.iterdir()),
+                         sorted(release_assets.ARCHIVES))
+        signed = self.dist / "ag-aarch64-apple-darwin.tar.gz"
+        self.assertEqual(signed.read_bytes(), b"ag aarch64-apple-darwin")
+
+    def test_a_linux_artifact_cannot_replace_the_signed_macos_archive(self):
+        planted = self.artifacts / "ag-x86_64-unknown-linux-gnu/ag-aarch64-apple-darwin.tar.gz"
+        planted.write_bytes(b"an unsigned build")
+        self.refused()
+
+    def test_an_unknown_artifact_is_refused(self):
+        (self.artifacts / "ag-other").mkdir()
+        self.refused()
+
+    def test_a_missing_archive_is_refused(self):
+        (self.artifacts / "ag-aarch64-apple-darwin/az-aarch64-apple-darwin.tar.gz").unlink()
+        self.refused()
+
+
 if __name__ == "__main__":
     unittest.main()

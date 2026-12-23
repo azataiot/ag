@@ -101,14 +101,22 @@ jobs:
           test "v$version" = "$TAG"
           rustup target add "$TARGET"
           cargo build --release --locked --target "$TARGET" -p ag-cli
+      # A recovered release can be older than the scripts, so they come from
+      # the commit of the workflow.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: .github/scripts
+          persist-credentials: false
       - name: Pack and check the release archives
         if: ${{ !endsWith(matrix.target, '-apple-darwin') }}
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
           TARGET: ${{ matrix.target }}
         run: |
-          .github/scripts/pack-release.sh "target/$TARGET/release/ag" "$TARGET" dist
-          .github/scripts/smoke-release.sh dist "$TARGET" "${TAG#v}"
+          .release-tools/.github/scripts/pack-release.sh "target/$TARGET/release/ag" "$TARGET" dist
+          .release-tools/.github/scripts/smoke-release.sh dist "$TARGET" "${TAG#v}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !endsWith(matrix.target, '-apple-darwin') }}
         with:
@@ -204,11 +212,10 @@ jobs:
         if: needs.resolve.outputs.draft == 'true'
         with:
           pattern: ag-*
-          path: dist
-          merge-multiple: true
+          path: artifacts
       - name: Verify assets and publish the draft
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
           EXPECTED_SHA: ${{ needs.resolve.outputs.sha }}
-        run: python3 .github/scripts/release-assets.py publish "$TAG" "$EXPECTED_SHA" dist
+        run: python3 .github/scripts/release-assets.py publish "$TAG" "$EXPECTED_SHA" artifacts

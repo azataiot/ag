@@ -39,6 +39,21 @@ class Signing(unittest.TestCase):
         self.assertRegex(self.jobs["publish"], r"needs: \[[^]]*\bverify\b")
         self.assertIn("needs.verify.result == 'success'", self.jobs["publish"])
 
+    def test_publish_keeps_the_artifacts_apart(self):
+        self.assertNotIn("merge-multiple", self.jobs["publish"])
+
+    # A recovered release can be older than the scripts, so the checkout of
+    # its commit does not have them.
+    def test_a_recovered_release_uses_the_scripts_of_the_workflow(self):
+        steps = re.split(r"(?m)^      - ", self.jobs["build"])
+        tools = [s for s in steps if "path: .release-tools" in s]
+        self.assertEqual(len(tools), 1)
+        self.assertIn("ref: ${{ github.sha }}", tools[0])
+        scripts = re.findall(r"\S*\.github/scripts/\S+\.\w+", self.jobs["build"])
+        self.assertTrue(scripts)
+        for script in scripts:
+            self.assertTrue(script.startswith(".release-tools/"), script)
+
 
 if __name__ == "__main__":
     unittest.main()
