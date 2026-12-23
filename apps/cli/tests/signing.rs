@@ -237,7 +237,7 @@ fn a_release_is_signed_notarized_and_packed_under_both_names() {
             .output()
             .unwrap();
         assert_ok(&tar);
-        assert_eq!(files_in(&to), ["ag", "az"]);
+        assert_eq!(files_in(&to), ["THIRD_PARTY_NOTICES", "ag", "az"]);
         for name in ["ag", "az"] {
             let file = std::fs::read_to_string(to.join(name)).unwrap();
             assert_eq!(file, "the build signed");
