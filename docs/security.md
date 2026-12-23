@@ -8,6 +8,7 @@ The vault gives these protections:
 - **Signed versions**: each device signs the versions it writes. A machine checks every signature itself, from its own key and the devices it trusts, and refuses an answer older than the newest it read. A new machine needs `ag devices trust` on the other machines.
 - **No value on the screen**: `set` reads the value from stdin. `list`, `history`, `import` and `run --explain` print names, never values.
 - **The guard hook**: it refuses an agent tool call that names the key folder or a folder of decrypted file secrets.
+- **Signed macOS releases**: the macOS binary of a release has a Developer ID signature, and Apple notarizes it. In CI, only one job can use the certificate, and that job never builds or runs ag. A release is published only after a second job checks the signature.
 - **Screens in sync**: sync holds back a doc file with credential-shaped text, and stops on such text in agent memory.
 
 ## What the vault does not protect
@@ -15,7 +16,7 @@ The vault gives these protections:
 The vault has these limits:
 
 - A command that you start with `ag secrets run` gets the values. It can print them or send them.
-- On macOS the key of a machine is in the login keychain, and macOS asks before another program reads it. On Linux it is a file in `~/.config/a3t`, and a person or a program with your user account can read it.
+- On macOS the key of a machine is in the login keychain, and macOS asks before another program reads it. After **Always Allow** for a signed `ag`, it trusts each program that the same team signs as `ag-cli`, not only that build. On Linux it is a file in `~/.config/a3t`, and a person or a program with your user account can read it.
 - The signing key of a machine is a file in `~/.config/a3t` on every system, because git and `ssh-keygen` read it from a file. A program with your user account can read it and sign versions as this machine, but it cannot open a secret with it.
 - The guard hook is a filter on agent tool calls, not a sandbox.
 - The ag server's data folder is not encrypted, except the vault. It also holds the names of the secrets of each project, never a value. Keep the server private, behind TLS.
