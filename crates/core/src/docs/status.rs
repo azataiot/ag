@@ -298,7 +298,7 @@ fn state<'a>(
                 }
             }
             Some((_, status)) if approval != Approval::OfText => to.status = Some(status),
-            Some((_, status)) if BEFORE_DECISION.contains(&status) => {
+            Some((_, status)) if status == "approved" || BEFORE_DECISION.contains(&status) => {
                 to.status = Some("approved");
             }
             Some(_) => {
@@ -600,7 +600,7 @@ mod tests {
 
     #[test]
     fn an_old_status_never_takes_back_an_approval_that_holds() {
-        for old in ["review", "proposal", "proposed", "open"] {
+        for old in ["review", "proposal", "open", "accepted", "Approved"] {
             let text = format!("---\nstatus: {old}\n---\nx\n");
             assert_eq!(
                 migrate(&text, Approval::OfText).text.as_deref(),
