@@ -35,7 +35,7 @@ const PAGES: [(&str, &str); 20] = [
 ];
 
 // The pages that open from a row of another.
-const INNER: [(&str, &str); 16] = [
+const INNER: [(&str, &str); 18] = [
     ("inbox-item", "/?on=p/alpha/docs/search"),
     ("approval", "/approvals/1"),
     ("approvals-answered", "/approvals?show=answered"),
@@ -52,6 +52,8 @@ const INNER: [(&str, &str); 16] = [
     ("skill", "/p/alpha/skills/release"),
     ("search-results", "/search?q=export"),
     ("missing", "/p/alpha/docs/nothing-here"),
+    ("project-mixed", "/p/beta"),
+    ("project-mixed-any", "/p/beta?status=any"),
 ];
 
 // An address that carries a filter, and the choice its page must show.
@@ -191,6 +193,20 @@ fn seed_files(at: &Path) {
         let title = format!("The {name} of an export");
         doc(at, "beta", name, &title, waits);
         age(at, "beta", name, days * DAY);
+    }
+    for (name, fields) in [
+        ("shipped", "type: plan\nstatus: approved\nwork: done"),
+        (
+            "building",
+            "type: chain\nstatus: approved\nwork: in_progress",
+        ),
+        ("glossary", "type: domain"),
+        ("former", "type: archive\nstatus: waiting for a reply"),
+    ] {
+        write(
+            &at.join(format!("projects/beta/docs/{name}/index.md")),
+            &format!("---\ntitle: The {name} doc\n{fields}\n---\n\nText.\n"),
+        );
     }
     write(
         &at.join("projects/beta/docs/import/comments/c-20261204T090000000-a.json"),

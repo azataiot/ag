@@ -402,7 +402,6 @@ pub struct Row {
     pub work: Option<Badge>,
     pub context: Option<String>,
     pub linked: bool,
-    pub disposition: Option<String>,
     pub open: usize,
     pub when: Ago,
 }
@@ -803,6 +802,8 @@ pub struct Chip {
     pub label: String,
     pub href: String,
     pub on: bool,
+    /// How many items the link shows.
+    pub count: Option<usize>,
 }
 
 pub struct Cell {

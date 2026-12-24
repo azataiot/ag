@@ -95,10 +95,10 @@ enum Command {
         /// Only docs with this `type:`
         #[arg(long = "type", value_name = "TYPE")]
         kind: Option<String>,
-        /// Only docs with this `disposition:`, finished ones too
-        #[arg(long)]
+        /// Retired with the field
+        #[arg(long, hide = true)]
         disposition: Option<String>,
-        /// Also show finished docs: done, final, declined, superseded or archived
+        /// Also show finished docs: done, dropped, declined or superseded
         #[arg(long)]
         all: bool,
     },
@@ -400,6 +400,7 @@ fn notices(name: &str, command: &Command) {
 
 // `ag serve` served a store's web view; the web view is now the ag
 // server's, so the command only says where to go.
+const NO_DISPOSITION: &str = "the `disposition` field is gone, so no search filters by it: a doc's `status` and `work` say where it stands. Use `ag search --all` to search finished docs too";
 const SERVE_GONE: &str = "`ag serve` is gone: the web view is the ag server's. Run `ag server import <store>` and `ag server start` on the machine that serves, and `ag remote set <url>` then `ag remote login` on the others.";
 
 // `ag setup` and `ag sync` made and synced the store, a git repo of the
@@ -647,11 +648,14 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
             disposition,
             all,
         } => {
+            if disposition.is_some() {
+                return Err(ag_core::Error::invalid(NO_DISPOSITION));
+            }
             words.extend(
                 tag.iter()
                     .map(|t| format!("#{}", t.trim_start_matches('#'))),
             );
-            remote_cmd::search(&remote, words, limit, kind, disposition, all)?
+            remote_cmd::search(&remote, words, limit, kind, all)?
         }
         Command::Docs { action } => remote_cmd::docs(&remote, cwd, action)?,
         Command::Url { doc, user, project } => remote_cmd::url(&remote, cwd, &doc, user, project)?,

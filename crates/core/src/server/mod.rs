@@ -135,6 +135,13 @@ impl Server {
     // a running server, such as `ag server fold`, takes it first and stops
     // when the server holds it.
     pub fn take_lock(&self) -> Result<std::fs::File> {
+        let lock = self.lock_folder()?;
+        statuses::check_settled(self)?;
+        Ok(lock)
+    }
+
+    // The lock alone, for the run that finishes a stopped `statuses`.
+    fn lock_folder(&self) -> Result<std::fs::File> {
         if !self.is_initialized() {
             return Err(Error::not_found(format!(
                 "{} is not an ag server's data folder: run `ag server init` first",

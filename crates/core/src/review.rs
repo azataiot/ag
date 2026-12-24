@@ -88,6 +88,27 @@ pub fn approval_holds(home: &Home, doc: &docs::Doc, loaded: &Loaded) -> bool {
     standing_approval(loaded).is_some_and(|r| now.covered_by(r))
 }
 
+/// The approval that holds on the doc's text, as a migration must keep it.
+pub fn approval_of(home: &Home, doc: &docs::Doc) -> Result<docs::Approval> {
+    // A flat doc, which only an older store has, keeps its comments beside it.
+    let comments_dir = if doc.path.file_name().is_some_and(|n| n == docs::INDEX) {
+        doc.comments_dir()
+    } else {
+        doc.path.with_extension("comments")
+    };
+    let loaded = comments::load(&comments_dir)?;
+    let Some(round) = standing_approval(&loaded) else {
+        return Ok(docs::Approval::None);
+    };
+    Ok(
+        match (Now::of(home, doc)?.covered_by(round), &round.subject) {
+            (false, _) => docs::Approval::None,
+            (true, Some(_)) => docs::Approval::OfText,
+            (true, None) => docs::Approval::OfBytes,
+        },
+    )
+}
+
 fn pending_round(home: &Home, doc: &docs::Doc) -> Result<Option<Outcome>> {
     let status = doc.meta.get("status");
     if let Some(status) = status

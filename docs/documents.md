@@ -18,7 +18,6 @@ Push a large file with `ag data push <name> <file>`.
 ag url plan                                   # the web address of docs/plan/index.md
 ag search "rate limit"                        # every active doc, in all projects
 ag search "rate limit" --type plan --all      # plans, finished ones too
-ag search "rate limit" --disposition archive  # archived docs only
 ag search "rate limit" #billing               # only docs tagged #billing
 ag search --tag macos --tag rust              # docs with both tags
 ag comments plan                              # read the comments on the doc
@@ -45,16 +44,17 @@ A ```` ```mermaid ```` block is drawn by the web view. ag checks every diagram w
 
 The check runs mermaid's parser in an engine inside ag, with a few browser functions stood in for. If that engine cannot check a diagram, the diagram is written unchecked rather than refused.
 
-### Status and work
+### Type, status and work
 
-A doc has two fields of fixed sets in its frontmatter:
+A doc has three fields of fixed sets in its frontmatter:
 
 | Field | Values | What it says |
 | --- | --- | --- |
+| `type` | `plan`, `chain`, `research`, `report`, `reference`, `runbook`, `domain`, `system`, `note`, `viewer-feedback` | What the doc is. `viewer-feedback` is the queue that ag itself writes. |
 | `status` | `draft`, `in_discussion`, `awaiting_approval`, `approved`, `declined`, `superseded` | Where the doc itself stands. `in_discussion` is a doc that agents still shape together; `awaiting_approval` is ready for the owner's decision. |
 | `work` | `none`, `todo`, `in_progress`, `in_review`, `done`, `dropped` | Where the work the doc describes stands. `in_review` waits on a review, such as a pull request; `done` has landed. `none` is a doc with nothing to build. |
 
-Every write checks both: `ag docs put`, the `write_doc` tool, the API and the web view refuse any other value and name the closest one. A doc may have neither field. A doc that kept a value from before the sets can still be edited, as long as the value stays the same. Free text about where a doc stands goes under `_status:`.
+Every write checks all three: `ag docs put`, the `write_doc` tool, the API and the web view refuse any other value and name the closest one. A doc may have none of them. A doc that kept a value from before the sets can still be edited, as long as the value stays the same. Free text about where a doc stands goes under `_status:`. The former `disposition:` field said again what `status` and `work` say, so a write that adds or changes it is refused.
 
 Work under way after approval, and finished work, are states of the work, not of the doc. A doc being built stays `approved` and has `work: in_progress`; once the work lands it has `work: done`. A project with its own chain of states, such as a rule in its AGENTS.md, maps them onto the two fields:
 
@@ -79,7 +79,19 @@ ag docs work plan in_review          # only the work line changes
 
 The `set_doc_status` tool and `PUT /api/v1/p/<project>/docs/<doc>/state` set either field or both. Only the owner's Approve in the web view makes a doc `approved`: setting it any other way is refused unless an approval of the doc's text holds. Approve works on a doc that is `draft`, `in_discussion` or `awaiting_approval`. An agent's session never moves an approved doc back to one of those three, nor drops its status line: `ag docs status`, the tool, the state call and a doc write with such a `status:` line are all refused, with a message that says to keep `approved` and set `work`. `declined` and `superseded` stay open to agents. The owner reopens a doc they approved with Reopen on its page, or with their own token, such as `ag docs status plan in_discussion` run as themselves. Either way the doc goes back to `in_discussion` with a round that takes the approval back: the agents waiting in `ag review` get it as `request_changes` with a note that says so, the earlier approval no longer counts, and the doc is approved again only by a new Approve. The owner does not wait for an agent to answer that round: the page offers comments, Send and Approve at once. When an agent edits the text of an approved doc, the `status:` line stays `approved`, but the approval holds only for the text it was sent on: the doc waits for the owner's Approve of the new text, as `ag review` below says. Comments never change either field; the doc's page and each list show how many comment threads are open.
 
-`ag server statuses` lists every status in use on an ag server and what each would become; `--apply` changes them and records one commit. A value that plainly means a state of the doc goes to `status`, such as `review` to `awaiting_approval`. One that means a state of the work goes to `work`, such as `final` or `shipped` to `done`, and the doc is left with no status. The old text is kept under `_status:` either way, and any other value moves there. A doc that already has `_status`, or a `work` that differs, stays as it is and is named. `ag server import` brings docs into the sets in the same way.
+`ag server statuses` lists every type, status, work and disposition in use on an ag server and what each would become; `--apply` changes them and records one commit. The docs keep their place in every list, since that commit does not count as a change of a doc. A value that plainly means a state of the doc goes to `status`, such as `review` to `awaiting_approval`. One that means a state of the work goes to `work`, such as `final` or `shipped` to `done`, and the doc is left with no status. The old text is kept under `_status:` either way, and any other value, such as `active`, moves there. The other two fields change as follows:
+
+| Old value | Becomes |
+| --- | --- |
+| `type: bugfix`, `design` | `type: plan` |
+| `type: recap`, `review` | `type: report` |
+| `type: spec`, `qa` | `type: reference` |
+| `type: todo`, `handoff`, `draft` | `type: note` |
+| `disposition: superseded` | `status: superseded` |
+| `disposition: partial` | `work: in_progress` |
+| `disposition: open`, or `archive` on a finished doc | The line goes away |
+
+A doc whose fields disagree, such as `disposition: archive` with `status: draft`, keeps its status, work and disposition, and the report names it. So does a type with no match, such as `archive`. When an approval holds on a doc's text, only its `status` and `work` lines change, since any other change would void the approval; the report names what stayed. `ag server import` and the Import button of an old store bring docs into the sets in the same way.
 
 ### Tags
 
@@ -112,7 +124,9 @@ In the [web view](web-view.md), docs, tasks, sheets and pages show their tags as
 
 ### Finished docs
 
-A doc is finished when its `work` is `done` or `dropped`, its `status` is `declined` or `superseded`, it is `approved` with `work: none`, or its `disposition` is `archive` or `superseded`. A `status` of `done` or `final` from before the sets counts too. `ag search` and the project page leave finished docs out by default. A doc with `disposition: partial` stays in the list with a label. The project page filters by type, status, work and disposition. The search page of the web view shows every doc.
+A doc is finished when its `work` is `done` or `dropped`, its `status` is `declined` or `superseded`, or it is `approved` with `work: none`. From before the sets, a `status` of `done` or `final` and a `disposition` of `archive` or `superseded` count too. `ag search` leaves finished docs out by default. The search page of the web view shows every doc.
+
+The project page opens on the open docs. It leaves out the finished ones, and each `reference`, `runbook`, `domain`, `system` or `note` doc that has no status and no work, since such a doc has nothing to finish. Choose its type, or `any`, to see it. The page filters by type, status and work, with the number of docs beside each value. `other` stands for every value outside a field's set.
 
 ### Review
 

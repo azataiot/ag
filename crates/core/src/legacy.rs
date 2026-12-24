@@ -272,7 +272,13 @@ pub fn copy_doc(store: &Store, target: &Home, scope: Scope, name: &str) -> Resul
                 )));
             }
         }
-        let bytes = std::fs::read(&from).map_err(|e| Error::io(&from, e))?;
+        let mut bytes = std::fs::read(&from).map_err(|e| Error::io(&from, e))?;
+        if rel == Path::new(docs::INDEX)
+            && let Ok(text) = std::str::from_utf8(&bytes)
+            && let Some(text) = crate::server::statuses::migration(&store.home, &old, text)?.text
+        {
+            bytes = text.into_bytes();
+        }
         crate::fs_util::write_atomic(&dest, &bytes, None, true)?;
     }
     Ok(to.join("index.md"))
@@ -334,7 +340,7 @@ mod tests {
         let old = tmp.path().join(".a3t");
         write(
             &old.join("projects/alpha/docs/plan/index.md"),
-            "---\ntitle: The plan\n---\nwalrus\n",
+            "---\ntitle: The plan\ntype: bugfix\nstatus: implementing\n---\nwalrus\n",
         );
         write(&old.join("user/docs/notes/index.md"), "walrus notes\n");
         let server = tmp.path().join("server");
@@ -395,6 +401,10 @@ mod tests {
         let before = listing(&old);
         let made = copy_doc(&stores[0], &target, Scope::Project("alpha"), "plan").unwrap();
         assert_eq!(made, server.join("projects/alpha/docs/plan/index.md"));
+        assert_eq!(
+            std::fs::read_to_string(&made).unwrap(),
+            "---\ntitle: The plan\ntype: plan\nwork: in_progress\n_status: implementing\n---\nwalrus\n"
+        );
         assert!(server.join("projects/alpha/docs/plan/pic.png").is_file());
         let again = copy_doc(&stores[0], &target, Scope::Project("alpha"), "plan");
         assert!(again.unwrap_err().to_string().contains("already has"));

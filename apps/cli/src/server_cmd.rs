@@ -40,7 +40,7 @@ pub enum ServerAction {
     },
     /// Make each flat doc that an import brought in a folder
     Fold,
-    /// List every doc status, and with --apply bring each into the fixed set, old free text kept as _status
+    /// List every doc's type, status, work and disposition, and with --apply bring each into the fixed sets, an old status kept as _status
     Statuses {
         /// Change the docs: stop the server first. Without it, only report
         #[arg(long)]
@@ -233,8 +233,8 @@ pub fn run(data: Option<PathBuf>, action: ServerAction) -> Result<Outcome> {
                         report.skipped.join(", ")
                     ));
                 }
-                for s in &report.statuses {
-                    lines.push(format!("status {s}"));
+                for s in &report.fields {
+                    lines.push(format!("field {s}"));
                 }
                 if report.copied.contains_key("vault") {
                     lines.push(
@@ -748,8 +748,8 @@ fn import_docs(server: &server::Server, from: &ag_core::Home) -> ag_core::Result
                 .to_string(),
         );
     }
-    for s in &report.statuses {
-        lines.push(format!("status {s}"));
+    for s in &report.fields {
+        lines.push(format!("field {s}"));
     }
     for u in &report.unreadable {
         lines.push(format!("cannot read {u}"));

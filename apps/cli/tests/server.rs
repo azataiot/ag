@@ -2209,6 +2209,11 @@ fn a_project_that_names_people_is_closed_to_the_others() {
     let mut seen = hits(&sam);
     seen.sort();
     assert_eq!(seen, ["open", "team"]);
+    // An older client still sends it: ignored, it would get unfiltered hits.
+    let mut refused = get("/api/v1/search?q=quokka&disposition=archive", &ana);
+    assert_eq!(refused.status().as_u16(), 400);
+    let said = refused.body_mut().read_to_string().unwrap();
+    assert!(said.contains("--all"), "{said}");
     let page = get("/search/results?q=quokka", &ana)
         .body_mut()
         .read_to_string()
@@ -7175,6 +7180,12 @@ fn the_docs_page_and_a_project_list_docs_from_the_database_100_at_a_time() {
     assert_eq!(rows, demo(50..150));
     assert!(older.is_some());
     let (rows, _) = listed_docs(&page("/p/demo", &ana));
+    assert_eq!(
+        rows,
+        ["/p/demo/docs/fresh"],
+        "notes stay out of the open docs"
+    );
+    let (rows, _) = listed_docs(&page("/p/demo?status=any", &ana));
     assert_eq!(rows.len(), 100);
     assert_eq!(rows[0], "/p/demo/docs/fresh");
     assert_eq!(

@@ -1,11 +1,12 @@
-// A doc carries two fields of fixed sets, so every reader, the inbox,
-// search and the agents, means the same thing by them. `status:` is where
-// the doc itself stands: drafted, discussed, decided. `work:` is where the
-// work the doc describes stands: to do, under way, in review, landed. A
-// status that came from before the sets is kept as free text under
-// `_status`.
+// A doc carries three fields of fixed sets, so every reader, the inbox,
+// search and the agents, means the same thing by them. `type:` is what the
+// doc is. `status:` is where the doc itself stands: drafted, discussed,
+// decided. `work:` is where the work the doc describes stands: to do, under
+// way, in review, landed. A status that came from before the sets is kept as
+// free text under `_status`. `disposition:` said again what status and work
+// say, so no write adds it.
 
-use super::{Doc, frontmatter, is_link, write_atomic};
+use super::{Doc, frontmatter, is_finished, is_link, review_subject, write_atomic};
 use crate::{Error, Result};
 
 /// Every status a doc may have, in the order a doc moves through them.
@@ -29,12 +30,34 @@ pub const WORK: [&str; 6] = [
     "dropped",
 ];
 
+/// What a doc may be. `viewer-feedback` is the queue that ag itself writes.
+pub const TYPES: [&str; 10] = [
+    "plan",
+    "chain",
+    "research",
+    "report",
+    "reference",
+    "runbook",
+    "domain",
+    "system",
+    "note",
+    "viewer-feedback",
+];
+
+/// The types that state how things are. Such a doc has no end to reach, so
+/// with no status and no work it is not open work.
+pub const LASTING_TYPES: [&str; 5] = ["reference", "runbook", "domain", "system", "note"];
+
+/// The retired field that `status` and `work` replaced.
+pub const DISPOSITION: &str = "disposition";
+
 /// Where a status from before the fixed sets is kept, as free text.
 pub const OLD_STATUS: &str = "_status";
 
-/// One of the two fields of a fixed set.
+/// One of the fields of a fixed set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
+    Type,
     Status,
     Work,
 }
@@ -42,6 +65,7 @@ pub enum Field {
 impl Field {
     pub fn key(self) -> &'static str {
         match self {
+            Field::Type => "type",
             Field::Status => "status",
             Field::Work => "work",
         }
@@ -49,6 +73,7 @@ impl Field {
 
     pub fn values(self) -> &'static [&'static str] {
         match self {
+            Field::Type => &TYPES,
             Field::Status => &STATUSES,
             Field::Work => &WORK,
         }
@@ -85,12 +110,12 @@ fn written(text: &str, field: Field) -> Option<String> {
     frontmatter(text).get(field.key()).cloned()
 }
 
-/// Refuses a `status:` or `work:` outside its set. A doc may have neither.
-/// A value the doc already had before this write passes, so an old doc can
-/// still be edited until `ag server statuses --apply` moves its status to
-/// `_status`.
+/// Refuses a `type:`, `status:` or `work:` outside its set, and a new
+/// `disposition:`. A doc may have none of them. A value the doc already had
+/// before this write passes, so an old doc can still be edited until
+/// `ag server statuses --apply` brings it into the sets.
 pub fn check(name: &str, text: &str, before: Option<&str>) -> Result<()> {
-    for field in [Field::Status, Field::Work] {
+    for field in [Field::Type, Field::Status, Field::Work] {
         let Some(value) = written(text, field) else {
             continue;
         };
@@ -106,12 +131,20 @@ pub fn check(name: &str, text: &str, before: Option<&str>) -> Result<()> {
         let hint = closest(field, &value);
         let keep = match field {
             Field::Status => format!(". Keep free text under `{OLD_STATUS}:` instead"),
-            Field::Work => String::new(),
+            Field::Type | Field::Work => String::new(),
         };
         return Err(Error::invalid(format!(
             "{name}: {} `{value}` is not one of {}{hint}{keep}",
             field.key(),
             field.list()
+        )));
+    }
+    let retired = |text: &str| frontmatter(text).get(DISPOSITION).cloned();
+    if let Some(value) = retired(text)
+        && before.and_then(retired).as_ref() != Some(&value)
+    {
+        return Err(Error::invalid(format!(
+            "{name}: `{DISPOSITION}: {value}` is no longer a field. Set `status: superseded` for a replaced doc, or `work` to in_progress, done or dropped"
         )));
     }
     Ok(())
@@ -124,6 +157,11 @@ pub fn check(name: &str, text: &str, before: Option<&str>) -> Result<()> {
 /// doc stands: an approved doc being built is `approved` with
 /// `work: in_progress`, not a `draft`.
 pub fn closest(field: Field, value: &str) -> String {
+    if field == Field::Type {
+        return migrated_type(value)
+            .map(|to| format!("; `{to}` is the closest one"))
+            .unwrap_or_default();
+    }
     match migrated(value) {
         Some((to_field, to)) if to_field == field => format!("; `{to}` is the closest one"),
         Some((Field::Work, to)) => format!(
@@ -168,8 +206,8 @@ pub fn migrated(value: &str) -> Option<(Field, &'static str)> {
         | "merged" | "closed" | "finished" | "released" | "deployed" | "delivered" | "live" => {
             "done"
         }
-        "active" | "implementing" | "implementation" | "in_implementation" | "in_progress"
-        | "in_work" | "wip" | "doing" | "started" | "ongoing" | "building" | "in_development"
+        "implementing" | "implementation" | "in_implementation" | "in_progress" | "in_work"
+        | "wip" | "doing" | "started" | "ongoing" | "building" | "in_development"
         | "under_development" | "executing" => "in_progress",
         "in_review" | "under_review" | "pr_open" => "in_review",
         "todo" | "to_do" | "planned" | "ready" | "backlog" | "not_started" => "todo",
@@ -179,84 +217,229 @@ pub fn migrated(value: &str) -> Option<(Field, &'static str)> {
     Some((Field::Work, work))
 }
 
-/// What a migration does to one doc's status.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Change {
-    /// The status is in the set, or the doc has none.
-    Keep,
-    /// The old value plainly means a state of the doc or of its work: that
-    /// field gets it, and the old text is kept under `_status`. When it
-    /// went to `work`, the doc is left with no status.
-    Map {
-        from: String,
-        field: Field,
-        to: &'static str,
-    },
-    /// The old value means neither: it moves to `_status` and the doc has
-    /// no status.
-    Move { from: String },
-    /// The doc already has a `_status`, or a `work` that the old value would
-    /// overwrite, so the old value has nowhere to go. The doc is left as it
-    /// is, for a person to settle.
-    Blocked { from: String },
+/// The type that an old value means. `archive` is a state and not a type,
+/// so it has none, like any word that ag does not know.
+pub fn migrated_type(value: &str) -> Option<&'static str> {
+    let value = value.trim().to_ascii_lowercase();
+    if let Some(found) = TYPES.iter().find(|t| **t == value) {
+        return Some(found);
+    }
+    match value.as_str() {
+        "bugfix" | "design" => Some("plan"),
+        "recap" | "review" => Some("report"),
+        "spec" | "qa" => Some("reference"),
+        "todo" | "handoff" | "draft" => Some("note"),
+        _ => None,
+    }
 }
 
-pub fn plan(text: &str) -> Change {
-    let meta = frontmatter(text);
-    let Some(value) = meta.get("status") else {
-        return Change::Keep;
+/// The owner's approval that holds on a doc's text, which a migration must
+/// not void: see `review::approval_of`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Approval {
+    None,
+    /// It covers the text without its `status:` and `work:` lines.
+    OfText,
+    /// It covers the exact bytes, as rounds did before they kept a subject.
+    OfBytes,
+}
+
+/// What a migration does to one doc.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Migration {
+    /// The new text, or None when nothing changes.
+    pub text: Option<String>,
+    /// Each change, such as `status: final -> work: done`.
+    pub changes: Vec<String>,
+    /// What stays outside the sets, and why, for a person to settle.
+    pub left: Vec<String>,
+}
+
+// A doc's status and work after the migration.
+#[derive(Default)]
+struct State<'a> {
+    status: Option<&'a str>,
+    work: Option<&'a str>,
+    // The old status, which `_status` keeps.
+    old: Option<&'a str>,
+}
+
+// Fails with the reason when the doc's own fields disagree: the migration
+// does not choose between them.
+fn state<'a>(
+    meta: &'a std::collections::BTreeMap<String, String>,
+    approval: Approval,
+) -> std::result::Result<State<'a>, String> {
+    let get = |key: &str| meta.get(key).map(|v| v.trim()).filter(|v| !v.is_empty());
+    let mut to = State {
+        status: get("status"),
+        work: get("work"),
+        old: None,
     };
-    if is_status(value) {
-        return Change::Keep;
+    if let Some(work) = to.work.filter(|w| !is_work(w)) {
+        return Err(format!("`work: {work}` is outside its set"));
     }
-    if meta.contains_key(OLD_STATUS) {
-        return Change::Blocked {
-            from: value.clone(),
-        };
+    if let Some(from) = to.status.filter(|s| !is_status(s)) {
+        if meta.contains_key(OLD_STATUS) {
+            return Err(format!(
+                "`status: {from}` is outside its set, and `{OLD_STATUS}` is taken"
+            ));
+        }
+        to.old = Some(from);
+        to.status = None;
+        match migrated(from) {
+            Some((Field::Work, work)) => {
+                if let Some(own) = to.work.filter(|own| *own != work) {
+                    return Err(format!("`status: {from}` disagrees with `work: {own}`"));
+                }
+                to.work = Some(work);
+                if approval == Approval::OfText {
+                    to.status = Some("approved");
+                }
+            }
+            Some((_, status)) if approval != Approval::OfText => to.status = Some(status),
+            Some((_, status)) if BEFORE_DECISION.contains(&status) => {
+                to.status = Some("approved");
+            }
+            Some(_) => {
+                return Err(format!(
+                    "`status: {from}` disagrees with the approval that holds"
+                ));
+            }
+            None if approval == Approval::OfText => {
+                return Err(format!(
+                    "`status: {from}` has no match, and a move to `{OLD_STATUS}` would void the approval"
+                ));
+            }
+            None => {}
+        }
     }
-    match migrated(value) {
-        Some((Field::Work, to)) if meta.get("work").is_some_and(|w| w.trim() != to) => {
-            Change::Blocked {
-                from: value.clone(),
+    let Some(disposition) = get(DISPOSITION) else {
+        return Ok(to);
+    };
+    let finished = is_finished(to.status.unwrap_or(""), to.work.unwrap_or(""), "");
+    match disposition.to_ascii_lowercase().as_str() {
+        "open" => {}
+        "archive" if finished => {}
+        "superseded" if matches!(to.status, None | Some("superseded")) => {
+            to.status = Some("superseded");
+        }
+        "partial" if !finished && matches!(to.work, None | Some("in_progress")) => {
+            to.work = Some("in_progress");
+        }
+        _ => {
+            let said = |key: &str| get(key).map(|v| format!("`{key}: {v}`"));
+            let others: Vec<String> = [said("status"), said("work")]
+                .into_iter()
+                .flatten()
+                .collect();
+            return Err(if others.is_empty() {
+                format!("`{DISPOSITION}: {disposition}` with no status and no work")
+            } else {
+                format!(
+                    "`{DISPOSITION}: {disposition}` disagrees with {}",
+                    others.join(" and ")
+                )
+            });
+        }
+    }
+    Ok(to)
+}
+
+/// Brings a doc's type, status, work and disposition into the fixed sets. An
+/// approval that holds keeps its text: only the status and work lines change
+/// then.
+pub fn migrate(text: &str, approval: Approval) -> Migration {
+    let meta = frontmatter(text);
+    let get = |key: &str| meta.get(key).map(|v| v.trim()).filter(|v| !v.is_empty());
+    let mut out = Migration::default();
+    let mut new = text.to_string();
+    match state(&meta, approval) {
+        Err(why) => out.left.push(why),
+        Ok(to) => {
+            for (key, value) in [("work", to.work), ("status", to.status)] {
+                if let Some(value) = value.filter(|v| get(key) != Some(*v)) {
+                    new = set_field(&new, key, Some(value));
+                }
+            }
+            let shown = |key: &str, value: Option<&str>| value.map(|v| format!("{key}: {v}"));
+            let gained = [
+                shown("status", to.status.filter(|s| get("status") != Some(*s))),
+                shown("work", to.work.filter(|w| get("work") != Some(*w))),
+            ];
+            let gained: Vec<String> = gained.into_iter().flatten().collect();
+            if let Some(old) = to.old {
+                if approval == Approval::None {
+                    new = set_field(&new, OLD_STATUS, Some(&quoted(old)));
+                }
+                if to.status.is_none() {
+                    new = set_field(&new, "status", None);
+                }
+                out.changes.push(if gained.is_empty() {
+                    format!("status: {old} -> {OLD_STATUS}")
+                } else {
+                    format!("status: {old} -> {}", gained.join(", "))
+                });
+            }
+            if let Some(disposition) = meta.get(DISPOSITION) {
+                if approval == Approval::None {
+                    new = set_field(&new, DISPOSITION, None);
+                    out.changes.push(if gained.is_empty() || to.old.is_some() {
+                        format!("{DISPOSITION}: {disposition} removed")
+                    } else {
+                        format!("{DISPOSITION}: {disposition} -> {}", gained.join(", "))
+                    });
+                } else {
+                    out.left.push(format!(
+                        "`{DISPOSITION}: {disposition}` stays, since its removal would void the approval"
+                    ));
+                    if to.old.is_none() && !gained.is_empty() {
+                        out.changes.push(format!(
+                            "{DISPOSITION}: {disposition} -> {}",
+                            gained.join(", ")
+                        ));
+                    }
+                }
             }
         }
-        Some((field, to)) => Change::Map {
-            from: value.clone(),
-            field,
-            to,
-        },
-        None => Change::Move {
-            from: value.clone(),
-        },
     }
-}
-
-/// The text after the migration of its status, or None when it stays.
-pub fn migrate(text: &str) -> Option<String> {
-    match plan(text) {
-        Change::Keep | Change::Blocked { .. } => None,
-        Change::Map {
-            from,
-            field: Field::Status,
-            to,
-        } => {
-            let text = set_field(text, "status", Some(to));
-            Some(set_field(&text, OLD_STATUS, Some(&quoted(&from))))
-        }
-        Change::Map {
-            from,
-            field: Field::Work,
-            to,
-        } => {
-            let text = set_field(text, "work", Some(to));
-            let text = set_field(&text, OLD_STATUS, Some(&quoted(&from)));
-            Some(set_field(&text, "status", None))
-        }
-        Change::Move { from } => {
-            let text = set_field(text, OLD_STATUS, Some(&quoted(&from)));
-            Some(set_field(&text, "status", None))
+    if let Some(from) = get("type").filter(|t| !Field::Type.takes(t)) {
+        match migrated_type(from) {
+            Some(to) if approval == Approval::None => {
+                new = set_field(&new, "type", Some(to));
+                out.changes.push(format!("type: {from} -> {to}"));
+            }
+            Some(_) => out.left.push(format!(
+                "`type: {from}` stays, since a new type would void the approval"
+            )),
+            None => out
+                .left
+                .push(format!("`type: {from}` has no match in the set")),
         }
     }
+    if new == text {
+        return out;
+    }
+    if approval == Approval::OfBytes {
+        return Migration {
+            left: vec![format!(
+                "its approval is of the exact text, so nothing changes: {}",
+                out.changes.join("; ")
+            )],
+            ..Migration::default()
+        };
+    }
+    if approval == Approval::OfText && review_subject(&new) != review_subject(text) {
+        return Migration {
+            left: vec![format!(
+                "its frontmatter cannot change without a write that would void the approval: {}",
+                out.changes.join("; ")
+            )],
+            ..Migration::default()
+        };
+    }
+    out.text = Some(new);
+    out
 }
 
 // A free-text value as one YAML scalar that the frontmatter reader gives
@@ -416,6 +599,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_old_status_never_takes_back_an_approval_that_holds() {
+        for old in ["review", "proposal", "proposed", "open"] {
+            let text = format!("---\nstatus: {old}\n---\nx\n");
+            assert_eq!(
+                migrate(&text, Approval::OfText).text.as_deref(),
+                Some("---\nstatus: approved\n---\nx\n"),
+                "{old}"
+            );
+        }
+        let kept = migrate("---\nstatus: rejected\n---\nx\n", Approval::OfText);
+        assert_eq!(kept.text, None);
+        assert_eq!(
+            kept.left,
+            ["`status: rejected` disagrees with the approval that holds"]
+        );
+    }
+
+    #[test]
+    fn a_change_that_would_void_an_approval_is_left() {
+        for text in [
+            "---\ntitle: A\r\nstatus: implementing\n---\nx\n",
+            "---\nstatus: implementing\n  since May\n---\nx\n",
+        ] {
+            let out = migrate(text, Approval::OfText);
+            assert_eq!(out.text, None, "{text:?}");
+            assert!(out.changes.is_empty());
+            assert!(out.left[0].contains("would void the approval"), "{out:?}");
+        }
+    }
+
+    #[test]
     fn a_write_takes_values_of_the_sets_or_none() {
         let ok = "---\ntitle: P\nstatus: in_discussion\nwork: in_review\n---\nx\n";
         assert!(check("p", ok, None).is_ok());
@@ -509,6 +723,12 @@ mod tests {
         assert!(check("p", changed, Some(before)).is_err());
     }
 
+    fn moved(text: &str) -> String {
+        let done = migrate(text, Approval::None);
+        assert_eq!(done.left, Vec::<String>::new(), "{text}");
+        done.text.unwrap()
+    }
+
     #[test]
     fn old_values_map_to_a_field_or_move_to_old_status() {
         assert_eq!(migrated("Final"), Some((Field::Work, "done")));
@@ -519,39 +739,172 @@ mod tests {
         );
         assert_eq!(migrated("rejected"), Some((Field::Status, "declined")));
         assert_eq!(migrated("needs a decision"), None);
+        // On a note it says that the note is current, not that work goes on.
+        assert_eq!(migrated("active"), None);
 
-        let review = migrate("---\ntitle: P\nstatus: review\n---\nBody\n").unwrap();
+        for (from, to) in [
+            (
+                "title: P\nstatus: review\n",
+                "title: P\nstatus: awaiting_approval\n_status: review\n",
+            ),
+            (
+                "title: P\nstatus: final\n",
+                "title: P\nwork: done\n_status: final\n",
+            ),
+            (
+                "status: blocked on legal\ntype: plan\n",
+                "type: plan\n_status: blocked on legal\n",
+            ),
+            (
+                "type: note\nstatus: active\n",
+                "type: note\n_status: active\n",
+            ),
+        ] {
+            let text = moved(&format!("---\n{from}---\nBody\n"));
+            assert_eq!(text, format!("---\n{to}---\nBody\n"));
+            assert_eq!(migrate(&text, Approval::None), Migration::default());
+        }
+        for same in ["---\nstatus: approved\n---\n", "plain\n"] {
+            assert_eq!(migrate(same, Approval::None), Migration::default());
+        }
+    }
+
+    #[test]
+    fn a_type_becomes_one_of_the_set_or_is_named() {
+        for (from, to) in [
+            ("bugfix", "plan"),
+            ("design", "plan"),
+            ("recap", "report"),
+            ("review", "report"),
+            ("spec", "reference"),
+            ("QA", "reference"),
+            ("todo", "note"),
+            ("handoff", "note"),
+            ("draft", "note"),
+            ("Plan", "plan"),
+        ] {
+            assert_eq!(
+                moved(&format!("---\ntype: {from}\nstatus: draft\n---\nx\n")),
+                format!("---\ntype: {to}\nstatus: draft\n---\nx\n")
+            );
+        }
+        for kept in TYPES {
+            let text = format!("---\ntype: {kept}\n---\nx\n");
+            assert_eq!(migrate(&text, Approval::None), Migration::default());
+        }
+        // The state still moves when the type has no match.
+        let archive = migrate("---\ntype: archive\nstatus: done\n---\nx\n", Approval::None);
         assert_eq!(
-            review,
-            "---\ntitle: P\nstatus: awaiting_approval\n_status: review\n---\nBody\n"
+            archive.text.as_deref(),
+            Some("---\ntype: archive\nwork: done\n_status: done\n---\nx\n")
         );
-        let done = migrate("---\ntitle: P\nstatus: final\n---\nBody\n").unwrap();
-        assert_eq!(
-            done,
-            "---\ntitle: P\nwork: done\n_status: final\n---\nBody\n"
-        );
-        let moved = migrate("---\nstatus: blocked on legal\ntype: plan\n---\nB\n").unwrap();
-        assert_eq!(
-            moved,
-            "---\ntype: plan\n_status: blocked on legal\n---\nB\n"
-        );
-        assert_eq!(frontmatter(&moved).get("status"), None);
-        assert_eq!(
-            frontmatter(&moved).get(OLD_STATUS).map(String::as_str),
-            Some("blocked on legal")
-        );
-        assert_eq!(migrate("---\nstatus: approved\n---\n"), None);
-        assert_eq!(migrate("plain\n"), None);
-        let blocked = "---\nstatus: weird\n_status: kept\n---\n";
-        assert!(matches!(plan(blocked), Change::Blocked { .. }));
-        assert_eq!(migrate(blocked), None);
-        let other_work = "---\nstatus: done\nwork: todo\n---\n";
-        assert!(matches!(plan(other_work), Change::Blocked { .. }));
+        assert_eq!(archive.left, ["`type: archive` has no match in the set"]);
+    }
+
+    #[test]
+    fn a_disposition_becomes_status_or_work_or_is_named() {
+        for (from, to) in [
+            (
+                "status: done\ndisposition: archive\n",
+                "work: done\n_status: done\n",
+            ),
+            (
+                "status: abandoned\ndisposition: archive\n",
+                "work: dropped\n_status: abandoned\n",
+            ),
+            ("disposition: superseded\n", "status: superseded\n"),
+            (
+                "status: done\ndisposition: superseded\n",
+                "status: superseded\nwork: done\n_status: done\n",
+            ),
+            ("disposition: partial\n", "work: in_progress\n"),
+            (
+                "status: approved\ndisposition: Partial\n",
+                "status: approved\nwork: in_progress\n",
+            ),
+            ("status: draft\ndisposition: open\n", "status: draft\n"),
+            (
+                "status: implementing\ndisposition: open\n",
+                "work: in_progress\n_status: implementing\n",
+            ),
+        ] {
+            let text = moved(&format!("---\n{from}---\nx\n"));
+            assert_eq!(text, format!("---\n{to}---\nx\n"));
+            assert_eq!(migrate(&text, Approval::None), Migration::default());
+        }
+        for (from, why) in [
+            (
+                "status: done\ndisposition: partial\n",
+                "disagrees with `status: done`",
+            ),
+            (
+                "status: awaiting_approval\ndisposition: archive\n",
+                "disagrees",
+            ),
+            ("status: active\ndisposition: archive\n", "disagrees"),
+            ("status: approved\ndisposition: superseded\n", "disagrees"),
+            ("disposition: archive\n", "no status and no work"),
+            ("disposition: later\n", "`disposition: later`"),
+            ("status: done\nwork: todo\n", "disagrees with `work: todo`"),
+            ("status: weird\n_status: kept\n", "is taken"),
+            ("work: shipped\n", "outside its set"),
+        ] {
+            let text = format!("---\n{from}---\nx\n");
+            let done = migrate(&text, Approval::None);
+            assert_eq!(done.text, None, "{from}");
+            assert!(done.left[0].contains(why), "{from}: {:?}", done.left);
+        }
+    }
+
+    #[test]
+    fn an_approval_that_holds_covers_the_migrated_text() {
+        let subject = super::super::review_subject;
+        for (from, to) in [
+            (
+                "status: approved\ntype: bugfix\ndisposition: partial\n",
+                "status: approved\ntype: bugfix\ndisposition: partial\nwork: in_progress\n",
+            ),
+            (
+                "status: implementing\ndisposition: open\n",
+                "status: approved\ndisposition: open\nwork: in_progress\n",
+            ),
+        ] {
+            let text = format!("---\n{from}---\nx\n");
+            let done = migrate(&text, Approval::OfText);
+            let new = done.text.unwrap();
+            assert_eq!(new, format!("---\n{to}---\nx\n"));
+            assert_eq!(subject(&new), subject(&text));
+            assert!(!done.left.is_empty());
+            assert_eq!(migrate(&new, Approval::OfText).text, None);
+        }
+        let weird = migrate("---\nstatus: on hold\n---\nx\n", Approval::OfText);
+        assert!(weird.text.is_none() && weird.left[0].contains("void the approval"));
+        let bytes = migrate("---\nstatus: done\n---\nx\n", Approval::OfBytes);
+        assert!(bytes.text.is_none() && bytes.left[0].contains("exact text"));
+        let fine = migrate("---\nstatus: approved\n---\nx\n", Approval::OfBytes);
+        assert_eq!(fine, Migration::default());
+    }
+
+    #[test]
+    fn a_write_adds_no_old_type_and_no_disposition() {
+        let err = check("p", "---\ntype: bugfix\n---\n", None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`plan` is the closest"), "{err}");
+        assert!(check("p", "---\ntype: archive\n---\n", None).is_err());
+        let old = "---\ntype: bugfix\ndisposition: open\n---\nOne.\n";
+        assert!(check("p", &old.replace("One", "Two"), Some(old)).is_ok());
+        assert!(check("p", &old.replace("bugfix", "spec"), Some(old)).is_err());
+        let err = check("p", &old.replace("open", "archive"), Some(old))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no longer a field"), "{err}");
+        assert!(check("p", "---\ntype: plan\n---\n", Some(old)).is_ok());
     }
 
     #[test]
     fn free_text_with_a_colon_reads_back_as_written() {
-        let moved = migrate("---\nstatus: waiting: on Ana # maybe\n---\n").unwrap();
+        let moved = moved("---\nstatus: waiting: on Ana # maybe\n---\n");
         assert_eq!(
             frontmatter(&moved).get(OLD_STATUS).map(String::as_str),
             Some("waiting: on Ana # maybe")

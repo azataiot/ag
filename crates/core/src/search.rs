@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, UNIX_EPOCH};
 
 mod list;
-pub use list::{Catalog, Count, Cursor, ListFilter, Listing, Page, Status, Unread, Values, place};
+pub use list::{Catalog, Count, Cursor, ListFilter, Listing, Page, Pick, Status, Unread, place};
 
 // The index is derived from the doc files and never enters git, so a schema
 // change only drops it and builds it again.
@@ -45,12 +45,10 @@ impl Hit {
     }
 }
 
-/// Which hits a search keeps. The default leaves finished docs out. A named
-/// disposition shows the docs that have it, finished or not.
+/// Which hits a search keeps. The default leaves finished docs out.
 #[derive(Debug, Default, Clone)]
 pub struct Filter {
     pub kind: Option<String>,
-    pub disposition: Option<String>,
     pub all: bool,
     /// Projects whose docs a search leaves out: an ag server's projects
     /// that the person searching may not read.
@@ -78,10 +76,7 @@ impl Filter {
         shown
             && self.tags.iter().all(|t| hit.tags.contains(t))
             && same(&self.kind, &hit.kind)
-            && same(&self.disposition, &hit.disposition)
-            && (self.all
-                || self.disposition.is_some()
-                || !docs::is_finished(&hit.status, &hit.work, &hit.disposition))
+            && (self.all || !docs::is_finished(&hit.status, &hit.work, &hit.disposition))
     }
 }
 

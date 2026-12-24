@@ -25,8 +25,9 @@ pub struct Report {
     // The ref that holds the store's history, when it could be fetched.
     pub history: Option<String>,
     pub commit: Option<String>,
-    // Docs whose old status was brought into the fixed set on the way in.
-    pub statuses: Vec<String>,
+    // The old fields of docs that were brought into the fixed sets on the
+    // way in, and those that were left.
+    pub fields: Vec<String>,
 }
 
 pub struct Options {
@@ -60,7 +61,11 @@ fn folders(server: &Server, from: &Home) -> Result<(PathBuf, PathBuf)> {
 }
 
 pub fn import(server: &Server, from: &Home, options: &Options) -> Result<Report> {
+    super::statuses::check_settled(server)?;
     let (source, target) = folders(server, from)?;
+    let store = Home {
+        root: source.clone(),
+    };
     let mut plan = Vec::new();
     for rel in shared_files(&source, &AGENT_FOLDERS)? {
         plan.push((source.join(&rel), rel));
@@ -93,7 +98,7 @@ pub fn import(server: &Server, from: &Home, options: &Options) -> Result<Report>
             )));
         }
         let bytes = std::fs::read(&from).map_err(|e| Error::io(&from, e))?;
-        let (bytes, status) = super::statuses::imported_bytes(&rel, bytes);
+        let (bytes, fields) = super::statuses::imported_bytes(&store, &rel, bytes)?;
         match std::fs::read(&to) {
             Ok(existing) if existing == bytes => {
                 report.same += 1;
@@ -105,7 +110,7 @@ pub fn import(server: &Server, from: &Home, options: &Options) -> Result<Report>
             }
             _ => {}
         }
-        report.statuses.extend(status);
+        report.fields.extend(fields);
         writes.push((to, rel, bytes, meta));
     }
     if !differ.is_empty() {
@@ -156,8 +161,9 @@ pub struct DocsReport {
     pub unreadable: Vec<String>,
     pub history: Option<String>,
     pub commit: Option<String>,
-    // Docs whose old status was brought into the fixed set on the way in.
-    pub statuses: Vec<String>,
+    // The old fields of docs that were brought into the fixed sets on the
+    // way in, and those that were left.
+    pub fields: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -172,6 +178,7 @@ pub struct Conflict {
 // revision is named, never overwritten: the server's copy is the one people
 // and agents have been writing since.
 pub fn import_docs(server: &Server, from: &Home) -> Result<DocsReport> {
+    super::statuses::check_settled(server)?;
     let (source, target) = folders(server, from)?;
     let store = Home {
         root: source.clone(),
@@ -211,7 +218,9 @@ pub fn import_docs(server: &Server, from: &Home) -> Result<DocsReport> {
             };
             // The text as the import would write it, so a doc the first
             // import brought in is the same at the second.
-            let text = crate::docs::migrate_status(&text).unwrap_or(text);
+            let text = super::statuses::migration(&store, &doc, &text)?
+                .text
+                .unwrap_or(text);
             let store_revision = crate::docs::revision(&text);
             match crate::docs::find(&server_home, scope, &doc.name) {
                 Ok(held) => {
@@ -280,8 +289,8 @@ pub fn import_docs(server: &Server, from: &Home) -> Result<DocsReport> {
         }
         let to = target.join(rel);
         let bytes = std::fs::read(&from).map_err(|e| Error::io(&from, e))?;
-        let (bytes, status) = super::statuses::imported_bytes(rel, bytes);
-        report.statuses.extend(status);
+        let (bytes, fields) = super::statuses::imported_bytes(&store, rel, bytes)?;
+        report.fields.extend(fields);
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
         }
@@ -483,6 +492,57 @@ mod tests {
             std::fs::read_to_string(root.join("projects/demo/docs/plan/index.md")).unwrap(),
             "# Plan\n"
         );
+    }
+
+    // Old fields come in migrated, and a second import of either kind sees
+    // the same docs. A flat doc's approval is beside it, and still holds.
+    #[test]
+    fn import_brings_old_fields_into_the_sets() {
+        let old = "---\ntype: bugfix\nstatus: implementing\ndisposition: open\n---\nA\n";
+        let new = "---\ntype: plan\nwork: in_progress\n_status: implementing\n---\nA\n";
+        let approved = "---\ntype: bugfix\nstatus: approved\n---\nB\n";
+        for only_docs in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let from = store(&tmp.path().join("store"));
+            let docs = from.root.join("projects/demo/docs");
+            write(&docs.join("old/index.md"), old);
+            write(&docs.join("flat.md"), approved);
+            crate::comments::send_verdict(
+                &docs.join("flat.comments"),
+                "Ana",
+                "",
+                &crate::docs::review_subject(approved),
+                "approve",
+                "",
+            )
+            .unwrap();
+            commit_all(&from.root);
+            let server = Server::locate(Some(&tmp.path().join("server"))).unwrap();
+            server.init().unwrap();
+            let run = || {
+                if only_docs {
+                    let report = import_docs(&server, &from).unwrap();
+                    assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
+                    (report.fields, report.imported.len())
+                } else {
+                    let report = import(&server, &from, &Options { replace: false }).unwrap();
+                    (report.fields, report.copied.len())
+                }
+            };
+            let (fields, _) = run();
+            assert!(
+                fields.iter().any(|f| f.contains("type: bugfix -> plan")),
+                "{fields:?}"
+            );
+            let copied = server.root().join("projects/demo/docs");
+            let read = |rel: &str| std::fs::read_to_string(copied.join(rel)).unwrap();
+            assert_eq!(read("old/index.md"), new);
+            // `--docs` lists doc folders only.
+            if !only_docs {
+                assert_eq!(read("flat.md"), approved);
+            }
+            assert_eq!(run(), (Vec::new(), 0));
+        }
     }
 
     #[test]

@@ -150,59 +150,123 @@ fn projects_and_docs_are_listed_and_filtered() {
 }
 
 #[test]
-fn the_project_page_hides_archived_docs_and_filters_and_labels_by_disposition() {
+fn the_project_page_offers_the_fixed_values_in_order_with_counts_and_the_rest_as_other() {
     let s = Sandbox::new();
     let data = s.server_data();
     let home = data.data.clone();
     let doc = |name: &str, front: &str| {
         write(
             &home.join(format!("projects/myapp/docs/{name}/index.md")),
-            &format!("---\ntitle: {name} title\ntype: plan\n{front}---\n\nzebra\n"),
+            &format!("---\ntitle: {name} title\n{front}---\n\nzebra\n"),
         );
     };
-    doc("alpha", "status: draft\n");
-    doc("gamma", "disposition: archive\n");
-    doc("delta", "disposition: partial\n");
-    doc("epsilon", "status: draft\ndisposition: superseded\n");
-    doc("zeta", "status: Done\n");
+    doc("alpha", "type: plan\nstatus: draft\n");
+    doc("beta", "type: plan\nstatus: approved\nwork: in_progress\n");
+    doc("gamma", "type: Plan\nstatus: approved\nwork: done\n");
+    doc("delta", "type: report\nstatus: superseded\n");
+    doc("epsilon", "type: bugfix\nstatus: waiting for Ana\n");
+    doc("zeta", "type: spec\nstatus: Done\n");
+    doc("kappa", "type: plan\ndisposition: archive\n");
     let server = on_server(&s, &data);
+    // Each chip of the page: its row, its words and its link.
+    let chips = |page: &str| -> Vec<(String, String, String)> {
+        let nav = page.split("<nav class=\"filters\"").nth(1).unwrap();
+        let nav = nav.split("</nav>").next().unwrap();
+        let mut out = Vec::new();
+        for row in nav.split("<span class=\"chips-label\">").skip(1) {
+            let label = row.split('<').next().unwrap();
+            for chip in row.split("<a class=\"chip").skip(1) {
+                let href = chip.split("href=\"").nth(1).unwrap();
+                let href = href.split('"').next().unwrap();
+                let words = chip.split_once('>').unwrap().1;
+                let words = words.split("</a>").next().unwrap();
+                let words = words
+                    .replace("<span class=\"chip-count\">", "")
+                    .replace("</span>", "");
+                out.push((label.to_string(), words, href.replace("&#38;", "&")));
+            }
+        }
+        out
+    };
+    let row = |page: &str, label: &str| -> Vec<String> {
+        let of_row = chips(page).into_iter().filter(|(l, _, _)| l == label);
+        of_row.map(|(_, words, _)| words).collect()
+    };
 
-    let (_, active) = get(&server, "/p/myapp");
-    assert!(
-        active.contains("alpha title")
-            && active.contains("delta title")
-            && !active.contains("gamma title")
-            && !active.contains("epsilon title"),
-        "{active}"
+    let (_, page) = get(&server, "/p/myapp");
+    assert_eq!(row(&page, "Type"), ["any 3", "plan 2", "other 1"]);
+    assert_eq!(
+        row(&page, "Status"),
+        [
+            "any 7",
+            "open 3",
+            "draft 1",
+            "approved 2",
+            "superseded 1",
+            "other 2"
+        ]
     );
-    assert!(
-        active.contains("<span class=\"badge disposition\">partial</span>"),
-        "{active}"
-    );
-    for value in ["archive", "partial", "superseded"] {
-        assert!(
-            active.contains(&format!("href=\"?disposition={value}\"")),
-            "{value}: {active}"
-        );
+    assert_eq!(row(&page, "Work"), ["any 3", "in progress 1", "done 1"]);
+    assert!(!page.contains("isposition"), "{page}");
+    for (name, shown) in [
+        ("alpha", true),
+        ("beta", true),
+        ("gamma", false),
+        ("delta", false),
+        ("epsilon", true),
+        ("zeta", false),
+        // A disposition that no migration took out yet still hides its doc.
+        ("kappa", false),
+    ] {
+        assert_eq!(page.contains(&format!("{name} title")), shown, "{name}");
     }
-    let (_, archived) = get(&server, "/p/myapp?disposition=archive");
-    assert!(
-        archived.contains("gamma title") && !archived.contains("alpha title"),
-        "{archived}"
-    );
-    let (_, all) = get(&server, "/p/myapp?status=any");
-    assert!(all.contains("gamma title") && all.contains("epsilon title"));
-    let (_, upper) = get(&server, "/p/myapp?type=PLAN&disposition=ARCHIVE");
-    assert!(
-        upper.contains("gamma title") && !upper.contains("alpha title"),
-        "{upper}"
-    );
-    assert!(!active.contains("zeta title"), "{active}");
+    // Each link shows as many docs as its chip says.
+    for start in ["/p/myapp", "/p/myapp?type=plan", "/p/myapp?status=any"] {
+        let (_, page) = get(&server, start);
+        for (label, words, href) in chips(&page) {
+            let (_, shown) = get(&server, &format!("/p/myapp{href}"));
+            let docs = shown.matches(" title</span>").count();
+            let count = words.rsplit(' ').next().unwrap();
+            assert_eq!(count, docs.to_string(), "{start}: {label} {words} {href}");
+        }
+    }
+    let (_, other) = get(&server, "/p/myapp?status=other");
+    assert!(other.contains("epsilon title") && other.contains("zeta title"));
+    // An old link to a value outside the set still finds its docs.
+    let (_, old) = get(&server, "/p/myapp?status=done");
+    assert!(old.contains("zeta title") && !old.contains("alpha title"));
     let (_, found) = get(&server, "/search?q=zebra");
-    assert!(
-        found.contains("gamma title") && found.contains("epsilon title"),
-        "{found}"
-    );
+    assert!(found.contains("gamma title") && found.contains("kappa title"));
+}
+
+#[test]
+fn the_project_page_opens_without_lasting_docs_and_shows_them_by_type() {
+    let s = Sandbox::new();
+    let data = s.server_data();
+    let home = data.data.clone();
+    let doc = |name: &str, front: &str| {
+        write(
+            &home.join(format!("projects/myapp/docs/{name}/index.md")),
+            &format!("---\ntitle: {name} title\n{front}---\n\nzebra\n"),
+        );
+    };
+    doc("map", "type: reference\n");
+    doc("steps", "type: runbook\nwork: none\n");
+    doc("asked", "type: note\nstatus: awaiting_approval\n");
+    doc("begun", "type: note\nwork: todo\n");
+    doc("plan", "type: plan\n");
+    let server = on_server(&s, &data);
+    let (_, page) = get(&server, "/p/myapp");
+    for shown in ["asked", "begun", "plan"] {
+        assert!(page.contains(&format!("{shown} title")), "{shown}: {page}");
+    }
+    for hidden in ["map", "steps"] {
+        assert!(!page.contains(&format!("{hidden} title")), "{hidden}");
+    }
+    let (_, by_type) = get(&server, "/p/myapp?type=reference");
+    assert!(by_type.contains("map title"), "{by_type}");
+    let (_, any) = get(&server, "/p/myapp?status=any");
+    assert!(any.contains("map title") && any.contains("steps title"));
 }
 
 #[test]
@@ -1720,11 +1784,10 @@ fn the_docs_list_opens_on_unfinished_docs_and_any_shows_all() {
         assert!(!page.contains(hidden), "{hidden}: {page}");
     }
     assert!(
-        page.contains("<a class=\"chip on\" href=\"?\" aria-current=\"true\">active</a>"),
+        page.contains("<a class=\"chip on\" href=\"?status=open\" aria-current=\"true\">open "),
         "{page}"
     );
     assert!(page.contains("href=\"?status=any\""), "{page}");
-    assert_eq!(page.matches(">active</a>").count(), 1, "{page}");
     let (_, all) = get(&server, "/p/myapp?status=any");
     for shown in [
         "shipped title",

@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 // the machine that first wrote it from them.
 pub const COMMIT_PREFIX: &str = "az: sync from ";
 
+/// The trailer of a commit that only brought docs into a new form.
+pub const MIGRATION_TRAILER: &str = "Migration";
+
 // A fold, `ag server fold` or a server write, takes turns on one clone,
 // since two runs at once race on the index.
 const LOCK_FILE: &str = "a3t-sync.lock";
@@ -67,7 +70,8 @@ pub fn content_id(home: &Home, doc: &Doc) -> Result<String> {
 // No a3t code writes `updated_at`, so the frontmatter cannot say when a doc
 // changed. One `git log` gives the max commit time of every doc folder in the
 // served trees. `--cc` keeps the paths a merge changed against both sides, and
-// `--no-renames` credits the folder a renamed file left.
+// `--no-renames` credits the folder a renamed file left. A migration changes
+// how a doc is written and not what it says, so it is no change of the doc.
 pub fn commit_times(home: &Home) -> Result<std::collections::HashMap<String, i64>> {
     let mut times = std::collections::HashMap::new();
     if !crate::git::head_exists(&home.root)? {
@@ -82,18 +86,21 @@ pub fn commit_times(home: &Home) -> Result<std::collections::HashMap<String, i64
             "-z",
             "--cc",
             "--no-renames",
-            "--format=%x01%ct",
+            &format!(
+                "--format=%x01%ct %(trailers:key={MIGRATION_TRAILER},valueonly,separator=%x2C)"
+            ),
             "--name-only",
             "--",
             "projects",
             "user",
         ],
     )?;
-    let mut current = 0;
+    let mut current = Some(0);
     let mut after_header = false;
     for field in out.split('\0') {
         if let Some(stamp) = field.strip_prefix('\u{1}') {
-            current = stamp.trim().parse().unwrap_or(0);
+            let (at, migration) = stamp.trim().split_once(' ').unwrap_or((stamp.trim(), ""));
+            current = migration.is_empty().then(|| at.parse().unwrap_or(0));
             after_header = true;
             continue;
         }
@@ -103,7 +110,7 @@ pub fn commit_times(home: &Home) -> Result<std::collections::HashMap<String, i64
             false => field,
         };
         after_header = false;
-        if let Some(folder) = doc_folder_key(path) {
+        if let (Some(folder), Some(current)) = (doc_folder_key(path), current) {
             times
                 .entry(folder.to_string())
                 .and_modify(|existing: &mut i64| *existing = (*existing).max(current))
