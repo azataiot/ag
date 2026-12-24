@@ -2965,6 +2965,43 @@ fn a_person_keeps_the_tags_and_agents_use_them() {
         "---\ntitle: Dock\ntags: [windows]\n---\n\n# Dock\n",
     ));
     assert!(refused.contains("#windows is not a tag"), "{refused}");
+
+    // A doc from before the vocabulary keeps the names it carries through a
+    // whole write and a tag change, and takes no other unlisted name.
+    let old = data_dir.join("projects/demo/docs/old/index.md");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    let first = "---\ntitle: Old\ntags: legacy, n+1\n---\n\n# Old\n";
+    std::fs::write(&old, first).unwrap();
+    let second = first.replace("# Old", "# Old, edited");
+    let base = |text: &str| ag_core::docs::revision(text);
+    let put = |body: &str, base: &str| {
+        let args = [
+            "docs",
+            "put",
+            "old",
+            "-",
+            "--project",
+            "demo",
+            "--base",
+            base,
+        ];
+        run("dev", &args, body)
+    };
+    text(&put(&second, &base(first)));
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), second);
+    let refused = failed(put(
+        &second.replace("legacy", "legacy, windows"),
+        &base(&second),
+    ));
+    assert!(refused.contains("#windows is not a tag"), "{refused}");
+    assert!(!refused.contains("legacy"), "{refused}");
+    text(&run(
+        "dev",
+        &["docs", "tag", "old", "+rust", "--project", "demo"],
+        "",
+    ));
+    let doc = std::fs::read_to_string(&old).unwrap();
+    assert!(doc.contains("tags: [legacy, n+1, rust]"), "{doc}");
     let tagged = text(&run(
         "dev",
         &["docs", "tag", "dock", "-rust", "--project", "demo"],
@@ -3468,7 +3505,7 @@ fn tags_show_as_chips_with_their_own_page_and_cards_in_the_web_view() {
     assert!(found.contains("Apple&#39;s desktop system"), "{found}");
     assert!(found.contains("Fix the dock"), "{found}");
     assert!(found.contains("/p/demo/docs/dock"), "{found}");
-    assert!(page("/search?q=%23nope").contains("is not a tag"));
+    assert!(page("/search?q=%23nope").contains("is not in the tag list"));
 
     // The Tags page lists every tag, its aliases and what is proposed.
     let tags = page("/tags");

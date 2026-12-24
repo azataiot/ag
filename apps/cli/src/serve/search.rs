@@ -102,7 +102,7 @@ struct NamedTag {
     // How many items the viewer may read carry it, as "2 docs, 1 task".
     counts: String,
     pending: bool,
-    // No tag or alias has this name, so nothing carries it.
+    // No tag or alias has this name. An older doc can still carry it.
     unknown: bool,
 }
 
