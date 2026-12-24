@@ -48,7 +48,7 @@
 {% if !named.is_empty() %}
 <ul class="tag-heads" aria-label="Tags in this search">
 {%- for t in named %}
-<li>{% if t.unknown %}<span class="tag-chip">#{{ t.name }}</span> <span class="calm">is not a tag, so nothing carries it. <a href="/tags">See the tags</a>.</span>
+<li>{% if t.unknown %}<span class="tag-chip">#{{ t.name }}</span> <span class="calm">is not in the tag list. <a href="/tags">See the tags</a>.</span>
 {%- else %}<a class="tag-chip{% if t.pending %} pending{% endif %}" href="/tags#tag-{{ t.name }}">#{{ t.name }}</a> <span dir="auto">{{ t.description }}</span> <span class="calm">{{ t.counts }}{% if t.pending %}, waits on a person's approval{% endif %}</span>{% endif %}</li>
 {%- endfor %}
 </ul>

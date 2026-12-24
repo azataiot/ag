@@ -448,9 +448,10 @@ impl Db {
 
     // Checks the tags a write puts on an item, which had `before`, and
     // gives them as saved: each name normalized, an alias as its tag, no
-    // tag twice. A tag the item had already passes, so a write that keeps
-    // a retired tag is taken. An unknown tag, a retired one new to the
-    // item, or a pending one the writer's session did not propose is
+    // tag twice. What the item had already passes, so a write that keeps a
+    // retired tag, or a name that was never a tag, is taken; such a name
+    // stays as the item spells it. An unknown tag or a retired one new to the
+    // item, or a pending one the writer's session did not propose, is
     // refused, with what to do instead; every such tag is named at once.
     pub fn check_tags(
         &self,
@@ -470,12 +471,21 @@ impl Db {
             let name = match normalize(raw) {
                 Ok(name) => name,
                 Err(e) => {
-                    problems.push(e.to_string());
+                    if !before.contains(raw) {
+                        problems.push(e.to_string());
+                    } else if !tags.contains(raw) {
+                        tags.push(raw.clone());
+                    }
                     continue;
                 }
             };
             let Some(tag) = self.resolve_tag(&name)? else {
-                problems.push(self.unknown(&name));
+                let spelled = |t: &&String| normalize(t).is_ok_and(|t| t == name);
+                match before.iter().find(spelled) {
+                    Some(kept) if !tags.contains(kept) => tags.push(kept.clone()),
+                    Some(_) => {}
+                    None => problems.push(self.unknown(&name)),
+                }
                 continue;
             };
             let state = self.tag(&tag)?.map(|t| t.state);
@@ -792,6 +802,42 @@ mod tests {
         // Adding it again brings it back.
         let back = db.add_tag(&ana, "old", "Old things again").unwrap();
         assert_eq!(back.state, TagState::Approved);
+    }
+
+    #[test]
+    fn a_name_that_is_no_tag_stays_where_it_was_and_takes_no_new_uses() {
+        let (_tmp, db, ana) = db();
+        db.add_tag(&ana, "rust", "The Rust language").unwrap();
+        let before = names(&["Old_Notes", "n+1", "rust"]);
+        assert_eq!(db.check_tags(&ana, &before, &before).unwrap(), before);
+        assert_eq!(
+            db.check_tags(&ana, &names(&["n+1"]), &before).unwrap(),
+            ["n+1"]
+        );
+        // Another spelling of a name saves the item's own, once.
+        assert_eq!(
+            db.check_tags(
+                &ana,
+                &names(&["old\nnotes", "OLD notes", "n+1", "n+1"]),
+                &before
+            )
+            .unwrap(),
+            ["Old_Notes", "n+1"]
+        );
+        let e = db
+            .check_tags(&ana, &names(&["Old_Notes", "n+1", "n+2", "fresh"]), &before)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("#fresh is not a tag"), "{e}");
+        assert!(e.contains("`n+2` is not a tag name"), "{e}");
+        assert!(!e.contains("n+1"), "{e}");
+        assert!(!e.contains("old-notes"), "{e}");
+        // Once a person adds the name, the item carries the tag.
+        db.add_tag(&ana, "old-notes", "Notes from before").unwrap();
+        assert_eq!(
+            db.check_tags(&ana, &before, &before).unwrap(),
+            ["old-notes", "n+1", "rust"]
+        );
     }
 
     #[test]
