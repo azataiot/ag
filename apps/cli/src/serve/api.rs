@@ -1050,7 +1050,7 @@ struct SearchQuery {
     limit: Option<usize>,
     #[serde(default)]
     kind: Option<String>,
-    // Only docs with this `disposition:`, finished ones too.
+    // Retired with the field. An older ag still sends it.
     #[serde(default)]
     disposition: Option<String>,
     // Finished docs too.
@@ -1085,6 +1085,9 @@ async fn find(State(app): Shared, viewer: Viewer, Query(query): Query<SearchQuer
 }
 
 fn found(app: &App, viewer: &Viewer, query: &SearchQuery) -> ag_core::Result<Vec<Found>> {
+    if query.disposition.is_some() {
+        return Err(ag_core::Error::invalid(crate::NO_DISPOSITION));
+    }
     let tags: Vec<String> = query
         .tags
         .iter()
@@ -1095,7 +1098,6 @@ fn found(app: &App, viewer: &Viewer, query: &SearchQuery) -> ag_core::Result<Vec
         .collect();
     let filter = search::Filter {
         kind: query.kind.clone(),
-        disposition: query.disposition.clone(),
         all: query.all,
         hidden: app.reach(viewer)?.hidden(),
         tags,

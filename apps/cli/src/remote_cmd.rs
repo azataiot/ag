@@ -392,16 +392,9 @@ pub fn search(
     words: Vec<String>,
     limit: usize,
     kind: Option<String>,
-    disposition: Option<String>,
     all: bool,
 ) -> Result<Vec<String>> {
-    let hits = remote.search(
-        &words.join(" "),
-        limit,
-        kind.as_deref(),
-        disposition.as_deref(),
-        all,
-    )?;
+    let hits = remote.search(&words.join(" "), limit, kind.as_deref(), all)?;
     if hits.is_empty() {
         return Ok(vec!["No matches".to_string()]);
     }

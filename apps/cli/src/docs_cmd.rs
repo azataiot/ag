@@ -599,6 +599,7 @@ pub(crate) fn written_line(doc: &str, created: bool, changed: bool, revision: &s
 
 pub(crate) fn state_line(doc: &str, field: Field, value: &str, changed: bool) -> String {
     let what = match field {
+        Field::Type => format!("the type of {doc} is"),
         Field::Status => format!("{doc} is"),
         Field::Work => format!("the work of {doc} is"),
     };

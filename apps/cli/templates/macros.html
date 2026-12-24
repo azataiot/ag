@@ -14,7 +14,6 @@
 {%- if let Some(b) = r.status %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}
 {%- if let Some(b) = r.work %}<span class="badge {{ b.class }}">{{ b.label }}</span>{% endif %}
 {%- if r.linked %}<span>linked</span>{% endif %}
-{%- if let Some(d) = r.disposition %}<span class="badge disposition">{{ d }}</span>{% endif %}
 {%- if r.open > 0 %}<span>{{ r.open }} open</span>{% endif %}
 {%- call tag_spans(r.tags) %}{% endcall %}
 </span>

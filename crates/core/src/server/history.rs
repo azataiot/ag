@@ -30,6 +30,8 @@ static TURN: Mutex<()> = Mutex::new(());
 pub enum Author<'a> {
     // The server itself, for its own changes such as init and import.
     Server,
+    // The server, when it brings docs into a new form: see `commit_times`.
+    Migration,
     Actor(&'a Actor),
     // A person who accepted what an agent proposed, such as a change to
     // their note: "claude, started by Ana, on dev, accepted by Ana".
@@ -39,7 +41,7 @@ pub enum Author<'a> {
 impl Author<'_> {
     fn name(&self) -> String {
         match self {
-            Author::Server => "ag server".to_string(),
+            Author::Server | Author::Migration => "ag server".to_string(),
             Author::Actor(actor) => actor.to_string(),
             Author::Accepted { proposer, by } => {
                 format!("{}, accepted by {}", one_line(proposer), by.person)
@@ -50,6 +52,7 @@ impl Author<'_> {
     fn trailers(&self) -> String {
         match self {
             Author::Server => String::new(),
+            Author::Migration => format!("\n\n{}: doc fields", crate::docs::MIGRATION_TRAILER),
             Author::Actor(actor) => {
                 let mut lines = format!("\n\nPerson: {}", actor.person);
                 if let Some(seat) = &actor.agent {

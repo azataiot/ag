@@ -1176,7 +1176,7 @@ const TOOLS: [Tool; 48] = [
         "search",
         "Search every doc's words. A #name in the query, or a name in tags, keeps only the docs with that tag; several tags must all match. Each hit has its project, name, title, tags and a snippet with matched words in [ and ].",
         true,
-        r#""query": {"type": "string", "description": "Words to find, and #tags to filter by, such as dock #macos."}, "tags": {"type": "array", "items": {"type": "string"}, "description": "Tags every hit carries, as list_tags gives them."}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}, "kind": {"type": "string", "description": "Only docs of this kind, such as plan or adr."}, "all": {"type": "boolean", "description": "Finished docs too."}"#,
+        r#""query": {"type": "string", "description": "Words to find, and #tags to filter by, such as dock #macos."}, "tags": {"type": "array", "items": {"type": "string"}, "description": "Tags every hit carries, as list_tags gives them."}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}, "kind": {"type": "string", "description": "Only docs of this type, such as plan or research."}, "all": {"type": "boolean", "description": "Finished docs too."}"#,
         &[],
     ),
     (
@@ -1195,7 +1195,7 @@ const TOOLS: [Tool; 48] = [
     ),
     (
         "write_doc",
-        "Write a doc's whole markdown text. Pass `base`: the revision you read, or \"new\" for a doc that must not exist yet. A doc that changed since you read it is refused: read it again and merge. A mermaid diagram that does not parse is refused too, with its line and the parser's error: fix it and write again. A frontmatter `status:`, where the doc stands, must be one of draft, in_discussion, awaiting_approval, approved, declined or superseded; keep any other text under `_status:`. A frontmatter `work:`, where the work it describes stands, must be one of none, todo, in_progress, in_review, done or dropped.",
+        "Write a doc's whole markdown text. Pass `base`: the revision you read, or \"new\" for a doc that must not exist yet. A doc that changed since you read it is refused: read it again and merge. A mermaid diagram that does not parse is refused too, with its line and the parser's error: fix it and write again. A frontmatter `type:`, what the doc is, must be one of plan, chain, research, report, reference, runbook, domain, system, note or viewer-feedback. A frontmatter `status:`, where the doc stands, must be one of draft, in_discussion, awaiting_approval, approved, declined or superseded; keep any other text under `_status:`. A frontmatter `work:`, where the work it describes stands, must be one of none, todo, in_progress, in_review, done or dropped.",
         false,
         r#"PROJECT, DOC, "text": {"type": "string"}, "base": {"type": "string"}"#,
         &["doc", "text"],
@@ -1574,7 +1574,11 @@ mod tests {
         assert_eq!(offered("status"), ag_core::docs::STATUSES);
         assert_eq!(offered("work"), ag_core::docs::WORK);
         let write = TOOLS.iter().find(|t| t.0 == "write_doc").unwrap();
-        for value in ag_core::docs::STATUSES.iter().chain(&ag_core::docs::WORK) {
+        let types = ag_core::docs::TYPES.iter();
+        for value in types
+            .chain(&ag_core::docs::STATUSES)
+            .chain(&ag_core::docs::WORK)
+        {
             assert!(write.1.contains(value), "{value}");
         }
     }

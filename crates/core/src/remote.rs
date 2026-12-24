@@ -343,15 +343,11 @@ impl Remote {
         text: &str,
         limit: usize,
         kind: Option<&str>,
-        disposition: Option<&str>,
         all: bool,
     ) -> Result<Vec<Hit>> {
         let mut path = format!("/search?q={}&limit={limit}", encode(text));
         if let Some(kind) = kind {
             path.push_str(&format!("&kind={}", encode(kind)));
-        }
-        if let Some(disposition) = disposition {
-            path.push_str(&format!("&disposition={}", encode(disposition)));
         }
         if all {
             path.push_str("&all=true");

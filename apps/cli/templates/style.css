@@ -1785,7 +1785,7 @@ main .head .sub { flex: 1 1 100%; }
 .sk-find svg { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--faint); pointer-events: none; }
 .sk-find input { width: 100%; min-height: var(--touch); padding: 8px 12px 8px 34px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); color: var(--ink); font: 14px/1.2 var(--sans); }
 .sk-find input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.sk-filters .chip:is(.on) { text-decoration: none; box-shadow: inset 0 -2px var(--ink); }
+:is(.sk-filters, .filters) .chip:is(.on) { text-decoration: none; box-shadow: inset 0 -2px var(--ink); }
 .sk-filters { display: flex; flex-wrap: wrap; gap: 0 var(--s-4); margin: var(--s-2) 0 0; }
 .chip-count { font-size: var(--t-detail); font-weight: 400; font-variant-numeric: tabular-nums; }
 .sk-rows { margin: var(--s-2) 0 0; padding: 0; list-style: none; overflow: auto; overscroll-behavior: contain; }

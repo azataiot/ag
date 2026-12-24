@@ -37,7 +37,6 @@ pub(in crate::serve) struct Entry {
     pub(in crate::serve) kind: String,
     status: String,
     work: String,
-    disposition: String,
     linked: Vec<String>,
     open: usize,
     pub(in crate::serve) waiting: usize,
@@ -54,7 +53,6 @@ impl Entry {
             kind: row.kind,
             status: row.status,
             work: row.work,
-            disposition: row.disposition,
             linked: row.projects,
             open: row.open,
             waiting: row.waiting,
@@ -90,7 +88,6 @@ impl Entry {
             work: view::work_badge(&self.work),
             context,
             linked: false,
-            disposition: Some(self.disposition.clone()).filter(|d| !d.is_empty()),
             open: self.open,
             when: view::ago(now, self.at),
         }
@@ -388,7 +385,6 @@ struct ProjectPage {
     type_chips: Vec<Chip>,
     status_chips: Vec<Chip>,
     work_chips: Vec<Chip>,
-    disposition_chips: Vec<Chip>,
     filtered: bool,
     docs: Vec<Row>,
     // How many docs the filters choose, of which `docs` is one page.
@@ -404,69 +400,77 @@ struct ProjectPage {
     unread: Vec<String>,
 }
 
-// The status filter opens on the active docs, so its "any" chip needs a
-// value of its own and the plain link means "active".
-const ACTIVE: &str = "active";
+// The status filter opens on the open docs, so its "any" chip needs a value
+// of its own and the plain link means "open". "other" stands for each value
+// outside a field's fixed set.
+const OPEN: &str = "open";
 const ANY: &str = "any";
+const OTHER: &str = "other";
 
-// The chips of one filter, from the values that the docs use. `hides` says
-// that some doc is finished, so the active filter leaves one out.
-fn chips<'a>(
-    values: impl Iterator<Item = &'a str>,
-    hides: bool,
+// The chips of one field: the values of its set that docs use, in the set's
+// order, each with how many docs its link shows.
+fn chips(
+    catalog: &search::Catalog,
+    listing: search::Listing,
     filter: &HashMap<String, String>,
-    key: &str,
-) -> Vec<Chip> {
-    let grouped = key == "status";
-    let mut values: Vec<&str> = values
-        .filter(|v| !v.is_empty() && !(grouped && docs::same_value(v, ACTIVE)))
-        .collect();
-    values.sort_unstable_by_key(|v| v.to_ascii_lowercase());
-    values.dedup_by(|a, b| docs::same_value(a, b));
-    let hides = grouped && hides;
-    // A disposition or a work can hide its docs, so one value in use is
-    // enough for chips.
-    let needed = if matches!(key, "disposition" | "work") {
-        1
-    } else {
-        2
-    };
-    if values.len() < needed && !filter.contains_key(key) && !hides {
-        return Vec::new();
-    }
+    field: docs::Field,
+) -> ag_core::Result<Vec<Chip>> {
+    let key = field.key();
     let chosen = filter.get(key).map(String::as_str);
-    let mut out = if grouped {
-        vec![
-            Chip {
-                label: ANY.to_string(),
-                href: with_value(filter, key, ANY),
-                on: chosen == Some(ANY),
-            },
-            Chip {
-                label: ACTIVE.to_string(),
-                href: other_filter(filter, key),
-                on: chosen == Some(ACTIVE) || chosen.is_none() && !chooses_finished(filter),
-            },
-        ]
-    } else {
-        vec![Chip {
-            label: ANY.to_string(),
-            href: other_filter(filter, key),
-            on: chosen.is_none(),
-        }]
+    let count = |value: Option<&str>| -> ag_core::Result<usize> {
+        let mut filter = filter.clone();
+        match value {
+            Some(value) => filter.insert(key.to_string(), value.to_string()),
+            None => filter.remove(key),
+        };
+        Ok(catalog.count(listing, &list_filter(&filter))?.docs)
     };
-    out.extend(values.into_iter().map(|v| Chip {
-        label: v.replace('_', " "),
-        href: with_value(filter, key, v),
-        on: chosen.is_some_and(|c| docs::same_value(c, v)),
-    }));
-    out
-}
-
-// A chosen disposition or work shows its docs, finished or not, as in
-// `ag search`, unless a status is chosen too.
-fn chooses_finished(filter: &HashMap<String, String>) -> bool {
-    filter.contains_key("disposition") || filter.contains_key("work")
+    let chip = |value: &str, href: String, on: bool, docs: usize| Chip {
+        label: value.replace('_', " "),
+        href,
+        on,
+        count: Some(docs),
+    };
+    let of_status = field == docs::Field::Status;
+    let mut out = Vec::new();
+    let mut hides = false;
+    if of_status {
+        let (any, open) = (count(Some(ANY))?, count(Some(OPEN))?);
+        hides = any > open;
+        let opens = chosen == Some(OPEN) || chosen.is_none() && !filter.contains_key("work");
+        out.push(chip(
+            ANY,
+            with_value(filter, key, ANY),
+            chosen == Some(ANY),
+            any,
+        ));
+        out.push(chip(OPEN, with_value(filter, key, OPEN), opens, open));
+    } else {
+        let any = count(None)?;
+        out.push(chip(ANY, other_filter(filter, key), chosen.is_none(), any));
+    }
+    let known = |value: &str| {
+        field.values().iter().any(|v| docs::same_value(v, value))
+            || of_status && (value == ANY || value == OPEN)
+    };
+    let fixed = out.len();
+    for value in field.values().iter().copied().chain([OTHER]) {
+        let on = match chosen {
+            Some(c) if value == OTHER => !known(c),
+            Some(c) => docs::same_value(c, value),
+            None => false,
+        };
+        let docs = count(Some(value))?;
+        if docs > 0 || on {
+            out.push(chip(value, with_value(filter, key, value), on, docs));
+        }
+    }
+    // A finished work hides its docs, so one value in use is enough.
+    let needed = if field == docs::Field::Work { 1 } else { 2 };
+    if out.len() - fixed < needed && chosen.is_none() && !hides {
+        return Ok(Vec::new());
+    }
+    Ok(out)
 }
 
 fn with_value(filter: &HashMap<String, String>, key: &str, value: &str) -> String {
@@ -476,25 +480,32 @@ fn with_value(filter: &HashMap<String, String>, key: &str, value: &str) -> Strin
     href
 }
 
+fn pick(value: &str) -> search::Pick {
+    match value {
+        OTHER => search::Pick::Other,
+        value => search::Pick::Is(value.to_string()),
+    }
+}
+
 // The filters of the project page as the catalog reads them.
 fn list_filter(filter: &HashMap<String, String>) -> search::ListFilter {
     let status = match filter.get("status").map(String::as_str) {
-        None if chooses_finished(filter) => search::Status::Any,
-        None | Some(ACTIVE) => search::Status::Active,
+        // A chosen work shows its docs, finished or not.
+        None if filter.contains_key("work") => search::Status::Any,
+        None | Some(OPEN) => search::Status::Open,
         Some(ANY) => search::Status::Any,
-        Some(want) => search::Status::Is(want.to_string()),
+        Some(want) => search::Status::Of(pick(want)),
     };
     search::ListFilter {
-        kind: filter.get("type").cloned(),
-        disposition: filter.get("disposition").cloned(),
-        work: filter.get("work").cloned(),
+        kind: filter.get("type").map(|v| pick(v)),
+        work: filter.get("work").map(|v| pick(v)),
         status,
     }
 }
 
 // A chip changes one filter and keeps the other.
 fn other_filter(filter: &HashMap<String, String>, key: &str) -> String {
-    let keep: Vec<String> = ["type", "status", "work", "disposition"]
+    let keep: Vec<String> = ["type", "status", "work"]
         .iter()
         .filter(|k| **k != key)
         .filter_map(|k| filter.get(*k).map(|v| format!("{k}={}", query_value(v))))
@@ -521,7 +532,6 @@ struct ProjectDocs {
     type_chips: Vec<Chip>,
     status_chips: Vec<Chip>,
     work_chips: Vec<Chip>,
-    disposition_chips: Vec<Chip>,
     matching: usize,
     page: Vec<Entry>,
     older: Option<search::Cursor>,
@@ -536,7 +546,6 @@ fn project_of_catalog(
     let catalog = search::Catalog::open(&app.home)?;
     let listing = search::Listing::Project(project);
     let all = catalog.count(listing, &search::ListFilter::default())?;
-    let values = catalog.values(listing)?;
     let chosen = list_filter(filter);
     let page = catalog.page(
         listing,
@@ -545,10 +554,7 @@ fn project_of_catalog(
         window.through.as_ref(),
         window.limit(),
     )?;
-    let hides = values
-        .states
-        .iter()
-        .any(|(s, w, d)| docs::is_finished(s, w, d));
+    let chips = |field| chips(&catalog, listing, filter, field);
     Ok(ProjectDocs {
         unread: catalog
             .unread(listing)?
@@ -557,30 +563,9 @@ fn project_of_catalog(
             .collect(),
         total: all.docs,
         open: all.open,
-        type_chips: chips(
-            values.kinds.iter().map(String::as_str),
-            false,
-            filter,
-            "type",
-        ),
-        status_chips: chips(
-            values.states.iter().map(|(s, _, _)| s.as_str()),
-            hides,
-            filter,
-            "status",
-        ),
-        work_chips: chips(
-            values.states.iter().map(|(_, w, _)| w.as_str()),
-            false,
-            filter,
-            "work",
-        ),
-        disposition_chips: chips(
-            values.states.iter().map(|(_, _, d)| d.as_str()),
-            false,
-            filter,
-            "disposition",
-        ),
+        type_chips: chips(docs::Field::Type)?,
+        status_chips: chips(docs::Field::Status)?,
+        work_chips: chips(docs::Field::Work)?,
         matching: catalog.count(listing, &chosen)?.docs,
         page: page.rows.into_iter().map(Entry::of_row).collect(),
         older: page.older,
@@ -697,7 +682,7 @@ fn render_project(
         secret_names,
         filtered: listed_docs.total > 0
             && (filter.contains_key("type")
-                || chooses_finished(&filter)
+                || filter.contains_key("work")
                 || filter.get("status").is_none_or(|s| s != ANY)),
         older: listed_docs
             .older
@@ -710,7 +695,6 @@ fn render_project(
         type_chips: listed_docs.type_chips,
         status_chips: listed_docs.status_chips,
         work_chips: listed_docs.work_chips,
-        disposition_chips: listed_docs.disposition_chips,
         docs: rows,
         matching: listed_docs.matching,
         sheets,
@@ -817,6 +801,7 @@ pub(in crate::serve) fn render_sheet(
             label: t.clone(),
             href: format!("?tab={}", query_value(t)),
             on: *t == tab,
+            count: None,
         })
         .collect();
     let (head, rows) = view::grid(sheets::parse_csv(&csv));

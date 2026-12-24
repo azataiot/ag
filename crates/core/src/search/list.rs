@@ -5,7 +5,7 @@
 // row nor skips one.
 
 use super::{DocRow, ROW_COLUMNS, db_error, doc_row, open};
-use crate::docs::{FINISHED, FINISHED_DISPOSITIONS, FINISHED_WORK, Scope};
+use crate::docs::{FINISHED, FINISHED_DISPOSITIONS, FINISHED_WORK, Field, LASTING_TYPES, Scope};
 use crate::{Error, Home, Result};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
@@ -80,19 +80,28 @@ pub enum Listing<'a> {
 /// choose them. The default shows every doc.
 #[derive(Debug, Default)]
 pub struct ListFilter {
-    pub kind: Option<String>,
-    pub disposition: Option<String>,
-    pub work: Option<String>,
+    pub kind: Option<Pick>,
+    pub work: Option<Pick>,
     pub status: Status,
+}
+
+/// A value of one field.
+#[derive(Debug)]
+pub enum Pick {
+    Is(String),
+    /// Any value outside the field's fixed set.
+    Other,
 }
 
 #[derive(Debug, Default)]
 pub enum Status {
     #[default]
     Any,
-    /// The docs that are not finished.
-    Active,
-    Is(String),
+    /// The docs that are not finished. With no type chosen, a doc of a
+    /// lasting type with no status and no work is not open either: it has
+    /// nothing to finish.
+    Open,
+    Of(Pick),
 }
 
 /// One page of a list, and the cursor of its last row when older rows
@@ -118,14 +127,6 @@ pub struct Count {
     pub docs: usize,
     pub open: usize,
     pub at: Option<i64>,
-}
-
-/// The values a list's docs use, for its filters: each type, and each
-/// status, work and disposition that docs have together.
-#[derive(Debug, Default)]
-pub struct Values {
-    pub kinds: Vec<String>,
-    pub states: Vec<(String, String, String)>,
 }
 
 /// The catalog, open for the queries of one page.
@@ -218,38 +219,63 @@ impl<'a> Listing<'a> {
     }
 }
 
+// Whether a field's stored value is the picked one. The stored values are
+// trimmed, and `lower` folds ASCII alone, as `docs::same_value` does.
+fn picked(w: &mut Where, column: &str, field: Field, pick: &Pick) {
+    match pick {
+        Pick::Is(value) => w.and(
+            &format!("{column} = ? COLLATE NOCASE"),
+            [text(value.trim())],
+        ),
+        Pick::Other => w.and(
+            &format!(
+                "{column} != '' AND lower({column}) NOT IN ({})",
+                marks(field.values().len())
+            ),
+            field.values().iter().map(|v| text(v)),
+        ),
+    }
+}
+
 impl ListFilter {
     fn apply(&self, w: &mut Where) {
         if let Some(kind) = &self.kind {
-            w.and("kind = ? COLLATE NOCASE", [text(kind.trim())]);
-        }
-        if let Some(disposition) = &self.disposition {
-            w.and("disposition = ? COLLATE NOCASE", [text(disposition.trim())]);
+            picked(w, "kind", Field::Type, kind);
         }
         if let Some(work) = &self.work {
-            w.and("work = ? COLLATE NOCASE", [text(work.trim())]);
+            picked(w, "work", Field::Work, work);
         }
         match &self.status {
             Status::Any => {}
-            Status::Is(status) => w.and("status = ? COLLATE NOCASE", [text(status.trim())]),
-            // The stored values are trimmed, and `lower` folds ASCII alone,
-            // as `docs::same_value` does.
-            // As `docs::is_finished` reads a doc.
-            Status::Active => w.and(
-                &format!(
-                    "NOT (lower(status) IN ({}) OR lower(work) IN ({}) \
-                     OR (lower(status) = 'approved' AND lower(work) = 'none') \
-                     OR lower(disposition) IN ({}))",
-                    marks(FINISHED.len()),
-                    marks(FINISHED_WORK.len()),
-                    marks(FINISHED_DISPOSITIONS.len())
-                ),
-                FINISHED
-                    .iter()
-                    .chain(FINISHED_WORK.iter())
-                    .chain(FINISHED_DISPOSITIONS.iter())
-                    .map(|v| text(v)),
-            ),
+            Status::Of(status) => picked(w, "status", Field::Status, status),
+            Status::Open => {
+                // As `docs::is_finished` reads a doc.
+                w.and(
+                    &format!(
+                        "NOT (lower(status) IN ({}) OR lower(work) IN ({}) \
+                         OR (lower(status) = 'approved' AND lower(work) = 'none') \
+                         OR lower(disposition) IN ({}))",
+                        marks(FINISHED.len()),
+                        marks(FINISHED_WORK.len()),
+                        marks(FINISHED_DISPOSITIONS.len())
+                    ),
+                    FINISHED
+                        .iter()
+                        .chain(FINISHED_WORK.iter())
+                        .chain(FINISHED_DISPOSITIONS.iter())
+                        .map(|v| text(v)),
+                );
+                if self.kind.is_none() {
+                    w.and(
+                        &format!(
+                            "NOT (status = '' AND lower(work) IN ('', 'none') \
+                             AND lower(kind) IN ({}))",
+                            marks(LASTING_TYPES.len())
+                        ),
+                        LASTING_TYPES.iter().map(|v| text(v)),
+                    );
+                }
+            }
         }
     }
 }
@@ -516,36 +542,6 @@ impl Catalog {
             }
         }
         Ok(counts)
-    }
-
-    /// The values that a list's docs use, for its filters.
-    pub fn values(&self, listing: Listing) -> Result<Values> {
-        let mut w = Where::default();
-        listing.whole(&mut w);
-        let mut kinds = self
-            .db
-            .prepare(&format!("SELECT DISTINCT kind FROM doc_rows {}", w.sql()))
-            .map_err(db_error)?;
-        let kinds = kinds
-            .query_map(params_from_iter(w.args.iter()), |row| row.get(0))
-            .map_err(db_error)?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(db_error)?;
-        let mut states = self
-            .db
-            .prepare(&format!(
-                "SELECT DISTINCT status, work, disposition FROM doc_rows {}",
-                w.sql()
-            ))
-            .map_err(db_error)?;
-        let states = states
-            .query_map(params_from_iter(w.args.iter()), |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })
-            .map_err(db_error)?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(db_error)?;
-        Ok(Values { kinds, states })
     }
 }
 

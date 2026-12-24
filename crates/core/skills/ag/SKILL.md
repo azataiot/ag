@@ -67,9 +67,15 @@ agent-token <agent>`, which they run) and `AG_MACHINE` in your environment
 - An approval holds only for the revision the owner approved. Act on an
   approval only when it is of the revision you wrote last; after any change,
   wait for a new one.
-- A doc has two fields of fixed sets, and a write with any other value is
-  refused. Set them with `set_doc_status` / `ag docs status <doc> <value>` and
-  `ag docs work <doc> <value>`; nothing else in the doc changes.
+- A doc has three fields of fixed sets, and a write with any other value is
+  refused. Write `type` in the frontmatter. Set the other two with
+  `set_doc_status` / `ag docs status <doc> <value>` and `ag docs work <doc>
+  <value>`; nothing else in the doc changes.
+  - `type`, what the doc is: `plan` for work to do, a bug fix too, `chain`
+    for a change that one doc carries from its request to its release,
+    `research`, `report` for what was found or done, a recap or a review too,
+    `reference` for how things are, a spec too, `runbook`, `domain`,
+    `system`, `note`. There is no `disposition`: say it with the two below.
   - `status`, where the doc stands: `draft`, `in_discussion` while agents
     still shape it together, `awaiting_approval` when it is ready for the
     owner's decision, `approved`, `declined`, `superseded`. Never set
@@ -81,7 +87,7 @@ agent-token <agent>`, which they run) and `AG_MACHINE` in your environment
   - Moving the work along is part of the work: set `work` at each step, and
     `done` when the pull request merges, before you call the task finished.
   - A project's own chain of states (a rule in its AGENTS.md, such as PRD,
-    ADR, implementing, done) maps onto the two fields. Building or finishing
+    ADR, implementing, done) maps onto `status` and `work`. Building or finishing
     an approved doc is never a status: the doc stays `approved` and `work`
     moves. An approved doc is never set back to `draft`, `in_discussion` or
     `awaiting_approval`, by `ag docs status` or by a new `status:` line: the

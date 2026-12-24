@@ -19,8 +19,8 @@ pub use frontmatter::{
 };
 pub(crate) use history::take_turn;
 pub use history::{
-    COMMIT_PREFIX, History, blob, changed_at, commit_times, content_id, doc_folder_key, history,
-    read_blob, revision_text,
+    COMMIT_PREFIX, History, MIGRATION_TRAILER, blob, changed_at, commit_times, content_id,
+    doc_folder_key, history, read_blob, revision_text,
 };
 pub use mail_questions::{
     ANSWERS_FENCE, AnswerSheet, MailAnswer, answer_body, answers_from_form, answers_in,
@@ -38,9 +38,9 @@ pub use render::{
 };
 pub use route::Route;
 pub use status::{
-    BEFORE_DECISION, Change as StatusChange, Field, OLD_STATUS, STATUSES, WORK,
-    check as check_status, check_reopen, is_status, is_work, migrate as migrate_status,
-    migrated as migrated_status, plan as plan_status, set as set_state, set_field, with_state,
+    Approval, BEFORE_DECISION, DISPOSITION, Field, LASTING_TYPES, Migration, OLD_STATUS, STATUSES,
+    TYPES, WORK, check as check_status, check_reopen, is_status, is_work, migrate,
+    migrated as migrated_status, migrated_type, set as set_state, set_field, with_state,
 };
 
 use crate::{Error, Home, Result};

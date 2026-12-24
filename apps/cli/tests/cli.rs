@@ -338,7 +338,7 @@ fn search_finds_a_doc_by_its_project_and_its_status() {
 }
 
 #[test]
-fn search_leaves_finished_docs_out_unless_asked_and_filters_by_type_and_disposition() {
+fn search_leaves_finished_docs_out_unless_asked_and_filters_by_type() {
     let s = Sandbox::new();
     let many = "zebra ".repeat(30);
     let doc = |name: &str, front: &str, body: &str| {
@@ -380,10 +380,15 @@ fn search_leaves_finished_docs_out_unless_asked_and_filters_by_type_and_disposit
         search(&["--type", "research", "--all"]).0,
         ["gamma", "delta"]
     );
-    assert_eq!(search(&["--disposition", "archive"]).0, ["gamma"]);
-    assert_eq!(search(&["--disposition", "partial"]).0, ["delta"]);
     assert_eq!(search(&["--type", "RESEARCH"]).0, ["delta"]);
-    assert_eq!(search(&["--disposition", " Archive"]).0, ["gamma"]);
+    let gone = s.az(
+        "east",
+        &s.root,
+        &["search", "zebra", "--disposition", "archive"],
+    );
+    assert!(!gone.status.success());
+    let said = String::from_utf8_lossy(&gone.stderr);
+    assert!(said.contains("ag search --all"), "{said}");
     assert!(!s.az("east", &s.root, &["search", "--all"]).status.success());
 }
 
