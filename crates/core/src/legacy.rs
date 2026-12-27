@@ -275,7 +275,7 @@ pub fn copy_doc(store: &Store, target: &Home, scope: Scope, name: &str) -> Resul
         let mut bytes = std::fs::read(&from).map_err(|e| Error::io(&from, e))?;
         if rel == Path::new(docs::INDEX)
             && let Ok(text) = std::str::from_utf8(&bytes)
-            && let Some(text) = crate::server::statuses::migration(&store.home, &old, text)?.text
+            && let Some(text) = crate::server::statuses::migration(&old, text)?.text
         {
             bytes = text.into_bytes();
         }

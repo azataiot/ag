@@ -102,7 +102,7 @@ fn doc(home: &Home, project: Option<&str>, name: &str) -> Result<Brief> {
         .iter()
         .filter(|q| !loaded.questions.iter().any(|a| a.question == q.key))
         .count();
-    let open_round = crate::review::open_for(home, &found, &loaded);
+    let open_round = crate::review::open_for(&found, &loaded);
     let round = match open_round {
         Some(open) => {
             let number = loaded.rounds.iter().position(|r| r.id == open.id);
@@ -151,7 +151,7 @@ fn doc(home: &Home, project: Option<&str>, name: &str) -> Result<Brief> {
             if let Some(n) = r.uncommitted.filter(|n| *n > 0) {
                 parts.push(format!("{n} uncommitted"));
             }
-            if docs::content_id(home, &found).is_ok_and(|id| id != r.blob) {
+            if docs::blob(&found).is_ok_and(|id| id != r.blob) {
                 parts.push("doc changed since".to_string());
             }
             brief.lines.push(line("hand-off", parts.join(", ")));

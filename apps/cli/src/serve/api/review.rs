@@ -22,7 +22,8 @@ use std::time::{Duration, Instant};
 // The longest one request waits for a round. A client that waits longer
 // asks again.
 const MAX_WAIT: u64 = 60;
-const POLL: Duration = Duration::from_millis(500);
+// A write wakes the wait. This look finds a file that was changed by hand.
+const RECHECK: Duration = Duration::from_secs(15);
 
 pub(super) fn mount(router: Router<Arc<App>>, doc: &str) -> Router<Arc<App>> {
     router
@@ -259,6 +260,7 @@ pub(super) async fn wait_for(
     wait: u64,
 ) -> ag_core::Result<Review> {
     let until = Instant::now() + Duration::from_secs(wait.min(MAX_WAIT));
+    let mut woken = app.server.changed.subscribe();
     loop {
         let (work, look) = (app.clone(), target.clone());
         let checked =
@@ -284,7 +286,7 @@ pub(super) async fn wait_for(
         if !matches!(review, Review::Waiting) || now >= until {
             return Ok(review);
         }
-        tokio::time::sleep(POLL.min(until - now)).await;
+        let _ = tokio::time::timeout(RECHECK.min(until - now), woken.changed()).await;
     }
 }
 
@@ -355,7 +357,7 @@ pub(super) fn record_handoff(
 ) -> ag_core::Result<Recorded> {
     let by = actor.detected();
     let doc = docs::find(&app.home, target.scope(), &target.doc)?;
-    let written = provenance::record(&app.home, &doc, input, by.as_ref())?;
+    let written = provenance::record(&doc, input, by.as_ref())?;
     if written.is_some() {
         app.wrote(
             &Viewer(Some(actor)),

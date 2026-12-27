@@ -47,10 +47,10 @@ struct Now {
 }
 
 impl Now {
-    fn of(home: &Home, doc: &docs::Doc) -> Result<Now> {
+    fn of(doc: &docs::Doc) -> Result<Now> {
         Ok(Now {
             subject: docs::review_subject(&docs::read(doc)?),
-            blob: docs::blob(home, doc).unwrap_or_default(),
+            blob: docs::blob(doc).unwrap_or_default(),
         })
     }
 
@@ -62,12 +62,12 @@ impl Now {
 // The round that an agent waits for, as the doc's page shows it: the open
 // round, unless it is an approval sent on an earlier text. Such an approval
 // is for another subject: the owner approves the new text again.
-pub fn open_for<'a>(home: &Home, doc: &docs::Doc, loaded: &'a Loaded) -> Option<&'a Round> {
+pub fn open_for<'a>(doc: &docs::Doc, loaded: &'a Loaded) -> Option<&'a Round> {
     let round = comments::open_round(loaded)?;
     if round.verdict != "approve" {
         return Some(round);
     }
-    let now = Now::of(home, doc).ok()?;
+    let now = Now::of(doc).ok()?;
     now.covered_by(round).then_some(round)
 }
 
@@ -81,15 +81,15 @@ fn standing_approval(loaded: &Loaded) -> Option<&Round> {
 // Whether the doc's `approved` status is backed by an approval sent on its
 // text now. An agent that writes a new version keeps the old status line,
 // and a status line is text anyone can write, so only a round counts.
-pub fn approval_holds(home: &Home, doc: &docs::Doc, loaded: &Loaded) -> bool {
-    let Ok(now) = Now::of(home, doc) else {
+pub fn approval_holds(doc: &docs::Doc, loaded: &Loaded) -> bool {
+    let Ok(now) = Now::of(doc) else {
         return false;
     };
     standing_approval(loaded).is_some_and(|r| now.covered_by(r))
 }
 
 /// The approval that holds on the doc's text, as a migration must keep it.
-pub fn approval_of(home: &Home, doc: &docs::Doc) -> Result<docs::Approval> {
+pub fn approval_of(doc: &docs::Doc) -> Result<docs::Approval> {
     // A flat doc, which only an older store has, keeps its comments beside it.
     let comments_dir = if doc.path.file_name().is_some_and(|n| n == docs::INDEX) {
         doc.comments_dir()
@@ -100,16 +100,14 @@ pub fn approval_of(home: &Home, doc: &docs::Doc) -> Result<docs::Approval> {
     let Some(round) = standing_approval(&loaded) else {
         return Ok(docs::Approval::None);
     };
-    Ok(
-        match (Now::of(home, doc)?.covered_by(round), &round.subject) {
-            (false, _) => docs::Approval::None,
-            (true, Some(_)) => docs::Approval::OfText,
-            (true, None) => docs::Approval::OfBytes,
-        },
-    )
+    Ok(match (Now::of(doc)?.covered_by(round), &round.subject) {
+        (false, _) => docs::Approval::None,
+        (true, Some(_)) => docs::Approval::OfText,
+        (true, None) => docs::Approval::OfBytes,
+    })
 }
 
-fn pending_round(home: &Home, doc: &docs::Doc) -> Result<Option<Outcome>> {
+fn pending_round(doc: &docs::Doc) -> Result<Option<Outcome>> {
     let status = doc.meta.get("status");
     if let Some(status) = status
         && !IN_REVIEW.contains(&status.as_str())
@@ -118,7 +116,7 @@ fn pending_round(home: &Home, doc: &docs::Doc) -> Result<Option<Outcome>> {
         return Ok(Some(Outcome::Ended(status.clone())));
     }
     let loaded = comments::load(&doc.comments_dir())?;
-    let now = Now::of(home, doc)?;
+    let now = Now::of(doc)?;
     // An approval counts only for the text it was sent on. One sent on an
     // earlier version, open or answered, is for another subject: the wait
     // goes on until the owner sends a round on this text.
@@ -146,7 +144,7 @@ fn pending_round(home: &Home, doc: &docs::Doc) -> Result<Option<Outcome>> {
 // the ag server holds the only copy, so there is nothing to pull.
 pub fn check(home: &Home, scope: Scope, name: &str) -> Result<Option<Outcome>> {
     match docs::find(home, scope, name) {
-        Ok(doc) => pending_round(home, &doc),
+        Ok(doc) => pending_round(&doc),
         Err(e)
             if matches!(scope, Scope::User)
                 && name == crate::ui_feedback::NAME

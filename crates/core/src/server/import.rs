@@ -218,7 +218,7 @@ pub fn import_docs(server: &Server, from: &Home) -> Result<DocsReport> {
             };
             // The text as the import would write it, so a doc the first
             // import brought in is the same at the second.
-            let text = super::statuses::migration(&store, &doc, &text)?
+            let text = super::statuses::migration(&doc, &text)?
                 .text
                 .unwrap_or(text);
             let store_revision = crate::docs::revision(&text);

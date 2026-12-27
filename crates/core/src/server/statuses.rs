@@ -92,12 +92,12 @@ impl Report {
 }
 
 // A doc's migration, which keeps the approval that holds on its text.
-pub(crate) fn migration(home: &Home, doc: &Doc, text: &str) -> Result<Migration> {
+pub(crate) fn migration(doc: &Doc, text: &str) -> Result<Migration> {
     let plain = docs::migrate(text, Approval::None);
     if plain.text.is_none() {
         return Ok(plain);
     }
-    Ok(match review::approval_of(home, doc)? {
+    Ok(match review::approval_of(doc)? {
         Approval::None => plain,
         holds => docs::migrate(text, holds),
     })
@@ -135,7 +135,7 @@ pub fn statuses(server: &Server, apply: bool) -> Result<Report> {
                 None => format!("user/{}", doc.name),
             };
             let read = docs::read(&doc).and_then(|text| {
-                let migration = migration(home, &doc, &text)?;
+                let migration = migration(&doc, &text)?;
                 Ok((text, migration))
             });
             let (text, migration) = match read {
@@ -239,7 +239,7 @@ pub(crate) fn imported_bytes(
         path: store.root.join(rel),
         meta: docs::frontmatter(text),
     };
-    let migration = migration(store, &doc, text)?;
+    let migration = migration(&doc, text)?;
     let left = migration.left.iter().map(|why| format!("left, {why}"));
     let said = migration
         .changes
@@ -415,11 +415,11 @@ mod tests {
         let approved = "---\ntype: bugfix\nstatus: approved\ndisposition: partial\n---\nA\n";
         let (_tmp, server) = served(&[("a", approved), ("b", approved)]);
         let find = || docs::find(&server.home, Scope::Project("demo"), "a").unwrap();
-        let holds = || review::approval_of(&server.home, &find()).unwrap();
+        let holds = || review::approval_of(&find()).unwrap();
         crate::comments::send_verdict(
             &find().comments_dir(),
             "Ana",
-            &docs::blob(&server.home, &find()).unwrap(),
+            &docs::blob(&find()).unwrap(),
             &docs::review_subject(approved),
             "approve",
             "",

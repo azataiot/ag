@@ -166,7 +166,7 @@ pub(in crate::serve) fn doc_page(
     let loaded = loaded_of(&found, &mut unread);
     // The owner does not wait on their own Reopen: the page offers the next
     // round at once.
-    let sent = ag_core::review::open_for(&app.home, &found, &loaded).is_some_and(|r| !r.reopen);
+    let sent = ag_core::review::open_for(&found, &loaded).is_some_and(|r| !r.reopen);
     let subject = docs::review_subject(&text);
     let mut threads = loaded.threads;
     threads.sort_by_key(|t| !t.is_open());
@@ -179,7 +179,7 @@ pub(in crate::serve) fn doc_page(
     let question_url = format!("{doc_url}/question");
     let diff_url = format!("{doc_url}/diff");
     let rev_url = format!("{doc_url}/rev");
-    let blob = docs::blob(&app.home, &found).unwrap_or_default();
+    let blob = docs::blob(&found).unwrap_or_default();
 
     // A user doc names its projects. A name with no project folder stays
     // plain text, so the page never links to a project that does not exist.
@@ -257,7 +257,7 @@ pub(in crate::serve) fn doc_page(
         Ok(records) => {
             unread.extend(records.unreadable);
             records.latest.map(|record| {
-                let on_disk = docs::content_id(&app.home, &found).unwrap_or_default();
+                let on_disk = docs::blob(&found).unwrap_or_default();
                 view::handoff(&record, &on_disk)
             })
         }
@@ -269,7 +269,7 @@ pub(in crate::serve) fn doc_page(
     if let Some(h) = &handoff {
         meta_fields.extend(h.rows());
     }
-    let revisions = match docs::history(&app.home, &found) {
+    let revisions = match ag_core::search::history(&app.home, &found) {
         Ok(history) => {
             meta_fields.extend(view::history_rows(
                 &history,
