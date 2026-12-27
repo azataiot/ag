@@ -1948,6 +1948,13 @@ done"#;
         ]
     }
 
+    // The target of a looped link that the path names with a slash at its end.
+    fn looped_link_before_a_slash(path: &Path) -> Option<PathBuf> {
+        let link = path.to_str()?.strip_suffix('/')?;
+        let target = std::fs::read_link(link).ok()?;
+        link.ends_with("/loop-a").then_some(target)
+    }
+
     // One set of lookups gives each path the answer of the file system.
     #[test]
     fn lookups_that_are_shared_change_no_answer() {
@@ -2005,8 +2012,18 @@ done"#;
                 let place = path.display();
                 let real = resolve_with(path, &asking());
                 assert_eq!(resolve_with(path, &shared), real, "{place}");
-                let link = std::fs::read_link(path).ok();
-                assert_eq!(shared.read_link(path), link, "link {place}");
+                let link = shared.read_link(path);
+                if let Some(target) = looped_link_before_a_slash(path) {
+                    // A slash asks to follow the link, which is an error for
+                    // a loop. One macOS runner gave the target too, and then
+                    // the error for the same path. Both are answers of the
+                    // file system, as long as no absent name is behind it.
+                    assert!(link.is_none_or(|l| l == target), "link {place}");
+                    let kept = path.ancestors().find(|p| shared.is_absent(p));
+                    assert_eq!(kept, None, "link {place}");
+                } else {
+                    assert_eq!(link, std::fs::read_link(path).ok(), "link {place}");
+                }
                 let listed = std::fs::read_dir(path).is_ok();
                 assert_eq!(shared.read_dir(path).is_some(), listed, "list {place}");
             }
