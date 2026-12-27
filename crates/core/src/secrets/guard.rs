@@ -1,8 +1,10 @@
 use super::{config_dir, message_text, run_dir_prefix};
 use crate::Result;
 use serde_json::Value;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::ffi::OsString;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
@@ -119,15 +121,140 @@ const DIR_WORDS: [&str; 3] = ["cd", "pushd", "-C"];
 // (`$VAR`, `$(...)`, ANSI-C strings): a pattern that matches any name.
 const UNKNOWN: &str = "*";
 
+// The names that one check found absent. The file system is asked for them once
+// and not again for each word and folder. On macOS an absent name in `/home` is
+// a question to the automounter, which can take 20 ms each time.
+#[derive(Default)]
+struct Lookups {
+    absent: RefCell<HashSet<OsString>>,
+    #[cfg(test)]
+    asked: RefCell<Vec<PathBuf>>,
+    #[cfg(test)]
+    always_ask: Cell<bool>,
+}
+
+impl Lookups {
+    fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
+        self.answer(path, |p| std::fs::canonicalize(p))
+    }
+
+    fn read_link(&self, path: &Path) -> Option<PathBuf> {
+        self.answer(path, |p| std::fs::read_link(p))
+    }
+
+    fn read_dir(&self, path: &Path) -> Option<std::fs::ReadDir> {
+        self.answer(path, |p| std::fs::read_dir(p))
+    }
+
+    fn answer<T>(&self, path: &Path, look: impl FnOnce(&Path) -> std::io::Result<T>) -> Option<T> {
+        if self.keeps() && path.ancestors().any(|p| self.is_absent(p)) {
+            return None;
+        }
+        self.ask(path);
+        let answer = look(path);
+        if let Err(e) = &answer
+            && e.kind() == ErrorKind::NotFound
+        {
+            self.keep_absent(path);
+        }
+        answer.ok()
+    }
+
+    fn is_absent(&self, path: &Path) -> bool {
+        self.absent.borrow().contains(path.as_os_str())
+    }
+
+    // "Not found" for a path does not say that nothing is there: `realpath`
+    // says it for places in `/.vol` that can be read, and for a dangling link.
+    // So only the first name on the way that has no entry of its own is kept,
+    // and only when it is in a real folder.
+    fn keep_absent(&self, path: &Path) {
+        let mut way: Vec<&Path> = path.ancestors().collect();
+        way.retain(|p| !p.as_os_str().is_empty());
+        for name in way.into_iter().rev() {
+            self.ask(name);
+            match std::fs::symlink_metadata(name) {
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound && in_real_folder(name) => {
+                    let name = name.as_os_str().to_owned();
+                    self.absent.borrow_mut().insert(name);
+                    return;
+                }
+                Err(_) => return,
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn ask(&self, path: &Path) {
+        self.asked.borrow_mut().push(path.to_path_buf());
+    }
+
+    #[cfg(not(test))]
+    fn ask(&self, _: &Path) {}
+
+    #[cfg(test)]
+    fn keeps(&self) -> bool {
+        !self.always_ask.get()
+    }
+
+    #[cfg(not(test))]
+    fn keeps(&self) -> bool {
+        true
+    }
+}
+
+// Whether an absent name is an ordinary one in an ordinary folder, so that
+// nothing can be below it.
+fn in_real_folder(name: &Path) -> bool {
+    let (Some(last), Some(parent)) = (name.file_name(), name.parent()) else {
+        return false;
+    };
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    std::fs::canonicalize(parent)
+        .is_ok_and(|real| !has_special_name(name) && !has_special_name(&real.join(last)))
+}
+
+// Names that macOS gives a meaning of their own, and that can lead somewhere
+// while they look absent: `/.vol/<device>/<inode>`, `<file>/..namedfork/data`,
+// and `/.nofollow/<path>` and `/.resolve/<flags>/<path>`. Any hidden name in
+// the root counts, because a later system can add one.
+fn has_special_name(path: &Path) -> bool {
+    let mut names = path.components().filter_map(|c| match c {
+        Component::Normal(name) => Some(name.to_string_lossy().to_lowercase()),
+        _ => None,
+    });
+    let first = names.next();
+    first
+        .as_ref()
+        .is_some_and(|n| path.is_absolute() && n.starts_with('.'))
+        || first
+            .into_iter()
+            .chain(names)
+            .any(|n| n == ".vol" || n.starts_with(".."))
+}
+
 // Resolves a path by following links on the path itself or on its nearest
 // existing ancestor, including dangling symlinks and `..` in the missing tail.
 pub(crate) fn resolve_with_ancestor(path: &Path) -> Option<PathBuf> {
-    let mut remaining = MAX_SYMLINK_HOPS;
-    resolve_with_ancestor_budget(path, &mut remaining)
+    resolve_with(path, &Lookups::default())
 }
 
-fn resolve_with_ancestor_budget(path: &Path, remaining: &mut usize) -> Option<PathBuf> {
-    if let Ok(real) = std::fs::canonicalize(path) {
+fn resolve_with(path: &Path, lookups: &Lookups) -> Option<PathBuf> {
+    let mut remaining = MAX_SYMLINK_HOPS;
+    resolve_with_ancestor_budget(path, &mut remaining, lookups)
+}
+
+fn resolve_with_ancestor_budget(
+    path: &Path,
+    remaining: &mut usize,
+    lookups: &Lookups,
+) -> Option<PathBuf> {
+    if let Some(real) = lookups.canonicalize(path) {
         return Some(real);
     }
     let mut tail = Vec::new();
@@ -135,14 +262,14 @@ fn resolve_with_ancestor_budget(path: &Path, remaining: &mut usize) -> Option<Pa
     while let Some(comp) = cur.components().next_back() {
         tail.push(comp);
         cur = cur.parent()?;
-        if let Ok(mut real) = std::fs::canonicalize(cur) {
+        if let Some(mut real) = lookups.canonicalize(cur) {
             for part in tail.into_iter().rev() {
                 match part {
                     std::path::Component::Normal(s) => {
                         real.push(s);
-                        if let Ok(resolved) = std::fs::canonicalize(&real) {
+                        if let Some(resolved) = lookups.canonicalize(&real) {
                             real = resolved;
-                        } else if let Ok(target) = std::fs::read_link(&real) {
+                        } else if let Some(target) = lookups.read_link(&real) {
                             if *remaining == 0 {
                                 return None;
                             }
@@ -152,7 +279,7 @@ fn resolve_with_ancestor_budget(path: &Path, remaining: &mut usize) -> Option<Pa
                             } else {
                                 real.parent().map_or(target.clone(), |p| p.join(&target))
                             };
-                            real = resolve_with_ancestor_budget(&next, remaining)?;
+                            real = resolve_with_ancestor_budget(&next, remaining, lookups)?;
                         }
                     }
                     std::path::Component::ParentDir => {
@@ -190,6 +317,7 @@ struct Secret {
     folder: String,
     inside: String,
     run_prefix: String,
+    lookups: Lookups,
 }
 
 impl Secret {
@@ -203,13 +331,14 @@ impl Secret {
             inside: format!("{folder}/"),
             folder,
             run_prefix: run_dir_prefix().to_lowercase(),
+            lookups: Lookups::default(),
         }
     }
 
     // True when the path, with every link in it followed, lies in the key
     // folder or in a run folder.
     fn holds(&self, path: &Path) -> bool {
-        let Some(real) = resolve_with_ancestor(path) else {
+        let Some(real) = resolve_with(path, &self.lookups) else {
             return false;
         };
         let real = real.to_string_lossy().to_lowercase();
@@ -730,7 +859,7 @@ impl Scope {
         if !has_glob(first) {
             return self.walk(cur.join(first), rest, visit);
         }
-        let Ok(entries) = std::fs::read_dir(&cur) else {
+        let Some(entries) = self.secret.lookups.read_dir(&cur) else {
             return false;
         };
         let pattern: Vec<char> = first.to_lowercase().chars().collect();
@@ -762,13 +891,13 @@ impl Scope {
         if self.walk(cur.clone(), rest, visit) {
             return true;
         }
-        let Ok(real) = std::fs::canonicalize(&cur) else {
+        let Some(real) = self.secret.lookups.canonicalize(&cur) else {
             return false;
         };
         if !seen.insert(real) {
             return false;
         }
-        let Ok(entries) = std::fs::read_dir(&cur) else {
+        let Some(entries) = self.secret.lookups.read_dir(&cur) else {
             return false;
         };
         for entry in entries.flatten() {
@@ -1207,8 +1336,8 @@ pub fn decide(input: &str, process_cwd: &Path) -> Verdict {
 #[cfg(test)]
 mod tests {
     use super::{
-        Scope, Secret, brace_alternatives, glob_match, home_tilde_needle, refusal,
-        resolve_with_ancestor, resolves_to_secret,
+        Lookups, Scope, Secret, brace_alternatives, glob_match, home_tilde_needle, refusal,
+        resolve_with, resolve_with_ancestor, resolves_to_secret,
     };
     use std::path::{Path, PathBuf};
 
@@ -1510,6 +1639,256 @@ mod tests {
         ] {
             assert!(refuses(&f, command), "should refuse: {command}");
         }
+    }
+
+    // A command for another machine, with its own quotes, a loop and a pattern.
+    // `{far}` is a folder that this machine does not have.
+    const REMOTE: &str = r#"ssh me@box 'cd {far}/data; git ls-files | wc -l; for i in 1 2 3; do bash -c "time git status --porcelain >/dev/null" 2>&1 | tr "\n" " "; echo; done; ls {far}/data/*.txt; git log --since="3 days ago" --format=%s | cut -d" " -f1 | sort | uniq -c | head -15'
+for h in one two; do ssh $h 'bash -s' <<'EOF'
+hostname; cat {far}/data/$h/x; for f in cpu memory io; do echo $f; done
+EOF
+done"#;
+
+    // A missing folder can be slow to ask for, as in `/home` on macOS, so each
+    // place in it is asked for once, whatever the number of words.
+    #[test]
+    fn a_missing_folder_is_not_asked_for_again_for_each_word() {
+        let f = fixture();
+        let far = f.root.join("far");
+        let lookups = &f.scope.secret.lookups;
+        let asked = |command: &str| {
+            lookups.asked.borrow_mut().clear();
+            lookups.absent.borrow_mut().clear();
+            assert!(!refuses(&f, command), "should pass: {command}");
+            let asked = lookups.asked.borrow();
+            asked.iter().filter(|p| p.starts_with(&far)).count()
+        };
+        let command = REMOTE.replace("{far}", &far.display().to_string());
+        let once = asked(&command);
+        assert!((1..=12).contains(&once), "{once}");
+        let words: String = (0..200).map(|i| format!(" w{i} w{i}/*.md")).collect();
+        assert_eq!(asked(&format!("{command}\nls{words}")), once);
+    }
+
+    #[test]
+    fn a_key_deep_in_a_command_for_another_machine_is_refused() {
+        let f = fixture();
+        let command = REMOTE.replace("{far}", &f.root.join("far").display().to_string());
+        // `$h` counts as `*`, so it is a pattern in the folder of a `cd`.
+        for (read, rules) in [
+            ("cat ~/.config/a3t/identity", ["spelling"; 2]),
+            ("cat ~/.config/a*/identity", ["pattern"; 2]),
+            ("cat {root}/links/keys-link/identity", ["path"; 2]),
+            ("cd ~/.config; cat a3t/identity", ["path", "pattern"]),
+        ] {
+            for (place, rule) in ["echo; done; ", "echo $f; done"].iter().zip(rules) {
+                assert!(command.contains(*place));
+                let command = command.replacen(place, &format!("{read}; {place}"), 1);
+                let why = says(&f, &command);
+                assert!(why.contains(&format!("rule `{rule}`")), "{command}: {why}");
+            }
+        }
+    }
+
+    // A set of lookups that asks the file system each time.
+    fn asking() -> Lookups {
+        let lookups = Lookups::default();
+        lookups.always_ask.set(true);
+        lookups
+    }
+
+    // Links to every kind of place, and names that lead nowhere.
+    fn with_links() -> Fixture {
+        let f = fixture();
+        for (to, name) in [
+            ("home/.config/a3t/later", "dangling"),
+            ("gone/sub", "to-gone"),
+            ("loop-b", "loop-a"),
+            ("loop-a", "loop-b"),
+            ("work/notes.md", "to-file"),
+            ("home/.config/a3t/identity", "links/key-file"),
+        ] {
+            std::os::unix::fs::symlink(f.root.join(to), f.root.join(name)).unwrap();
+        }
+        f
+    }
+
+    // Other names for the folder `links`. macOS opens a file by its numbers in
+    // `/.vol`, and takes `/.nofollow` and `/.resolve` as the start of a path,
+    // but says for some of these names that they are not there.
+    fn names_of_links(f: &Fixture) -> Vec<String> {
+        use std::os::unix::fs::MetadataExt;
+        let links = f.root.join("links");
+        let meta = std::fs::metadata(&links).unwrap();
+        let (device, inode) = (meta.dev(), meta.ino());
+        let root = f.root.display();
+        for (to, name) in [
+            ("/.vol".to_string(), "vol"),
+            (format!("/.vol/{device}"), "vol-device"),
+            (format!("/.vol/{device}/{inode}"), "vol-inode"),
+            ("/.nofollow".to_string(), "nofollow"),
+            (format!("/.nofollow{root}"), "nofollow-root"),
+        ] {
+            std::os::unix::fs::symlink(to, f.root.join(name)).unwrap();
+        }
+        vec![
+            links.display().to_string(),
+            format!("/.vol/{device}/{inode}"),
+            format!("/.VOL/{device}/{inode}"),
+            format!("//.vol/./{device}/{inode}"),
+            format!("{root}/vol/{device}/{inode}"),
+            format!("{root}/vol-device/{inode}"),
+            format!("{root}/vol-inode"),
+            format!("/.nofollow{root}/links"),
+            format!("/.resolve/0{root}/links"),
+            format!("/.resolve/1{root}/links"),
+            format!("{root}/nofollow{root}/links"),
+            format!("{root}/nofollow-root/links"),
+        ]
+    }
+
+    // One set of lookups gives each path the answer of the file system.
+    #[test]
+    fn lookups_that_are_shared_change_no_answer() {
+        let f = with_links();
+        let names = [
+            "home",
+            "gone",
+            "sub",
+            "..",
+            ".",
+            "dangling",
+            "to-gone",
+            "loop-a",
+            "to-file",
+            "links",
+            "keys-link",
+            "identity",
+            "work",
+            "notes.md",
+        ];
+        let mut paths = Vec::new();
+        for a in names {
+            for b in names {
+                for end in ["", "/", "/../home"] {
+                    paths.push(f.root.join(format!("{a}/{b}{end}")));
+                }
+            }
+        }
+        for links in names_of_links(&f) {
+            for parent in Path::new(&links).ancestors() {
+                paths.push(parent.to_path_buf());
+                paths.push(parent.join("nope"));
+            }
+            for below in [
+                "nope/identity",
+                "keys-link",
+                "keys-link/identity",
+                "keys-link/nope",
+                "key-file",
+                "key-file/..namedfork",
+                "key-file/..namedfork/data",
+                "key-file/..namedfork/nope",
+                "keys-link/identity/..namedfork/data",
+            ] {
+                paths.push(Path::new(&links).join(below));
+            }
+        }
+        paths.push(PathBuf::from("no-such-name/x"));
+        paths.push(PathBuf::from("src"));
+        // From both ends: a path can be asked for before or after its parent.
+        let backwards = paths.iter().rev();
+        for paths in [paths.iter().collect::<Vec<_>>(), backwards.collect()] {
+            let shared = Lookups::default();
+            for path in paths {
+                let place = path.display();
+                let real = resolve_with(path, &asking());
+                assert_eq!(resolve_with(path, &shared), real, "{place}");
+                let link = std::fs::read_link(path).ok();
+                assert_eq!(shared.read_link(path), link, "link {place}");
+                let listed = std::fs::read_dir(path).is_ok();
+                assert_eq!(shared.read_dir(path).is_some(), listed, "list {place}");
+            }
+        }
+    }
+
+    // The guard refuses a key under each of its names, as it does when it asks
+    // the file system each time.
+    #[test]
+    fn a_key_under_another_name_of_its_folder_is_refused() {
+        let f = with_links();
+        let mut wrong = Vec::new();
+        for (i, links) in names_of_links(&f).into_iter().enumerate() {
+            let parent = Path::new(&links).parent().unwrap().display();
+            // The first seven are the folder itself and its names in `/.vol`.
+            // A pattern is found through the first two only.
+            let here = i == 0 || cfg!(target_os = "macos");
+            let must = |read: &str| here && i < if read.contains('*') { 2 } else { 7 };
+            for read in [
+                format!("cat {links}/keys-link/identity"),
+                format!("ls {links}/keys-link"),
+                format!("cat {links}/keys-l*/identity"),
+                format!("cat {links}/key-file"),
+                format!("cat {links}/key-file/..namedfork/data"),
+            ] {
+                for before in [
+                    String::new(),
+                    format!("ls {links}; "),
+                    format!("ls {parent}; "),
+                    format!("ls {parent}/nope {links}/nope/x; "),
+                    format!("ls {links}/*.md; "),
+                    format!("ls {links}/key-file/..namedfork; "),
+                    format!("cd {parent}; ls nope; "),
+                ] {
+                    let command = format!("{before}{read}");
+                    wrong.extend(differs(&f, &command, must(&read)));
+                }
+            }
+            for read in [
+                "cat keys-link/identity",
+                "ls keys-link",
+                "cat keys-l*/identity",
+                "cat key-file/..namedfork/data",
+                "cd keys-link; cat identity",
+            ] {
+                for before in ["", "ls nope nope/x; "] {
+                    let command = format!("cd {links}; {before}{read}");
+                    wrong.extend(differs(&f, &command, must(read)));
+                }
+            }
+        }
+        let some = wrong
+            .iter()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(wrong.is_empty(), "{} commands:\n{some}", wrong.len());
+    }
+
+    // Says so when the guard gives another answer than one that asks each time,
+    // or lets through a command that `must` be refused.
+    fn differs(f: &Fixture, command: &str, must: bool) -> Option<String> {
+        let answer = |lookups: Lookups| {
+            let event = serde_json::json!({
+                "tool_name": "Bash",
+                "cwd": f.work,
+                "tool_input": {"command": command},
+            });
+            let mut scope = Scope::new(&f.home.join(".config/a3t"), Some(&f.home));
+            scope.secret.lookups = lookups;
+            refusal(&event.to_string(), Some(&event), &f.work, &scope).map(|r| r.to_string())
+        };
+        let (kept, asked) = (answer(Lookups::default()), answer(asking()));
+        if kept == asked && (asked.is_some() || !must) {
+            return None;
+        }
+        let command = command.replace(&f.root.display().to_string(), "{root}");
+        Some(format!(
+            "{command}: asked {}, kept {}",
+            asked.is_some(),
+            kept.is_some()
+        ))
     }
 
     #[test]
