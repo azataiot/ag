@@ -63,6 +63,12 @@ pub enum ApprovalsAction {
         #[arg(long)]
         project: Option<String>,
     },
+    /// Take back a question about a doc that no longer applies
+    Withdraw {
+        id: i64,
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// The approval rules of this folder's project: what makes its agents
     /// wait for a yes. They live on the server; only a person changes them
     Rules {
@@ -164,6 +170,40 @@ fn project_of(remote: &Remote, id: i64, named: Option<String>) -> Result<String>
         .ok_or_else(|| Error::not_found(format!("no approval {id} that you can read")))
 }
 
+// A doc is answered where its text shows, and this shell does not show it.
+fn check_not_doc(remote: &Remote, project: &str, id: i64) -> Result<()> {
+    if remote.approval(project, id, 0)?.kind != ApprovalKind::Doc {
+        return Ok(());
+    }
+    let request = remote.doc_request(project, id)?.request;
+    Err(Error::invalid(format!(
+        "approval {id} asks about a doc: read it and answer on its page, {}{}",
+        remote.url,
+        request.page()
+    )))
+}
+
+// The files that a question about a doc names, and whether its yes counts
+// for them as they are now.
+fn request_lines(remote: &Remote, project: &str, id: i64) -> Result<Vec<String>> {
+    let now = remote.doc_request(project, id)?;
+    let files: Vec<&str> = now.request.files.iter().map(|f| f.path.as_str()).collect();
+    let mut lines = vec![
+        String::new(),
+        now.request.question(),
+        format!("files: {}", files.join(", ")),
+        format!("address: {}{}", remote.url, now.request.page()),
+        format!("holds: {}", if now.holds { "yes" } else { "no" }),
+    ];
+    if !now.holds {
+        lines.extend(now.gaps.iter().map(|g| format!("  {g}")));
+    }
+    if let Some(why) = &now.request.closed {
+        lines.push(format!("closed: {why}"));
+    }
+    Ok(lines)
+}
+
 // An agent never decides. The server refuses an agent session's token; this
 // also stops an agent's shell that would fall back to its person's token.
 fn check_person(remote: &Remote) -> Result<()> {
@@ -204,6 +244,9 @@ pub fn run(cwd: &Path, action: ApprovalsAction) -> Result<Vec<String>> {
             let project = project_of(&remote, id, project)?;
             let approval = remote.approval(&project, id, 0)?;
             let mut lines = shown(&approval);
+            if approval.kind == ApprovalKind::Doc {
+                lines.extend(request_lines(&remote, &project, id)?);
+            }
             if approval.kind == ApprovalKind::Note {
                 // The proposed text, as a word diff against the note now.
                 if let Ok(view) = remote.note_proposal_of(id) {
@@ -229,6 +272,7 @@ pub fn run(cwd: &Path, action: ApprovalsAction) -> Result<Vec<String>> {
         } => {
             check_person(&remote)?;
             let project = project_of(&remote, id, project)?;
+            check_not_doc(&remote, &project, id)?;
             let action = if always { "always" } else { "approve" };
             vec![line(&remote.approval_action(
                 &project,
@@ -240,12 +284,19 @@ pub fn run(cwd: &Path, action: ApprovalsAction) -> Result<Vec<String>> {
         ApprovalsAction::Deny { id, note, project } => {
             check_person(&remote)?;
             let project = project_of(&remote, id, project)?;
+            check_not_doc(&remote, &project, id)?;
             vec![line(&remote.approval_action(
                 &project,
                 id,
                 "deny",
                 note.as_deref(),
             )?)]
+        }
+        ApprovalsAction::Withdraw { id, project } => {
+            let project = project_of(&remote, id, project)?;
+            vec![line(
+                &remote.approval_action(&project, id, "withdraw", None)?,
+            )]
         }
         ApprovalsAction::Rules { action, project } => {
             rules_cmd(&remote, cwd, action.unwrap_or(RulesAction::Show), project)?
@@ -452,16 +503,15 @@ fn answered(approval: Approval) -> Result<Vec<String>> {
 fn shown(approval: &Approval) -> Vec<String> {
     let mut lines = vec![line(approval)];
     lines.push(format!("asked by {}", approval.asked_by));
-    lines.push(format!(
-        "asked at {}, {} at {}",
-        ag_core::server::utc(approval.created_at),
-        if approval.state == ApprovalState::Pending {
-            "lapses"
-        } else {
-            "good until"
-        },
-        ag_core::server::utc(approval.expires_at)
-    ));
+    let asked = ag_core::server::utc(approval.created_at);
+    // A question that waits with no time limit has no date to give.
+    lines.push(match (approval.expires_at, approval.state) {
+        (i64::MAX, _) => format!("asked at {asked}"),
+        (at, ApprovalState::Pending) => {
+            format!("asked at {asked}, lapses at {}", ag_core::server::utc(at))
+        }
+        (at, _) => format!("asked at {asked}, good until {}", ag_core::server::utc(at)),
+    });
     if approval.subject.contains('\n') {
         lines.push(String::new());
         lines.extend(approval.subject.lines().map(str::to_string));

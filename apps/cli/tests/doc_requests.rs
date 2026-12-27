@@ -9,7 +9,7 @@ use std::path::PathBuf;
 const PLAN: &str = "# Plan\n\nKeep the store in files.\n";
 
 struct Desk {
-    _sb: Sandbox,
+    sb: Sandbox,
     server: TestServer,
 }
 
@@ -27,7 +27,7 @@ impl Desk {
             write(&folder.join("adr/001.md"), "# Storage\n\nUse files.\n");
             write(&folder.join("spec.md"), "# Spec\n\nOne call.\n");
         });
-        Desk { _sb: sb, server }
+        Desk { sb, server }
     }
 
     fn file(&self, rel: &str) -> PathBuf {
@@ -96,6 +96,36 @@ impl Desk {
             response.status().as_u16(),
             response.body_mut().read_to_string().unwrap(),
         )
+    }
+
+    // An agent's request through the API: its answer's status and JSON.
+    fn ask(&self, auth: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
+        let (code, body) = self.call("POST", "/p/demo/docs/plan/requests", auth, body);
+        (code, serde_json::from_str(&body).unwrap())
+    }
+
+    fn asked(&self, auth: &str, body: serde_json::Value) -> i64 {
+        let (code, request) = self.ask(auth, body);
+        assert_eq!(code, 201, "{request}");
+        request["id"].as_i64().unwrap()
+    }
+
+    fn sha(&self, rel: &str) -> String {
+        sha256_hex(&std::fs::read(self.file(rel)).unwrap())
+    }
+
+    fn request(&self, auth: &str, id: i64) -> serde_json::Value {
+        let path = format!("/p/demo/approvals/{id}/request");
+        let (code, body) = self.call("GET", &path, auth, serde_json::Value::Null);
+        assert_eq!(code, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    fn review(&self, auth: &str) -> serde_json::Value {
+        let path = "/p/demo/docs/plan/review?wait=0";
+        let (code, body) = self.call("GET", path, auth, serde_json::Value::Null);
+        assert_eq!(code, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
     }
 
     fn decide(&self, form: &[(&str, &str)]) -> (u16, String) {
@@ -181,5 +211,460 @@ fn an_agent_session_answers_no_request_on_the_page() {
         assert_eq!(code, 403, "{decision}: {said}");
     }
     assert_eq!(desk.status(), "awaiting_approval");
+    assert!(desk.rounds().is_empty());
+}
+
+#[test]
+fn a_yes_on_a_decision_record_leaves_the_plan_as_it_was() {
+    let desk = Desk::new("in_discussion");
+    let agent = desk.agent();
+    let plan = desk.asked(&agent, serde_json::json!({}));
+    assert_eq!(desk.status(), "awaiting_approval");
+    let adr = desk.asked(
+        &agent,
+        serde_json::json!({"files": ["adr/001.md"], "label": "storage decision", "why": "Step 2 builds on it."}),
+    );
+    assert_ne!(plan, adr);
+    let again = desk.asked(&agent, serde_json::json!({}));
+    assert_eq!(again, plan, "the same question is asked once");
+
+    let (plan_id, adr_id) = (plan.to_string(), adr.to_string());
+    let (subject, sha) = (desk.subject(), desk.sha("adr/001.md"));
+    let (code, said) = desk.decide(&[
+        ("request", &plan_id),
+        ("decision", "approve"),
+        ("seen", &subject),
+    ]);
+    assert_eq!(code, 303, "{said}");
+    assert_eq!(desk.status(), "approved");
+    let (code, said) = desk.decide(&[
+        ("request", &adr_id),
+        ("decision", "send_back"),
+        ("seen", &sha),
+        ("note", "Say why not a table."),
+        ("view", "adr/001.md"),
+    ]);
+    assert_eq!(code, 303, "{said}");
+    assert_eq!(desk.status(), "approved", "a file never moves the status");
+
+    // Both answers came before the agent looked: one look lists both.
+    let seen = desk.review(&agent);
+    assert_eq!(seen["state"], "round", "{seen}");
+    let all = seen["requests"]["all"].as_array().unwrap();
+    assert_eq!(all.len(), 2, "{seen}");
+    assert_eq!(
+        (&all[0]["id"], &all[0]["holds"]),
+        (&plan.into(), &true.into())
+    );
+    assert_eq!(
+        (&all[1]["id"], &all[1]["holds"]),
+        (&adr.into(), &false.into())
+    );
+    assert_eq!(all[1]["state"], "denied");
+    assert_eq!(all[1]["note"], "Say why not a table.");
+    assert_eq!(seen["requests"]["open"], false);
+
+    // Asking for what is approved already is refused.
+    let (code, said) = desk.ask(&agent, serde_json::json!({}));
+    assert_eq!(code, 409, "{said}");
+}
+
+#[test]
+fn an_answer_is_for_the_bytes_of_each_file_that_was_shown() {
+    let desk = Desk::new("in_discussion");
+    let agent = desk.agent();
+    let id = desk.asked(
+        &agent,
+        serde_json::json!({"files": ["spec.md", "adr/001.md"], "label": "design"}),
+    );
+    assert_eq!(desk.status(), "in_discussion", "no request names the text");
+    let request = id.to_string();
+    let shown = format!("{} {}", desk.sha("adr/001.md"), desk.sha("spec.md"));
+    std::fs::write(desk.file("spec.md"), "# Spec\n\nTwo calls.\n").unwrap();
+    let approve = |seen: &str| {
+        desk.decide(&[
+            ("request", &request),
+            ("decision", "approve"),
+            ("seen", seen),
+        ])
+    };
+    let (code, said) = approve(&shown);
+    assert_eq!(code, 409, "{said}");
+    assert!(said.contains("spec.md changed"), "{said}");
+    assert!(desk.rounds().is_empty());
+    assert_eq!(desk.request(&agent, id)["state"], "pending");
+
+    let shown = format!("{} {}", desk.sha("adr/001.md"), desk.sha("spec.md"));
+    assert_eq!(approve(&shown).0, 303);
+    assert_eq!(desk.request(&agent, id)["holds"], true);
+    assert_eq!(approve(&shown).0, 409, "an answer is given once");
+
+    std::fs::write(desk.file("spec.md"), "# Spec\n\nThree calls.\n").unwrap();
+    let now = desk.request(&agent, id);
+    assert_eq!(now["holds"], false);
+    assert_eq!(now["gaps"][0], "spec.md: approved, then edited");
+    assert_eq!(now["gaps"].as_array().unwrap().len(), 1);
+
+    // The person takes the yes back, for both files.
+    let (code, said) = desk.decide(&[("request", &request), ("decision", "withdraw")]);
+    assert_eq!(code, 303, "{said}");
+    assert_eq!(desk.request(&agent, id)["state"], "denied");
+    let (code, _) = desk.decide(&[("request", &request), ("decision", "withdraw")]);
+    assert_eq!(code, 409);
+}
+
+#[test]
+fn a_yes_that_a_later_yes_replaced_takes_nothing_back() {
+    let desk = Desk::new("in_discussion");
+    let agent = desk.agent();
+    let first = desk.asked(&agent, serde_json::json!({})).to_string();
+    let approve = |id: &str| {
+        desk.decide(&[
+            ("request", id),
+            ("decision", "approve"),
+            ("seen", &desk.subject()),
+        ])
+    };
+    assert_eq!(approve(&first).0, 303);
+    std::fs::write(desk.file("index.md"), desk.text().replace("files", "rows")).unwrap();
+    let second = desk.asked(&agent, serde_json::json!({})).to_string();
+    assert_eq!(desk.status(), "approved", "the earlier yes stays in view");
+    assert_eq!(approve(&second).0, 303);
+    let rounds = desk.rounds().len();
+    let (code, said) = desk.decide(&[("request", &first), ("decision", "withdraw")]);
+    assert_eq!(code, 409, "{said}");
+    assert_eq!(desk.rounds().len(), rounds);
+
+    // Withdraw approval on the page takes back the one that stands.
+    assert_eq!(desk.form(&desk.server.bearer(), "reopen", &[]).0, 303);
+    assert_eq!(desk.status(), "in_discussion");
+    let id: i64 = second.parse().unwrap();
+    let now = desk.request(&agent, id);
+    assert_eq!(
+        (&now["state"], &now["holds"]),
+        (&"denied".into(), &false.into())
+    );
+}
+
+#[test]
+fn an_agent_session_decides_no_request_anywhere() {
+    let desk = Desk::new("in_discussion");
+    let agent = desk.agent();
+    let id = desk.asked(&agent, serde_json::json!({}));
+    let (request, seen) = (id.to_string(), desk.subject());
+    for decision in ["approve", "send_back", "withdraw"] {
+        let form = [
+            ("request", request.as_str()),
+            ("decision", decision),
+            ("seen", &seen),
+            ("note", "x"),
+        ];
+        let (code, said) = desk.form(&agent, "decide", &form);
+        assert_eq!(code, 403, "{decision}: {said}");
+    }
+    for who in [&agent, &desk.server.bearer()] {
+        for action in ["approve", "always", "deny", "use"] {
+            let path = format!("/p/demo/approvals/{id}/{action}");
+            let (code, said) = desk.call("POST", &path, who, serde_json::json!({}));
+            assert_eq!(code, 403, "{action}: {said}");
+            assert!(said.contains("/p/demo/docs/plan"), "{said}");
+        }
+    }
+    let state = serde_json::json!({"status": "approved"});
+    let (code, _) = desk.call("PUT", "/p/demo/docs/plan/state", &agent, state);
+    assert_eq!(code, 403);
+    assert_eq!(desk.request(&agent, id)["state"], "pending");
+    assert!(desk.rounds().is_empty());
+
+    // Only an agent asks.
+    let (code, said) = desk.ask(&desk.server.bearer(), serde_json::json!({}));
+    assert_eq!(code, 400, "{said}");
+}
+
+#[test]
+fn a_request_names_files_that_are_there_on_a_doc_that_is_live() {
+    let desk = Desk::new("draft");
+    let agent = desk.agent();
+    for (file, want) in [
+        ("adr/002.md", 404),
+        ("ADR/001.md", 404),
+        ("comments/x.json", 404),
+        ("../plan/spec.md", 404),
+    ] {
+        let (code, said) = desk.ask(&agent, serde_json::json!({"files": [file]}));
+        assert_eq!(code, want, "{file}: {said}");
+    }
+    let state = serde_json::json!({"status": "superseded"});
+    let (code, _) = desk.call("PUT", "/p/demo/docs/plan/state", &agent, state);
+    assert_eq!(code, 200);
+    let (code, said) = desk.ask(&agent, serde_json::json!({"files": ["spec.md"]}));
+    assert_eq!(code, 409, "{said}");
+}
+
+#[test]
+fn an_agent_takes_its_question_back() {
+    let desk = Desk::new("draft");
+    let agent = desk.agent();
+    let id = desk.asked(&agent, serde_json::json!({}));
+    assert_eq!(desk.review(&agent)["requests"]["open"], true);
+    let path = format!("/p/demo/approvals/{id}/withdraw");
+    let (code, said) = desk.call("POST", &path, &agent, serde_json::json!({}));
+    assert_eq!(code, 200, "{said}");
+    assert_eq!(desk.status(), "in_discussion");
+    let now = desk.request(&agent, id);
+    assert_eq!(now["state"], "expired");
+    assert!(now["closed"].as_str().unwrap().contains("taken back"));
+    let (code, _) = desk.decide(&[
+        ("request", &id.to_string()),
+        ("decision", "approve"),
+        ("seen", &desk.subject()),
+    ]);
+    assert_eq!(code, 409);
+    assert!(desk.rounds().is_empty());
+}
+
+#[test]
+fn an_older_ag_gets_lists_with_no_question_it_cannot_read() {
+    let desk = Desk::new("draft");
+    let agent = desk.agent();
+    let id = desk.asked(&agent, serde_json::json!({}));
+    let list = |path: &str, user_agent: &str| {
+        let mut response = http()
+            .get(&format!("{}/api/v1{path}?state=all", desk.server.base))
+            .header("Authorization", &agent)
+            .header("User-Agent", user_agent)
+            .call()
+            .unwrap();
+        let found: Vec<serde_json::Value> =
+            serde_json::from_str(&response.body_mut().read_to_string().unwrap()).unwrap();
+        found
+            .iter()
+            .map(|a| a["id"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    for path in ["/approvals", "/p/demo/approvals"] {
+        assert!(list(path, "ag/0.33.2").is_empty(), "{path}");
+        assert_eq!(list(path, &ag_core::remote::user_agent()), [id], "{path}");
+        assert_eq!(list(path, "curl/8.0"), [id], "{path}");
+    }
+}
+
+#[test]
+fn the_cli_asks_waits_and_shows_what_holds() {
+    let desk = Desk::new("draft");
+    let sb = &desk.sb;
+    let work = sb.machine(&desk.server, "dev");
+    let agent = |args: &[&str]| {
+        sb.command(env!("CARGO_BIN_EXE_ag"), "dev", &work, args)
+            .env("CLAUDECODE", "1")
+            .env(
+                "CLAUDE_CODE_SESSION_ID",
+                "11111111-2222-4333-8444-555555555555",
+            )
+            .output()
+            .unwrap()
+    };
+    let quiet = agent(&["review", "plan", "--project", "demo", "--timeout", "0"]);
+    assert_ok(&quiet);
+    assert!(
+        stdout(&quiet).contains("no open request"),
+        "{}",
+        stdout(&quiet)
+    );
+
+    let asked = agent(&[
+        "docs",
+        "ask",
+        "plan",
+        "--project",
+        "demo",
+        "--file",
+        "adr/001.md",
+        "--as",
+        "storage decision",
+        "--why",
+        "Step 2 builds on it.",
+    ]);
+    assert_ok(&asked);
+    let said = stdout(&asked);
+    assert!(
+        said.contains("Do you approve this storage decision?"),
+        "{said}"
+    );
+    let page = format!("{}/p/demo/docs/plan", desk.server.base);
+    assert!(said.contains(&page), "{said}");
+    let id = said
+        .split_once("request ")
+        .and_then(|(_, rest)| rest.split_once(':'))
+        .unwrap()
+        .0
+        .to_string();
+
+    let refused = sb.az("dev", &work, &["approvals", "approve", &id]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains(&page), "{}", stderr(&refused));
+
+    let (code, _) = desk.decide(&[
+        ("request", &id),
+        ("decision", "approve"),
+        ("seen", &desk.sha("adr/001.md")),
+    ]);
+    assert_eq!(code, 303);
+    let round = stdout(&agent(&[
+        "review",
+        "plan",
+        "--project",
+        "demo",
+        "--timeout",
+        "0",
+    ]));
+    assert!(
+        round.contains(&format!(
+            "request {id}: approved: storage decision (adr/001.md)"
+        )),
+        "{round}"
+    );
+    let shown = stdout(&agent(&["approvals", "show", &id]));
+    assert!(shown.contains("holds: yes"), "{shown}");
+    std::fs::write(desk.file("adr/001.md"), "# Storage\n\nUse rows.\n").unwrap();
+    let shown = stdout(&agent(&["approvals", "show", &id]));
+    assert!(shown.contains("holds: no"), "{shown}");
+    assert!(
+        shown.contains("adr/001.md: approved, then edited"),
+        "{shown}"
+    );
+
+    let next = stdout(&agent(&["docs", "ask", "plan", "--project", "demo"]));
+    assert!(next.contains("Do you approve this plan?"), "{next}");
+    let next = next
+        .split_once("request ")
+        .unwrap()
+        .1
+        .split_once(':')
+        .unwrap()
+        .0
+        .to_string();
+    let taken = agent(&["approvals", "withdraw", &next]);
+    assert_ok(&taken);
+    assert_eq!(desk.status(), "in_discussion");
+}
+
+#[test]
+fn a_question_on_a_user_doc_is_for_the_person_whose_agent_asked() {
+    let desk = Desk::new("draft");
+    let user_doc = desk.server.data.join("user/docs/notes/index.md");
+    write(
+        &user_doc,
+        "---\ntitle: Notes\ntype: note\nstatus: draft\n---\n\nText.\n",
+    );
+    let added = desk
+        .sb
+        .server_cmd(&desk.server.data, &["person", "add", "Bo"]);
+    assert_ok(&added);
+    let bo = stdout(&added).lines().nth(1).unwrap().to_string();
+
+    let path = "/u/docs/notes/requests";
+    let (code, said) = desk.call("POST", path, &desk.agent(), serde_json::json!({}));
+    assert_eq!(code, 400, "a session with no project has no queue: {said}");
+    let (code, body) = desk.call(
+        "POST",
+        "/sessions",
+        &desk.server.bearer(),
+        serde_json::json!({"agent": "claude", "machine": "dev", "project": "demo"}),
+    );
+    assert_eq!(code, 201, "{body}");
+    let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let agent = format!("Bearer {}", started["token"].as_str().unwrap());
+    let (code, said) = desk.call("POST", path, &agent, serde_json::json!({}));
+    assert_eq!(code, 201, "{said}");
+    let request: serde_json::Value = serde_json::from_str(&said).unwrap();
+    let id = request["id"].to_string();
+    assert_eq!(request["project"], "demo");
+
+    let text = std::fs::read_to_string(&user_doc).unwrap();
+    let decide = |token: &str| {
+        http()
+            .post(&format!("{}/u/docs/notes/decide", desk.server.base))
+            .header("Origin", &desk.server.base)
+            .header("Authorization", format!("Bearer {token}"))
+            .send_form([
+                ("request", id.as_str()),
+                ("decision", "approve"),
+                ("seen", &ag_core::docs::review_subject(&text)),
+            ])
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    assert_ne!(decide(&bo), 303, "the question is Ana's");
+    assert_eq!(decide(&desk.server.token), 303);
+}
+
+#[test]
+fn an_agent_over_mcp_asks_and_has_no_tool_that_answers() {
+    let desk = Desk::new("draft");
+    let post = |session: Option<&str>, body: serde_json::Value| {
+        let mut request = ureq::http::Request::builder()
+            .method("POST")
+            .uri(format!("{}/mcp?machine=dev", desk.server.base))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .header("Authorization", desk.server.bearer());
+        if let Some(session) = session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        http().run(request.body(body.to_string()).unwrap()).unwrap()
+    };
+    let opened = post(
+        None,
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "claude-code", "version": "1"}}}),
+    );
+    let session = opened.headers()["mcp-session-id"]
+        .to_str()
+        .unwrap()
+        .to_string();
+    let call = |tool: &str, args: serde_json::Value| -> serde_json::Value {
+        let body = serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": tool, "arguments": args}});
+        let text = post(Some(&session), body)
+            .body_mut()
+            .read_to_string()
+            .unwrap();
+        serde_json::from_str(&text).unwrap()
+    };
+    let asked = call(
+        "request_doc_approval",
+        serde_json::json!({"project": "demo", "doc": "plan", "paths": ["spec.md"]}),
+    );
+    let request = &asked["result"]["structuredContent"];
+    assert_eq!(request["label"], "spec.md", "{asked}");
+    let id = request["id"].as_i64().unwrap();
+
+    let looked = call(
+        "wait_for_review",
+        serde_json::json!({"project": "demo", "doc": "plan", "wait": 0}),
+    );
+    let requests = &looked["result"]["structuredContent"]["requests"];
+    assert_eq!(requests["all"][0]["id"], id, "{looked}");
+
+    let forged = call(
+        "request_approval",
+        serde_json::json!({"project": "demo", "kind": "doc", "subject": "plan", "wait": 0}),
+    );
+    assert_eq!(forged["result"]["isError"], true, "{forged}");
+    for tool in ["decide_doc_approval", "approve_doc", "answer_approval"] {
+        let refused = call(tool, serde_json::json!({"project": "demo", "approval": id}));
+        assert!(
+            refused["result"]["structuredContent"].is_null(),
+            "{refused}"
+        );
+    }
+    let state = call(
+        "set_doc_status",
+        serde_json::json!({"project": "demo", "doc": "plan", "status": "approved"}),
+    );
+    assert_eq!(state["result"]["isError"], true, "{state}");
     assert!(desk.rounds().is_empty());
 }

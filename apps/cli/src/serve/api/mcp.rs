@@ -563,6 +563,12 @@ struct Args {
     sheet: Option<String>,
     #[serde(default)]
     page: Option<String>,
+    #[serde(default)]
+    paths: Option<Vec<String>>,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    why: Option<String>,
 }
 
 fn need<T>(value: Option<T>, name: &str) -> ag_core::Result<T> {
@@ -626,9 +632,11 @@ async fn call(
             }),
             Err(e) => return Ok(Err(e)),
         };
-        return Ok(review::wait_for(app, target, args.wait.unwrap_or(30))
-            .await
-            .and_then(to_value));
+        return Ok(
+            review::wait_for(app, actor, target, args.wait.unwrap_or(30))
+                .await
+                .and_then(to_value),
+        );
     }
     let name = name.to_string();
     let ran = tokio::task::spawn_blocking(move || run(&app, actor, &name, args)).await;
@@ -750,6 +758,17 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
             &need(args.doc, "doc")?,
             args.status.as_deref(),
             args.work.as_deref(),
+        )?),
+        "request_doc_approval" => to_value(super::doc_requests::ask(
+            app,
+            &actor,
+            project,
+            &need(args.doc, "doc")?,
+            &ag_core::remote::DocAsk {
+                files: args.paths.unwrap_or_default(),
+                label: args.label,
+                why: args.why.unwrap_or_default(),
+            },
         )?),
         "read_rules" => to_value(kit::rules_of(app, project)?),
         "write_rules" => skill_outcome(kit::put_rules(
@@ -1157,7 +1176,7 @@ const TAG_FILTER: &str = r#""tags": {"type": "array", "items": {"type": "string"
 const PROJECT: &str = r#""project": {"type": "string", "description": "The project's name. Leave it out for the person's own docs or memory."}"#;
 const DOC: &str = r#""doc": {"type": "string", "description": "The doc's name, as list_docs or search gives it."}"#;
 
-const TOOLS: [Tool; 48] = [
+const TOOLS: [Tool; 49] = [
     (
         "whoami",
         "Who this connection acts as: the person, and the agent and machine when it is an agent session.",
@@ -1215,6 +1234,13 @@ const TOOLS: [Tool; 48] = [
         &["doc"],
     ),
     (
+        "request_doc_approval",
+        "Ask a person to approve one thing in a doc: the doc's own text, or files beside it such as a spec or a decision record. Ask one question for each thing, when it is ready. The question waits on the doc's page, where the person reads and answers; wait_for_review brings the answer, with every request of the doc and whether its yes `holds`. A yes covers only the files that the request named, as the person read them: a file changed after it needs a new request. Asking again for the same files updates the open question. Never approve it yourself: only a person can.",
+        false,
+        r#"PROJECT, DOC, "paths": {"type": "array", "items": {"type": "string"}, "description": "The files to approve, as paths in the doc's folder, such as adr/001.md. Leave it out for the doc's own text, index.md."}, "label": {"type": "string", "description": "The thing in the question 'Do you approve this ...?', such as storage decision. Without it, the doc's type or the file's name."}, "why": {"type": "string", "description": "Why you need the yes, in a sentence or two."}"#,
+        &["doc"],
+    ),
+    (
         "read_rules",
         "The rules every agent reads: a project's AGENTS.md, or with no project the global rules. Answers the text and its revision; both are null when there are no rules yet. Pass the revision as `base` when you write them.",
         true,
@@ -1251,7 +1277,7 @@ const TOOLS: [Tool; 48] = [
     ),
     (
         "wait_for_review",
-        "Wait up to `wait` seconds (at most 60) for the doc's owner to send a review round. Answers state round (answer each thread, then finish_review), ended (stop waiting) or waiting (call again).",
+        "Wait up to `wait` seconds (at most 60) for the doc's owner to send a review round. Answers state round (answer each thread, then finish_review), ended (stop waiting) or waiting (call again), and in `requests` every approval request of the doc with its answer and whether its yes holds.",
         true,
         r#"PROJECT, DOC, "wait": {"type": "integer", "minimum": 0, "maximum": 60}"#,
         &["doc"],

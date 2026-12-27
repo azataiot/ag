@@ -126,6 +126,30 @@ pub enum DocsAction {
         #[arg(long)]
         project: Option<String>,
     },
+    /// Ask a person to approve one thing in a doc: its text, or files beside it
+    ///
+    /// The question waits on the doc's page, and `ag review <doc>` brings the
+    /// answer. A yes covers only the files that the question named, as the
+    /// person read them. Ask one question for each thing. The same files
+    /// asked again update the open question. Only an agent's session asks.
+    Ask {
+        doc: String,
+        /// A file in the doc's folder, such as adr/001.md; repeat it for more.
+        /// Without it, the doc's own text
+        #[arg(long = "file", value_name = "PATH")]
+        files: Vec<String>,
+        /// The thing in "Do you approve this ...?", such as "storage decision".
+        /// Without it, the doc's type or the file's name
+        #[arg(long = "as", value_name = "LABEL")]
+        label: Option<String>,
+        /// Why you need the yes
+        #[arg(long, default_value = "")]
+        why: String,
+        #[arg(long, conflicts_with = "project")]
+        user: bool,
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// Write a doc's whole text from a file, or from stdin with `-`
     Put {
         doc: String,
@@ -293,6 +317,49 @@ pub(crate) fn ended_lines(doc: &str, status: &str) -> Vec<String> {
 
 pub(crate) fn timed_out_lines(doc: &str) -> Vec<String> {
     vec![format!("timed out: no Send on {doc}. Stop waiting on it.")]
+}
+
+// The approval requests of a doc, after what a review look returned.
+pub(crate) fn request_lines(
+    flag: &str,
+    doc: &str,
+    requests: Option<&ag_core::remote::Requests>,
+) -> Vec<String> {
+    let Some(requests) = requests else {
+        return Vec::new();
+    };
+    let mut lines: Vec<String> = requests.all.iter().map(request_line).collect();
+    if !requests.open {
+        lines.push(no_request_line(flag, doc));
+    }
+    lines
+}
+
+pub(crate) fn no_request_line(flag: &str, doc: &str) -> String {
+    format!(
+        "no open request: the page of {doc} shows no Approve. `ag docs ask{flag} {doc}` asks for one."
+    )
+}
+
+// "request 42: approved: storage decision (adr/001.md)"
+fn request_line(now: &ag_core::review::RequestNow) -> String {
+    let request = &now.request;
+    let files: Vec<&str> = request.files.iter().map(|f| f.path.as_str()).collect();
+    let mut line = format!(
+        "request {}: {}: {} ({})",
+        request.id,
+        request.outcome(),
+        request.label,
+        files.join(", ")
+    );
+    if request.outcome() == "approved" && !now.holds {
+        line.push_str(&format!(", does not hold: {}", now.gaps.join(", ")));
+    }
+    let said = request.note.as_ref().or(request.closed.as_ref());
+    if let Some(said) = said.filter(|s| !s.is_empty()) {
+        line.push_str(&format!(". {}", said.replace('\n', " ")));
+    }
+    line
 }
 
 pub(crate) fn comment_lines(

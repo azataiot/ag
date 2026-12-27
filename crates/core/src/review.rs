@@ -1,6 +1,8 @@
 use crate::comments::{self, Decision, Loaded, QuestionAnswer, Round, Thread};
 use crate::docs::{self, Scope};
+use crate::server::db::DocRequest;
 use crate::{Error, Home, Result};
+use serde::{Deserialize, Serialize};
 
 pub enum Outcome {
     Round {
@@ -200,6 +202,33 @@ pub fn file_state(doc: &docs::Doc, loaded: &Loaded, path: &str) -> FileState {
                 FileState::Edited
             }
         }
+    }
+}
+
+/// An approval request with what became of its files.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RequestNow {
+    #[serde(flatten)]
+    pub request: DocRequest,
+    // Whether the yes counts for every named file as it is now.
+    pub holds: bool,
+    // Each file whose yes does not count, with the reason.
+    #[serde(default)]
+    pub gaps: Vec<String>,
+}
+
+pub fn request_now(doc: &docs::Doc, loaded: &Loaded, request: DocRequest) -> RequestNow {
+    let gaps: Vec<String> = request
+        .files
+        .iter()
+        .map(|f| (&f.path, file_state(doc, loaded, &f.path)))
+        .filter(|(_, state)| *state != FileState::Approved)
+        .map(|(path, state)| format!("{path}: {}", state.as_str()))
+        .collect();
+    RequestNow {
+        holds: request.outcome() == "approved" && gaps.is_empty(),
+        request,
+        gaps,
     }
 }
 

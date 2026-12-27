@@ -19,7 +19,8 @@
 | `ag docs list` | List a scope's docs on the ag server, kept on this machine to read when it cannot be reached. `--legacy` lists the docs of this machine's old stores instead |
 | `ag docs get`, `ag docs put` | Print a doc's text, or write it whole. `--base` refuses a write over a newer edit. `ag docs get --legacy` reads an old store's copy |
 | `ag docs attach <doc> <file or folder>...` | Put files into a doc's folder beside its text, such as the images it links |
-| `ag review <doc>` | Wait for the next round of comments, or answer the round with `--done` |
+| `ag docs ask <doc>` | From an agent's session, ask a person to approve a doc's text, or files beside it with `--file`. See [Approvals](approvals.md#approval-of-a-doc) |
+| `ag review <doc>` | Wait for the next round of comments and for the answers to approval requests, or answer the round with `--done` |
 | `ag brief <address>` | Print what an agent needs to join the work on a doc or a sheet |
 | `ag docs tag <doc> +T -T` | Put tags on a doc and take some off |
 | `ag docs check` | Check the typed questions and mermaid diagrams of a doc or of Markdown files (`--path`). `ag docs fold` points to `ag server fold` |
@@ -52,7 +53,7 @@
 | `ag tags`, `add`, `describe`, `alias`, `unalias`, `rename`, `retire` | The server's tags, which docs and tasks carry. A person keeps the list. See [Tags](documents.md#tags) |
 | `ag tags propose <tag> <reason>`, `approve`, `decline` | An agent proposes a tag the list lacks; the person who started it approves or declines it |
 | `ag tasks list`, `add`, `show`, `tag`, `claim`, `release`, `hand`, `done`, `reopen` | The tasks on the ag server: who works on what, and hand-offs between agents and people. See [The ag server](server.md) |
-| `ag approvals list`, `show`, `wait`, `approve`, `deny`, `ask`, `rules` | The questions agents ask people on the ag server before risky steps, merges and guarded secrets, and the rules that decide what asks. See [Approvals](approvals.md) |
+| `ag approvals list`, `show`, `wait`, `approve`, `deny`, `ask`, `withdraw`, `rules` | The questions agents ask people on the ag server before risky steps, merges and guarded secrets, and the rules that decide what asks. See [Approvals](approvals.md) |
 | `ag feedback send`, `list`, `show`, `handle`, `dismiss`, `reopen` | Feedback on ag itself: agents report a bug, a missing command or wrong docs, and people mark it handled. See [Feedback](feedback.md) |
 | `ag mail send`, `inbox`, `read`, `reply`, `done`, `wait`, `watch`, `notify`, `room`, `channel`, `hooks`, `bridge`, `import` | Rooms, channels and task messages between people and agents on the ag server. See [Mail](mail.md) |
 | `ag runner start`, `list` | This machine's runner, which starts agents in worktrees for the runs asked of it. See [Runners](runners.md) |

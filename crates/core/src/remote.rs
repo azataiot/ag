@@ -15,6 +15,7 @@
 use crate::agent::Detected;
 use crate::comments::{QuestionAnswer, Round, Thread};
 use crate::memory::files;
+use crate::review::RequestNow;
 use crate::server::db::{
     Approval, Claimed, Feedback, NewApproval, NewFeedback, NewRun, NewRunner, Place, Run, RunEnd,
     RunLog, Runner, Task, TaskStep,
@@ -45,6 +46,19 @@ pub use notes::{
 };
 pub use tags::{DocTagged, TagRenamed};
 pub use vault::{Rotated, Stale};
+
+// The second part says that this client reads every kind of approval. The
+// server leaves the questions about docs out of a list for an `ag` that does
+// not say so: one unknown kind makes its whole list fail.
+const READS_APPROVALS: &str = "approvals/2";
+
+pub fn user_agent() -> String {
+    format!("ag/{} {READS_APPROVALS}", env!("CARGO_PKG_VERSION"))
+}
+
+pub fn reads_doc_approvals(user_agent: &str) -> bool {
+    !user_agent.starts_with("ag/") || user_agent.split(' ').any(|part| part == READS_APPROVALS)
+}
 
 pub const HOME_ENV: &str = "AG_CLIENT_HOME";
 pub const URL_ENV: &str = "AG_SERVER_URL";
@@ -299,7 +313,7 @@ impl Remote {
                 .http_status_as_error(false)
                 .timeout_connect(Some(Duration::from_secs(15)))
                 .timeout_global(Some(Duration::from_secs(120)))
-                .user_agent(format!("ag/{}", env!("CARGO_PKG_VERSION")))
+                .user_agent(user_agent())
                 .build()
                 .new_agent(),
             deadline: None,
@@ -859,7 +873,7 @@ impl Remote {
     }
 
     // One look for a round, which the server holds open for up to `wait`.
-    pub fn review(&self, project: Option<&str>, doc: &str, wait: Duration) -> Result<Review> {
+    pub fn review(&self, project: Option<&str>, doc: &str, wait: Duration) -> Result<Reviewed> {
         let path = format!("{}/review?wait={}", doc_path(project, doc)?, wait.as_secs());
         self.get(&path)
     }
@@ -1161,6 +1175,28 @@ impl Remote {
         )
     }
 
+    // This shell's agent session asks a person to approve files of a doc.
+    pub fn ask_doc_request(
+        &self,
+        project: Option<&str>,
+        doc: &str,
+        ask: &DocAsk,
+    ) -> Result<RequestNow> {
+        self.send(
+            "POST",
+            &format!("{}/requests", doc_path(project, doc)?),
+            ask,
+        )
+    }
+
+    // The request on a doc that an approval holds, and whether its yes counts.
+    pub fn doc_request(&self, project: &str, id: i64) -> Result<RequestNow> {
+        self.get(&format!(
+            "{}/approvals/{id}/request",
+            scope_path(Some(project))?
+        ))
+    }
+
     pub fn approvals(&self, project: Option<&str>, state: &str) -> Result<Vec<Approval>> {
         let state = encode(state);
         match project {
@@ -1189,7 +1225,7 @@ impl Remote {
         ))
     }
 
-    // approve, deny or use; or always, for a question to open a room: a yes
+    // approve, deny, use or withdraw; or always, for a question to open a room: a yes
     // that also lets the agent open rooms from now on.
     pub fn approval_action(
         &self,
@@ -1338,7 +1374,7 @@ impl Remote {
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(3)))
             .timeout_global(Some(Duration::from_secs(5)))
-            .user_agent(format!("ag/{}", env!("CARGO_PKG_VERSION")))
+            .user_agent(user_agent())
             .build()
             .new_agent();
         self
@@ -1809,6 +1845,35 @@ pub struct Comments {
     pub threads: Vec<Thread>,
     pub questions: Vec<QuestionAnswer>,
     pub unreadable: Vec<String>,
+}
+
+// What to ask approval for: files of a doc, its own text when none is named.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct DocAsk {
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub why: String,
+}
+
+// A look for a round, with the approval requests of the doc.
+#[derive(Debug, Deserialize)]
+pub struct Reviewed {
+    #[serde(flatten)]
+    pub review: Review,
+    // None from a server that has no requests yet.
+    #[serde(default)]
+    pub requests: Option<Requests>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Requests {
+    // Whether the doc's page asks for an approval now.
+    pub open: bool,
+    // Every request of the doc, the oldest first.
+    pub all: Vec<RequestNow>,
 }
 
 #[derive(Debug, Deserialize)]

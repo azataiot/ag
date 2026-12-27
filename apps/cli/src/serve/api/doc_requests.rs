@@ -11,9 +11,11 @@ use crate::serve::inspector::FilePreview;
 use crate::serve::{App, Viewer};
 use ag_core::comments::{self, Decision, RequestAnswer, SeenFile};
 use ag_core::docs::{self, Base, Doc, INDEX, Scope};
+use ag_core::remote::{DocAsk, Requests};
+use ag_core::review::{FileState, RequestNow};
 use ag_core::server::Actor;
-use ag_core::server::db::DocRequest;
-use ag_core::{Error, Result, review};
+use ag_core::server::db::{DocRequest, NewDocRequest};
+use ag_core::{Error, ErrorKind, Result, review};
 
 pub(in crate::serve) struct Answer<'a> {
     // None answers the status `awaiting_approval` of a doc with no request.
@@ -31,6 +33,179 @@ fn person(viewer: &Viewer) -> Result<&Actor> {
             "only a person answers an approval request, signed in as themselves",
         )),
     }
+}
+
+// An agent asks for approval of files of a doc, in the queue of the doc's
+// project, or for a doc in the user scope of the project the agent works in.
+pub(super) fn ask(
+    app: &App,
+    actor: &Actor,
+    project: Option<&str>,
+    name: &str,
+    ask: &DocAsk,
+) -> Result<RequestNow> {
+    let Some(session) = actor.session_id() else {
+        return Err(Error::invalid(
+            "only an agent session asks for approval of a doc: a person answers on its page",
+        ));
+    };
+    let queue = match project {
+        Some(project) => project.to_string(),
+        None => with_db(app, |db| db.session(session))?.project.ok_or_else(|| {
+            Error::invalid(format!(
+                "this session works in no project, so no queue can hold its question. `ag docs status {name} awaiting_approval --user` asks for the doc's own text"
+            ))
+        })?,
+    };
+    let scope = scope_of(project);
+    let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let doc = docs::find(&app.home, scope, name)?;
+    let status = doc.meta.get("status").map_or("", String::as_str);
+    if CLOSED.contains(&status) {
+        return Err(Error::conflict(format!(
+            "{name} is {status}, so there is nothing to approve in it"
+        )));
+    }
+    let paths = if ask.files.is_empty() {
+        vec![INDEX.to_string()]
+    } else {
+        ask.files.clone()
+    };
+    let there = docs::files(&doc)?;
+    if let Some(missing) = paths.iter().find(|p| *p != INDEX && !there.contains(p)) {
+        return Err(Error::not_found(format!(
+            "{name} has no file {missing}. It has: {INDEX}{}",
+            there.iter().map(|f| format!(", {f}")).collect::<String>()
+        )));
+    }
+    let loaded = comments::load(&doc.comments_dir())?;
+    if paths
+        .iter()
+        .all(|p| review::file_state(&doc, &loaded, p) == FileState::Approved)
+    {
+        return Err(Error::conflict(format!(
+            "{} of {name} is approved already, and that approval holds: go on",
+            paths.join(", ")
+        )));
+    }
+    let files = paths
+        .iter()
+        .map(|p| Ok((p.clone(), docs::file_hash(&doc, p)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let label = match ask.label.as_deref().map(str::trim) {
+        Some(label) if !label.is_empty() => label.to_string(),
+        _ => label_of(&doc, &paths),
+    };
+    let request = with_db(app, |db| {
+        db.ask_doc_request(
+            actor,
+            &queue,
+            &NewDocRequest {
+                user: project.is_none(),
+                doc: doc.name.clone(),
+                label,
+                why: ask.why.clone(),
+                files,
+            },
+        )
+    })?;
+    if request.names(INDEX) && docs::BEFORE_DECISION.contains(&status) {
+        let viewer = Viewer(Some(actor.clone()));
+        move_status(app, &viewer, scope, &doc, "awaiting_approval")?;
+    }
+    Ok(review::request_now(&doc, &loaded, request))
+}
+
+// The status of a doc whose text nobody decides on any more.
+const CLOSED: [&str; 2] = ["declined", "superseded"];
+
+fn label_of(doc: &Doc, paths: &[String]) -> String {
+    let each: Vec<&str> = paths
+        .iter()
+        .map(|p| match p.as_str() {
+            INDEX => doc.meta.get("type").map_or("doc", String::as_str),
+            other => other.rsplit('/').next().unwrap_or(other),
+        })
+        .collect();
+    each.join(", ")
+}
+
+// Takes a question back, from an agent or a person. The doc is no longer
+// ready for a decision when it was about the doc's own text.
+pub(super) fn take_back(app: &App, actor: &Actor, request: &DocRequest) -> Result<()> {
+    let scope = request.scope();
+    let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    with_db(app, |db| db.take_back_doc_request(actor, request.id))?;
+    if !request.names(INDEX) {
+        return Ok(());
+    }
+    let doc = match docs::find(&app.home, scope, &request.doc) {
+        Ok(doc) => doc,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let project = (!request.user).then_some(request.project.as_str());
+    let waits = doc.meta.get("status").map(String::as_str) == Some("awaiting_approval");
+    if waits && !asks_for_text(app, project, &doc.name)? {
+        let viewer = Viewer(Some(actor.clone()));
+        move_status(app, &viewer, scope, &doc, "in_discussion")?;
+    }
+    Ok(())
+}
+
+// Whether an open request names the doc's own text.
+fn asks_for_text(app: &App, project: Option<&str>, name: &str) -> Result<bool> {
+    let requests = with_db(app, |db| db.doc_requests(project, name))?;
+    Ok(requests.iter().any(|r| r.is_open() && r.names(INDEX)))
+}
+
+// A request with what became of its files.
+pub(super) fn now(app: &App, request: DocRequest) -> Result<RequestNow> {
+    match docs::find(&app.home, request.scope(), &request.doc) {
+        Ok(doc) => {
+            let loaded = comments::load(&doc.comments_dir())?;
+            Ok(review::request_now(&doc, &loaded, request))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(RequestNow {
+            holds: false,
+            gaps: vec![format!("the doc {} is gone", request.doc)],
+            request,
+        }),
+        Err(e) => Err(e),
+    }
+}
+
+// The requests of a doc that this caller may see, and whether its page asks
+// for an approval now.
+pub(super) fn of_doc(
+    app: &App,
+    actor: &Actor,
+    project: Option<&str>,
+    name: &str,
+) -> Result<Requests> {
+    let doc = match docs::find(&app.home, scope_of(project), name) {
+        Ok(doc) => doc,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Requests::default()),
+        Err(e) => return Err(e),
+    };
+    let requests = with_db(app, |db| {
+        let mut seen = Vec::new();
+        for request in db.doc_requests(project, &doc.name)? {
+            if db.may_see_approval(actor, &db.approval(request.id)?) {
+                seen.push(request);
+            }
+        }
+        Ok(seen)
+    })?;
+    let waits = doc.meta.get("status").map(String::as_str) == Some("awaiting_approval");
+    let loaded = comments::load(&doc.comments_dir())?;
+    Ok(Requests {
+        open: waits || requests.iter().any(DocRequest::is_open),
+        all: requests
+            .into_iter()
+            .map(|r| review::request_now(&doc, &loaded, r))
+            .collect(),
+    })
 }
 
 fn is_about(request: &DocRequest, project: Option<&str>, doc: &Doc) -> bool {
@@ -183,10 +358,7 @@ fn check_status_asks(app: &App, project: Option<&str>, doc: &Doc) -> Result<()> 
             doc.name
         )));
     }
-    let asked = with_db(app, |db| db.doc_requests(project, &doc.name))?
-        .iter()
-        .any(|r| r.is_open() && r.names(INDEX));
-    if asked {
+    if asks_for_text(app, project, &doc.name)? {
         return Err(Error::conflict(
             "an agent asked for this approval since the page was opened: reload it",
         ));
