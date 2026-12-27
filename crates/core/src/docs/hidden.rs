@@ -245,6 +245,7 @@ fn shown(markdown: &str) -> Shown {
                 drawn_by_script = crate::highlight::is_drawn(&info);
                 let head = drawn_text(&crate::highlight::render_code_block(&info, ""));
                 let fence = line_at(markdown, start);
+                shown.texts.push(head.clone());
                 let mut head = words(&head);
                 head.extend(fence.match_indices(" path=").take(1).map(|_| "path".into()));
                 shown.cover_words(start, fence, head);
@@ -368,8 +369,8 @@ fn has_words(all: &[String], some: &[String]) -> bool {
 fn in_body(parsed: &ParsedQuestions, html: &str) -> BTreeSet<usize> {
     let markdown = parsed.markdown.as_str();
     let shown = shown(markdown);
-    // The page has each text in this order, and nothing to spare. When one is
-    // not there, another one can stand in its place, so no line is sure.
+    // The page has each text in this order. When one is not there, no line is
+    // sure, since the words of a line can be the ones that are gone.
     let sure = has_in_order(html, &shown.texts);
     let mut hidden = BTreeSet::new();
     let mut start = 0;
@@ -600,6 +601,11 @@ mod tests {
     fn a_text_that_shows_in_full_has_no_hidden_line() {
         let text = "---\nstatus: draft\nrisk:\n  level: high\n---\n# Plan &amp; `why`\n\nKeep *all* of ~~it~~ \\*here\\*, see [the spec](spec.md) and <https://example.com/a>.\nhttps://example.com/b\n\n1. one\n2. two\n   - [ ] open\n   - [x] done\n\n> [!NOTE]\n> Mind this.\n\n> [!TIP] In one line.\n\n| a | b |\n|---|---|\n| 1 | `2` |\n\n<!-- a comment is text here -->\n\nBefore <b>bold</b> after[^1].\n\n[^1]: The note.\n\n```rust path=src/main.rs\nfn main() { let x = \"<&>\"; }\n```\n\n    indented code\n\nUyghur \u{626}\u{6c7}\u{64a}\u{63a}\u{6c7}\u{631}\u{200c}\u{686}\u{6d5} and \u{2764}\u{fe0f}\u{200d}\u{1f525}\n\nHeading\n=======\n";
         assert_eq!(of_file(text), Vec::<usize>::new());
+        // The same as the text of a doc, with a note in the middle and a
+        // question. Only the frontmatter that no header shows is left.
+        let note = "[^1]: The note.\n\n:::question\nWhich?\n- [ ] A\n- [ ] B\n:::\n";
+        let doc = text.replace("[^1]: The note.\n", note);
+        assert_eq!(numbers(&of_doc(&doc)), [3, 4]);
         assert_eq!(
             of_file(&text.replace('\n', "\r\n")),
             Vec::<usize>::new(),

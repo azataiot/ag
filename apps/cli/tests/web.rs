@@ -4358,7 +4358,7 @@ fn typed_questions_validate_and_guide_both_scopes() {
         assert!(listed.contains(&expected), "{listed}");
         let (_, page) = get(&server, url);
         assert!(page.contains("All questions answered"));
-        assert!(page.contains("API, Worker"));
+        assert!(page.contains("<span>API</span>, <span>Worker</span>"));
         assert!(!page.contains(custom));
         assert!(page.contains(custom.split_whitespace().last().unwrap()));
 
