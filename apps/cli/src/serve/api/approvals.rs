@@ -84,12 +84,12 @@ pub(super) fn list(
     })
 }
 
-// A proposed change to a note is its person's alone: nobody else sees it,
-// in a list or by its number.
+// A proposed change to a note and a question about a doc in the user scope
+// are their person's alone: nobody else sees them, in a list or by number.
 pub(in crate::serve) fn may_see(db: &Db, by: Option<&Actor>, approval: &Approval) -> bool {
     match by {
         Some(by) => db.may_see_approval(by, approval),
-        None => approval.kind != ApprovalKind::Note,
+        None => !matches!(approval.kind, ApprovalKind::Note | ApprovalKind::Doc),
     }
 }
 

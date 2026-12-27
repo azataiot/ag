@@ -532,11 +532,14 @@ mod tests {
     ];
     // The tables of the vault, whose scope `p/<project>` stays.
     const SECRET_TABLES: [&str; 3] = ["secret_scopes", "secret_versions", "secret_reads"];
-    const OTHERS: [&str; 24] = [
+    // A doc request names its project in its row of `approvals`.
+    const OTHERS: [&str; 26] = [
         "channel_members",
         "channels",
         "device_signatures",
         "devices",
+        "doc_request_files",
+        "doc_requests",
         "events",
         "mail_numbers",
         "message_notes",

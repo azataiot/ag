@@ -313,6 +313,8 @@ fn heading(kind: ApprovalKind) -> &'static str {
         ApprovalKind::Room => "Wants to open a mail room",
         ApprovalKind::Tag => "Wants to add a tag",
         ApprovalKind::Note => "Wants to change your note",
+        ApprovalKind::Doc => "Wants your approval of a doc",
+        ApprovalKind::Other => "Asks what this ag does not know",
     }
 }
 
