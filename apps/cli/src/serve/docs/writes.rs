@@ -525,6 +525,9 @@ pub(super) struct DecideForm {
     // The hash of each file as the page showed it, with a space between.
     #[serde(default)]
     seen: String,
+    // What the card asked, as the page named it.
+    #[serde(default)]
+    asked: String,
     // The file whose page the answer came from.
     #[serde(default)]
     view: String,
@@ -557,6 +560,7 @@ pub(super) async fn decide(
             decision: input.decision,
             note: &input.note,
             seen: input.seen.split_whitespace().collect(),
+            asked: &input.asked,
         };
         let project = path.project.as_deref();
         if let Err(e) = doc_requests::answer(&app, &viewer, project, &path.doc, &answer) {

@@ -7,16 +7,48 @@ use crate::view::{self, Ago, Crumb, Layout, MetaField, RoundView, ThreadView};
 use ag_core::docs::Scope;
 use ag_core::{comments, diff, docs, provenance};
 use askama::Template;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
 
 pub(super) async fn doc(State(app): Shared, viewer: Viewer, Path(path): Path<DocPath>) -> Response {
     blocking(move || doc_page(&app, &viewer, path.scope(), &path.doc, None)).await
 }
 
-pub(super) async fn doc_asset(State(app): Shared, Path(path): Path<DocAssetPath>) -> Response {
-    blocking(move || doc_file(&app, &app.home, path.scope(), &path.doc, &path.asset)).await
+#[derive(Deserialize)]
+pub(super) struct AssetQuery {
+    // The hash of the bytes that the page means. A picture is read after its
+    // page, so it could be another one by then.
+    sha: Option<String>,
+}
+
+pub(super) async fn doc_asset(
+    State(app): Shared,
+    Path(path): Path<DocAssetPath>,
+    Query(query): Query<AssetQuery>,
+) -> Response {
+    blocking(move || match &query.sha {
+        Some(sha) => file_as_shown(&app, path.scope(), &path.doc, &path.asset, sha),
+        None => doc_file(&app, &app.home, path.scope(), &path.doc, &path.asset),
+    })
+    .await
+}
+
+fn file_as_shown(app: &App, scope: Scope, name: &str, asset: &str, sha: &str) -> Response {
+    let read = docs::find(&app.home, scope, name)
+        .and_then(|doc| docs::asset(&doc, asset))
+        .and_then(|path| std::fs::read(&path).map_err(|e| ag_core::Error::io(&path, e)));
+    match read {
+        Ok(bytes) if docs::bytes_hash(&bytes) == sha => {
+            file_response(asset, bytes.len() as u64, axum::body::Body::from(bytes))
+        }
+        Ok(_) => app.fail(
+            StatusCode::CONFLICT,
+            "this file changed since its page was opened: reload the page",
+        ),
+        Err(e) => app.fail_error(&e),
+    }
 }
 
 // Every file of a doc folder runs in a sandbox, so its scripts never reach
@@ -30,7 +62,6 @@ pub(in crate::serve) fn doc_file(
     name: &str,
     asset: &str,
 ) -> Response {
-    use axum::http::header;
     let (len, body) = match docs::find(home, scope, name)
         .and_then(|doc| docs::asset(&doc, asset))
         .and_then(|path| crate::serve::stream_file(&path))
@@ -38,6 +69,11 @@ pub(in crate::serve) fn doc_file(
         Ok(file) => file,
         Err(e) => return app.fail_error(&e),
     };
+    file_response(asset, len, body)
+}
+
+fn file_response(asset: &str, len: u64, body: axum::body::Body) -> Response {
+    use axum::http::header;
     let kind = content_type(asset);
     let csp = if kind.starts_with("text/html") {
         "sandbox allow-scripts allow-forms allow-popups"
@@ -342,6 +378,8 @@ pub(in crate::serve) fn doc_page(
             doc: &found,
             loaded: &loaded,
             subject: &subject,
+            text: &text,
+            html: &rendered.html,
             preview: preview.as_ref(),
             waits: !ui_queue && !deciding && docs::same_value(meta("status"), "awaiting_approval"),
         },

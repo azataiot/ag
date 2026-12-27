@@ -145,6 +145,11 @@ impl Db {
         let label = ask.label.trim();
         check_label(label)?;
         let why = ask.why.trim();
+        if [label, why].into_iter().any(crate::docs::shows_nothing) {
+            return Err(Error::invalid(
+                "a question has only characters that a person can see: take out the zero-width, direction and tag characters",
+            ));
+        }
         if why.len() > MAX_WHY || why.chars().any(|c| c.is_control() && c != '\n') {
             return Err(Error::invalid(format!(
                 "the reason for a request takes at most {MAX_WHY} bytes of text"
@@ -429,10 +434,10 @@ impl Db {
         self.doc_request(id)
     }
 
-    // Takes back a question that no longer applies: any agent or person who
-    // writes in the project, as any session may ask again, and for a doc in
-    // the user scope its person or their agents.
-    pub fn take_back_doc_request(&self, by: &Actor, id: i64) -> Result<DocRequest> {
+    // Whether this caller may take a question back that no longer applies:
+    // any agent or person who writes in the project, as any session may ask
+    // again, and for a doc in the user scope its person or their agents.
+    pub fn check_may_take_back(&self, by: &Actor, id: i64) -> Result<DocRequest> {
         let request = self.doc_request(id)?;
         if request.user {
             if self.approval_person_id(id)? != by.person_id {
@@ -450,6 +455,11 @@ impl Db {
                 request.outcome()
             )));
         }
+        Ok(request)
+    }
+
+    pub fn take_back_doc_request(&self, by: &Actor, id: i64) -> Result<DocRequest> {
+        let request = self.check_may_take_back(by, id)?;
         self.close_doc_request(by, &request, &format!("taken back by {by}"))?;
         self.doc_request(id)
     }

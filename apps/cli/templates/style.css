@@ -973,6 +973,11 @@ a.mb-primary { display: inline-flex; align-items: center; margin-left: auto; }
 .ask-also { margin: 0; }
 .ask-blocked { color: var(--attn); font-size: 14px; }
 .ask-files { display: grid; gap: 4px; margin: 8px 0 0; padding: 0; list-style: none; font-size: 14px; }
+.ask-hidden { margin: 10px 0 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
+.ask-card .ask-hidden p { margin: 0; color: var(--attn); font-size: 13px; }
+.ask-hidden ol { max-height: 260px; margin: 6px 0 0; padding-left: 4.5ch; overflow: auto; font-size: 12.5px; }
+.ask-hidden li::marker { color: var(--muted); }
+.ask-hidden code { white-space: pre-wrap; }
 .ask-answer { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin: 12px 0 0; }
 .ask-answer button { min-height: 36px; padding: 0 14px; font-size: 13.5px; }
 .ask-answer .is-yes { background: var(--ok); }

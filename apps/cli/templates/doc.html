@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% import "macros.html" as m %}
 {% import "doc-requests.html" as q %}
+{% macro source(lines) %}<div class="source-scroll" tabindex="0" aria-label="File source"><ol>{% for line in lines.iter() %}<li><code>{{ line }}</code></li>{% endfor %}</ol></div>{% endmacro %}
 {% block body_class %} class="doc-page"{% endblock %}
 {% block header_actions %}
 <button type="button" id="a3t_rev-banner" class="rev-pill" hidden>Doc updated · Refresh</button>
@@ -130,11 +131,12 @@
 <a class="download" href="{{ f.download }}" download>Download</a></div></header>
 {% call q::requests(asks, decide_url) %}{% endcall %}
 <div id="a3t_file-text">
-{% if f.image %}<img src="{{ f.download }}" alt="{{ f.path }}">
+{% if f.image %}{% if let Some(sha) = f.sha %}<img src="{{ f.download }}?sha={{ sha }}" alt="{{ f.path }}">{% endif %}
+{% if !f.lines.is_empty() %}{% call source(f.lines) %}{% endcall %}{% endif %}
 {% else if let Some(html) = f.html %}{% if !f.front.is_empty() %}<pre class="file-front"><code>{{ f.front }}</code></pre>{% endif %}<div class="prose" dir="auto">{{ html|safe }}</div>
 {% else if f.binary %}<p>Download this file to open it in its application.</p>
 {% else if f.table %}<div class="source-scroll" tabindex="0" aria-label="Table preview"><table><tbody>{% for row in f.rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
-{% else %}<div class="source-scroll" tabindex="0" aria-label="File source"><ol>{% for line in f.lines %}<li><code>{{ line }}</code></li>{% endfor %}</ol></div>{% endif %}
+{% else %}{% call source(f.lines) %}{% endcall %}{% endif %}
 {% if f.partial %}<p role="status">Partial preview. Download the original to read the complete file.</p>{% endif %}
 </div>
 </section>

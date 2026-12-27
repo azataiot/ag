@@ -12,7 +12,7 @@ use ag_core::server::Actor;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
@@ -382,9 +382,23 @@ async fn handoff(
         Err(response) => return response,
     };
     let target = Target::of(&parts);
-    blocking(move || match record_handoff(&app, actor, &target, input) {
-        Ok(recorded) => Json(recorded).into_response(),
-        Err(e) => failed(&app, &e),
+    let client = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let asks = ag_core::remote::reads_doc_approvals(client);
+    blocking(move || {
+        let viewer = Viewer(Some(actor.clone()));
+        match record_handoff(&app, actor, &target, input) {
+            Ok(recorded) => {
+                if !asks {
+                    let project = target.project.as_deref();
+                    super::doc_requests::ask_by_wait(&app, &viewer, project, &target.doc);
+                }
+                Json(recorded).into_response()
+            }
+            Err(e) => failed(&app, &e),
+        }
     })
     .await
 }

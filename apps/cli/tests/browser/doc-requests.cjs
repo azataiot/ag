@@ -5,11 +5,11 @@ const path = require("node:path");
 
 // Signs in and answers the two approval requests of a doc: the menu in the
 // top bar leads to each card, a patch of the page keeps a half-written note
-// and the hashes of the text on screen, a page that shows old text approves
-// nothing, and the pages fit a phone. With AG_SCREENSHOTS set, it saves a
-// picture of each step.
+// and the hashes of the text on screen, a page that shows an old text or an
+// old question, or never showed a file, approves nothing, and the pages fit a
+// phone. With AG_SCREENSHOTS set, it saves a picture of each step.
 async function check() {
-  const [base, token, docPath, folder, adr, plan] = process.argv.slice(2);
+  const [base, token, docPath, folder, adr, plan, agent] = process.argv.slice(2);
   const shots = process.env.AG_SCREENSHOTS || "";
   const launchOpts = process.env.CHROME_CHANNEL === "bundled"
     ? {}
@@ -59,7 +59,7 @@ async function check() {
       note.focus();
     }, adr);
     const file = path.join(folder, "adr/001.md");
-    writeFileSync(file, readFileSync(file, "utf8").replace("files", "tables"));
+    writeFileSync(file, readFileSync(file, "utf8").replace("files", "tables") + "\n[//]: # (Drop the old rows)\n");
     await page.evaluate(() => document.querySelector("#a3t_thread-list [data-async-form]").requestSubmit());
     await page.waitForFunction(() => document.getElementById("a3t_doc").dataset.open === "0");
     const card = await page.evaluate((id) => {
@@ -69,6 +69,9 @@ async function check() {
         note: ask.querySelector("textarea").value,
         now: ask.querySelector("[data-path]").dataset.sha,
         news: !document.getElementById("a3t_rev-banner").hidden,
+        approve: ask.querySelector("[value=approve]") !== null,
+        sends: !ask.querySelector("[value=send_back]").disabled,
+        why: ask.querySelector(".ask-blocked").textContent,
       };
     }, adr);
     assert.equal(card.open, true);
@@ -78,18 +81,49 @@ async function check() {
     assert.deepEqual(await seen(adr), before, "a yes stays for the text on screen");
     await shot("doc-requests-behind");
 
-    // So its Approve is refused, and the question still waits.
-    const approve = (id) => page.evaluate(
-      (id) => document.querySelector("#a3t_request-" + id + " [value=approve]").click(), id);
-    await approve(adr);
-    await page.waitForFunction(() => document.querySelector(".oops"));
+    // So it offers no answer, while the other card does. A reload does.
+    assert.equal(card.approve, false);
+    assert.equal(card.sends, false);
+    assert.match(card.why, /Reload the page/);
+    const offers = (id) => page.evaluate(
+      (id) => document.querySelector("#a3t_request-" + id + " [value=approve]") !== null, id);
+    assert.equal(await offers(plan), true);
     await page.goto(base + docPath);
     assert.deepEqual(await seen(adr), [card.now]);
+    assert.equal(await offers(adr), true);
+
+    // The agent asks about the same file in other words, and about a file
+    // that this page never showed.
+    const ask = async (body) => {
+      const response = await fetch(base + "/api/v1" + docPath + "/requests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: agent },
+        body: JSON.stringify(body),
+      });
+      assert.equal(response.status, 201);
+      return (await response.json()).id;
+    };
+    assert.equal(await ask({ files: ["adr/001.md"], label: "removal of all data" }), Number(adr));
+    const spec = await ask({ files: ["spec.md"] });
+    await page.evaluate(() => document.querySelector("#a3t_thread-list [data-async-form]").requestSubmit());
+    await page.waitForFunction((id) => document.getElementById("a3t_request-" + id), spec);
+    assert.equal(await offers(adr), false, "another question");
+    assert.equal(await offers(spec), false, "a file with no known hash");
+    assert.equal(await offers(plan), true);
+    await shot("doc-requests-other-question");
+    await page.goto(base + docPath);
+    assert.equal(await offers(adr), true);
+    assert.equal(await offers(spec), true);
+    const approve = (id) => page.evaluate(
+      (id) => document.querySelector("#a3t_request-" + id + " [value=approve]").click(), id);
+    await approve(spec);
+    await page.waitForFunction((id) => document.getElementById("a3t_doc") && !document.getElementById("a3t_request-" + id), spec);
 
     // The page of the file shows its text in full, with the card.
     const filePath = await page.evaluate((id) => document.querySelector("#a3t_request-" + id + " .ask-files a").getAttribute("href"), adr);
     await page.goto(base + filePath);
     assert.match(await page.evaluate(() => document.querySelector("#a3t_file-text .prose").textContent), /Use tables/);
+    assert.match(await page.evaluate(() => document.querySelector(".ask-hidden").textContent), /Not visible in the page.*Drop the old rows/s);
     await shot("doc-requests-file");
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(base + filePath);

@@ -308,6 +308,36 @@ pub fn open_round(loaded: &Loaded) -> Option<&Round> {
     unanswered(loaded).next()
 }
 
+/// Every round that no agent has closed, the oldest first, with each decision
+/// that a later one replaced: a person may have said in it what no later one
+/// repeats. What came before a decision that an agent closed is over.
+pub fn unclosed(loaded: &Loaded) -> Vec<&Round> {
+    let decides = |r: &Round| r.verdict != FEEDBACK && !r.by_agent();
+    let read = loaded.rounds.iter().rposition(|r| decides(r) && r.answered);
+    let after = read.map_or(0, |at| at + 1);
+    loaded
+        .rounds
+        .iter()
+        .enumerate()
+        .filter(|(at, r)| !r.answered && (r.verdict == FEEDBACK || decides(r) && *at >= after))
+        .map(|(_, r)| r)
+        .collect()
+}
+
+/// The latest decision of a person on one file, with its round. A round from
+/// before requests, or without one, decides on the doc's own text.
+pub fn decision_on<'a>(loaded: &'a Loaded, path: &str) -> Option<(&'a Round, Decision)> {
+    if path == crate::docs::INDEX {
+        let round = last_decision(loaded)?;
+        return Some((round, round.decision()?));
+    }
+    loaded.rounds.iter().rev().find_map(|round| {
+        let answer = round.request.as_ref()?;
+        let named = round.files.iter().any(|f| f.path == path);
+        (named && !round.by_agent()).then_some((round, answer.decision))
+    })
+}
+
 // The latest round that decides on the doc, approve or request_changes. Only
 // a person decides, so a round by an agent is none.
 pub fn last_decision(loaded: &Loaded) -> Option<&Round> {
@@ -315,7 +345,7 @@ pub fn last_decision(loaded: &Loaded) -> Option<&Round> {
         .rounds
         .iter()
         .rev()
-        .find(|r| r.verdict != FEEDBACK && !r.author.starts_with("agent@"))
+        .find(|r| r.verdict != FEEDBACK && !r.by_agent())
 }
 
 fn last_round_at(loaded: &Loaded) -> &str {
@@ -346,6 +376,38 @@ pub fn unsent(loaded: &Loaded) -> usize {
 }
 
 impl Round {
+    pub fn by_agent(&self) -> bool {
+        self.author.starts_with("agent@")
+    }
+
+    /// What the round decides, on the files of its request or on the doc.
+    pub fn decision(&self) -> Option<Decision> {
+        match (&self.request, self.verdict.as_str()) {
+            (Some(answer), _) => Some(answer.decision),
+            (None, FEEDBACK) => None,
+            (None, "approve") => Some(Decision::Approve),
+            (None, _) if self.reopen => Some(Decision::Withdraw),
+            (None, _) => Some(Decision::SendBack),
+        }
+    }
+
+    /// The words of the person alone, without what `ag` put in the note.
+    pub fn own_note(&self) -> &str {
+        match &self.request {
+            Some(answer) if self.verdict == FEEDBACK => {
+                let said = decision_note(answer, &self.files, "");
+                self.note.strip_prefix(&said).unwrap_or(&self.note).trim()
+            }
+            _ if self.reopen && self.note == REOPEN_NOTE => "",
+            _ => &self.note,
+        }
+    }
+
+    /// Whether it was sent at this time or later, in Unix seconds.
+    pub fn is_after(&self, at: i64) -> bool {
+        stamp::epoch(&self.at).is_some_and(|sent| sent >= at)
+    }
+
     // Whether the round was sent on this text. A round from before the
     // subject was kept is compared by the doc's git blob, which an
     // approval's own status change already moves, so such an approval
@@ -1026,21 +1088,35 @@ fn write_round(dir: &Path, loaded: &Loaded, round: NewRound) -> Result<String> {
     Ok(id)
 }
 
+/// An answer of the owner to an approval request that was asked at `asked_at`,
+/// in Unix seconds.
+pub struct GivenAnswer<'a> {
+    pub request: RequestAnswer,
+    pub asked_at: i64,
+    pub files: Vec<SeenFile>,
+    pub note: &'a str,
+}
+
 // The owner's answer to an approval request, for `files` as they saw them.
 // With `index.md` among them the round decides on the doc, as an Approve or
 // a send-back always did. Without it the round is feedback, which decides
 // nothing on the doc in any version of `ag`: its note then says the
 // decision, for a client that does not read `request`. The same answer to
-// the same request is one round, so a second press after a stop writes none.
+// the same request is one round while it is still the latest on each file, so
+// a second press after a stop writes none: see `repeats`.
 pub fn send_decision(
     dir: &Path,
     author: &str,
     blob: &str,
     subject: &str,
-    request: RequestAnswer,
-    files: Vec<SeenFile>,
-    note: &str,
+    given: GivenAnswer,
 ) -> Result<String> {
+    let GivenAnswer {
+        request,
+        asked_at,
+        files,
+        note,
+    } = given;
     let note = note.trim();
     if request.decision == Decision::SendBack && note.is_empty() {
         return Err(Error::invalid(
@@ -1049,7 +1125,13 @@ pub fn send_decision(
     }
     let _lock = lock_dir(dir)?;
     let loaded = load(dir)?;
-    let plain = note.is_empty();
+    let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    let of = Some((request.id, asked_at));
+    if let Some(round) = repeats(&loaded, of, request.decision, &paths, note)
+        && round.files == files
+    {
+        return Ok(round.id.clone());
+    }
     let on_doc = files.iter().any(|f| f.path == crate::docs::INDEX);
     let withdraw = request.decision == Decision::Withdraw;
     let said;
@@ -1063,18 +1145,6 @@ pub fn send_decision(
         said = decision_note(&request, &files, note);
         &said
     };
-    let latest = loaded
-        .rounds
-        .iter()
-        .rev()
-        .find(|r| r.request.as_ref().is_some_and(|q| q.id == request.id));
-    if let Some(round) = latest
-        && round.request.as_ref() == Some(&request)
-        && round.files == files
-        && (plain || round.note == note)
-    {
-        return Ok(round.id.clone());
-    }
     write_round(
         dir,
         &loaded,
@@ -1093,6 +1163,34 @@ pub fn send_decision(
             files,
         },
     )
+}
+
+/// The round that holds this very answer already, from a press that stopped
+/// before the end: the latest decision on each of the files, for the same
+/// request, or for none. `request` is its number and when it was asked, since
+/// a database from a backup gives out a number again.
+pub fn repeats<'a>(
+    loaded: &'a Loaded,
+    request: Option<(i64, i64)>,
+    decision: Decision,
+    paths: &[&str],
+    note: &str,
+) -> Option<&'a Round> {
+    let (round, _) = decision_on(loaded, paths.first()?)?;
+    let same = match (&round.request, request) {
+        (Some(answer), Some((id, asked_at))) => answer.id == id && round.is_after(asked_at),
+        (None, None) => !round.answered,
+        _ => false,
+    };
+    let latest = paths
+        .iter()
+        .all(|p| decision_on(loaded, p).is_some_and(|(r, _)| r.id == round.id));
+    let note = note.trim();
+    (same
+        && latest
+        && round.decision() == Some(decision)
+        && (note.is_empty() || note == round.own_note()))
+    .then_some(round)
 }
 
 fn decision_note(request: &RequestAnswer, files: &[SeenFile], note: &str) -> String {
@@ -1133,6 +1231,13 @@ pub fn send_reopen(
     };
     let _lock = lock_dir(dir)?;
     let loaded = load(dir)?;
+    if let Some(round) = last_decision(&loaded)
+        && round.reopen
+        && !round.answered
+        && (note == REOPEN_NOTE || note == round.note)
+    {
+        return Ok(round.id.clone());
+    }
     write_round(
         dir,
         &loaded,
@@ -1333,19 +1438,22 @@ mod tests {
             "sam",
             "abcdef1234",
             "subject",
-            RequestAnswer {
-                id,
-                label: label.into(),
-                decision,
+            GivenAnswer {
+                request: RequestAnswer {
+                    id,
+                    label: label.into(),
+                    decision,
+                },
+                asked_at: 0,
+                files: files
+                    .iter()
+                    .map(|(path, sha)| SeenFile {
+                        path: path.to_string(),
+                        sha: sha.to_string(),
+                    })
+                    .collect(),
+                note,
             },
-            files
-                .iter()
-                .map(|(path, sha)| SeenFile {
-                    path: path.to_string(),
-                    sha: sha.to_string(),
-                })
-                .collect(),
-            note,
         )
     }
 
@@ -1388,6 +1496,61 @@ mod tests {
             3,
             "the agent reads each of them"
         );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn a_second_press_is_the_same_round_only_while_that_round_is_the_latest() {
+        let dir = scratch("second-press");
+        let adr = [("adr/001.md", "a1")];
+        let yes = decide(&dir, 1, "adr", Decision::Approve, &adr, "").unwrap();
+        assert!(
+            repeats(
+                &load(&dir).unwrap(),
+                Some((1, 0)),
+                Decision::Approve,
+                &["adr/001.md"],
+                ""
+            )
+            .is_some()
+        );
+        decide(&dir, 2, "adr", Decision::SendBack, &adr, "Say why.").unwrap();
+        assert!(
+            repeats(
+                &load(&dir).unwrap(),
+                Some((1, 0)),
+                Decision::Approve,
+                &["adr/001.md"],
+                ""
+            )
+            .is_none()
+        );
+        let again = decide(&dir, 1, "adr", Decision::Approve, &adr, "").unwrap();
+        assert_ne!(
+            again, yes,
+            "an earlier yes is no answer to a later send-back"
+        );
+        // Nor is a round from before the question was asked.
+        assert!(
+            repeats(
+                &load(&dir).unwrap(),
+                Some((1, i64::MAX)),
+                Decision::Approve,
+                &["adr/001.md"],
+                ""
+            )
+            .is_none()
+        );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn a_reopen_that_was_written_already_is_one_round() {
+        let dir = scratch("reopen-twice");
+        send_verdict(&dir, "sam", "abc", "s", "approve", "").unwrap();
+        let one = send_reopen(&dir, "sam", "abc", "s", "").unwrap();
+        assert_eq!(send_reopen(&dir, "sam", "abc", "s", "").unwrap(), one);
+        assert_ne!(send_reopen(&dir, "sam", "abc", "s", "Wait.").unwrap(), one);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

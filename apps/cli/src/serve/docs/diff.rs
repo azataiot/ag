@@ -82,7 +82,7 @@ struct RevResponse {
     open: usize,
     sent: bool,
     round_count: usize,
-    // The open approval requests, by number.
+    // The open approval requests, each with what it asks.
     asks: String,
 }
 
@@ -103,7 +103,7 @@ fn serve_rev(app: &App, viewer: &Viewer, scope: Scope, name: &str) -> Response {
     let loaded = comments::load(&found.comments_dir()).unwrap_or_default();
     let open = loaded.threads.iter().filter(|t| t.is_open()).count();
     let sent = ag_core::review::is_sent(&found, &loaded);
-    let asks = match super::requests::open_ids(app, viewer, scope, &found.name) {
+    let asks = match super::requests::open_now(app, viewer, scope, &found, &loaded) {
         Ok(asks) => asks,
         Err(e) => return app.fail_error(&e),
     };

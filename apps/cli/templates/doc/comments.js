@@ -128,24 +128,45 @@ export function initComments(doc, deps) {
     });
   }
 
-  // The hash of each file as this page showed it first. A yes is for what is
-  // on screen, so a card that is patched in later keeps these, and the server
-  // refuses it when the file is another by now.
+  // The hash of each file and the question of each card, as this page showed
+  // them when it opened. A yes is for what is on screen. So a card that is
+  // patched in later keeps these, and it offers no answer when it is about
+  // another text, a file that this page never showed or another question.
   var shown = new Map([["index.md", doc.dataset.subject]]);
+  var questions = new Map();
   var fileView = document.querySelector(".file-preview");
   if (fileView && fileView.dataset.sha) shown.set(fileView.dataset.file, fileView.dataset.sha);
 
-  function holdShown() {
+  function holdShown(opening) {
     document.querySelectorAll("#a3t_requests [data-request]").forEach(function (ask) {
+      var key = ask.dataset.request, behind = false;
       var seen = Array.from(ask.querySelectorAll("[data-path]")).map(function (file) {
         var path = file.dataset.path;
-        if (!shown.has(path)) shown.set(path, file.dataset.sha);
-        if (shown.get(path) !== file.dataset.sha) onRevStale();
-        return shown.get(path);
+        if (opening && !shown.has(path)) shown.set(path, file.dataset.sha);
+        if (shown.get(path) !== file.dataset.sha) behind = true;
+        return shown.get(path) || "";
       }).join(" ");
-      document.querySelectorAll("[data-seen]").forEach(function (input) {
-        if (input.dataset.seen === ask.dataset.request) input.value = seen;
+      var forms = Array.from(document.querySelectorAll("[data-seen]")).filter(function (input) {
+        return input.dataset.seen === key;
+      }).map(function (input) { return input.form; });
+      if (!forms.length) return;
+      // A browser can fill in what a field held before a reload.
+      var asked = forms[0].elements.asked.defaultValue;
+      if (!questions.has(key) && !behind) questions.set(key, asked);
+      if (questions.get(key) !== asked) behind = true;
+      forms.forEach(function (form) {
+        form.elements.seen.value = seen;
+        form.elements.asked.value = questions.get(key) || "";
+        if (!behind) return;
+        form.querySelectorAll("[value=approve]").forEach(function (button) { button.remove(); });
+        form.querySelectorAll("[value=send_back]").forEach(function (button) { button.disabled = true; });
       });
+      if (!behind) return;
+      var why = document.createElement("p");
+      why.className = "ask-blocked";
+      why.textContent = "This changed after you opened the page. Reload the page to answer it.";
+      ask.querySelector("form").before(why);
+      onRevStale();
     });
   }
 
@@ -425,7 +446,7 @@ export function initComments(doc, deps) {
   }
 
   wireHideResolved();
-  holdShown();
+  holdShown(true);
 
   // An answer is given once. A second press while the first is on its way
   // would show its refusal in place of the page.

@@ -758,21 +758,37 @@ fn put_doc(
         eprintln!("ag: {name}: {why}; written without that check");
     }
     let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
-    let text = tags::checked_doc_text(app, &viewer, project, name, &input.text)?;
-    if by_agent(&viewer) {
-        match docs::find(&app.home, scope_of(project), name) {
-            Ok(doc) => docs::check_reopen(name, Some(&docs::read(&doc)?), &text)?,
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+    let mut text = tags::checked_doc_text(app, &viewer, project, name, &input.text)?;
+    let base = base_of(input.base.as_deref());
+    let mut asks = None;
+    let mut withdraws = false;
+    let mut before = String::new();
+    match docs::find(&app.home, scope_of(project), name) {
+        Ok(doc) => {
+            let now = docs::read(&doc)?;
+            before = status_of(&now);
+            if by_agent(&viewer) {
+                if before == "approved" && status_of(&text) == "awaiting_approval" {
+                    asks = doc_requests::asks_anew(app, &viewer, project, &doc, &text)?;
+                }
+                if asks.is_some() {
+                    text = docs::with_state(&text, Some("approved"), None)?;
+                }
+                docs::check_reopen(name, Some(&now), &text)?;
+            } else {
+                withdraws = takes_back(&now, &text);
+                // The round goes first, so a write that `put` refuses must
+                // not get that far.
+                if withdraws && base.allows(&now) {
+                    docs::check_status(name, &text, Some(&now))?;
+                    doc_requests::withdraw_text(app, &viewer, project, &doc, "")?;
+                }
+            }
         }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
     }
-    let put = docs::put(
-        &app.home,
-        scope_of(project),
-        name,
-        &text,
-        base_of(input.base.as_deref()),
-    )?;
+    let put = docs::put(&app.home, scope_of(project), name, &text, base)?;
     if put.changed {
         let action = if put.created {
             "doc.create"
@@ -781,7 +797,13 @@ fn put_doc(
         };
         app.wrote(&viewer, action, &put.doc.path);
     }
-    doc_requests::follow_status(app, &viewer, project, &put.doc);
+    if withdraws || !by_agent(&viewer) && goes_back(&text) {
+        doc_requests::end_withdrawal(app, &viewer, project, &put.doc)?;
+    }
+    match asks {
+        Some(queue) => doc_requests::ask_anew(app, &viewer, project, &queue, name)?,
+        None => doc_requests::follow_status(app, &viewer, project, &put.doc, &before),
+    }
     Ok(DocWritten {
         revision: put.revision,
         created: put.created,
@@ -934,6 +956,21 @@ fn by_agent(viewer: &Viewer) -> bool {
     viewer.0.as_ref().is_some_and(|actor| actor.agent.is_some())
 }
 
+fn status_of(text: &str) -> String {
+    docs::frontmatter(text).remove("status").unwrap_or_default()
+}
+
+// Whether this text has a status that no approval of it goes with.
+fn goes_back(text: &str) -> bool {
+    let status = status_of(text);
+    ["", "declined"].contains(&status.as_str()) || docs::BEFORE_DECISION.contains(&&*status)
+}
+
+// Whether the owner takes the approval back with this write of the text.
+fn takes_back(before: &str, after: &str) -> bool {
+    status_of(before) == "approved" && goes_back(after)
+}
+
 // Sets one doc's `status:`, its `work:` or both, and nothing else. Only the
 // owner's Approve in the web view makes a doc approved, so `approved` is
 // taken only while an approval of the doc's text now holds. An agent does
@@ -963,6 +1000,11 @@ pub(super) fn reopen_doc(
     let doc =
         docs::find(&app.home, scope_of(project), name).map_err(|e| docs::rules_not_doc(name, e))?;
     if doc.meta.get("status").map(String::as_str) != Some("approved") {
+        let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        // The end of a reopen that stopped before it.
+        if doc_requests::end_withdrawal(app, &viewer, project, &doc)? {
+            return Ok(state_written(&docs::read(&doc)?, false));
+        }
         return Err(ag_core::Error::invalid(format!(
             "{name} is not approved: only an approved doc is reopened"
         )));
@@ -993,13 +1035,23 @@ fn write_state(
     let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
     let doc = docs::find(&app.home, scope, name).map_err(|e| docs::rules_not_doc(name, e))?;
     let text = docs::read(&doc)?;
-    let updated = docs::with_state(&text, status, work)?;
+    let before = status_of(&text);
+    let asks = if by_agent(&viewer) && before == "approved" && status == Some("awaiting_approval") {
+        doc_requests::asks_anew(app, &viewer, project, &doc, &text)?
+    } else {
+        None
+    };
+    // The question is the request, and the status line stays.
+    let status = status.filter(|_| asks.is_none());
+    let updated = if asks.is_some() && work.is_none() {
+        text.clone()
+    } else {
+        docs::with_state(&text, status, work)?
+    };
     if by_agent(&viewer) {
         docs::check_reopen(name, Some(&text), &updated)?;
     }
-    if status == Some("approved")
-        && docs::frontmatter(&text).get("status").map(String::as_str) != Some("approved")
-    {
+    if status == Some("approved") && before != "approved" {
         let loaded = ag_core::comments::load(&doc.comments_dir())?;
         if !ag_core::review::approval_holds(&doc, &loaded) {
             return Err(ag_core::Error::permission(format!(
@@ -1007,32 +1059,34 @@ fn write_state(
             )));
         }
     }
-    let reopened = !by_agent(&viewer)
-        && docs::frontmatter(&text).get("status").map(String::as_str) == Some("approved")
-        && docs::frontmatter(&updated)
-            .get("status")
-            .is_some_and(|now| docs::BEFORE_DECISION.contains(&now.as_str()));
+    let by_person = !by_agent(&viewer);
+    if by_person && takes_back(&text, &updated) {
+        doc_requests::withdraw_text(app, &viewer, project, &doc, note)?;
+    }
     let revision = docs::revision(&text);
     let put = docs::put(&app.home, scope, name, &updated, Base::Revision(&revision))?;
     if put.changed {
         app.wrote(&viewer, "doc.state", &put.doc.path);
     }
-    if reopened {
-        // The status line alone is text: the round is what takes the
-        // approval back, so an agent cannot set `approved` again.
-        doc_requests::reopened(app, &viewer, &put.doc, note)?;
+    if by_person && status.is_some() && goes_back(&updated) {
+        doc_requests::end_withdrawal(app, &viewer, project, &put.doc)?;
     }
-    if status.is_some() {
-        doc_requests::follow_status(app, &viewer, project, &put.doc);
+    match asks {
+        Some(queue) => doc_requests::ask_anew(app, &viewer, project, &queue, name)?,
+        None => doc_requests::follow_status(app, &viewer, project, &put.doc, &before),
     }
-    let meta = docs::frontmatter(&updated);
+    Ok(state_written(&updated, put.changed))
+}
+
+fn state_written(text: &str, changed: bool) -> StateWritten {
+    let meta = docs::frontmatter(text);
     let field = |k: &str| meta.get(k).cloned().unwrap_or_default();
-    Ok(StateWritten {
+    StateWritten {
         status: field("status"),
         work: field("work"),
-        revision: put.revision,
-        changed: put.changed,
-    })
+        revision: docs::revision(text),
+        changed,
+    }
 }
 
 #[derive(Deserialize)]

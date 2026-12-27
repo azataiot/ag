@@ -5,12 +5,12 @@
 
 use super::href_path;
 use crate::serve::api::approvals::{may_see, with_db};
-use crate::serve::api::doc_requests::GONE;
+use crate::serve::api::doc_requests::{GONE, question_of, text_label};
 use crate::serve::inspector::FilePreview;
 use crate::serve::{App, Viewer, approvals};
 use crate::view::{self, Ago, Who};
 use ag_core::comments::Loaded;
-use ag_core::docs::{self, Doc, INDEX, Scope};
+use ag_core::docs::{self, Doc, HiddenLine, INDEX, Scope};
 use ag_core::review::{self, FileState};
 use ag_core::server::db::{ApprovalFilter, ApprovalKind, DocRequest, Level};
 use ag_core::{ErrorKind, Result};
@@ -22,6 +22,8 @@ pub(super) struct Card {
     pub(super) key: String,
     // The number in the form, empty for the status.
     pub(super) request: String,
+    // What it asks, as `question_of` names it.
+    pub(super) asked: String,
     pub(super) label: String,
     pub(super) question: String,
     pub(super) asked_by: Option<Who>,
@@ -43,6 +45,8 @@ pub(super) struct CardFile {
     pub(super) href: String,
     pub(super) sha: String,
     pub(super) changed: bool,
+    // The lines that a yes covers and the page does not show.
+    pub(super) hidden: Vec<HiddenLine>,
 }
 
 impl Card {
@@ -96,7 +100,8 @@ pub(super) struct Asks {
     pub(super) cards: Vec<Card>,
     // The open requests that this viewer may answer, on this page or not.
     pub(super) ways: Vec<Way>,
-    // The numbers of the open requests, so a page can tell that one came.
+    // The open requests, each with what it asks, so a page can tell that one
+    // came or changed.
     pub(super) open: String,
     pub(super) marks: BTreeMap<String, Mark>,
     pub(super) take_back: Option<TakeBack>,
@@ -129,6 +134,9 @@ pub(super) struct Page<'a> {
     pub(super) loaded: &'a Loaded,
     // The hash of the doc's text that this page shows.
     pub(super) subject: &'a str,
+    // That text, and its body as the page renders it, before its questions.
+    pub(super) text: &'a str,
+    pub(super) html: &'a str,
     pub(super) preview: Option<&'a FilePreview>,
     // Whether the status alone asks for the doc's text, when no request does.
     pub(super) waits: bool,
@@ -140,21 +148,30 @@ struct Found {
     may_answer: bool,
 }
 
-pub(super) fn open_ids(app: &App, viewer: &Viewer, scope: Scope, name: &str) -> Result<String> {
+// The open requests of a doc, as `Asks::open` holds them.
+pub(super) fn open_now(
+    app: &App,
+    viewer: &Viewer,
+    scope: Scope,
+    doc: &Doc,
+    loaded: &Loaded,
+) -> Result<String> {
     let found = with_db(app, |db| {
         let mut open = Vec::new();
-        for request in db.doc_requests(project_of(scope), name)? {
+        for request in db.doc_requests(project_of(scope), &doc.name)? {
             if request.is_open() && may_see(db, viewer.0.as_ref(), &db.approval(request.id)?) {
-                open.push(request.id);
+                open.push(request);
             }
         }
         Ok(open)
     })?;
-    Ok(ids(found.into_iter()))
+    Ok(named(doc, loaded, found.iter()))
 }
 
-fn ids(all: impl Iterator<Item = i64>) -> String {
-    let all: Vec<String> = all.map(|id| id.to_string()).collect();
+fn named<'a>(doc: &Doc, loaded: &Loaded, open: impl Iterator<Item = &'a DocRequest>) -> String {
+    let all: Vec<String> = open
+        .map(|r| format!("{}:{}", r.id, question_of(loaded, doc, Some(r))))
+        .collect();
     all.join(" ")
 }
 
@@ -178,12 +195,11 @@ pub(super) fn of_page(app: &App, viewer: &Viewer, page: &Page) -> Result<Asks> {
     let mut asks = Asks::default();
     let shown_file = page.preview.map(|f| f.path.as_str());
 
-    let decided = shown_file.and_then(|path| {
-        let state = review::file_state(page.doc, page.loaded, path);
-        matches!(state, FileState::Approved | FileState::Edited)
-            .then(|| review::decided_by(page.loaded, path))
-            .flatten()
-    });
+    // An approval that this page can take back, or whose end is not written.
+    let decided = |request: &DocRequest| {
+        request.outcome() == "approved"
+            && shown_file.is_some_and(|path| review::answered_by(page.loaded, path, request))
+    };
     // A question that this viewer does not see still asks for the text, so
     // the status asks for nothing more.
     let (found, text_asked, back) = with_db(app, |db| {
@@ -191,7 +207,7 @@ pub(super) fn of_page(app: &App, viewer: &Viewer, page: &Page) -> Result<Asks> {
         for request in db.doc_requests(project, &page.doc.name)? {
             let may_answer = by.is_some_and(|by| db.check_may_answer(by, request.id).is_ok());
             if !request.is_open() {
-                if may_answer && Some(request.id) == decided && request.outcome() == "approved" {
+                if may_answer && decided(&request) {
                     back = Some(request);
                 }
                 continue;
@@ -221,12 +237,12 @@ pub(super) fn of_page(app: &App, viewer: &Viewer, page: &Page) -> Result<Asks> {
             .files
             .iter()
             .map(|f| f.path.as_str())
-            .filter(|p| review::decided_by(page.loaded, p) == Some(request.id))
+            .filter(|p| review::answered_by(page.loaded, p, &request))
             .collect::<Vec<_>>()
             .join(", "),
     });
 
-    asks.open = ids(found.iter().map(|f| f.request.id));
+    asks.open = named(page.doc, page.loaded, found.iter().map(|f| &f.request));
     let mut add = |card: Card| {
         let here = shown_file.is_none_or(|path| card.files.iter().any(|f| f.path == path));
         if card.may_answer {
@@ -242,10 +258,11 @@ pub(super) fn of_page(app: &App, viewer: &Viewer, page: &Page) -> Result<Asks> {
     };
     let view = shown_file.unwrap_or("").to_string();
     if page.waits && !text_asked {
-        let label = page.doc.meta.get("type").map_or("doc", String::as_str);
+        let label = text_label(page.doc);
         add(Card {
             key: "text".to_string(),
             request: String::new(),
+            asked: question_of(page.loaded, page.doc, None),
             question: format!("Do you approve this {label}?"),
             label: label.to_string(),
             asked_by: None,
@@ -269,6 +286,7 @@ pub(super) fn of_page(app: &App, viewer: &Viewer, page: &Page) -> Result<Asks> {
         add(Card {
             key: request.id.to_string(),
             request: request.id.to_string(),
+            asked: question_of(page.loaded, page.doc, Some(&request)),
             question: request.question(),
             asked_by: Some(asker),
             when: Some(view::ago(now, request.created_at)),
@@ -302,6 +320,7 @@ fn text_of(page: &Page, doc_url: &str, changed: bool) -> CardFile {
         href: doc_url.to_string(),
         sha: page.subject.to_string(),
         changed,
+        hidden: docs::hidden_in_doc(page.text, page.html),
     }
 }
 
@@ -336,13 +355,7 @@ fn files_of(
                     file.path
                 ));
             }
-            Some(shown) if !shown.is_whole() => {
-                blocked = Some(format!(
-                    "{} does not show in full on its page, so it cannot be approved here.",
-                    file.path
-                ));
-            }
-            Some(_) => {}
+            Some(shown) => blocked = shown.no_approval().or(blocked),
         }
         let sha = match shown {
             None => GONE.to_string(),
@@ -355,6 +368,7 @@ fn files_of(
             name: file.path.clone(),
             href: format!("{doc_url}/preview/{}", href_path(&file.path)),
             changed: sha != file.asked,
+            hidden: shown.map_or_else(Vec::new, |shown| shown.hidden.clone()),
             path: file.path.clone(),
             sha,
         });

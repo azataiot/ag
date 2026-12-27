@@ -1,15 +1,16 @@
 // Approval requests on docs: what an agent asks a person to approve in a doc,
 // and what the person answers on the doc's page. A yes is for the bytes of
 // each named file that the page showed. The server compares their hashes
-// under the write turn, writes the answer as a round of the doc, and settles
-// the request after it, so an answer that stopped between the two is
-// completed by a second press.
+// under the write turn. Each answer and each withdrawal is written in one
+// order: the round of the doc, which alone says what holds, then the status
+// line, then the row of the request. So a stop in between never leaves a yes
+// that the person took back, and a second press ends what is left.
 
 use super::approvals::with_db;
 use super::{WRITE_TURN, scope_of};
 use crate::serve::inspector::FilePreview;
 use crate::serve::{App, Viewer};
-use ag_core::comments::{self, Decision, RequestAnswer, SeenFile};
+use ag_core::comments::{self, Decision, GivenAnswer, Loaded, RequestAnswer, SeenFile};
 use ag_core::docs::{self, Base, Doc, INDEX, Scope};
 use ag_core::remote::{DocAsk, Requests};
 use ag_core::review::{FileState, RequestNow};
@@ -24,6 +25,8 @@ pub(in crate::serve) struct Answer<'a> {
     pub(in crate::serve) note: &'a str,
     // The hash of each file as the page showed it, in the request's order.
     pub(in crate::serve) seen: Vec<&'a str>,
+    // What the card asked, as `question_key` names it.
+    pub(in crate::serve) asked: &'a str,
 }
 
 // What a page has in place of the hash of a file that is gone. Such a file is
@@ -88,6 +91,11 @@ fn ask_in_turn(
             "{name} is {status}, so there is nothing to approve in it"
         )));
     }
+    if doc.meta.get("work").map(String::as_str) == Some("dropped") {
+        return Err(Error::conflict(format!(
+            "the work of {name} is dropped, so there is nothing to approve in it"
+        )));
+    }
     let paths = if ask.files.is_empty() {
         vec![INDEX.to_string()]
     } else {
@@ -143,11 +151,19 @@ const CLOSED: [&str; 2] = ["declined", "superseded"];
 
 // What a new status line does to the questions of a doc. An agent that sets
 // `awaiting_approval` asks for the doc's own text, as it did before there
-// were requests, and a doc that is declined or replaced asks nothing more.
-// The caller holds the write turn. The text is written already, so a failure
-// here stays in the log: the status alone still gives the page its Approve.
-pub(super) fn follow_status(app: &App, viewer: &Viewer, project: Option<&str>, doc: &Doc) {
-    if let Err(e) = try_follow_status(app, viewer, project, doc) {
+// were requests. A doc that goes back from there to discussion asks for its
+// text no more, and one that is declined, replaced or dropped asks nothing.
+// `before` is the status that the write replaced. The caller holds the write
+// turn. The text is written already, so a failure here stays in the log: the
+// status alone still gives the page its Approve.
+pub(super) fn follow_status(
+    app: &App,
+    viewer: &Viewer,
+    project: Option<&str>,
+    doc: &Doc,
+    before: &str,
+) {
+    if let Err(e) = try_follow_status(app, viewer, project, doc, before) {
         eprintln!(
             "ag: the requests of {} do not follow its status: {e}",
             doc.name
@@ -155,34 +171,118 @@ pub(super) fn follow_status(app: &App, viewer: &Viewer, project: Option<&str>, d
     }
 }
 
-fn try_follow_status(app: &App, viewer: &Viewer, project: Option<&str>, doc: &Doc) -> Result<()> {
+fn try_follow_status(
+    app: &App,
+    viewer: &Viewer,
+    project: Option<&str>,
+    doc: &Doc,
+    before: &str,
+) -> Result<()> {
     let Some(actor) = &viewer.0 else {
         return Ok(());
     };
-    let text = docs::read(doc)?;
-    let status = docs::frontmatter(&text)
-        .remove("status")
-        .unwrap_or_default();
-    if CLOSED.contains(&status.as_str()) {
+    let meta = docs::frontmatter(&docs::read(doc)?);
+    let status = meta.get("status").map_or("", String::as_str);
+    let ends = if CLOSED.contains(&status) {
+        Some((format!("the doc became {status}"), false))
+    } else if meta.get("work").map(String::as_str) == Some("dropped") {
+        Some(("the work was dropped".to_string(), false))
+    } else if before == "awaiting_approval" && ["draft", "in_discussion"].contains(&status) {
+        Some((format!("the doc went back to {status}"), true))
+    } else {
+        None
+    };
+    if let Some((why, of_text)) = ends {
         return with_db(app, |db| {
             for request in db.doc_requests(project, &doc.name)? {
-                if request.is_open() {
-                    db.close_doc_request(actor, &request, &format!("the doc became {status}"))?;
+                if request.is_open() && (!of_text || request.names(INDEX)) {
+                    db.close_doc_request(actor, &request, &why)?;
                 }
             }
             Ok(())
         });
     }
-    let Some(session) = actor.session_id() else {
-        return Ok(());
-    };
-    if status != "awaiting_approval" || asks_for_text(app, project, &doc.name)? {
-        return Ok(());
-    }
-    if let Some(queue) = queue_of(app, session, project)? {
-        ask_in_turn(app, actor, project, &queue, &doc.name, &DocAsk::default())?;
+    if status == "awaiting_approval"
+        && let Some(queue) = queue_to_ask(app, viewer, project)?
+    {
+        ask_for_text(app, actor, project, &queue, &doc.name)?;
     }
     Ok(())
+}
+
+// The queue for a question of this caller, when it is an agent session that
+// has one.
+fn queue_to_ask(app: &App, viewer: &Viewer, project: Option<&str>) -> Result<Option<String>> {
+    match viewer.0.as_ref().and_then(Actor::session_id) {
+        Some(session) => queue_of(app, session, project),
+        None => Ok(None),
+    }
+}
+
+// Asks for the doc's own text, unless an open question does. The caller holds
+// the write turn.
+fn ask_for_text(
+    app: &App,
+    actor: &Actor,
+    project: Option<&str>,
+    queue: &str,
+    name: &str,
+) -> Result<()> {
+    if !asks_for_text(app, project, name)? {
+        ask_in_turn(app, actor, project, queue, name, &DocAsk::default())?;
+    }
+    Ok(())
+}
+
+// An agent that sets `awaiting_approval` on an approved doc whose text the
+// approval does not cover asks for that text, and the status line stays
+// `approved`. This gives the queue of that question, before the write.
+pub(super) fn asks_anew(
+    app: &App,
+    viewer: &Viewer,
+    project: Option<&str>,
+    doc: &Doc,
+    text: &str,
+) -> Result<Option<String>> {
+    let loaded = comments::load(&doc.comments_dir())?;
+    if review::approval_covers(&loaded, text) {
+        return Ok(None);
+    }
+    queue_to_ask(app, viewer, project)
+}
+
+pub(super) fn ask_anew(
+    app: &App,
+    viewer: &Viewer,
+    project: Option<&str>,
+    queue: &str,
+    name: &str,
+) -> Result<()> {
+    match &viewer.0 {
+        Some(actor) => ask_for_text(app, actor, project, queue, name),
+        None => Ok(()),
+    }
+}
+
+// An `ag` from before requests waits for an approval and cannot ask for one,
+// so its wait on an approved doc with another text asks. The wait goes on
+// when this fails, so that stays in the log.
+pub(super) fn ask_by_wait(app: &App, viewer: &Viewer, project: Option<&str>, name: &str) {
+    let ask = || {
+        let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let doc = docs::find(&app.home, scope_of(project), name)?;
+        let loaded = comments::load(&doc.comments_dir())?;
+        if doc.meta.get("status").map(String::as_str) == Some("approved")
+            && review::approval_is_stale(&doc, &loaded)
+            && let Some(queue) = queue_to_ask(app, viewer, project)?
+        {
+            ask_anew(app, viewer, project, &queue, name)?;
+        }
+        Ok::<_, Error>(())
+    };
+    if let Err(e) = ask() {
+        eprintln!("ag: no request for the text of {name}: {e}");
+    }
 }
 
 fn label_of(doc: &Doc, paths: &[String]) -> String {
@@ -197,25 +297,29 @@ fn label_of(doc: &Doc, paths: &[String]) -> String {
 }
 
 // Takes a question back, from an agent or a person. The doc is no longer
-// ready for a decision when it was about the doc's own text.
+// ready for a decision when it was about the doc's own text. The row ends
+// last, so a second call ends what a stop left.
 pub(super) fn take_back(app: &App, actor: &Actor, request: &DocRequest) -> Result<()> {
     let scope = request.scope();
     let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
-    with_db(app, |db| db.take_back_doc_request(actor, request.id))?;
-    if !request.names(INDEX) {
-        return Ok(());
-    }
+    let request = with_db(app, |db| db.check_may_take_back(actor, request.id))?;
     let doc = match docs::find(&app.home, scope, &request.doc) {
-        Ok(doc) => doc,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Ok(doc) => Some(doc),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    let project = (!request.user).then_some(request.project.as_str());
-    let waits = doc.meta.get("status").map(String::as_str) == Some("awaiting_approval");
-    if waits && !asks_for_text(app, project, &doc.name)? {
-        let viewer = Viewer(Some(actor.clone()));
-        move_status(app, &viewer, scope, &doc, "in_discussion")?;
+    if let Some(doc) = doc.filter(|_| request.names(INDEX)) {
+        let project = (!request.user).then_some(request.project.as_str());
+        let others = with_db(app, |db| db.doc_requests(project, &doc.name))?
+            .iter()
+            .any(|r| r.id != request.id && r.is_open() && r.names(INDEX));
+        let waits = doc.meta.get("status").map(String::as_str) == Some("awaiting_approval");
+        if waits && !others {
+            let viewer = Viewer(Some(actor.clone()));
+            move_status(app, &viewer, scope, &doc, "in_discussion")?;
+        }
     }
+    with_db(app, |db| db.take_back_doc_request(actor, request.id))?;
     Ok(())
 }
 
@@ -314,10 +418,13 @@ pub(in crate::serve) fn answer(
                 "name the request whose approval to withdraw",
             ));
         };
-        let files = withdraw(app, viewer, actor, &doc, &request, answer.note)?;
+        let files = write_withdrawal(app, viewer, &doc, &request, answer.note)?;
         if files.iter().any(|f| f.path == INDEX) {
             move_status(app, viewer, scope, &doc, "in_discussion")?;
         }
+        with_db(app, |db| {
+            db.withdraw_doc_approval(actor, request.id, Some(answer.note))
+        })?;
         return Ok(());
     }
     if answer.decision == Decision::SendBack && answer.note.trim().is_empty() {
@@ -341,6 +448,8 @@ pub(in crate::serve) fn answer(
             vec![INDEX]
         }
     };
+    let dir = doc.comments_dir();
+    check_question(&comments::load(&dir)?, &doc, request.as_ref(), answer)?;
     if answer.seen.len() != paths.len() {
         return Err(Error::conflict(
             "this page does not name each file of the request: reload it",
@@ -354,18 +463,22 @@ pub(in crate::serve) fn answer(
             }
             found => found?,
         };
-        if sha != *seen {
-            return Err(Error::conflict(format!(
+        let changed = || {
+            Error::conflict(format!(
                 "{path} changed since this page was opened: reload it and read the new text before you answer"
-            )));
+            ))
+        };
+        if sha != *seen {
+            return Err(changed());
         }
-        if answer.decision == Decision::Approve
-            && path != INDEX
-            && !FilePreview::read(&doc, path, &scope)?.is_whole()
-        {
-            return Err(Error::conflict(format!(
-                "{path} does not show in full on its page, so it cannot be approved there"
-            )));
+        if answer.decision == Decision::Approve && path != INDEX {
+            let shown = FilePreview::read(&doc, path, &scope)?;
+            if let Some(why) = shown.no_approval() {
+                return Err(Error::conflict(why));
+            }
+            if shown.sha.as_ref() != Some(&sha) {
+                return Err(changed());
+            }
         }
         files.push(SeenFile {
             path: path.to_string(),
@@ -373,7 +486,6 @@ pub(in crate::serve) fn answer(
         });
     }
     let yes = answer.decision == Decision::Approve;
-    let dir = doc.comments_dir();
     let blob = docs::blob(&doc)?;
     let subject = docs::file_hash(&doc, INDEX)?;
     let on_doc = files.iter().any(|f| f.path == INDEX);
@@ -387,13 +499,16 @@ pub(in crate::serve) fn answer(
             &app.author(viewer),
             &blob,
             &subject,
-            RequestAnswer {
-                id: request.id,
-                label: request.label.clone(),
-                decision: answer.decision,
+            GivenAnswer {
+                request: RequestAnswer {
+                    id: request.id,
+                    label: request.label.clone(),
+                    decision: answer.decision,
+                },
+                asked_at: request.created_at,
+                files,
+                note: answer.note,
             },
-            files,
-            answer.note,
         )?,
         None => comments::send_verdict(
             &dir,
@@ -414,7 +529,74 @@ pub(in crate::serve) fn answer(
             db.settle_doc_request(actor, request.id, yes, Some(answer.note), &hashes)
         })?;
     }
+    if on_doc && !yes {
+        let before = doc.meta.get("status").map_or("", String::as_str);
+        follow_status(app, viewer, project, &doc, before);
+    }
     Ok(())
+}
+
+// Names what a card asks, for a request or for the status alone. The page,
+// its poll for changes and the answer all use this one.
+pub(in crate::serve) fn question_of(
+    loaded: &Loaded,
+    doc: &Doc,
+    request: Option<&DocRequest>,
+) -> String {
+    match request {
+        Some(r) => {
+            let paths: Vec<&str> = r.files.iter().map(|f| f.path.as_str()).collect();
+            review::question_key(loaded, &r.label, &r.why, &paths)
+        }
+        None => review::question_key(loaded, text_label(doc), "", &[INDEX]),
+    }
+}
+
+// What the doc's own text is called when only its status asks for it.
+pub(in crate::serve) fn text_label(doc: &Doc) -> &str {
+    doc.meta.get("type").map_or("doc", String::as_str)
+}
+
+// An answer is for the question on the card that the person saw, with the
+// decisions that stood then. Asking again keeps the number of a request.
+fn check_question(
+    loaded: &Loaded,
+    doc: &Doc,
+    request: Option<&DocRequest>,
+    answer: &Answer,
+) -> Result<()> {
+    let is_it = |loaded: &Loaded| question_of(loaded, doc, request) == answer.asked;
+    if is_it(loaded) {
+        return Ok(());
+    }
+    let paths: Vec<&str> = match request {
+        Some(r) => r.files.iter().map(|f| f.path.as_str()).collect(),
+        None => vec![INDEX],
+    };
+    let mut before = Loaded {
+        rounds: loaded.rounds.clone(),
+        ..Loaded::default()
+    };
+    // This very answer, from a press that stopped before the end.
+    let of = request.map(|r| (r.id, r.created_at));
+    if let Some(own) = comments::repeats(loaded, of, answer.decision, &paths, answer.note) {
+        before.rounds.retain(|r| r.id != own.id);
+        if is_it(&before) {
+            return Ok(());
+        }
+    }
+    before.rounds.clone_from(&loaded.rounds);
+    while before.rounds.pop().is_some() {
+        if is_it(&before) {
+            return Err(Error::conflict(format!(
+                "a later answer on {} came after this page was opened: reload it and read that answer first",
+                paths.join(", ")
+            )));
+        }
+    }
+    Err(Error::conflict(
+        "the question changed since this page was opened: reload it and read what the agent asks now",
+    ))
 }
 
 // A doc from before requests, or one whose status a person set, asks for its
@@ -437,13 +619,12 @@ fn check_status_asks(app: &App, project: Option<&str>, doc: &Doc) -> Result<()> 
     Ok(())
 }
 
-// Takes back the yes on a request, for the files that no later answer
-// decided on: a round for the agents, then the row. The caller holds the
-// write turn, and moves the doc's status.
-fn withdraw(
+// Writes the round that takes back the yes on a request, for the files that
+// no later answer decided on. The caller holds the write turn, moves the
+// doc's status after it and ends the row last.
+fn write_withdrawal(
     app: &App,
     viewer: &Viewer,
-    actor: &Actor,
     doc: &Doc,
     request: &DocRequest,
     note: &str,
@@ -460,7 +641,7 @@ fn withdraw(
     let files: Vec<SeenFile> = request
         .files
         .iter()
-        .filter(|f| review::decided_by(&loaded, &f.path) == Some(request.id))
+        .filter(|f| review::answered_by(&loaded, &f.path, request))
         .map(|f| SeenFile {
             path: f.path.clone(),
             sha: f.decided.clone().unwrap_or_else(|| f.asked.clone()),
@@ -477,37 +658,67 @@ fn withdraw(
         &app.author(viewer),
         &docs::blob(doc)?,
         &docs::file_hash(doc, INDEX)?,
-        RequestAnswer {
-            id: request.id,
-            label: request.label.clone(),
-            decision: Decision::Withdraw,
+        GivenAnswer {
+            request: RequestAnswer {
+                id: request.id,
+                label: request.label.clone(),
+                decision: Decision::Withdraw,
+            },
+            asked_at: request.created_at,
+            files: files.clone(),
+            note,
         },
-        files.clone(),
-        note,
     )?;
     app.wrote(viewer, "review.round", &dir);
-    with_db(app, |db| {
-        db.withdraw_doc_approval(actor, request.id, Some(note))
-    })?;
     Ok(files)
 }
 
-// The owner took an approved doc back to a status from before the decision:
-// the round that says so answers the request which the approval came from,
-// when there was one.
-pub(super) fn reopened(app: &App, viewer: &Viewer, doc: &Doc, note: &str) -> Result<()> {
+// The approved request whose answer is the latest decision on the doc's own
+// text. A round has only its number, which a database from a backup can give
+// to another question, so the row itself has to fit the round.
+fn yes_on_text(
+    app: &App,
+    actor: &Actor,
+    project: Option<&str>,
+    doc: &Doc,
+    loaded: &Loaded,
+) -> Result<Option<DocRequest>> {
+    let answer = comments::decision_on(loaded, INDEX).and_then(|(r, _)| r.request.as_ref());
+    let Some(id) = answer.map(|r| r.id) else {
+        return Ok(None);
+    };
+    let found = with_db(app, |db| {
+        db.check_may_answer(actor, id)?;
+        db.doc_request(id)
+    });
+    match found {
+        Ok(request) => Ok(Some(request).filter(|r| {
+            is_about(r, project, doc)
+                && r.outcome() == "approved"
+                && review::answered_by(loaded, INDEX, r)
+        })),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::Permission) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+// The owner takes an approved doc back to a status from before the decision,
+// or declines it. The status line is text that anyone can write, so the round
+// that takes the approval back comes before it, and an agent cannot set
+// `approved` again. It answers the request that the approval came from, when
+// there was one. `end_withdrawal` goes after the status line.
+pub(super) fn withdraw_text(
+    app: &App,
+    viewer: &Viewer,
+    project: Option<&str>,
+    doc: &Doc,
+    note: &str,
+) -> Result<()> {
     let actor = person(viewer)?;
     let dir = doc.comments_dir();
     let loaded = comments::load(&dir)?;
-    let from = review::decided_by(&loaded, INDEX).and_then(|id| {
-        with_db(app, |db| {
-            db.check_may_answer(actor, id)?;
-            db.doc_request(id)
-        })
-        .ok()
-    });
-    if let Some(request) = from.filter(|r| r.outcome() == "approved") {
-        withdraw(app, viewer, actor, doc, &request, note)?;
+    if let Some(request) = yes_on_text(app, actor, project, doc, &loaded)? {
+        write_withdrawal(app, viewer, doc, &request, note)?;
         return Ok(());
     }
     comments::send_reopen(
@@ -519,6 +730,28 @@ pub(super) fn reopened(app: &App, viewer: &Viewer, doc: &Doc, note: &str) -> Res
     )?;
     app.wrote(viewer, "review.round", &dir);
     Ok(())
+}
+
+// Ends the row of an approval of the doc's own text that a round took back,
+// and says whether there was one.
+pub(super) fn end_withdrawal(
+    app: &App,
+    viewer: &Viewer,
+    project: Option<&str>,
+    doc: &Doc,
+) -> Result<bool> {
+    let actor = person(viewer)?;
+    let loaded = comments::load(&doc.comments_dir())?;
+    let Some((round, Decision::Withdraw)) = comments::decision_on(&loaded, INDEX) else {
+        return Ok(false);
+    };
+    let Some(request) = yes_on_text(app, actor, project, doc, &loaded)? else {
+        return Ok(false);
+    };
+    with_db(app, |db| {
+        db.withdraw_doc_approval(actor, request.id, Some(round.own_note()))
+    })?;
+    Ok(true)
 }
 
 // Moves the status with an answer on the doc's own text. A status that is

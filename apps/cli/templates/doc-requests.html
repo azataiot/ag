@@ -16,10 +16,16 @@
 <li data-path="{{ f.path }}" data-sha="{{ f.sha }}"><a href="{{ f.href }}" dir="auto">{{ f.name }}</a>{% if f.changed %} <span class="badge attn">Changed since the agent asked</span>{% endif %}</li>
 {%- endfor %}
 </ul>
+{%- for f in card.files %}{% if !f.hidden.is_empty() %}
+<div class="ask-hidden">
+<p id="a3t_hidden-{{ card.key }}-{{ loop.index }}">Not visible in the page{% if card.files.len() > 1 %} of <span dir="auto">{{ f.name }}</span>{% endif %}:</p>
+<ol tabindex="0" aria-labelledby="a3t_hidden-{{ card.key }}-{{ loop.index }}">{% for line in f.hidden %}<li value="{{ line.number }}"><code dir="auto">{{ line.text }}</code></li>{% endfor %}</ol>
+</div>
+{%- endif %}{% endfor %}
 {%- if let Some(blocked) = card.blocked %}<p class="ask-blocked">{{ blocked }}</p>{% endif %}
 {%- if card.may_answer %}
 <form method="post" action="{{ decide_url }}" class="ask-answer">
-<input type="hidden" name="request" value="{{ card.request }}"><input type="hidden" name="seen" value="{{ card.seen() }}" data-seen="{{ card.key }}"><input type="hidden" name="view" value="{{ card.view }}">
+<input type="hidden" name="request" value="{{ card.request }}"><input type="hidden" name="seen" value="{{ card.seen() }}" data-seen="{{ card.key }}"><input type="hidden" name="asked" value="{{ card.asked }}"><input type="hidden" name="view" value="{{ card.view }}">
 {%- if card.may_approve() %}
 <button type="submit" class="is-yes" name="decision" value="approve" formnovalidate>Approve</button>
 {%- endif %}
@@ -41,5 +47,5 @@
 
 {# The yes on the text of this page, from its header. #}
 {% macro now(card, decide_url, class) %}
-<form method="post" action="{{ decide_url }}"{% if class == "mb-primary" %} class="mb-form"{% endif %}><input type="hidden" name="request" value="{{ card.request }}"><input type="hidden" name="seen" value="{{ card.seen() }}" data-seen="{{ card.key }}"><input type="hidden" name="view" value="{{ card.view }}"><button type="submit" class="{{ class }} is-approve" name="decision" value="approve">Approve {{ card.label }}</button></form>
+<form method="post" action="{{ decide_url }}"{% if class == "mb-primary" %} class="mb-form"{% endif %}><input type="hidden" name="request" value="{{ card.request }}"><input type="hidden" name="seen" value="{{ card.seen() }}" data-seen="{{ card.key }}"><input type="hidden" name="asked" value="{{ card.asked }}"><input type="hidden" name="view" value="{{ card.view }}"><button type="submit" class="{{ class }} is-approve" name="decision" value="approve">Approve {{ card.label }}</button></form>
 {% endmacro %}
