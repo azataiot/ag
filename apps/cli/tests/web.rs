@@ -3077,7 +3077,7 @@ fn the_owner_reopens_an_approved_doc_from_its_page() {
     let repo = s.repo("work-alpha", "[project]\nname = \"myapp\"\n");
     let path = home.join("projects/myapp/docs/plan-open/index.md");
 
-    // A doc in review has no Reopen.
+    // A doc in review has no approval to take back.
     let (_, page) = get(&server, "/p/myapp/docs/plan-open");
     assert!(!page.contains("/reopen"), "{page}");
 
@@ -3091,8 +3091,8 @@ fn the_owner_reopens_an_approved_doc_from_its_page() {
         303
     );
 
-    // Until the agent reads it, the header shows the sent status and Reopen
-    // side by side in one row, and the phone bar offers Reopen too.
+    // Until the agent reads it, the header shows the sent status and the way
+    // to take the approval back in one row, and so does the phone bar.
     let (_, page) = get(&server, "/p/myapp/docs/plan-open");
     let header = page
         .split("id=\"a3t_hdr-decision\"")
@@ -3117,11 +3117,15 @@ fn the_owner_reopens_an_approved_doc_from_its_page() {
     assert_ok(&approved);
     assert!(stdout(&approved).contains("verdict: approve"));
 
-    // The approved doc's page offers Reopen, and it works only from the
-    // site's own pages.
+    // The approved doc's page offers it in a menu, never as the main button,
+    // and it works only from the site's own pages.
     let (_, page) = get(&server, "/p/myapp/docs/plan-open");
     assert!(page.contains("/p/myapp/docs/plan-open/reopen"), "{page}");
-    assert!(page.contains(">Reopen</button>"), "{page}");
+    assert!(page.contains(">Withdraw approval</button>"), "{page}");
+    assert!(
+        !page.contains("class=\"dec-primary") && !page.contains("class=\"mb-primary"),
+        "{page}"
+    );
     assert_eq!(
         post_from(
             &server,
@@ -3154,12 +3158,12 @@ fn the_owner_reopens_an_approved_doc_from_its_page() {
         "{out}"
     );
 
-    // The owner does not wait on it: the page offers Approve again, and no
-    // Reopen.
+    // The owner does not wait on it: the page offers Approve again, and
+    // nothing to take back.
     let (_, page) = get(&server, "/p/myapp/docs/plan-open");
     assert!(!page.contains("Sent to agents</span>"), "{page}");
     assert!(page.contains(">Approve</button>"), "{page}");
-    assert!(!page.contains(">Reopen</button>"), "{page}");
+    assert!(!page.contains("Withdraw approval"), "{page}");
     assert_eq!(
         post(
             &server,
@@ -3170,6 +3174,187 @@ fn the_owner_reopens_an_approved_doc_from_its_page() {
     );
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("status: approved"), "{text}");
+}
+
+#[test]
+fn send_carries_answers_and_keeps_the_approval() {
+    let s = Sandbox::new();
+    let data = s.server_data();
+    let home = data.data.clone();
+    let text = "# Plan\n\n:::question key=store\nWhich store?\n- [ ] Files\n- [ ] Tables\n:::\n\n:::question key=region\nWhich region?\n- [ ] East\n- [ ] West\n:::";
+    doc(&home, "myapp", "plan-q", "plan", "awaiting_approval", text);
+    let server = on_server_for(&s, &data, "alpha");
+    let repo = s.repo("work-alpha", "[project]\nname = \"myapp\"\n");
+    let url = "/p/myapp/docs/plan-q";
+    let send = |verdict: &str| post(&server, &format!("{url}/send"), &[("verdict", verdict)]);
+    let answer = |key: &str, choice: &str| {
+        assert_eq!(
+            post(
+                &server,
+                &format!("{url}/question"),
+                &[("question", key), ("choices", choice)]
+            ),
+            303
+        );
+    };
+    let review = |args: &[&str]| {
+        let out = s.az("alpha", &repo, &[&["review", "plan-q"], args].concat());
+        assert_ok(&out);
+        stdout(&out)
+    };
+    let wait = || review(&["--poll", "1", "--timeout", "10"]);
+    let status =
+        || std::fs::read_to_string(home.join("projects/myapp/docs/plan-q/index.md")).unwrap();
+    let count = |n: usize| format!("Send to agents <span class=\"dec-count\">{n}</span>");
+
+    // Nothing to send yet.
+    assert_eq!(send("feedback"), 400);
+
+    // In review: an answer alone can be sent, and it decides nothing.
+    answer("store", "Files");
+    let (_, page) = get(&server, url);
+    assert!(page.contains(&count(1)), "{page}");
+    assert_eq!(send("feedback"), 303);
+    assert!(status().contains("status: awaiting_approval"));
+    let (_, page) = get(&server, url);
+    assert!(
+        page.contains("Sent to agents</span>") && !page.contains("Send to agents"),
+        "{page}"
+    );
+    // It does not keep the owner from approving, on the phone too.
+    assert_eq!(page.matches(">Approve</button>").count(), 2, "{page}");
+    let out = wait();
+    assert!(
+        out.contains("verdict: feedback") && out.contains("Files"),
+        "{out}"
+    );
+    review(&["--done"]);
+
+    // Approved, and the agent reads it. A later answer is still sent, and
+    // the agent's `--done` closes the approval it read, not the answer.
+    assert_eq!(send("approve"), 303);
+    let out = wait();
+    assert!(out.contains("verdict: approve"), "{out}");
+    answer("region", "West");
+    let (_, page) = get(&server, url);
+    assert!(page.contains(&count(1)), "{page}");
+    assert_eq!(send("feedback"), 303);
+    assert!(status().contains("status: approved"));
+    assert!(wait().contains("The owner sent 1 more after this"));
+    review(&["--done"]);
+    let out = wait();
+    assert!(
+        out.contains("verdict: feedback") && out.contains("West"),
+        "{out}"
+    );
+
+    // A note sent while the agent works on that one is not lost either.
+    assert_eq!(
+        post(
+            &server,
+            &format!("{url}/send"),
+            &[("verdict", "feedback"), ("note", "Mind the cost")]
+        ),
+        303
+    );
+    review(&["--done"]);
+    let out = wait();
+    assert!(out.contains("note: Mind the cost"), "{out}");
+    review(&["--done"]);
+
+    // The approval holds through all of it.
+    let out = wait();
+    assert!(out.contains("ended: status approved"), "{out}");
+    let (_, page) = get(&server, url);
+    assert!(page.contains(">Approved ▾</button>"), "{page}");
+
+    // A comment on the approved doc goes the same way.
+    assert_eq!(
+        post(
+            &server,
+            url,
+            &[
+                ("id", "c-20261204100000011-apr"),
+                ("body", "one more thing")
+            ]
+        ),
+        303
+    );
+    assert_eq!(send("feedback"), 303);
+    let out = wait();
+    assert!(
+        out.contains("verdict: feedback") && out.contains("one more thing"),
+        "{out}"
+    );
+    assert!(status().contains("status: approved"));
+
+    // An edit after the approval shows on the page, with Approve in the menu.
+    std::fs::write(
+        home.join("projects/myapp/docs/plan-q/index.md"),
+        status().replace("# Plan", "# Plan two"),
+    )
+    .unwrap();
+    assert_eq!(
+        post(
+            &server,
+            &format!("{url}/reply"),
+            &[
+                ("to", "c-20261204100000011-apr"),
+                ("status", "done"),
+                ("body", "")
+            ]
+        ),
+        303
+    );
+    review(&["--done"]);
+    let (_, page) = get(&server, url);
+    assert!(
+        page.contains("Approved, then edited ▾") && page.contains("Approve this version"),
+        "{page}"
+    );
+}
+
+#[test]
+fn an_unread_send_back_hides_the_other_decisions_and_drops_no_note() {
+    let s = Sandbox::new();
+    let data = s.server_data();
+    let home = data.data.clone();
+    doc(
+        &home,
+        "myapp",
+        "plan-b",
+        "plan",
+        "awaiting_approval",
+        "# Plan\n\nOne step.",
+    );
+    let server = on_server_for(&s, &data, "alpha");
+    let url = "/p/myapp/docs/plan-b";
+    let back = |note: &str| {
+        post(
+            &server,
+            &format!("{url}/send"),
+            &[("verdict", "request_changes"), ("note", note)],
+        )
+    };
+    assert_eq!(back("First"), 303);
+    assert_eq!(back("First"), 303);
+    assert_eq!(back("Second"), 400);
+    assert_eq!(
+        post(
+            &server,
+            url,
+            &[("id", "c-20261204100000012-bck"), ("body", "and this")]
+        ),
+        303
+    );
+    let (_, page) = get(&server, url);
+    assert!(page.contains("Send to agents <span"), "{page}");
+    assert!(
+        !page.contains("Approve now")
+            && !page.contains("Send back with note")
+            && !page.contains(">Approve</button>"),
+        "{page}"
+    );
 }
 
 #[test]

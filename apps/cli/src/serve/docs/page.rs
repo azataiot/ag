@@ -96,10 +96,17 @@ struct DocPage {
     when: Option<Ago>,
     imported_from: Option<String>,
     sent: bool,
+    // A decision waits for an agent to read it: no other one can be sent.
+    deciding: bool,
     doc_url: String,
     send_url: String,
-    // The owner's Reopen: shown on an approved doc, posts to `reopen_url`.
+    // The comments and answers a plain Send would carry.
+    pending: usize,
+    // The owner takes an approval back: shown on an approved doc, posts to
+    // `reopen_url`.
     reopen: bool,
+    // The doc was edited after the owner approved it.
+    stale: bool,
     reopen_url: String,
     reply_url: String,
     question_url: String,
@@ -164,13 +171,18 @@ pub(in crate::serve) fn doc_page(
     let now = view::now();
     let mut unread = Vec::new();
     let loaded = loaded_of(&found, &mut unread);
-    // The owner does not wait on their own Reopen: the page offers the next
-    // round at once.
-    let sent = ag_core::review::open_for(&found, &loaded).is_some_and(|r| !r.reopen);
+    let sent = ag_core::review::is_sent(&found, &loaded);
+    let deciding = ag_core::review::is_deciding(&found, &loaded);
     let subject = docs::review_subject(&text);
+    let stale = ag_core::review::approval_is_stale(&found, &loaded);
+    let open = loaded.threads.iter().filter(|t| t.is_open()).count();
+    let pending = if sent {
+        comments::unsent(&loaded)
+    } else {
+        open + comments::unsent_answers(&loaded)
+    };
     let mut threads = loaded.threads;
     threads.sort_by_key(|t| !t.is_open());
-    let open = threads.iter().filter(|t| t.is_open()).count();
     let title = found.title();
     let doc_url = format!("{}/{}", scope.web_path(), found.name);
     let send_url = format!("{doc_url}/send");
@@ -331,8 +343,11 @@ pub(in crate::serve) fn doc_page(
         tags: app.tag_look().chips(&ag_core::tags::doc_tags(&text)),
         when: Some(view::ago(now, app.changed_at(&found, &mut unread))),
         sent,
+        deciding,
         doc_url,
         send_url,
+        pending,
+        stale,
         reopen: !ui_queue && docs::same_value(meta("status"), "approved"),
         reopen_url,
         reply_url,

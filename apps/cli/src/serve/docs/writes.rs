@@ -549,6 +549,12 @@ fn send_round(
             "a round is sent only from this site's own pages",
         );
     }
+    if viewer.0.as_ref().is_none_or(|actor| actor.agent.is_some()) {
+        return fail(
+            StatusCode::FORBIDDEN,
+            "only a person sends a review round, signed in as themselves",
+        );
+    }
     let found = match docs::find(&app.home, scope, name) {
         Ok(found) => found,
         Err(e) => return app.fail_error(&e),

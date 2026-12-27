@@ -77,6 +77,29 @@ async function check() {
     await plainCard.locator(".q-save").click();
     await plainCard.locator("summary").filter({ hasText: answer }).waitFor();
     await plain.close();
+
+    // A reply saved after the doc changed swaps in new review controls. They
+    // still name the text on screen, so the server refuses an approval of a
+    // text the owner has not seen.
+    await page.evaluate(() => {
+      const form = document.getElementById("a3t_page-compose");
+      form.querySelector("textarea").value = "Check the cost";
+      form.requestSubmit();
+    });
+    await page.waitForFunction(() => document.querySelector("#a3t_thread-list").textContent.includes("Check the cost"));
+    await page.waitForLoadState("load");
+    const shown = await page.locator("#a3t_doc").getAttribute("data-subject");
+    writeFileSync(file, readFileSync(file, "utf8") + "\nOne more step.\n");
+    await page.evaluate(() => {
+      const form = document.querySelector("#a3t_thread-list form[data-async-form]:has(textarea)");
+      form.querySelector("textarea").value = "Still open";
+      form.requestSubmit();
+    });
+    await page.waitForFunction(() => document.querySelector("#a3t_thread-list").textContent.includes("Still open"));
+    const subjects = await page.locator("#a3t_hdr-decision [name=subject], #a3t_mobile-bar [name=subject]")
+      .evaluateAll(inputs => [...new Set(inputs.map(input => input.value))]);
+    assert.deepEqual(subjects, [shown]);
+    assert.ok(!(await page.locator("#a3t_doc").textContent()).includes("One more step"));
   } finally {
     await browser.close();
   }

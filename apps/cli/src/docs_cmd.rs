@@ -266,6 +266,12 @@ pub(crate) fn round_lines(
             "next: approved. Run `ag review{flag} {doc} --done` and proceed."
         ));
     } else {
+        if round.verdict == ag_core::comments::FEEDBACK {
+            lines.push(
+                "decision: none. This round neither gives nor takes back an approval, and an approval holds only for the text it was sent on."
+                    .to_string(),
+            );
+        }
         lines.push(format!(
             "next: answer each comment with `ag comments{flag} {doc} reply <id> --status addressed|done|declined|open \"<text>\"`, then run `ag review{flag} {doc} --done` and `ag review{flag} {doc}` again."
         ));

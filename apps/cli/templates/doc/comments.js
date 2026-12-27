@@ -97,8 +97,8 @@ export function initComments(doc, deps) {
         item.onclick = function () {
           var verdict = item.dataset.decNote;
           vInput.value = verdict;
-          titleEl.textContent = verdict === "approve" ? "Approve with note" : "Send back with note";
-          submitBtn.textContent = verdict === "approve" ? "Approve" : "Send changes";
+          titleEl.textContent = { approve: "Approve with note", feedback: "Send with note" }[verdict] || "Send back with note";
+          submitBtn.textContent = { approve: "Approve", feedback: "Send to agents" }[verdict] || "Send changes";
           menu.hidden = true;
           comp.hidden = false;
           ta.focus();
@@ -141,6 +141,10 @@ export function initComments(doc, deps) {
     sections.forEach(function (sel) {
       var now = document.querySelector(sel), next = page.querySelector(sel);
       if (now && next) now.replaceWith(next);
+    });
+    // A round is for the text on screen: the server refuses it on a newer one.
+    document.querySelectorAll("#a3t_hdr-decision [name=subject], #a3t_mobile-bar [name=subject]").forEach(function (input) {
+      input.value = doc.dataset.subject;
     });
     if (nextDoc) {
       doc.dataset.open = nextDoc.dataset.open;

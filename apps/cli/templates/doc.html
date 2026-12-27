@@ -4,33 +4,37 @@
 {% block header_actions %}
 <button type="button" id="a3t_rev-banner" class="rev-pill" hidden>Doc updated · Refresh</button>
 <div class="hdr-decision hide-mobile" id="a3t_hdr-decision">
-{% if sent %}
-<span class="badge linked hdr-sent" role="status">Sent to agents</span>
-{% if reopen %}<form method="post" action="{{ reopen_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="hdr-btn" title="Take your approval back and move the doc to in_discussion">Reopen</button></form>{% endif %}
+{% if sent && pending == 0 %}<span class="badge linked hdr-sent" role="status">Sent to agents</span>{% endif %}
+{% if deciding && pending == 0 %}
+{% if reopen %}<form method="post" action="{{ reopen_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="hdr-btn" title="Take your approval back and move the doc to in_discussion">Withdraw approval</button></form>{% endif %}
 {% else if ui_queue %}
-{% if open > 0 %}<form method="post" action="{{ send_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="dec-primary">Send to agents</button></form>{% endif %}
-{% else if reopen && open == 0 %}
-<form method="post" action="{{ reopen_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="dec-primary" title="Take your approval back and move the doc to in_discussion">Reopen</button></form>
-{% else if !finished || open > 0 %}
+{% if pending > 0 %}<form method="post" action="{{ send_url }}"><input type="hidden" name="subject" value="{{ subject }}"><input type="hidden" name="verdict" value="feedback"><button type="submit" class="dec-primary">Send to agents</button></form>{% endif %}
+{% else if reopen || !finished || pending > 0 %}
 <div class="decision-split" data-decision>
+{% if pending > 0 %}
 <form method="post" action="{{ send_url }}"><input type="hidden" name="subject" value="{{ subject }}">
-{% if open > 0 %}
-<input type="hidden" name="verdict" value="request_changes">
-<button type="submit" class="dec-primary">Send to agents <span class="dec-count">{{ open }}</span></button>
-{% else %}
+<input type="hidden" name="verdict" value="feedback">
+<button type="submit" class="dec-primary" title="Send your comments and answers. This decides nothing on the doc.">Send to agents <span class="dec-count">{{ pending }}</span></button>
+</form>
+{% else if !reopen %}
+<form method="post" action="{{ send_url }}"><input type="hidden" name="subject" value="{{ subject }}">
 <input type="hidden" name="verdict" value="approve">
 <button type="submit" class="dec-primary is-approve">Approve</button>
-{% endif %}
 </form>
+{% endif %}
+{% if reopen && pending == 0 %}
+<button type="button" class="hdr-btn" data-dec-caret aria-haspopup="menu" aria-expanded="false">{% if stale %}Approved, then edited{% else %}Approved{% endif %} ▾</button>
+{% else %}
 <button type="button" class="dec-caret" data-dec-caret aria-haspopup="menu" aria-expanded="false" aria-label="More review actions">▾</button>
+{% endif %}
 <div class="dec-pop" data-dec-pop hidden>
 <div class="dec-menu" data-dec-menu role="menu">
-{% if open > 0 %}
-<button type="button" class="dec-item" role="menuitem" data-dec-note="request_changes">Send back with note…</button>
-<button type="button" class="dec-item is-ok" role="menuitem" data-dec-note="approve">Approve with note…</button>
-<form method="post" action="{{ send_url }}"><input type="hidden" name="subject" value="{{ subject }}"><input type="hidden" name="verdict" value="approve"><button type="submit" class="dec-item is-ok" role="menuitem">Approve now</button></form>
-{% if reopen %}<form method="post" action="{{ reopen_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="dec-item" role="menuitem">Reopen</button></form>{% endif %}
-{% else %}
+<button type="button" class="dec-item" role="menuitem" data-dec-note="feedback">Send a note…</button>
+{% if reopen %}
+{% if stale %}<form method="post" action="{{ send_url }}"><input type="hidden" name="subject" value="{{ subject }}"><input type="hidden" name="verdict" value="approve"><button type="submit" class="dec-item is-ok" role="menuitem">Approve this version</button></form>{% endif %}
+<form method="post" action="{{ reopen_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="dec-item" role="menuitem" title="Take your approval back and move the doc to in_discussion">Withdraw approval</button></form>
+{% else if !deciding %}
+{% if pending > 0 %}<form method="post" action="{{ send_url }}"><input type="hidden" name="subject" value="{{ subject }}"><input type="hidden" name="verdict" value="approve"><button type="submit" class="dec-item is-ok" role="menuitem">Approve now</button></form>{% endif %}
 <button type="button" class="dec-item is-ok" role="menuitem" data-dec-note="approve">Approve with note…</button>
 <button type="button" class="dec-item" role="menuitem" data-dec-note="request_changes">Send back with note…</button>
 {% endif %}
@@ -103,6 +107,7 @@
 <article id="a3t_doc" class="prose"
   data-doc-url="{{ doc_url }}"
   data-blob="{{ blob }}"
+  data-subject="{{ subject }}"
   data-rev-url="{{ rev_url }}"
   data-diff-url="{{ diff_url }}"
   data-reply-url="{{ reply_url }}"
@@ -330,14 +335,15 @@
 </div>
 
 <nav class="mobile-bar" id="a3t_mobile-bar" aria-label="Review actions">
-{% if sent %}
+{% if pending > 0 %}
+<form method="post" action="{{ send_url }}" class="mb-form"><input type="hidden" name="subject" value="{{ subject }}"><input type="hidden" name="verdict" value="feedback"><button type="submit" class="mb-primary">Send ({{ pending }})</button></form>
+{% else if sent %}
 <span class="badge linked mb-sent">Sent</span>
-{% if reopen %}<form method="post" action="{{ reopen_url }}" class="mb-form"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="mb-btn">Reopen</button></form>{% endif %}
-{% else if open > 0 %}
-<form method="post" action="{{ send_url }}" class="mb-form"><input type="hidden" name="subject" value="{{ subject }}"><input type="hidden" name="verdict" value="request_changes"><button type="submit" class="mb-primary">Send ({{ open }})</button></form>
-{% else if reopen %}
-<form method="post" action="{{ reopen_url }}" class="mb-form"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="mb-primary">Reopen</button></form>
-{% else if !ui_queue && !finished %}
+{% endif %}
+{% if reopen %}
+{% if pending == 0 %}<form method="post" action="{{ reopen_url }}" class="mb-form"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="mb-btn">Withdraw approval</button></form>{% endif %}
+{% if stale %}<form method="post" action="{{ send_url }}" class="mb-form"><input type="hidden" name="subject" value="{{ subject }}"><input type="hidden" name="verdict" value="approve"><button type="submit" class="mb-primary is-approve">Approve</button></form>{% endif %}
+{% else if !ui_queue && !finished && !deciding %}
 <form method="post" action="{{ send_url }}" class="mb-form"><input type="hidden" name="subject" value="{{ subject }}"><input type="hidden" name="verdict" value="approve"><button type="submit" class="mb-primary is-approve">Approve</button></form>
 {% endif %}
 </nav>
