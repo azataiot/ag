@@ -68,7 +68,7 @@ pub use tasks::{Task, TaskFilter, TaskState, TaskStep};
 use super::actor::{self, Actor, AgentSeat};
 use super::token::{self, Kind};
 use crate::{Error, Result};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -921,6 +921,11 @@ fn sql(e: rusqlite::Error) -> Error {
     Error::new(format!("server database: {e}"))
 }
 
+fn version_of(conn: &Connection) -> Result<i64> {
+    conn.pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(sql)
+}
+
 // The words of a search, at most eight, each as a LIKE pattern that finds
 // it anywhere, with `\` escaping LIKE's own % and _.
 fn like_words(text: &str) -> Vec<String> {
@@ -1012,10 +1017,7 @@ impl Db {
     }
 
     fn migrate(&self) -> Result<()> {
-        let version: i64 = self
-            .conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .map_err(sql)?;
+        let version = version_of(&self.conn)?;
         if version > VERSION {
             return Err(Error::new(format!(
                 "the server database is at version {version}, newer than this ag knows ({VERSION}): update ag"
@@ -1040,8 +1042,14 @@ impl Db {
             .map_err(sql)
     }
 
+    // Another process can open the same database meanwhile, so the version is
+    // read again under the write lock, and a step it took is not taken twice.
     fn take_step(&self, step: &str, at: i64) -> Result<()> {
-        let tx = self.conn.unchecked_transaction().map_err(sql)?;
+        let tx =
+            Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(sql)?;
+        if version_of(&tx)? >= at {
+            return Ok(());
+        }
         tx.execute_batch(step).map_err(sql)?;
         if REBUILDS.contains(&at) {
             let broken = tx
@@ -1754,6 +1762,32 @@ mod tests {
         db.conn
             .pragma_query_value(None, "foreign_keys", |r| r.get(0))
             .unwrap()
+    }
+
+    #[test]
+    fn many_that_open_an_older_database_at_once_all_go_on() {
+        for old in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("ag.db");
+            if old {
+                before_doc_requests(&path);
+            }
+            let start = std::sync::Barrier::new(12);
+            let opened: Vec<Result<i64>> = std::thread::scope(|s| {
+                let one = || {
+                    start.wait();
+                    let db = Db::open(&path)?;
+                    db.conn
+                        .pragma_query_value(None, "user_version", |r| r.get(0))
+                        .map_err(sql)
+                };
+                let all: Vec<_> = (0..12).map(|_| s.spawn(one)).collect();
+                all.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            for version in opened {
+                assert_eq!(version.unwrap(), VERSION);
+            }
+        }
     }
 
     #[test]
