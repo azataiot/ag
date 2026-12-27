@@ -97,10 +97,11 @@ fn next_to_close(loaded: &Loaded) -> Option<&Round> {
     comments::unclosed(loaded).into_iter().next()
 }
 
-// A round as an agent gets it. What it decided is said as it stands now: a
-// decision that a later one replaced, or a yes on bytes that changed, comes
-// as feedback, so no version of `ag` takes it for the one that counts. The
-// note says so too, since each version prints that.
+// A round as an agent gets it. What it decided is said as it stands now, for
+// each file: a later decision can replace it, and a yes ends when the bytes
+// change. What no longer decides on the doc's text comes as feedback, so no
+// version of `ag` takes it for the one that counts. The note says so too,
+// since each version prints that.
 fn told(doc: &docs::Doc, loaded: &Loaded, round: &Round) -> Round {
     let mut told = round.clone();
     let Some(decision) = round.decision() else {
@@ -124,8 +125,20 @@ fn told(doc: &docs::Doc, loaded: &Loaded, round: &Round) -> Round {
         return told;
     }
     let gaps = gaps.join(", ");
-    if paths.contains(&docs::INDEX) && gap(&docs::INDEX).is_none() {
-        told.note = format!("{} (It does not hold for {gaps}.)", round.note)
+    let on_text = paths.contains(&docs::INDEX);
+    let text_stands = on_text && gap(&docs::INDEX).is_none();
+    told.files.retain(|f| gap(&f.path.as_str()).is_none());
+    if on_text && !text_stands {
+        told.verdict = comments::FEEDBACK.to_string();
+        told.reopen = false;
+    }
+    if let Some(answer) = round.request.as_ref().filter(|_| !told.files.is_empty()) {
+        let said = if text_stands {
+            round.note.clone()
+        } else {
+            comments::decision_note(answer, &told.files, round.own_note())
+        };
+        told.note = format!("{said} (It does not hold for {gaps}.)")
             .trim()
             .to_string();
         return told;
@@ -148,10 +161,7 @@ fn told(doc: &docs::Doc, loaded: &Loaded, round: &Round) -> Round {
     )
     .trim()
     .to_string();
-    told.verdict = comments::FEEDBACK.to_string();
-    told.reopen = false;
     told.request = None;
-    told.files.clear();
     told
 }
 
@@ -647,6 +657,26 @@ mod tests {
         let doc = plan(tmp.path());
         let dir = doc.comments_dir();
         let send = |verdict: &str, note: &str| {
+    // An `ag` that reads the verdict alone must not take it for the doc's.
+    #[test]
+    fn an_answer_on_a_doc_and_a_file_stands_for_the_file_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let doc = plan(tmp.path());
+        decide(&doc, 1, Decision::SendBack, &["adr/001.md", "index.md"]);
+        assert_eq!(look(&doc).unwrap().0, "request_changes");
+        decide(&doc, 2, Decision::Approve, &["index.md"]);
+        let (verdict, note) = look(&doc).unwrap();
+        assert_eq!(verdict, "feedback");
+        assert!(
+            note.starts_with("The owner sent back the thing (adr/001.md), request 1. note"),
+            "{note}"
+        );
+        assert!(
+            note.contains("does not hold for index.md: a later answer replaced it"),
+            "{note}"
+        );
+    }
+
             let subject = docs::file_hash(&doc, docs::INDEX).unwrap();
             send_verdict(&dir, "Ana", "", &subject, verdict, note).unwrap()
         };

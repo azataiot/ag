@@ -1193,7 +1193,7 @@ pub fn repeats<'a>(
     .then_some(round)
 }
 
-fn decision_note(request: &RequestAnswer, files: &[SeenFile], note: &str) -> String {
+pub(crate) fn decision_note(request: &RequestAnswer, files: &[SeenFile], note: &str) -> String {
     let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
     let decided = match request.decision {
         Decision::Approve => "The owner approved",
