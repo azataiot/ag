@@ -1,8 +1,10 @@
 mod attach;
 mod fold;
 mod frontmatter;
+mod hidden;
 mod history;
 mod mail_questions;
+mod picture;
 mod put;
 mod questions;
 mod render;
@@ -15,6 +17,9 @@ pub use attach::{ATTACH_LIMIT, AttachFile, Attached, AttachedFile, attach, check
 pub use fold::{flat_docs, fold_with};
 pub(crate) use frontmatter::{FINISHED, FINISHED_DISPOSITIONS, FINISHED_WORK};
 pub use frontmatter::{body, frontmatter, is_finished, review_subject, same_value};
+pub use hidden::{
+    HiddenLine, all_lines, hidden_in_doc, hidden_in_file, hidden_in_source, shows_nothing,
+};
 pub(crate) use history::take_turn;
 pub use history::{
     COMMIT_PREFIX, History, MIGRATION_TRAILER, blob, changed_at, commit_times, doc_folder_key,
@@ -24,6 +29,7 @@ pub use mail_questions::{
     ANSWERS_FENCE, AnswerSheet, MailAnswer, answer_body, answers_from_form, answers_in,
     check_answers, mail_questions,
 };
+pub use picture::is_picture;
 pub use put::{Base, Put, put, revision};
 pub use questions::{
     ParsedQuestions, QuestionBlock, QuestionOption, document_questions, next_question,

@@ -34,6 +34,10 @@ pub(super) fn question_token(index: usize) -> String {
 #[derive(Default)]
 pub struct ParsedQuestions {
     pub(super) markdown: String,
+    // The line of the source that each line of `markdown` comes from, empty
+    // when they are the same, and the lines of each block.
+    pub(super) origin: Vec<usize>,
+    pub(super) spans: Vec<std::ops::Range<usize>>,
     pub blocks: Vec<QuestionBlock>,
     pub errors: Vec<String>,
 }
@@ -67,6 +71,8 @@ pub(super) fn extract_questions(body: &str, line_offset: usize) -> ParsedQuestio
     }
     let mut errors = Vec::new();
     let mut out = Vec::new();
+    let mut origin = Vec::new();
+    let mut spans = Vec::new();
     let mut questions = Vec::new();
     let mut seen_keys = std::collections::HashMap::new();
     let lines: Vec<&str> = body.lines().collect();
@@ -77,6 +83,7 @@ pub(super) fn extract_questions(body: &str, line_offset: usize) -> ParsedQuestio
         let trimmed = line.trim();
         if code_lines[i] {
             out.push(line.to_string());
+            origin.push(i);
             i += 1;
             continue;
         }
@@ -104,6 +111,8 @@ pub(super) fn extract_questions(body: &str, line_offset: usize) -> ParsedQuestio
                     out.push(String::new());
                     out.push(format!("{indent}{}", question_token(idx)));
                     out.push(String::new());
+                    origin.extend([i; 3]);
+                    spans.push(i..end + 1);
                     i = end + 1;
                     continue;
                 }
@@ -118,11 +127,14 @@ pub(super) fn extract_questions(body: &str, line_offset: usize) -> ParsedQuestio
             }
         }
         out.push(line.to_string());
+        origin.push(i);
         i += 1;
     }
 
     ParsedQuestions {
         markdown: out.join("\n"),
+        origin,
+        spans,
         blocks: questions,
         errors,
     }

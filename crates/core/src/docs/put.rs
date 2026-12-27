@@ -26,6 +26,17 @@ pub enum Base<'a> {
     Any,
 }
 
+impl Base<'_> {
+    // Whether a write with this base goes over a doc that has this text.
+    pub fn allows(&self, current: &str) -> bool {
+        match self {
+            Base::New => false,
+            Base::Revision(want) => *want == revision(current),
+            Base::Any => true,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Put {
     pub doc: Doc,
