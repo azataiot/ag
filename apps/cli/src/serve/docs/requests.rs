@@ -320,7 +320,7 @@ fn text_of(page: &Page, doc_url: &str, changed: bool) -> CardFile {
         href: doc_url.to_string(),
         sha: page.subject.to_string(),
         changed,
-        hidden: docs::hidden_in_doc(page.text, page.html),
+        hidden: docs::hidden_in_doc(page.text, page.html, &page.loaded.questions),
     }
 }
 

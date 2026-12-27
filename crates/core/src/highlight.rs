@@ -138,18 +138,6 @@ pub fn is_drawn(info: &str) -> bool {
     lang.eq_ignore_ascii_case("mermaid") || is_patch(lang, &metadata(info))
 }
 
-/// Whether the block shows every word of its fence: the language and a path.
-pub fn shows_info(info: &str) -> bool {
-    let after = info.trim_start().strip_prefix(lang_token(info));
-    if after.is_none_or(|words| words.trim().is_empty()) {
-        return true;
-    }
-    match metadata(info).as_slice() {
-        [path] => path.starts_with("path="),
-        _ => false,
-    }
-}
-
 pub fn render_code_block(info: &str, code: &str) -> String {
     let lang = lang_token(info);
     let mut out = String::new();

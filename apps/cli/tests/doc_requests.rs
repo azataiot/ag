@@ -1725,6 +1725,31 @@ fn a_card_lists_the_lines_that_the_page_does_not_show() {
 }
 
 #[test]
+fn a_card_lists_a_choice_that_came_after_the_answer() {
+    let desk = Desk::new("in_discussion");
+    let agent = desk.agent();
+    let plan = desk.text();
+    let with = |choice: &str| {
+        let question = format!(
+            ":::question mode=single key=store\n# Which store?\n- [ ] Files (Recommended)\n- [ ] {choice}\n:::"
+        );
+        std::fs::write(desk.file("index.md"), format!("{plan}\n{question}\n")).unwrap();
+    };
+    with("Tables");
+    let id = desk.asked(&agent, serde_json::json!({}));
+    let card = desk.card(PLAN_PAGE, id);
+    assert!(!card.contains("Tables"), "the page shows it: {card}");
+    let answer = [("question", "store"), ("choices", "Files")];
+    assert_eq!(desk.form(&desk.server.bearer(), "question", &answer).0, 303);
+    with("Drop every table");
+    let id = desk.asked(&agent, serde_json::json!({}));
+    let card = desk.card(PLAN_PAGE, id);
+    let listed = part(&card, &format!("a3t_hidden-{id}-1"), "</ol>");
+    assert!(listed.contains("Drop every table"), "{card}");
+    assert!(!listed.contains("Which store?"), "{card}");
+}
+
+#[test]
 fn a_number_that_was_given_out_again_ties_no_doc_to_another() {
     let desk = Desk::new("in_discussion");
     write(

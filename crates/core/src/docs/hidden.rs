@@ -1,11 +1,21 @@
 // The lines of a text that its page does not show, such as a comment, a link
 // definition or a frontmatter field. A person approves the bytes of a file, so
-// the page lists these beside the Approve. A line counts as shown only when
-// this can tell that it is, and any doubt lists it.
+// the page lists these beside the Approve.
+//
+// A line counts as shown only when each word of it is found in the text that
+// the page draws, taken from the rendered HTML without its attributes, its
+// closed folds and what a script replaces. The parser says which words of the
+// source a text is from, so the same words in another place prove nothing.
+// So a syntax that nobody thought of here is listed. What a page shows in
+// another form than its words is named below: the address of an ordinary link,
+// the number of an item, a checkbox and the syntax of a question.
 
-use super::frontmatter::body;
-use super::questions::{ParsedQuestions, extract_questions, question_token};
+use super::frontmatter::{body, frontmatter};
+use super::questions::{ParsedQuestions, extract_questions, question_card, question_token};
 use super::render::{markdown_options, safe_url};
+use super::status::Field;
+use crate::comments::QuestionAnswer;
+use crate::tags::doc_tags;
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Parser, Tag, TagEnd};
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -21,14 +31,15 @@ pub struct HiddenLine {
 /// The hidden lines of a doc's own text, where the header of the page shows
 /// some of the frontmatter and a question block is a card. `html` is the
 /// rendered body, with the questions not yet in it.
-pub fn hidden_in_doc(text: &str, html: &str) -> Vec<HiddenLine> {
+pub fn hidden_in_doc(text: &str, html: &str, answers: &[QuestionAnswer]) -> Vec<HiddenLine> {
     let content = body(text);
     let front = &text[..text.len() - content.len()];
     let parsed = extract_questions(content, 0);
     let mut hidden = hidden_front(front);
     let first = front.matches('\n').count();
     hidden.extend(in_body(&parsed, html).into_iter().map(|line| first + line));
-    hidden.extend(in_questions(content, &parsed, html).map(|line| first + line));
+    let questions = in_questions(content, &parsed, html, answers);
+    hidden.extend(questions.into_iter().map(|line| first + line));
     listed(text, hidden)
 }
 
@@ -116,9 +127,15 @@ fn spelled(line: &str) -> String {
     out
 }
 
-// The header of a doc page shows these fields: what it is called, its kind,
-// where it stands and its tags. The rest shows only in a closed panel.
+// A card names the doc by its title, and the header of the page shows its
+// kind, where it stands and its tags. The rest shows only in a closed panel.
 fn hidden_front(front: &str) -> BTreeSet<usize> {
+    let meta = frontmatter(front);
+    let meta = |key: &str| meta.get(key).map(String::as_str).unwrap_or_default();
+    let tags = doc_tags(front)
+        .iter()
+        .flat_map(|tag| words(tag))
+        .collect::<Vec<_>>();
     let lines: Vec<&str> = front.lines().collect();
     let key_of = |line: &str| match line.split_once(':') {
         Some((key, _)) if !line.starts_with([' ', '\t']) => key.trim().to_string(),
@@ -133,15 +150,17 @@ fn hidden_front(front: &str) -> BTreeSet<usize> {
         }
         let key = key_of(line);
         let shown = if line.starts_with([' ', '\t']) {
-            in_tags && line.trim_start().starts_with("- ") && !line.contains(" #")
+            in_tags && line.trim_start().starts_with("- ") && has_words(&tags, &words(line))
         } else {
             let value = line.split_once(':').map_or("", |(_, v)| v.trim());
             in_tags = key == "tags" && value.is_empty() && once(&key);
             once(&key)
                 && match key.as_str() {
-                    "title" => !value.is_empty(),
-                    "type" | "status" | "work" => !value.contains([' ', '\t']),
-                    "tags" => !value.contains(" #"),
+                    "title" => words(value) == words(meta("title")),
+                    "type" => Field::Type.takes(value),
+                    "status" => Field::Status.takes(value),
+                    "work" => Field::Work.takes(value),
+                    "tags" => in_tags || words(value) == tags && !value.contains(" #"),
                     _ => false,
                 }
         };
@@ -152,10 +171,11 @@ fn hidden_front(front: &str) -> BTreeSet<usize> {
     hidden
 }
 
-// What of a markdown source the page shows as text.
+// What of a markdown source the page shows, before a look at the page itself.
+#[derive(Default)]
 struct Shown {
     bytes: Vec<bool>,
-    // The texts themselves, in order.
+    // The texts that show those bytes, in order.
     texts: Vec<String>,
     // Where a text has a character that shows nothing, written as an entity.
     odd: BTreeSet<usize>,
@@ -168,89 +188,150 @@ impl Shown {
             part.fill(true);
         }
     }
+
+    // A text of the page stands for its source when both say the same. An
+    // entity is one character in another spelling.
+    fn text(&mut self, markdown: &str, range: Range<usize>, text: &str) {
+        let source = markdown.get(range.clone()).unwrap_or_default();
+        let is_entity = source.starts_with('&')
+            && source.ends_with(';')
+            && !source.contains(char::is_whitespace);
+        if letters(source) == letters(text) || is_entity {
+            self.cover(range);
+        }
+        self.texts.push(text.to_string());
+    }
+
+    // Covers the words of a part of the source that are in this list, each
+    // time that they are.
+    fn cover_words(&mut self, start: usize, source: &str, mut drawn: Vec<String>) {
+        let mut at = start;
+        for word in source.split_inclusive(|c: char| !says(c)) {
+            let bare = word.trim_end_matches(|c: char| !says(c)).to_lowercase();
+            if let Some(found) = drawn.iter().position(|w| *w == bare) {
+                drawn.swap_remove(found);
+                self.cover(at..at + word.len());
+            }
+            at += word.len();
+        }
+    }
 }
 
 struct OpenLink {
-    // Its address says nothing that the link does not.
-    plain: bool,
-    // Where the text that a reader sees in it ends.
-    text_end: Option<usize>,
+    // The address, when it says nothing that a reader of the link misses.
+    ordinary: Option<String>,
+    has_text: bool,
+    // Where the last thing in it ends.
+    end: usize,
 }
 
 fn shown(markdown: &str) -> Shown {
     let mut shown = Shown {
         bytes: vec![false; markdown.len()],
-        texts: Vec::new(),
-        odd: BTreeSet::new(),
+        ..Shown::default()
     };
-    let (mut images, mut drawn) = (0, false);
+    let (mut images, mut drawn_by_script) = (0, false);
     let mut links: Vec<OpenLink> = Vec::new();
+    // The number of the first item of each open list, and the one that the page
+    // gives the next item. A source often has the first one on each item.
+    let mut numbers: Vec<Option<(u64, u64)>> = Vec::new();
     for (event, range) in Parser::new_ext(markdown, markdown_options()).into_offset_iter() {
         let start = range.start;
+        let end = range.end;
         match event {
             Event::Start(Tag::Image { .. }) => images += 1,
             Event::End(TagEnd::Image) => images -= 1,
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
-                drawn = crate::highlight::is_drawn(&info);
-                if !drawn && crate::highlight::shows_info(&info) {
-                    shown.cover(start..start + line_at(markdown, start).len());
-                }
+                drawn_by_script = crate::highlight::is_drawn(&info);
+                let head = drawn_text(&crate::highlight::render_code_block(&info, ""));
+                let fence = line_at(markdown, start);
+                let mut head = words(&head);
+                head.extend(fence.match_indices(" path=").take(1).map(|_| "path".into()));
+                shown.cover_words(start, fence, head);
             }
-            Event::End(TagEnd::CodeBlock) => drawn = false,
+            Event::End(TagEnd::CodeBlock) => drawn_by_script = false,
             Event::Start(Tag::Link {
                 link_type,
                 dest_url,
                 title,
                 ..
-            }) => links.push(OpenLink {
-                plain: link_type == LinkType::Inline
+            }) => {
+                let ordinary = link_type == LinkType::Inline
                     && title.is_empty()
                     && !dest_url.contains(char::is_whitespace)
                     && !dest_url.contains("%20")
-                    && safe_url(dest_url.clone()) == dest_url,
-                text_end: None,
-            }),
+                    && safe_url(dest_url.clone()) == dest_url;
+                links.push(OpenLink {
+                    ordinary: ordinary.then(|| dest_url.into_string()),
+                    has_text: false,
+                    end: start,
+                });
+                continue;
+            }
             Event::End(TagEnd::Link) => {
-                if let Some(OpenLink {
-                    plain: true,
-                    text_end: Some(end),
-                }) = links.pop()
+                if let Some(link) = links.pop().filter(|link| link.has_text)
+                    && let Some(url) = link.ordinary
+                    && is_address(&markdown[link.end..end], &url)
                 {
-                    shown.cover(end..range.end);
+                    shown.cover(link.end..end);
                 }
             }
             Event::Text(text) | Event::Code(text) | Event::Html(text) | Event::InlineHtml(text)
-                if images == 0 && !drawn =>
+                if images == 0 && !drawn_by_script =>
             {
                 if shows_nothing(&text) {
                     shown.odd.insert(start);
                 }
                 if text.contains(|c: char| !c.is_whitespace()) {
-                    for link in &mut links {
-                        link.text_end = Some(range.end);
-                    }
+                    links.iter_mut().for_each(|link| link.has_text = true);
                 }
-                shown.cover(range);
-                shown.texts.push(text.into_string());
+                shown.text(markdown, range, &text);
             }
-            // The number or the bullet of an item, a checkbox, the number of
-            // a footnote and the title of a callout.
+            Event::Start(Tag::List(first)) => numbers.push(first.zip(first)),
+            Event::End(TagEnd::List(_)) => {
+                numbers.pop();
+            }
             Event::Start(Tag::Item) => {
                 let digits = markdown[start..].bytes().take_while(u8::is_ascii_digit);
-                shown.cover(start..start + digits.count());
+                let digits = start..start + digits.count();
+                if let Some(Some((first, next))) = numbers.last_mut() {
+                    let number = markdown[digits.clone()].parse();
+                    if number == Ok(*next) || number == Ok(*first) {
+                        shown.cover(digits);
+                    }
+                    *next += 1;
+                }
             }
             Event::TaskListMarker(_) => shown.cover(range),
             Event::FootnoteReference(label) if is_number(&label) => shown.cover(range),
             Event::Start(Tag::FootnoteDefinition(label)) if is_number(&label) => {
                 shown.cover(start..start + "[^]".len() + label.len());
             }
+            // The kind of a callout is its title.
             Event::Start(Tag::BlockQuote(Some(_))) => {
-                shown.cover(start..start + line_at(markdown, start).len());
+                let line = line_at(markdown, start);
+                if let Some((from, to)) = line.find("[!").zip(line.find(']')) {
+                    shown.cover(start + from..start + to);
+                    shown.texts.push(line[from..to].to_string());
+                }
             }
             _ => {}
         }
+        if let Some(link) = links.last_mut() {
+            link.end = link.end.max(end);
+        }
     }
     shown
+}
+
+// Whether the rest of a link is its address and nothing more.
+fn is_address(rest: &str, url: &str) -> bool {
+    let inner = rest.strip_prefix("](").and_then(|r| r.strip_suffix(')'));
+    inner.is_some_and(|inner| {
+        let inner = inner.trim();
+        let bare = inner.strip_prefix('<').and_then(|i| i.strip_suffix('>'));
+        bare.unwrap_or(inner) == url
+    })
 }
 
 fn is_number(label: &str) -> bool {
@@ -265,11 +346,30 @@ fn says(c: char) -> bool {
     c.is_alphanumeric() || !c.is_ascii() && !c.is_whitespace()
 }
 
+// The characters of a text that say something. Without case, since a callout
+// shows `[!TIP]` as Tip.
+fn letters(text: &str) -> String {
+    let said = text.chars().filter(|c| says(*c));
+    said.flat_map(char::to_lowercase).collect()
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !says(c))
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+// Whether these words are in a list, side by side.
+fn has_words(all: &[String], some: &[String]) -> bool {
+    !some.is_empty() && all.windows(some.len()).any(|part| part == some)
+}
+
 fn in_body(parsed: &ParsedQuestions, html: &str) -> BTreeSet<usize> {
     let markdown = parsed.markdown.as_str();
     let shown = shown(markdown);
-    // This reads the same events as the page, so the page has each text in
-    // the same order. When it does not, nothing here can be trusted.
+    // The page has each text in this order, and nothing to spare. When one is
+    // not there, another one can stand in its place, so no line is sure.
     let sure = has_in_order(html, &shown.texts);
     let mut hidden = BTreeSet::new();
     let mut start = 0;
@@ -286,18 +386,13 @@ fn in_body(parsed: &ParsedQuestions, html: &str) -> BTreeSet<usize> {
 }
 
 fn has_in_order(html: &str, texts: &[String]) -> bool {
-    // Without case, since a callout shows `[!TIP]` as Tip.
-    let plain = |text: &str| -> String {
-        let letters = text.chars().filter(|c| c.is_alphanumeric());
-        letters.flat_map(char::to_lowercase).collect()
-    };
-    let page = plain(&text_of(html));
+    let page = letters(&drawn_text(html));
     let mut rest = page.as_str();
     texts.iter().all(|text| {
-        let word = plain(text);
-        match rest.find(&word) {
+        let text = letters(text);
+        match rest.find(&text) {
             Some(at) => {
-                rest = &rest[at + word.len()..];
+                rest = &rest[at + text.len()..];
                 true
             }
             None => false,
@@ -305,23 +400,38 @@ fn has_in_order(html: &str, texts: &[String]) -> bool {
     })
 }
 
-// The text of rendered HTML. The renderer escapes the source, so each `<`
-// begins a tag of its own, and these are all the entities there are.
-fn text_of(html: &str) -> String {
+struct Element {
+    name: String,
+    // Whether what comes after it, and before it, shows.
+    outside: bool,
+}
+
+// The text of rendered HTML that a reader sees when the page opens, with a line
+// end for each tag: not the attributes, a closed fold, a button, or the source
+// of what a script draws. The renderer escapes the source, so each `<` begins a
+// tag of its own, and these are all the entities there are.
+fn drawn_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
+    let mut open: Vec<Element> = Vec::new();
+    let mut shows = true;
     let mut rest = html;
     while let Some(at) = rest.find(['<', '&']) {
-        out.push_str(&rest[..at]);
+        if shows {
+            out.push_str(&rest[..at]);
+        }
         rest = &rest[at..];
         if rest.starts_with('&') {
             let end = rest.find(';').map_or(1, |end| end + 1);
-            out.push(match &rest[..end] {
-                "&lt;" => '<',
-                "&gt;" => '>',
-                "&amp;" => '&',
-                "&quot;" => '"',
-                _ => '\'',
-            });
+            if shows {
+                out.push(match &rest[..end] {
+                    "&lt;" => '<',
+                    "&gt;" => '>',
+                    "&amp;" => '&',
+                    "&quot;" => '"',
+                    "&middot;" => '\n',
+                    _ => '\'',
+                });
+            }
             rest = &rest[end..];
             continue;
         }
@@ -340,22 +450,61 @@ fn text_of(html: &str) -> String {
                 b == b'>'
             }
         });
-        rest = end.map_or("", |end| &rest[end + 1..]);
+        let Some(end) = end else {
+            return out;
+        };
+        let tag = &rest[1..end];
+        rest = &rest[end + 1..];
+        out.push('\n');
+        let name: String = tag
+            .trim_start_matches('/')
+            .chars()
+            .take_while(char::is_ascii_alphanumeric)
+            .collect();
+        if tag.starts_with('/') {
+            if let Some(at) = open.iter().rposition(|e| e.name == name) {
+                shows = open[at].outside;
+                open.truncate(at);
+            }
+            continue;
+        }
+        if tag.ends_with('/') || matches!(name.as_str(), "br" | "hr" | "img" | "input" | "col") {
+            continue;
+        }
+        let outside = shows;
+        shows = match name.as_str() {
+            "summary" => match open.last() {
+                Some(fold) if fold.name == "details" => fold.outside,
+                _ => shows,
+            },
+            "details" => shows && tag.ends_with(" open"),
+            "button" => false,
+            _ => shows && !is_replaced(tag),
+        };
+        open.push(Element { name, outside });
     }
-    out.push_str(rest);
+    if shows {
+        out.push_str(rest);
+    }
     out
 }
 
+// Whether a script draws something in place of this element.
+fn is_replaced(tag: &str) -> bool {
+    tag == "code class=\"language-mermaid\"" || tag.ends_with(" data-pierre-patch")
+}
+
 // A question block is a card with its prompt and its choices, when the page
-// has a place for one.
-fn in_questions<'a>(
-    content: &'a str,
-    parsed: &'a ParsedQuestions,
-    html: &'a str,
-) -> impl Iterator<Item = usize> + 'a {
+// has a place for one. An answered one keeps the choices in a closed fold.
+fn in_questions(
+    content: &str,
+    parsed: &ParsedQuestions,
+    html: &str,
+    answers: &[QuestionAnswer],
+) -> BTreeSet<usize> {
     let lines: Vec<&str> = content.lines().collect();
-    let cards = parsed.spans.iter().zip(&parsed.blocks).enumerate();
-    cards.flat_map(move |(index, (span, block))| {
+    let mut hidden = BTreeSet::new();
+    for (index, span) in parsed.spans.iter().enumerate() {
         let token = question_token(index);
         let has_card = [
             format!("<p dir=\"auto\">{token}</p>"),
@@ -363,37 +512,60 @@ fn in_questions<'a>(
         ]
         .iter()
         .any(|place| html.contains(place));
-        let labels: Vec<&str> = block.options.iter().map(|o| o.label.as_str()).collect();
-        let lines = lines.clone();
-        span.clone().filter(move |&at| {
+        let card = question_card(index, &parsed.blocks, answers, "");
+        let drawn = drawn_text(&card);
+        let drawn: Vec<Vec<String>> = drawn.split('\n').map(words).collect();
+        let drawn: Vec<_> = drawn.into_iter().filter(|part| !part.is_empty()).collect();
+        let prompt = words(&parsed.blocks[index].prompt);
+        hidden.extend(span.clone().filter(|&at| {
             let line = lines[at].trim();
-            line.contains(says)
-                && !(has_card && question_line_shows(line, at == span.start, &labels))
-        })
+            let shows = || match at == span.start {
+                true => question_header_shows(line),
+                false => question_line_shows(line, &prompt, &drawn),
+            };
+            line.contains(says) && !(has_card && shows())
+        }));
+    }
+    hidden
+}
+
+fn question_header_shows(line: &str) -> bool {
+    let mut words = line.trim_start_matches(":::question").split_whitespace();
+    words.all(|word| {
+        matches!(
+            word,
+            "mode=single" | "mode=multiple" | "mode=boolean" | "multi"
+        )
     })
 }
 
-fn question_line_shows(line: &str, header: bool, labels: &[&str]) -> bool {
-    if header {
-        let words = line.trim_start_matches(":::question").split_whitespace();
-        return words.into_iter().all(|word| {
-            matches!(
-                word,
-                "mode=single" | "mode=multiple" | "mode=boolean" | "multi"
-            )
-        });
+// Each choice is a part of the card on its own, so that a choice is never
+// taken for the same words in the prompt or in an answer.
+fn question_line_shows(line: &str, prompt: &[String], drawn: &[Vec<String>]) -> bool {
+    if matches!(line, "multi: true" | "multi: false") {
+        return true;
     }
-    let field = |names: &[&str]| names.iter().find_map(|n| line.strip_prefix(n));
-    if field(&["key:"]).is_some() {
-        return false;
+    let has_choice = |label: &str, recommended: bool| {
+        let label = words(label);
+        drawn.iter().enumerate().any(|(at, part)| {
+            let next = drawn.get(at + 1).is_some_and(|p| p == &["recommended"]);
+            *part == label && (next || !recommended)
+        })
+    };
+    let choice = line.strip_prefix("- [ ] ").or(line.strip_prefix("* [ ] "));
+    if let Some(choice) = choice {
+        let bare = choice
+            .strip_suffix("(Recommended)")
+            .or(choice.strip_suffix("(recommended)"));
+        return has_choice(bare.unwrap_or(choice), bare.is_some());
     }
-    if let Some(value) = field(&["multi:"]) {
-        return matches!(value.trim(), "true" | "false");
+    let named = line
+        .strip_prefix("Recommended:")
+        .or(line.strip_prefix("recommended:"));
+    if let Some(named) = named {
+        return has_choice(named, true);
     }
-    if let Some(value) = field(&["Recommended:", "recommended:"]) {
-        return labels.iter().any(|l| l.eq_ignore_ascii_case(value.trim()));
-    }
-    true
+    has_words(prompt, &words(line)) && drawn.iter().any(|part| part == prompt)
 }
 
 #[cfg(test)]
@@ -409,7 +581,7 @@ mod tests {
         numbers(&hidden_in_file(text, &render_markdown(text)))
     }
 
-    fn of_doc(text: &str) -> Vec<HiddenLine> {
+    fn of_answered(text: &str, answers: &[QuestionAnswer]) -> Vec<HiddenLine> {
         let tmp = tempfile::tempdir().unwrap();
         let doc = super::super::Doc {
             name: "plan".into(),
@@ -417,7 +589,11 @@ mod tests {
             meta: frontmatter(text),
         };
         let page = super::super::render_rich(text, "/p/demo/docs", &doc);
-        hidden_in_doc(text, &page.html)
+        hidden_in_doc(text, &page.html, answers)
+    }
+
+    fn of_doc(text: &str) -> Vec<HiddenLine> {
+        of_answered(text, &[])
     }
 
     #[test]
@@ -468,6 +644,47 @@ mod tests {
         assert_eq!(spelled[0].text, "a\\u{200b}b");
     }
 
+    // Each of these has a part that looks like one that the page shows.
+    #[test]
+    fn words_that_only_an_attribute_or_nothing_holds_are_listed() {
+        for (line, why) in [
+            ("```sh path=run.sh # drop it", "a comment in a fence"),
+            ("```sh path=run.sh drop", "a word after the path"),
+            ("```sh path=run.sh path=drop", "a second path"),
+            ("```sh path=run.sh 'drop", "a quote that does not close"),
+            ("```sh drop=it", "another field of a fence"),
+            (
+                "[See ![x](a.png \"drop it\")](https://x.test)",
+                "the title of an image in a link",
+            ),
+            (
+                "[See ![drop it](a.png)](https://x.test)",
+                "the text of an image in a link",
+            ),
+            (
+                "[See ![x](drop-it.png)](https://x.test)",
+                "the address of an image in a link",
+            ),
+            ("[![x](a.png)](https://x.test/drop)", "a link of an image"),
+            ("> [!NOTE] ![drop it](a.png)", "an image beside a callout"),
+            ("9. one", "a number that the list does not show"),
+        ] {
+            let end = if line.starts_with("```") {
+                "ls\n```"
+            } else {
+                ""
+            };
+            let text = format!("Before.\n\n1. a\n2. b\n{line}\n{end}\n\nAfter.\n");
+            assert_eq!(of_file(&text), [5], "{why}");
+        }
+        assert_eq!(of_file("1. a\n1. b\n1. c\n"), Vec::<usize>::new());
+        for line in ["```rust-2024 path=src/main.rs", "~~~sh path=\"a b.sh\""] {
+            let end = &line[..3];
+            let text = format!("Before.\n\n{line}\nls\n{end}\n");
+            assert_eq!(of_file(&text), Vec::<usize>::new(), "{line}");
+        }
+    }
+
     #[test]
     fn a_doc_lists_the_frontmatter_that_its_header_does_not_show() {
         let shown = "---\ntitle: Plan for #12\ntype: plan\nstatus: draft\nwork: todo\ntags:\n  - rust\n  - macos\n---\n\nText.\n";
@@ -482,6 +699,33 @@ mod tests {
         assert_eq!(numbers(&of_doc(card)), [11], "the lines after it count on");
         let keyed = "Text.\n\n:::question key=drop-it\nkey: drop-the-table\nWhich?\n- [ ] Files\nRecommended: Drop it\n:::\n";
         assert_eq!(numbers(&of_doc(keyed)), [3, 4, 7]);
+        let changed = "Text.\n\n:::question\nWhich one?\n- [ ] Files\n- [ ] Drop it\n:::\n";
+        let key = extract_questions(changed, 0).blocks[0].key.clone();
+        let answer = |choice: &str| QuestionAnswer {
+            id: "q-1".into(),
+            question: key.clone(),
+            at: String::new(),
+            author: "owner".into(),
+            choices: vec![choice.into()],
+            custom_choice: None,
+            note: String::new(),
+        };
+        // The fold of an answer has the other choices, and the header of the
+        // card has the prompt and the answer alone.
+        assert_eq!(of_doc(changed), []);
+        assert_eq!(numbers(&of_answered(changed, &[answer("Files")])), [6]);
+        assert_eq!(numbers(&of_answered(changed, &[answer("Mine")])), [5, 6]);
+        // The same words in the prompt or in the answer do not show a choice.
+        let inside = "Text.\n\n:::question\nWhich one,\ndrop it or not?\n- [ ] Do not drop it (Recommended)\n- [ ] Drop it\n:::\n";
+        let key = extract_questions(inside, 0).blocks[0].key.clone();
+        let kept = QuestionAnswer {
+            question: key,
+            ..answer("Do not drop it")
+        };
+        assert_eq!(of_doc(inside), []);
+        assert_eq!(numbers(&of_answered(inside, &[kept])), [6, 7]);
+        let named = "Text.\n\n:::question\nWhich?\n- [ ] A\n- [ ] B\nRecommended: B\n:::\n";
+        assert_eq!(of_doc(named), []);
         // The page has no place for a card in a comment.
         let lost = "<!--\n:::question\nDrop the table?\n- [ ] Yes\n:::\n-->\n";
         let found = numbers(&of_doc(lost));
