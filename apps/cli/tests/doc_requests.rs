@@ -896,11 +896,14 @@ fn an_agent_over_mcp_asks_and_has_no_tool_that_answers() {
             desk.rounds().last().unwrap().id.clone()
         })
         .to_vec();
-    for _ in 0..2 {
+    let close = || {
         let args = serde_json::json!({"project": "demo", "doc": "plan", "round": sent[0]});
-        let closed = call("finish_review", args);
-        assert_eq!(closed["result"]["structuredContent"]["round"], sent[0]);
-    }
+        call("finish_review", args)
+    };
+    let closed = close();
+    assert_eq!(closed["result"]["structuredContent"]["round"], sent[0]);
+    let again = close().to_string();
+    assert!(again.contains("closed nothing"), "{again}");
     let answered: Vec<bool> = desk.rounds().iter().map(|r| r.answered).collect();
     assert_eq!(answered, [true, false]);
     call(
@@ -1275,11 +1278,21 @@ fn done_closes_the_round_that_its_agent_read() {
         assert!(look(session).contains("Name the owner."));
     }
     let second = send("Name the folder.");
-    for session in ["one", "two"] {
-        let said = review(session, &["--done"]);
-        assert_eq!(said.trim(), format!("answered round {first}"));
-        assert!(!is_open(&first) && is_open(&second), "{session}");
-    }
+    // A `--done` that closes nothing fails and says why.
+    let refused = |session: &str, round: &str| {
+        let args = ["review", "plan", "--project", "demo", "--done"];
+        let ran = desk.session_runs(session, &work, &args);
+        assert!(!ran.status.success(), "{}", stdout(&ran));
+        let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+        assert!(
+            said.contains(round) && said.contains("closed nothing"),
+            "{said}"
+        );
+    };
+    let said = review("one", &["--done"]);
+    assert_eq!(said.trim(), format!("answered round {first}"));
+    refused("two", &first);
+    assert!(!is_open(&first) && is_open(&second));
     assert_eq!(answers(), 1, "an answered round gets no second answer");
 
     // One that reads the next round closes that one.
@@ -1292,7 +1305,7 @@ fn done_closes_the_round_that_its_agent_read() {
     let (third, fourth) = (send("Third."), send("Fourth."));
     review("three", &["--done"]);
     assert!(!is_open(&third) && is_open(&fourth));
-    review("two", &["--done"]);
+    refused("two", &second);
     assert!(is_open(&fourth));
 }
 
@@ -1316,10 +1329,9 @@ fn the_server_closes_the_round_that_a_call_names() {
     };
     let (first, second, third) = (send("One."), send("Two."), send("Three."));
     let named = |id: &str| serde_json::json!({"round": id});
-    for _ in 0..2 {
-        assert_eq!(done(named(&first)), (200, first.clone()));
-        assert_eq!(open(), [second.clone(), third.clone()]);
-    }
+    assert_eq!(done(named(&first)), (200, first.clone()));
+    assert_eq!(done(named(&first)).0, 409);
+    assert_eq!(open(), [second.clone(), third.clone()]);
     for wrong in ["s-20260101T000000000-none", "../index.md", ""] {
         let (code, _) = done(named(wrong));
         assert!((400..500).contains(&code), "{wrong}: {code}");

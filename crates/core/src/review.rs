@@ -411,14 +411,8 @@ pub fn check(home: &Home, scope: Scope, name: &str) -> Result<Option<Outcome>> {
     }
 }
 
-pub struct Closed {
-    pub round: String,
-    // False when the round was answered before.
-    pub written: bool,
-}
-
 /// Closes the round that the agent read, or the oldest open one for an `ag`
-/// that does not name it.
+/// that does not name it. A call that closes nothing is an error.
 pub fn done(
     home: &Home,
     scope: Scope,
@@ -426,7 +420,7 @@ pub fn done(
     round: Option<&str>,
     author: &str,
     by: Option<&crate::agent::Detected>,
-) -> Result<Closed> {
+) -> Result<String> {
     let doc = docs::find(home, scope, name)?;
     let dir = doc.comments_dir();
     let loaded = comments::load(&dir)?;
@@ -440,13 +434,14 @@ pub fn done(
             next_to_close(&loaded).ok_or_else(|| Error::new(format!("{name} has no open round")))?
         }
     };
-    if !round.answered {
-        comments::answer(&dir, &round.id, author, by)?;
+    if round.answered {
+        return Err(Error::conflict(format!(
+            "round {} of {name} was answered before, so this closed nothing: `ag review` reads the next open round",
+            round.id
+        )));
     }
-    Ok(Closed {
-        round: round.id.clone(),
-        written: !round.answered,
-    })
+    comments::answer(&dir, &round.id, author, by)?;
+    Ok(round.id.clone())
 }
 
 #[cfg(test)]
