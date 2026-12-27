@@ -411,10 +411,13 @@ fn also_waits(
                 .iter()
                 .any(|l| *l == own || l.starts_with(&format!("{own}/")))
         })
-        .map(|r| {
-            let title = docs::find(&app.home, r.scope(), &r.doc)
-                .map_or_else(|_| r.doc.clone(), |doc| doc.title());
-            (title, format!("{}#a3t_requests", r.page()))
+        .filter_map(|r| {
+            let title = match docs::find(&app.home, r.scope(), &r.doc) {
+                Ok(doc) => doc.title(),
+                Err(e) if e.kind() == ErrorKind::NotFound => return None,
+                Err(_) => r.doc.clone(),
+            };
+            Some((title, format!("{}#a3t_requests", r.page())))
         })
         .collect())
 }

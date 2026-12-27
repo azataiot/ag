@@ -6,6 +6,7 @@
 // one of this site's own pages, and it is the signed-in person's, never an
 // agent's.
 
+use super::api::doc_requests::gone;
 use super::split::{self, Left, Mark};
 use super::{App, Shared, Viewer, blocking, home_crumb, inbox, render, same_origin, side};
 use crate::view::{self, Ago, Crumb, Layout};
@@ -20,6 +21,7 @@ use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
+use std::collections::HashMap;
 
 const ANSWERED_SHOWN: usize = 20;
 // An answer stays under the questions that wait for this long.
@@ -484,9 +486,11 @@ pub(super) fn rows(
 ) -> ag_core::Result<(Vec<ApprovalRow>, Vec<ApprovalRow>)> {
     let mode = &app.server;
     let reach = app.reach(viewer)?;
+    let gone = gone(&app.home, mode)?;
     let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
     // All of the open ones, and the newest of those that are over.
     let mut found = db.approvals(None, ApprovalFilter::Open)?;
+    found.retain(|a| !gone.contains_key(&a.id));
     found.extend(
         db.approvals(None, ApprovalFilter::All)?
             .into_iter()
@@ -535,10 +539,17 @@ impl ApprovalRow {
 }
 
 // The questions that wait for this person's yes or no, newest first.
-pub(super) fn to_decide(db: &Db, reach: &Reach, by: &Actor) -> ag_core::Result<Vec<Approval>> {
+// `gone` has those about a doc that is not there.
+pub(super) fn to_decide(
+    db: &Db,
+    reach: &Reach,
+    by: &Actor,
+    gone: &HashMap<i64, String>,
+) -> ag_core::Result<Vec<Approval>> {
     let mut found = Vec::new();
     for approval in db.approvals(None, ApprovalFilter::Open)? {
-        if reach.can(&approval.project, Level::Read)
+        if !gone.contains_key(&approval.id)
+            && reach.can(&approval.project, Level::Read)
             && db.sees_approval(by, &approval)?
             && db.decides_approval(by, &approval)?
         {
@@ -758,8 +769,9 @@ fn queue(app: &App, viewer: &Viewer) -> ag_core::Result<Vec<i64>> {
         return Ok(Vec::new());
     };
     let reach = app.reach(viewer)?;
+    let gone = gone(&app.home, &app.server)?;
     let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
-    let mut found = to_decide(&db, &reach, by)?;
+    let mut found = to_decide(&db, &reach, by, &gone)?;
     found.sort_by_key(order);
     Ok(found.iter().map(|a| a.id).collect())
 }

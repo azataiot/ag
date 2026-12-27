@@ -434,6 +434,23 @@ impl Db {
         self.doc_request(id)
     }
 
+    // Every question that is still open, of any doc.
+    pub fn open_doc_requests(&self) -> Result<Vec<DocRequest>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT d.approval_id FROM doc_requests d JOIN approvals a ON a.id = d.approval_id
+                 WHERE a.state = 'pending' ORDER BY d.approval_id",
+            )
+            .map_err(sql)?;
+        let ids = stmt
+            .query_map([], |row| row.get::<_, i64>(0))
+            .map_err(sql)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sql)?;
+        ids.into_iter().map(|id| self.doc_request(id)).collect()
+    }
+
     // Whether this caller may take a question back that no longer applies:
     // any agent or person who writes in the project, as any session may ask
     // again, and for a doc in the user scope its person or their agents.

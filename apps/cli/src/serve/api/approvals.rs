@@ -76,6 +76,7 @@ pub(super) fn list(
 ) -> ag_core::Result<Vec<Approval>> {
     let filter = ApprovalFilter::parse(state.unwrap_or_default())?;
     let reach = app.reach(viewer)?;
+    let gone = super::doc_requests::gone(&app.home, &app.server)?;
     with_db(app, |db| {
         let found = match project {
             Some(project) => db.approvals(Some(&[project.to_string()]), filter),
@@ -83,6 +84,7 @@ pub(super) fn list(
         }?;
         Ok(found
             .into_iter()
+            .filter(|a| !gone.contains_key(&a.id))
             .filter(|a| reach.can(&a.project, Level::Read) && may_see(db, viewer.0.as_ref(), a))
             .collect())
     })

@@ -4,6 +4,7 @@
 // all read it here, so they agree. A source that cannot be read is named,
 // since an empty list says that nothing waits.
 
+use super::api::doc_requests::gone;
 use super::approvals::{ApprovalRow, DocQuestion, Subject};
 use super::docs::Entry;
 use super::mail::Waiting;
@@ -578,6 +579,7 @@ pub(super) fn find(app: &App, viewer: &Viewer) -> ag_core::Result<Inbox> {
     };
     let missed = app.missed();
     let catalog = Catalog::open(&app.home);
+    let gone = gone(&app.home, &app.server);
     let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
     let reach = db.reach(by)?;
     let mut inbox = Inbox {
@@ -587,13 +589,14 @@ pub(super) fn find(app: &App, viewer: &Viewer) -> ag_core::Result<Inbox> {
     let unread = catalog.as_ref().map_or(Ok(Vec::new()), |c| {
         c.unread(Listing::Inbox(&inbox.projects))
     });
-    let decide = approvals::to_decide(&db, &reach, by).map(|found| {
+    let decide = gone.and_then(|gone| {
+        let found = approvals::to_decide(&db, &reach, by, &gone)?;
         let named = found
             .into_iter()
             .map(|a| (approvals::asker(&db, &a), DocQuestion::of(&db, &a), a));
         let mut named: Vec<_> = named.collect();
         view::tell_apart(named.iter_mut().map(|(name, ..)| name));
-        named
+        Ok((named, gone))
     });
     let (found, no_mail) = mail::waiting(&db, &app.home, catalog.as_ref().ok(), by);
     // Every other request waits for the database, so the rest does without.
@@ -616,7 +619,12 @@ pub(super) fn find(app: &App, viewer: &Viewer) -> ag_core::Result<Inbox> {
     }
     inbox.fail(DOCS, why);
     match decide {
-        Ok(found) => {
+        Ok((found, gone)) => {
+            // The index can still have a doc that is gone.
+            let gone: BTreeSet<String> = gone.into_values().collect();
+            inbox
+                .items
+                .retain(|i| !matches!(&i.what, What::Doc(d) if gone.contains(&d.href())));
             inbox
                 .items
                 .extend(found.into_iter().map(|(name, mut doc, a)| {

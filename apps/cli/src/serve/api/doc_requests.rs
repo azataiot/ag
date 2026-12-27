@@ -8,6 +8,7 @@
 
 use super::approvals::with_db;
 use super::{WRITE_TURN, scope_of};
+use crate::serve::identity::ServerMode;
 use crate::serve::inspector::FilePreview;
 use crate::serve::{App, Viewer};
 use ag_core::comments::{self, Decision, GivenAnswer, Loaded, RequestAnswer, SeenFile};
@@ -16,7 +17,8 @@ use ag_core::remote::{DocAsk, Requests};
 use ag_core::review::{FileState, RequestNow};
 use ag_core::server::Actor;
 use ag_core::server::db::{DocRequest, NewDocRequest};
-use ag_core::{Error, ErrorKind, Result, review};
+use ag_core::{Error, ErrorKind, Home, Result, review};
+use std::collections::HashMap;
 
 pub(in crate::serve) struct Answer<'a> {
     // None answers the status `awaiting_approval` of a doc with no request.
@@ -327,6 +329,25 @@ pub(super) fn take_back(app: &App, actor: &Actor, request: &DocRequest) -> Resul
 fn asks_for_text(app: &App, project: Option<&str>, name: &str) -> Result<bool> {
     let requests = with_db(app, |db| db.doc_requests(project, name))?;
     Ok(requests.iter().any(|r| r.is_open() && r.names(INDEX)))
+}
+
+// The open questions about a doc that is not there, by number, each with the
+// address of that doc. They keep their rows, since a doc can come back from
+// the history, and wait in no list or count. A doc that only cannot be read
+// for now is still there. The caller does not hold the database.
+pub(in crate::serve) fn gone(home: &Home, mode: &ServerMode) -> Result<HashMap<i64, String>> {
+    let open = {
+        let db = mode.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.open_doc_requests()?
+    };
+    let is_gone = |r: &DocRequest| {
+        docs::find(home, r.scope(), &r.doc).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    };
+    Ok(open
+        .iter()
+        .filter(|r| is_gone(r))
+        .map(|r| (r.id, r.page()))
+        .collect())
 }
 
 // A request with what became of its files.

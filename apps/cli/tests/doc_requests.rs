@@ -1730,6 +1730,38 @@ fn a_question_has_no_character_that_shows_nothing() {
 }
 
 #[test]
+fn a_question_about_a_doc_that_is_gone_waits_nowhere() {
+    use std::os::unix::fs::PermissionsExt;
+    let desk = Desk::new("in_discussion");
+    let agent = desk.agent();
+    let id = desk.asked(&agent, serde_json::json!({}));
+    let owner = desk.server.bearer();
+    let waits = || {
+        let (code, body) = desk.call("GET", "/approvals", &owner, serde_json::Value::Null);
+        assert_eq!(code, 200, "{body}");
+        let listed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let link = format!("/approvals/{id}");
+        let on_page = desk.page("/approvals").contains(&link);
+        let counted = desk.page("/").contains("<title>(1) Inbox");
+        assert_eq!(listed.as_array().unwrap().len(), usize::from(on_page));
+        assert_eq!(on_page, counted);
+        on_page
+    };
+    assert!(waits());
+    let (folder, away) = (desk.file(""), desk.server.data.join("away"));
+    std::fs::rename(&folder, &away).unwrap();
+    assert!(!waits());
+    std::fs::rename(&away, &folder).unwrap();
+    assert!(waits(), "it came back");
+    // A text that cannot be read for now is still there.
+    let text = desk.file("index.md");
+    std::fs::set_permissions(&text, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let kept = waits();
+    std::fs::set_permissions(&text, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(kept);
+}
+
+#[test]
 #[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
 fn a_page_with_old_text_approves_nothing_and_keeps_a_half_written_note_in_a_browser() {
     let desk = Desk::new("in_discussion");
