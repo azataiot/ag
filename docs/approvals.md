@@ -118,16 +118,31 @@ These rules decide what a yes is good for:
 - **Only a person answers.** The server refuses an agent's session on the page, in the API, in the CLI and over MCP.
 - **A yes covers the named files alone.** A yes on a decision record is no yes on the plan, and a later edit of a spec keeps the yes on the plan.
 - **A yes covers the bytes on the page.** The page sends the hash of each file with the answer. If a file changed after the page opened, the server refuses the answer and saves nothing.
+- **A yes answers the question on the page.** The page sends a fingerprint of the question, its reason and its files. If the agent asked anew with other words or files, the server refuses the old card.
 - **An edit voids the yes for that file.** The file then stands as “approved, then edited”, and the agent asks again. A new `status:` or `work:` line in the doc's text voids nothing.
-- **Approve needs the full text.** A file that its page does not show in full can only be sent back.
+- **The last answer about a file counts.** A later answer that names the file replaces an earlier one, also when the two came from different questions.
+- **Approve needs the full text.** A file that its page does not show in full can only be sent back. The card lists each line that the page does not draw, as [Approve or send back](documents.md#approve-or-send-back) says.
 
-Before an agent builds on an approved file, it runs `ag approvals show <n>`. The line `holds: yes` says that each file is still as the person approved it. After `holds: no`, the output names each file with the reason.
+Before an agent builds on an approved file, it runs `ag approvals show <n>`. The line `holds: yes` says that each file is still as the person approved it, and that no later answer replaced this one. After `holds: no`, the output names each file with the reason.
 
-A request for the doc's own text moves its `status:` line: to `awaiting_approval` when the agent asks, to `approved` after a yes, and to `in_discussion` after a send back. A request for another file never moves it. An approved doc that an agent edited keeps `approved` while the agent asks again. When an agent sets the status to `awaiting_approval`, the server opens the request for the text. A doc that is `declined` or `superseded` closes its open requests.
+A request for the doc's own text and its `status:` line move together. A request for other files alone never moves the line, and only the last row of the table closes it.
+
+| What happens | `status:` line | Open requests |
+|---|---|---|
+| An agent asks for the text, or sets `awaiting_approval` | `awaiting_approval` | One for the text opens |
+| The same, on an approved doc whose text changed | stays `approved` | One for the text opens |
+| A person approves the text | `approved` | That one closes |
+| A person sends the text back | `in_discussion` | Each one that names the text closes |
+| Anyone moves the doc from `awaiting_approval` to `draft` or `in_discussion` | as set | Each one that names the text closes |
+| The doc becomes `declined` or `superseded`, or its `work` becomes `dropped` | as set | Each one closes |
+
+An approved doc that an agent edited keeps `approved`, and nobody can approve the new text until an agent asks. `ag review` on such a doc says that no request is open and names `ag docs ask`. An `ag` from before these requests cannot ask, so the server opens the request for the text when that `ag` starts its review wait.
+
+A question about a doc that is no longer on the server is in no list and no count. It comes back with the doc.
 
 `ag approvals withdraw <n>` takes a question back. A person takes a yes back with **Withdraw approval** on the page.
 
-An `ag` from before these requests does not know the kind `doc`. The server leaves such questions out of the lists that it sends to one.
+An `ag` from before these requests does not know the kind `doc`. The server leaves such questions out of the lists that it sends to one. Against a server from before them, `ag docs ask` fails and says that the server is too old.
 
 ## Answer a question
 
