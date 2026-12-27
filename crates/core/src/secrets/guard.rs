@@ -121,69 +121,68 @@ const DIR_WORDS: [&str; 3] = ["cd", "pushd", "-C"];
 // (`$VAR`, `$(...)`, ANSI-C strings): a pattern that matches any name.
 const UNKNOWN: &str = "*";
 
-// The paths that one check found missing. Nothing is below a missing path, so
-// the file system is asked once and not again for each word and folder. On
-// macOS a missing name in `/home` is a question to the automounter, which can
-// take 20 ms each time.
+// The names that one check found absent. The file system is asked for them once
+// and not again for each word and folder. On macOS an absent name in `/home` is
+// a question to the automounter, which can take 20 ms each time.
 #[derive(Default)]
 struct Lookups {
-    // No file here, with links followed: a dangling link counts.
-    missing: RefCell<HashSet<OsString>>,
-    // Nothing here at all, not even a link.
     absent: RefCell<HashSet<OsString>>,
     #[cfg(test)]
     asked: RefCell<Vec<PathBuf>>,
+    #[cfg(test)]
+    always_ask: Cell<bool>,
 }
 
 impl Lookups {
     fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
-        if path.ancestors().any(|p| self.is_missing(p)) {
-            return None;
-        }
-        self.ask(path);
-        let real = std::fs::canonicalize(path);
-        self.note(&self.missing, path, real)
+        self.answer(path, |p| std::fs::canonicalize(p))
     }
 
     fn read_link(&self, path: &Path) -> Option<PathBuf> {
-        if self.absent.borrow().contains(path.as_os_str())
-            || path.ancestors().skip(1).any(|p| self.is_missing(p))
-        {
-            return None;
-        }
-        self.ask(path);
-        let target = std::fs::read_link(path);
-        self.note(&self.absent, path, target)
+        self.answer(path, |p| std::fs::read_link(p))
     }
 
     fn read_dir(&self, path: &Path) -> Option<std::fs::ReadDir> {
-        if path.ancestors().any(|p| self.is_missing(p)) {
+        self.answer(path, |p| std::fs::read_dir(p))
+    }
+
+    fn answer<T>(&self, path: &Path, look: impl FnOnce(&Path) -> std::io::Result<T>) -> Option<T> {
+        if self.keeps() && path.ancestors().any(|p| self.is_absent(p)) {
             return None;
         }
         self.ask(path);
-        let entries = std::fs::read_dir(path);
-        self.note(&self.missing, path, entries)
-    }
-
-    fn is_missing(&self, path: &Path) -> bool {
-        self.missing.borrow().contains(path.as_os_str())
-    }
-
-    // Only "not found" is kept. The empty path is the parent of every relative
-    // path, so it says nothing about them.
-    fn note<T>(
-        &self,
-        set: &RefCell<HashSet<OsString>>,
-        path: &Path,
-        answer: std::io::Result<T>,
-    ) -> Option<T> {
+        let answer = look(path);
         if let Err(e) = &answer
             && e.kind() == ErrorKind::NotFound
-            && !path.as_os_str().is_empty()
         {
-            set.borrow_mut().insert(path.as_os_str().to_owned());
+            self.keep_absent(path);
         }
         answer.ok()
+    }
+
+    fn is_absent(&self, path: &Path) -> bool {
+        self.absent.borrow().contains(path.as_os_str())
+    }
+
+    // "Not found" for a path does not say that nothing is there: `realpath`
+    // says it for places in `/.vol` that can be read, and for a dangling link.
+    // So only the first name on the way that has no entry of its own is kept,
+    // and only when it is in a real folder.
+    fn keep_absent(&self, path: &Path) {
+        let mut way: Vec<&Path> = path.ancestors().collect();
+        way.retain(|p| !p.as_os_str().is_empty());
+        for name in way.into_iter().rev() {
+            self.ask(name);
+            match std::fs::symlink_metadata(name) {
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound && in_real_folder(name) => {
+                    let name = name.as_os_str().to_owned();
+                    self.absent.borrow_mut().insert(name);
+                    return;
+                }
+                Err(_) => return,
+            }
+        }
     }
 
     #[cfg(test)]
@@ -193,6 +192,50 @@ impl Lookups {
 
     #[cfg(not(test))]
     fn ask(&self, _: &Path) {}
+
+    #[cfg(test)]
+    fn keeps(&self) -> bool {
+        !self.always_ask.get()
+    }
+
+    #[cfg(not(test))]
+    fn keeps(&self) -> bool {
+        true
+    }
+}
+
+// Whether an absent name is an ordinary one in an ordinary folder, so that
+// nothing can be below it.
+fn in_real_folder(name: &Path) -> bool {
+    let (Some(last), Some(parent)) = (name.file_name(), name.parent()) else {
+        return false;
+    };
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    std::fs::canonicalize(parent)
+        .is_ok_and(|real| !has_special_name(name) && !has_special_name(&real.join(last)))
+}
+
+// Names that macOS gives a meaning of their own, and that can lead somewhere
+// while they look absent: `/.vol/<device>/<inode>`, `<file>/..namedfork/data`,
+// and `/.nofollow/<path>` and `/.resolve/<flags>/<path>`. Any hidden name in
+// the root counts, because a later system can add one.
+fn has_special_name(path: &Path) -> bool {
+    let mut names = path.components().filter_map(|c| match c {
+        Component::Normal(name) => Some(name.to_string_lossy().to_lowercase()),
+        _ => None,
+    });
+    let first = names.next();
+    first
+        .as_ref()
+        .is_some_and(|n| path.is_absolute() && n.starts_with('.'))
+        || first
+            .into_iter()
+            .chain(names)
+            .any(|n| n == ".vol" || n.starts_with(".."))
 }
 
 // Resolves a path by following links on the path itself or on its nearest
@@ -1615,7 +1658,6 @@ done"#;
         let lookups = &f.scope.secret.lookups;
         let asked = |command: &str| {
             lookups.asked.borrow_mut().clear();
-            lookups.missing.borrow_mut().clear();
             lookups.absent.borrow_mut().clear();
             assert!(!refuses(&f, command), "should pass: {command}");
             let asked = lookups.asked.borrow();
@@ -1648,9 +1690,15 @@ done"#;
         }
     }
 
-    // One set of lookups gives each path the answer that a fresh one gives.
-    #[test]
-    fn lookups_that_are_shared_change_no_answer() {
+    // A set of lookups that asks the file system each time.
+    fn asking() -> Lookups {
+        let lookups = Lookups::default();
+        lookups.always_ask.set(true);
+        lookups
+    }
+
+    // Links to every kind of place, and names that lead nowhere.
+    fn with_links() -> Fixture {
         let f = fixture();
         for (to, name) in [
             ("home/.config/a3t/later", "dangling"),
@@ -1658,9 +1706,51 @@ done"#;
             ("loop-b", "loop-a"),
             ("loop-a", "loop-b"),
             ("work/notes.md", "to-file"),
+            ("home/.config/a3t/identity", "links/key-file"),
         ] {
             std::os::unix::fs::symlink(f.root.join(to), f.root.join(name)).unwrap();
         }
+        f
+    }
+
+    // Other names for the folder `links`. macOS opens a file by its numbers in
+    // `/.vol`, and takes `/.nofollow` and `/.resolve` as the start of a path,
+    // but says for some of these names that they are not there.
+    fn names_of_links(f: &Fixture) -> Vec<String> {
+        use std::os::unix::fs::MetadataExt;
+        let links = f.root.join("links");
+        let meta = std::fs::metadata(&links).unwrap();
+        let (device, inode) = (meta.dev(), meta.ino());
+        let root = f.root.display();
+        for (to, name) in [
+            ("/.vol".to_string(), "vol"),
+            (format!("/.vol/{device}"), "vol-device"),
+            (format!("/.vol/{device}/{inode}"), "vol-inode"),
+            ("/.nofollow".to_string(), "nofollow"),
+            (format!("/.nofollow{root}"), "nofollow-root"),
+        ] {
+            std::os::unix::fs::symlink(to, f.root.join(name)).unwrap();
+        }
+        vec![
+            links.display().to_string(),
+            format!("/.vol/{device}/{inode}"),
+            format!("/.VOL/{device}/{inode}"),
+            format!("//.vol/./{device}/{inode}"),
+            format!("{root}/vol/{device}/{inode}"),
+            format!("{root}/vol-device/{inode}"),
+            format!("{root}/vol-inode"),
+            format!("/.nofollow{root}/links"),
+            format!("/.resolve/0{root}/links"),
+            format!("/.resolve/1{root}/links"),
+            format!("{root}/nofollow{root}/links"),
+            format!("{root}/nofollow-root/links"),
+        ]
+    }
+
+    // One set of lookups gives each path the answer of the file system.
+    #[test]
+    fn lookups_that_are_shared_change_no_answer() {
+        let f = with_links();
         let names = [
             "home",
             "gone",
@@ -1677,22 +1767,128 @@ done"#;
             "work",
             "notes.md",
         ];
-        let shared = Lookups::default();
+        let mut paths = Vec::new();
         for a in names {
             for b in names {
                 for end in ["", "/", "/../home"] {
-                    let path = f.root.join(format!("{a}/{b}{end}"));
-                    assert_eq!(
-                        resolve_with(&path, &shared),
-                        resolve_with_ancestor(&path),
-                        "{}",
-                        path.display()
-                    );
+                    paths.push(f.root.join(format!("{a}/{b}{end}")));
                 }
             }
         }
-        assert_eq!(resolve_with(Path::new("no-such-name/x"), &shared), None);
-        assert!(resolve_with(Path::new("src"), &shared).is_some());
+        for links in names_of_links(&f) {
+            for parent in Path::new(&links).ancestors() {
+                paths.push(parent.to_path_buf());
+                paths.push(parent.join("nope"));
+            }
+            for below in [
+                "nope/identity",
+                "keys-link",
+                "keys-link/identity",
+                "keys-link/nope",
+                "key-file",
+                "key-file/..namedfork",
+                "key-file/..namedfork/data",
+                "key-file/..namedfork/nope",
+                "keys-link/identity/..namedfork/data",
+            ] {
+                paths.push(Path::new(&links).join(below));
+            }
+        }
+        paths.push(PathBuf::from("no-such-name/x"));
+        paths.push(PathBuf::from("src"));
+        // From both ends: a path can be asked for before or after its parent.
+        let backwards = paths.iter().rev();
+        for paths in [paths.iter().collect::<Vec<_>>(), backwards.collect()] {
+            let shared = Lookups::default();
+            for path in paths {
+                let place = path.display();
+                let real = resolve_with(path, &asking());
+                assert_eq!(resolve_with(path, &shared), real, "{place}");
+                let link = std::fs::read_link(path).ok();
+                assert_eq!(shared.read_link(path), link, "link {place}");
+                let listed = std::fs::read_dir(path).is_ok();
+                assert_eq!(shared.read_dir(path).is_some(), listed, "list {place}");
+            }
+        }
+    }
+
+    // The guard refuses a key under each of its names, as it does when it asks
+    // the file system each time.
+    #[test]
+    fn a_key_under_another_name_of_its_folder_is_refused() {
+        let f = with_links();
+        let mut wrong = Vec::new();
+        for (i, links) in names_of_links(&f).into_iter().enumerate() {
+            let parent = Path::new(&links).parent().unwrap().display();
+            // The first seven are the folder itself and its names in `/.vol`.
+            // A pattern is found through the first two only.
+            let here = i == 0 || cfg!(target_os = "macos");
+            let must = |read: &str| here && i < if read.contains('*') { 2 } else { 7 };
+            for read in [
+                format!("cat {links}/keys-link/identity"),
+                format!("ls {links}/keys-link"),
+                format!("cat {links}/keys-l*/identity"),
+                format!("cat {links}/key-file"),
+                format!("cat {links}/key-file/..namedfork/data"),
+            ] {
+                for before in [
+                    String::new(),
+                    format!("ls {links}; "),
+                    format!("ls {parent}; "),
+                    format!("ls {parent}/nope {links}/nope/x; "),
+                    format!("ls {links}/*.md; "),
+                    format!("ls {links}/key-file/..namedfork; "),
+                    format!("cd {parent}; ls nope; "),
+                ] {
+                    let command = format!("{before}{read}");
+                    wrong.extend(differs(&f, &command, must(&read)));
+                }
+            }
+            for read in [
+                "cat keys-link/identity",
+                "ls keys-link",
+                "cat keys-l*/identity",
+                "cat key-file/..namedfork/data",
+                "cd keys-link; cat identity",
+            ] {
+                for before in ["", "ls nope nope/x; "] {
+                    let command = format!("cd {links}; {before}{read}");
+                    wrong.extend(differs(&f, &command, must(read)));
+                }
+            }
+        }
+        let some = wrong
+            .iter()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(wrong.is_empty(), "{} commands:\n{some}", wrong.len());
+    }
+
+    // Says so when the guard gives another answer than one that asks each time,
+    // or lets through a command that `must` be refused.
+    fn differs(f: &Fixture, command: &str, must: bool) -> Option<String> {
+        let answer = |lookups: Lookups| {
+            let event = serde_json::json!({
+                "tool_name": "Bash",
+                "cwd": f.work,
+                "tool_input": {"command": command},
+            });
+            let mut scope = Scope::new(&f.home.join(".config/a3t"), Some(&f.home));
+            scope.secret.lookups = lookups;
+            refusal(&event.to_string(), Some(&event), &f.work, &scope).map(|r| r.to_string())
+        };
+        let (kept, asked) = (answer(Lookups::default()), answer(asking()));
+        if kept == asked && (asked.is_some() || !must) {
+            return None;
+        }
+        let command = command.replace(&f.root.display().to_string(), "{root}");
+        Some(format!(
+            "{command}: asked {}, kept {}",
+            asked.is_some(),
+            kept.is_some()
+        ))
     }
 
     #[test]
