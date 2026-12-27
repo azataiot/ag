@@ -62,7 +62,7 @@ enum Command {
     Review {
         doc: String,
         /// With --done, the id of the round to close. Without it, the round
-        /// that this session read last
+        /// that this session read last, and none when no such round is kept
         #[arg(requires = "done")]
         round: Option<String>,
         #[arg(long)]

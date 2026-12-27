@@ -904,9 +904,10 @@ impl Remote {
             })
     }
 
-    // A sandboxed agent may have no client folder at all, so a file that
-    // cannot be read is the same as none.
-    fn read_round(&self, project: Option<&str>, doc: &str) -> Result<Option<String>> {
+    // The round that this session read last. A sandboxed agent may have no
+    // client folder at all, so a file that cannot be read is the same as
+    // none.
+    pub fn read_round(&self, project: Option<&str>, doc: &str) -> Result<Option<String>> {
         let path = self.read_round_file(project, doc)?;
         let read = std::fs::read_to_string(&path)
             .ok()
@@ -924,29 +925,19 @@ impl Remote {
         Ok(folder.join(format!("{}.json", doc.trim_start_matches('/'))))
     }
 
-    // Closes the round that is named, else the one that this session read
-    // last, and never a later one that came since. With none kept here, the
-    // server takes the oldest open one.
-    pub fn review_done(
-        &self,
-        project: Option<&str>,
-        doc: &str,
-        round: Option<String>,
-    ) -> Result<String> {
+    // Closes this round alone. The server closes the oldest open one when a
+    // call names none, which can be one that nobody read, so the round is
+    // always named.
+    pub fn review_done(&self, project: Option<&str>, doc: &str, round: &str) -> Result<String> {
         #[derive(Serialize)]
-        struct Body {
-            #[serde(skip_serializing_if = "Option::is_none")]
-            round: Option<String>,
+        struct Body<'a> {
+            round: &'a str,
         }
         #[derive(Deserialize)]
         struct Answered {
             round: String,
         }
         let path = format!("{}/review/done", doc_path(project, doc)?);
-        let round = match round {
-            Some(round) => Some(round),
-            None => self.read_round(project, doc)?,
-        };
         self.send::<Answered>("POST", &path, &Body { round })
             .map(|a| a.round)
     }

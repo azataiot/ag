@@ -1288,6 +1288,7 @@ fn done_closes_the_round_that_its_agent_read() {
             said.contains(round) && said.contains("closed nothing"),
             "{said}"
         );
+        assert!(said.contains("`ag review --project demo plan`"), "{said}");
     };
     let said = review("one", &["--done"]);
     assert_eq!(said.trim(), format!("answered round {first}"));
@@ -1300,13 +1301,28 @@ fn done_closes_the_round_that_its_agent_read() {
     review("two", &["--done"]);
     assert!(!is_open(&second));
 
-    // A second press closes nothing more. One that read no round closes the
-    // oldest open one, as an older `ag` does.
-    let (third, fourth) = (send("Third."), send("Fourth."));
-    review("three", &["--done"]);
-    assert!(!is_open(&third) && is_open(&fourth));
+    // A second press closes nothing more, and one that read no round closes
+    // none.
+    let third = send("Third.");
     refused("two", &second);
-    assert!(is_open(&fourth));
+    let bare = ["review", "plan", "--project", "demo", "--done"];
+    let none = desk.session_runs("three", &work, &bare);
+    refuses_unread(&none, "--project demo plan", &third);
+    assert!(is_open(&third));
+
+    // The command that it names has the flag that the caller gave.
+    let own = ["review", "--user", "plan", "--done"];
+    let own = desk.session_runs("three", &work, &own);
+    refuses_unread(&own, "--user plan", &third);
+}
+
+// A bare `--done` with no kept round: it says how to read the open one, and
+// does not name it, so that nobody closes it unread.
+fn refuses_unread(ran: &Output, named: &str, open: &str) {
+    let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+    assert_eq!(ran.status.code(), Some(1), "{}{said}", stdout(ran));
+    assert!(said.contains(&format!("`ag review {named}`")), "{said}");
+    assert!(!said.contains(open), "{said}");
 }
 
 // The files in which this machine keeps the round that a session read.
@@ -1363,7 +1379,7 @@ fn done_never_sends_an_older_round_than_the_one_that_was_read() {
     assert!(!refused.status.success());
     let said = stderr(&refused);
     assert!(
-        said.contains(&first) && said.contains("`ag review plan --done <id>`"),
+        said.contains(&first) && said.contains("`ag review --project demo plan`"),
         "{said}"
     );
     assert!(is_open(&second));
@@ -1373,15 +1389,20 @@ fn done_never_sends_an_older_round_than_the_one_that_was_read() {
     mode(0o755);
 
     // One that cannot be replaced but can be removed is gone: a link is
-    // never written through.
+    // never written through. Another agent then closes the round that this
+    // one read, and the owner sends the next, which stays open.
     let third = send("Three.");
     let aside = work.join("kept.json");
     std::fs::rename(&kept[0], &aside).unwrap();
     std::os::unix::fs::symlink(&aside, &kept[0]).unwrap();
     assert_ok(&run(&["--timeout", "0"]));
     assert!(kept_rounds(&desk).is_empty());
-    assert_ok(&run(&["--done"]));
-    assert!(!is_open(&third));
+    let other = ["review", "plan", "--project", "demo", "--done", &third];
+    assert_ok(&desk.session_runs("other", &work, &other));
+    let fourth = send("Four.");
+    refuses_unread(&run(&["--done"]), "--project demo plan", &fourth);
+    assert!(!is_open(&third) && is_open(&fourth));
+    assert_ok(&run(&["--done", &fourth]));
 
     // One that cannot be read counts as none.
     for spoil in [
@@ -1393,8 +1414,9 @@ fn done_never_sends_an_older_round_than_the_one_that_was_read() {
         let next = send("Next.");
         assert_ok(&run(&["--timeout", "0"]));
         spoil(&kept_rounds(&desk)[0]);
-        assert_ok(&run(&["--done"]));
-        assert!(!is_open(&next));
+        refuses_unread(&run(&["--done"]), "--project demo plan", &next);
+        assert!(is_open(&next));
+        assert_ok(&run(&["--done", &next]));
     }
 }
 
@@ -1455,7 +1477,7 @@ fn done_tells_the_doc_from_the_round_in_every_order() {
             (&[doc, "--done", "first"][..], "is not a round id"),
             (&["--done", "first", doc], "is not a round id"),
             (&[doc, &last], "--done"),
-            (&[&last, "--done"], "has no doc"),
+            (&[&last, "--done"], "closes nothing"),
         ] {
             let ran = run(wrong);
             let said = String::from_utf8_lossy(&ran.stderr).into_owned();
@@ -1466,8 +1488,10 @@ fn done_tells_the_doc_from_the_round_in_every_order() {
         }
         assert_eq!(open(&comments), [older.clone(), last.clone()]);
         // The bare flag, on either side of the doc.
+        assert_ok(&run(&[doc, "--timeout", "0"]));
         assert_ok(&run(&[doc, "--done"]));
         assert_eq!(open(&comments), [last]);
+        assert_ok(&run(&[doc, "--timeout", "0"]));
         assert_ok(&run(&["--done", doc]));
         assert!(open(&comments).is_empty());
     }
