@@ -84,6 +84,8 @@ const RENEW_BEFORE: i64 = 10 * 60;
 pub const LONG_POLL: u64 = 25;
 // The last approval rules read from the server, per project, and how many
 // seconds such a copy is used before the server is read again.
+// The round of each doc that a session read last, which its `--done` closes.
+const READ_ROUNDS: &str = "read-rounds";
 const RULES_CACHE: &str = "approval-rules";
 const RULES_FRESH: i64 = 60;
 
@@ -229,6 +231,12 @@ fn machine_name(config: Option<&Config>) -> Result<String> {
     Ok(config
         .map(|c| c.machine.clone())
         .unwrap_or_else(|| "unknown".into()))
+}
+
+#[derive(Serialize, Deserialize)]
+struct ReadRound {
+    url: String,
+    round: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -878,13 +886,57 @@ impl Remote {
         self.get(&path)
     }
 
+    // Keeps which round this session read, for its `--done`.
+    pub fn keep_read_round(&self, project: Option<&str>, doc: &str, round: &str) -> Result<()> {
+        let path = self.read_round_file(project, doc)?;
+        let folder = path.parent().unwrap_or(&self.dir);
+        std::fs::create_dir_all(folder).map_err(|e| client_file_error(folder, e))?;
+        let read = ReadRound {
+            url: self.url.clone(),
+            round: round.to_string(),
+        };
+        let text = serde_json::to_string(&read).map_err(|e| Error::new(e.to_string()))?;
+        crate::fs_util::write_atomic(&path, text.as_bytes(), Some(0o600), true)
+    }
+
+    fn read_round(&self, project: Option<&str>, doc: &str) -> Result<Option<String>> {
+        let path = self.read_round_file(project, doc)?;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(client_file_error(&path, e)),
+        };
+        let read: ReadRound = serde_json::from_str(&text)
+            .map_err(|e| Error::new(format!("cannot read {}: {e}", path.display())))?;
+        Ok((read.url == self.url).then_some(read.round))
+    }
+
+    fn read_round_file(&self, project: Option<&str>, doc: &str) -> Result<PathBuf> {
+        let reader = match self.agent_session() {
+            Some((agent, harness)) => session_name(&agent, &harness),
+            None => "no-session".to_string(),
+        };
+        let doc = doc_path(project, doc)?;
+        let folder = self.dir.join(READ_ROUNDS).join(reader);
+        Ok(folder.join(format!("{}.json", doc.trim_start_matches('/'))))
+    }
+
+    // Closes the round that this session read last, and never a later one
+    // that came since. With none read here, the server takes the oldest open
+    // one.
     pub fn review_done(&self, project: Option<&str>, doc: &str) -> Result<String> {
+        #[derive(Serialize)]
+        struct Body {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            round: Option<String>,
+        }
         #[derive(Deserialize)]
         struct Answered {
             round: String,
         }
         let path = format!("{}/review/done", doc_path(project, doc)?);
-        self.send::<Answered>("POST", &path, &serde_json::json!({}))
+        let round = self.read_round(project, doc)?;
+        self.send::<Answered>("POST", &path, &Body { round })
             .map(|a| a.round)
     }
 
@@ -1057,12 +1109,7 @@ impl Remote {
     }
 
     fn session_file(&self, agent: &str, harness: &str) -> PathBuf {
-        // The harness id is checked by the agent detection: letters,
-        // digits and - _ . : only.
-        let name: String = format!("{agent}-{harness}")
-            .chars()
-            .map(|c| if c == ':' { '_' } else { c })
-            .collect();
+        let name = session_name(agent, harness);
         self.dir.join(SESSIONS).join(format!("{name}.json"))
     }
 
@@ -1629,6 +1676,12 @@ fn no_such_action(e: Error, action: &str, url: &str) -> Error {
         ));
     }
     e
+}
+
+// The harness id is checked by the agent detection: letters, digits and
+// - _ . : only.
+fn session_name(agent: &str, harness: &str) -> String {
+    format!("{agent}-{harness}").replace(':', "_")
 }
 
 fn doc_path(project: Option<&str>, doc: &str) -> Result<String> {

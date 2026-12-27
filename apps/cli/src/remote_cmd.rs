@@ -320,6 +320,11 @@ pub fn review(remote: &Remote, cwd: &Path, req: ReviewRequest) -> Result<Vec<Str
                 for warning in &warnings {
                     eprintln!("ag: cannot read {warning}");
                 }
+                if let Err(e) = remote.keep_read_round(project.as_deref(), &doc, &round.id) {
+                    eprintln!(
+                        "ag: cannot keep which round you read, so `--done` cannot name it: {e}"
+                    );
+                }
                 return with_requests(round_lines(&flag, &doc, &round, &threads, &questions));
             }
             Ok(Review::Ended { status }) => {

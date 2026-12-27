@@ -335,31 +335,52 @@ pub(super) struct Answered {
     round: String,
 }
 
+#[derive(Default, Deserialize)]
+struct DoneBody {
+    // The round that the agent read. An older `ag` sends none.
+    #[serde(default)]
+    round: Option<String>,
+}
+
 async fn done(
     State(app): Shared,
     viewer: Viewer,
     headers: HeaderMap,
     Path(parts): Parts,
+    body: Option<Json<DoneBody>>,
 ) -> Response {
     let actor = match writer(viewer, &headers) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
     let target = Target::of(&parts);
-    blocking(move || match answer(&app, actor, &target) {
-        Ok(answered) => Json(answered).into_response(),
-        Err(e) => failed(&app, &e),
-    })
+    let round = body.and_then(|Json(body)| body.round);
+    blocking(
+        move || match answer(&app, actor, &target, round.as_deref()) {
+            Ok(answered) => Json(answered).into_response(),
+            Err(e) => failed(&app, &e),
+        },
+    )
     .await
 }
 
-pub(super) fn answer(app: &App, actor: Actor, target: &Target) -> ag_core::Result<Answered> {
+pub(super) fn answer(
+    app: &App,
+    actor: Actor,
+    target: &Target,
+    round: Option<&str>,
+) -> ag_core::Result<Answered> {
     let author = actor.comment_author();
     let by = actor.detected();
-    let round = review::done(&app.home, target.scope(), &target.doc, &author, by.as_ref())?;
-    let doc = docs::find(&app.home, target.scope(), &target.doc)?;
-    app.wrote(&Viewer(Some(actor)), "review.done", &doc.comments_dir());
-    Ok(Answered { round })
+    let (scope, doc) = (target.scope(), &target.doc);
+    let closed = review::done(&app.home, scope, doc, round, &author, by.as_ref())?;
+    if closed.written {
+        let doc = docs::find(&app.home, scope, doc)?;
+        app.wrote(&Viewer(Some(actor)), "review.done", &doc.comments_dir());
+    }
+    Ok(Answered {
+        round: closed.round,
+    })
 }
 
 #[derive(Serialize)]

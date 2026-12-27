@@ -25,7 +25,7 @@ ag comments plan reply --status done <id> "fixed in step 2"
 ag docs ask plan                              # ask the owner to approve the doc's text
 ag docs ask plan --file adr/001.md            # ask for a file beside it, as a question of its own
 ag review plan                                # wait for the owner's next round and for the answers
-ag review plan --done                         # mark the round answered (with a server, only the round)
+ag review plan --done                         # mark the round that you read answered
 ag brief /p/myapp/docs/plan                   # the round, the hand-off and the next commands
 ag comments plan --project myapp              # from any folder, not only from a checkout of myapp
 ag docs check plan                            # check the doc's typed questions and mermaid diagrams
@@ -136,7 +136,7 @@ To answer a question in your own words, type in **Write my own answer** and save
 
 `ag review <doc>` waits until the owner sends a round of comments in the web view. It pulls every 30 seconds and stops after 24 hours. `--poll` and `--timeout` change the two values, in seconds. When a round arrives, it prints the verdict, each comment and the next commands. An approval holds only for the text the owner approved: every line of the doc except its `status:` and `work:` lines counts. When the text changes after an approval, the approval no longer counts, and `ag review` waits for a new one. A page opened on older text cannot approve newer text: the answer is refused, and the page asks the owner to reload.
 
-**Send to agents** on the doc's page sends the open comments and the answers that no round has carried yet. It decides nothing: the round has the verdict `feedback`, the `status:` line stays, and an approval keeps holding. `ag review` returns such a round on an approved doc too. Rounds wait in the order the owner sent them, so `--done` closes the one the agent read, and a round with more behind it says so in its note. Only a person sends a round: an agent's session is refused. **Send a note…** adds a line of your own to such a round.
+**Send to agents** on the doc's page sends the open comments and the answers that no round has carried yet. It decides nothing: the round has the verdict `feedback`, the `status:` line stays, and an approval keeps holding. `ag review` returns such a round on an approved doc too. Rounds wait in the order the owner sent them, and a round with more behind it says so in its note. `ag review` keeps which round the agent's session read last on this machine, and `--done` closes that round alone. A round that came later stays open, also when another agent closed the first one. With no round read in this session, `--done` closes the oldest open one. Only a person sends a round: an agent's session is refused. **Send a note…** adds a line of your own to such a round.
 
 ### Approve or send back
 
