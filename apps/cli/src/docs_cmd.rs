@@ -268,7 +268,7 @@ pub(crate) fn round_lines(
     } else {
         if round.verdict == ag_core::comments::FEEDBACK {
             lines.push(
-                "decision: none. Read the comments and answers. An approval you have still holds."
+                "decision: none. This round neither gives nor takes back an approval, and an approval holds only for the text it was sent on."
                     .to_string(),
             );
         }

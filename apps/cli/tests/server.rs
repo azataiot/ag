@@ -783,7 +783,13 @@ fn the_owner_reopens_an_approved_doc_and_the_approval_no_longer_counts() {
             .unwrap()
     };
 
-    // Ana approves the plan on its page.
+    // An agent's session does not approve the plan; Ana does, on its page.
+    let before = status();
+    for verdict in ["approve", "request_changes", "feedback"] {
+        let form = format!("verdict={verdict}&note=x");
+        assert_eq!(page("/p/demo/docs/plan/send", &agent, &form), 403);
+    }
+    assert_eq!(status(), before);
     assert_eq!(
         page("/p/demo/docs/plan/send", &person, "verdict=approve"),
         303

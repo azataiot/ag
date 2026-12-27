@@ -142,6 +142,10 @@ export function initComments(doc, deps) {
       var now = document.querySelector(sel), next = page.querySelector(sel);
       if (now && next) now.replaceWith(next);
     });
+    // A round is for the text on screen: the server refuses it on a newer one.
+    document.querySelectorAll("#a3t_hdr-decision [name=subject], #a3t_mobile-bar [name=subject]").forEach(function (input) {
+      input.value = doc.dataset.subject;
+    });
     if (nextDoc) {
       doc.dataset.open = nextDoc.dataset.open;
       doc.dataset.sent = nextDoc.dataset.sent;

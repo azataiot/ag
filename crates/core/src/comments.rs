@@ -257,21 +257,30 @@ pub struct Loaded {
     pub unreadable: Vec<String>,
 }
 
-// The round an agent has to answer: the latest one, while no agent has
-// answered it. A later round supersedes an earlier one, answered or not,
-// except that feedback decides nothing: once it is answered, a decision sent
-// before it that no agent has read is still to be read.
-pub fn open_round(loaded: &Loaded) -> Option<&Round> {
+// The rounds an agent has still to answer, the oldest first. A decision
+// supersedes the decisions before it. Feedback supersedes nothing, and
+// nothing supersedes it. The oldest comes first so that a round sent while
+// an agent works on one is never the one its `--done` closes.
+pub fn unanswered(loaded: &Loaded) -> impl Iterator<Item = &Round> {
+    let decision = last_decision(loaded).map(|r| r.id.as_str());
     loaded
         .rounds
-        .last()
-        .filter(|r| !r.answered)
-        .or_else(|| last_decision(loaded).filter(|r| !r.answered))
+        .iter()
+        .filter(move |r| !r.answered && (r.verdict == FEEDBACK || Some(r.id.as_str()) == decision))
 }
 
-// The latest round that decides on the doc, approve or request_changes.
+pub fn open_round(loaded: &Loaded) -> Option<&Round> {
+    unanswered(loaded).next()
+}
+
+// The latest round that decides on the doc, approve or request_changes. Only
+// a person decides, so a round by an agent is none.
 pub fn last_decision(loaded: &Loaded) -> Option<&Round> {
-    loaded.rounds.iter().rev().find(|r| r.verdict != FEEDBACK)
+    loaded
+        .rounds
+        .iter()
+        .rev()
+        .find(|r| r.verdict != FEEDBACK && !r.author.starts_with("agent@"))
 }
 
 fn last_round_at(loaded: &Loaded) -> &str {
@@ -897,7 +906,9 @@ pub fn send_verdict(
     let loaded = load(dir)?;
     let feedback = verdict == FEEDBACK;
     let already = if feedback {
-        open_round(&loaded).filter(|_| note.is_empty() && unsent(&loaded) == 0)
+        unanswered(&loaded)
+            .last()
+            .filter(|_| note.is_empty() && unsent(&loaded) == 0)
     } else {
         last_decision(&loaded).filter(|r| !r.answered)
     };
@@ -905,7 +916,7 @@ pub fn send_verdict(
         && !round.reopen
         && round.covers(subject, blob)
     {
-        if feedback || round.verdict == verdict {
+        if feedback || round.verdict == verdict && (note.is_empty() || note == round.note) {
             return Ok(round.id.clone());
         }
         return Err(Error::new(format!(

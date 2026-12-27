@@ -96,6 +96,8 @@ struct DocPage {
     when: Option<Ago>,
     imported_from: Option<String>,
     sent: bool,
+    // A decision waits for an agent to read it: no other one can be sent.
+    deciding: bool,
     doc_url: String,
     send_url: String,
     // The comments and answers a plain Send would carry.
@@ -169,9 +171,8 @@ pub(in crate::serve) fn doc_page(
     let now = view::now();
     let mut unread = Vec::new();
     let loaded = loaded_of(&found, &mut unread);
-    // The owner does not wait on their own Reopen: the page offers the next
-    // round at once.
-    let sent = ag_core::review::open_for(&found, &loaded).is_some_and(|r| !r.reopen);
+    let sent = ag_core::review::is_sent(&found, &loaded);
+    let deciding = ag_core::review::is_deciding(&found, &loaded);
     let subject = docs::review_subject(&text);
     let stale = ag_core::review::approval_is_stale(&found, &loaded);
     let open = loaded.threads.iter().filter(|t| t.is_open()).count();
@@ -342,6 +343,7 @@ pub(in crate::serve) fn doc_page(
         tags: app.tag_look().chips(&ag_core::tags::doc_tags(&text)),
         when: Some(view::ago(now, app.changed_at(&found, &mut unread))),
         sent,
+        deciding,
         doc_url,
         send_url,
         pending,

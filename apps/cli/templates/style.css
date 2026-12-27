@@ -1354,7 +1354,7 @@ del.diff-del { background: var(--diff-cut); color: var(--diff-cut-ink); border-r
 }
 .mb-form { margin: 0 0 0 auto; display: flex; }
 .mb-sent { margin-left: auto; }
-.mb-sent + .mb-form { margin-left: 0; }
+.mb-sent + .mb-form, .mb-form + .mb-form { margin-left: 0; }
 .mb-primary {
   min-height: 44px;
   padding: 0 14px;

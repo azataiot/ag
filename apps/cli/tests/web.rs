@@ -3221,6 +3221,8 @@ fn send_carries_answers_and_keeps_the_approval() {
         page.contains("Sent to agents</span>") && !page.contains("Send to agents"),
         "{page}"
     );
+    // It does not keep the owner from approving, on the phone too.
+    assert_eq!(page.matches(">Approve</button>").count(), 2, "{page}");
     let out = wait();
     assert!(
         out.contains("verdict: feedback") && out.contains("Files"),
@@ -3228,24 +3230,39 @@ fn send_carries_answers_and_keeps_the_approval() {
     );
     review(&["--done"]);
 
-    // Approved, not read by the agent yet: a later answer is still sent.
+    // Approved, and the agent reads it. A later answer is still sent, and
+    // the agent's `--done` closes the approval it read, not the answer.
     assert_eq!(send("approve"), 303);
+    let out = wait();
+    assert!(out.contains("verdict: approve"), "{out}");
     answer("region", "West");
     let (_, page) = get(&server, url);
     assert!(page.contains(&count(1)), "{page}");
     assert_eq!(send("feedback"), 303);
     assert!(status().contains("status: approved"));
+    assert!(wait().contains("The owner sent 1 more after this"));
+    review(&["--done"]);
     let out = wait();
     assert!(
         out.contains("verdict: feedback") && out.contains("West"),
         "{out}"
     );
+
+    // A note sent while the agent works on that one is not lost either.
+    assert_eq!(
+        post(
+            &server,
+            &format!("{url}/send"),
+            &[("verdict", "feedback"), ("note", "Mind the cost")]
+        ),
+        303
+    );
+    review(&["--done"]);
+    let out = wait();
+    assert!(out.contains("note: Mind the cost"), "{out}");
     review(&["--done"]);
 
-    // The approval is still there for the agent to read, and it holds.
-    let out = wait();
-    assert!(out.contains("verdict: approve"), "{out}");
-    review(&["--done"]);
+    // The approval holds through all of it.
     let out = wait();
     assert!(out.contains("ended: status approved"), "{out}");
     let (_, page) = get(&server, url);
@@ -3293,6 +3310,49 @@ fn send_carries_answers_and_keeps_the_approval() {
     let (_, page) = get(&server, url);
     assert!(
         page.contains("Approved, then edited ▾") && page.contains("Approve this version"),
+        "{page}"
+    );
+}
+
+#[test]
+fn an_unread_send_back_hides_the_other_decisions_and_drops_no_note() {
+    let s = Sandbox::new();
+    let data = s.server_data();
+    let home = data.data.clone();
+    doc(
+        &home,
+        "myapp",
+        "plan-b",
+        "plan",
+        "awaiting_approval",
+        "# Plan\n\nOne step.",
+    );
+    let server = on_server_for(&s, &data, "alpha");
+    let url = "/p/myapp/docs/plan-b";
+    let back = |note: &str| {
+        post(
+            &server,
+            &format!("{url}/send"),
+            &[("verdict", "request_changes"), ("note", note)],
+        )
+    };
+    assert_eq!(back("First"), 303);
+    assert_eq!(back("First"), 303);
+    assert_eq!(back("Second"), 400);
+    assert_eq!(
+        post(
+            &server,
+            url,
+            &[("id", "c-20261204100000012-bck"), ("body", "and this")]
+        ),
+        303
+    );
+    let (_, page) = get(&server, url);
+    assert!(page.contains("Send to agents <span"), "{page}");
+    assert!(
+        !page.contains("Approve now")
+            && !page.contains("Send back with note")
+            && !page.contains(">Approve</button>"),
         "{page}"
     );
 }
