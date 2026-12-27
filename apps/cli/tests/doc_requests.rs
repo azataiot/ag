@@ -1448,7 +1448,7 @@ fn done_tells_the_doc_from_the_round_in_every_order() {
             let ran = run(&args);
             assert_ok(&ran);
             assert_eq!(stdout(&ran).trim(), format!("answered round {id}"));
-            assert_eq!(open(&comments), [older.clone()], "{form:?}");
+            assert_eq!(open(&comments), std::slice::from_ref(&older), "{form:?}");
         }
         let last = send(&comments);
         for (wrong, says) in [
