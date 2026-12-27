@@ -500,6 +500,8 @@ struct Args {
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]
+    round: Option<String>,
+    #[serde(default)]
     status: Option<String>,
     #[serde(default)]
     work: Option<String>,
@@ -802,7 +804,12 @@ fn run(app: &App, actor: Actor, name: &str, args: Args) -> ag_core::Result<Value
                 body: args.body.unwrap_or_default(),
             },
         )?),
-        "finish_review" => to_value(review::answer(app, actor, &target()?)?),
+        "finish_review" => to_value(review::answer(
+            app,
+            actor,
+            &target()?,
+            args.round.as_deref(),
+        )?),
         "read_memory" => match args.path {
             Some(path) => to_value(files::read(&app.home, scope_of(project), &path)?),
             None => to_value(files::list(&app.home, scope_of(project))?),
@@ -1280,16 +1287,16 @@ const TOOLS: [Tool; 49] = [
     ),
     (
         "wait_for_review",
-        "Wait up to `wait` seconds (at most 60) for the doc's owner to send a review round. Answers state round (answer each thread, then finish_review), ended (stop waiting) or waiting (call again), and in `requests` every approval request of the doc with its answer and whether its yes holds.",
+        "Wait up to `wait` seconds (at most 60) for the doc's owner to send a review round. Answers state round (answer each thread, then finish_review with the round's id), ended (stop waiting) or waiting (call again), and in `requests` every approval request of the doc with its answer and whether its yes holds.",
         true,
         r#"PROJECT, DOC, "wait": {"type": "integer", "minimum": 0, "maximum": 60}"#,
         &["doc"],
     ),
     (
         "finish_review",
-        "Say the open review round is answered, after replying to each of its comments.",
+        "Say that a review round is answered, after replying to each of its comments. Pass `round`: the `id` of the round that you read. Without it, the oldest open round is closed, and that can be one that you did not read.",
         false,
-        "PROJECT, DOC",
+        r#"PROJECT, DOC, "round": {"type": "string"}"#,
         &["doc"],
     ),
     (

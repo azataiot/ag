@@ -71,13 +71,14 @@ impl Desk {
 
     // A command of an agent, whose session starts as each harness starts it.
     fn agent_runs(&self, work: &Path, args: &[&str]) -> Output {
+        self.session_runs("11111111-2222-4333-8444-555555555555", work, args)
+    }
+
+    fn session_runs(&self, session: &str, work: &Path, args: &[&str]) -> Output {
         self.sb
             .command(env!("CARGO_BIN_EXE_ag"), "dev", work, args)
             .env("CLAUDECODE", "1")
-            .env(
-                "CLAUDE_CODE_SESSION_ID",
-                "11111111-2222-4333-8444-555555555555",
-            )
+            .env("CLAUDE_CODE_SESSION_ID", session)
             .output()
             .unwrap()
     }
@@ -887,6 +888,29 @@ fn an_agent_over_mcp_asks_and_has_no_tool_that_answers() {
     let question = &read["result"]["structuredContent"];
     assert_eq!(question["state"], "pending", "{read}");
     assert_eq!(question["project"], "", "{read}");
+
+    let sent: Vec<String> = ["One.", "Two."]
+        .map(|note| {
+            let form = [("note", note)];
+            assert_eq!(desk.form(&desk.server.bearer(), "send", &form).0, 303);
+            desk.rounds().last().unwrap().id.clone()
+        })
+        .to_vec();
+    let close = || {
+        let args = serde_json::json!({"project": "demo", "doc": "plan", "round": sent[0]});
+        call("finish_review", args)
+    };
+    let closed = close();
+    assert_eq!(closed["result"]["structuredContent"]["round"], sent[0]);
+    let again = close().to_string();
+    assert!(again.contains("closed nothing"), "{again}");
+    let answered: Vec<bool> = desk.rounds().iter().map(|r| r.answered).collect();
+    assert_eq!(answered, [true, false]);
+    call(
+        "finish_review",
+        serde_json::json!({"project": "demo", "doc": "plan"}),
+    );
+    assert!(desk.rounds().iter().all(|r| r.answered));
 }
 
 #[test]
@@ -1224,6 +1248,286 @@ fn send_to_agents_decides_nothing() {
     assert_eq!(desk.form(&desk.server.bearer(), "send", &form).0, 303);
     assert_eq!(desk.rounds()[0].verdict, "feedback");
     assert_eq!(desk.status(), "awaiting_approval");
+}
+
+#[test]
+fn done_closes_the_round_that_its_agent_read() {
+    let desk = Desk::new("in_discussion");
+    let work = desk.sb.machine(&desk.server, "dev");
+    let review = |session: &str, more: &[&str]| {
+        let args = [&["review", "plan", "--project", "demo"], more].concat();
+        let ran = desk.session_runs(session, &work, &args);
+        assert_ok(&ran);
+        stdout(&ran)
+    };
+    let look = |session: &str| review(session, &["--timeout", "0"]);
+    let send = |note: &str| {
+        let sent = desk.form(&desk.server.bearer(), "send", &[("note", note)]);
+        assert_eq!(sent.0, 303);
+        desk.rounds().last().unwrap().id.clone()
+    };
+    let is_open = |id: &str| desk.rounds().iter().any(|r| r.id == id && !r.answered);
+    let answers = || {
+        let files = std::fs::read_dir(desk.file("comments")).unwrap();
+        let names = files.map(|f| f.unwrap().file_name().into_string().unwrap());
+        names.filter(|n| n.contains(".answer.")).count()
+    };
+
+    let first = send("Name the owner.");
+    for session in ["one", "two"] {
+        assert!(look(session).contains("Name the owner."));
+    }
+    let second = send("Name the folder.");
+    // A `--done` that closes nothing fails and says why.
+    let refused = |session: &str, round: &str| {
+        let args = ["review", "plan", "--project", "demo", "--done"];
+        let ran = desk.session_runs(session, &work, &args);
+        assert!(!ran.status.success(), "{}", stdout(&ran));
+        let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+        assert!(
+            said.contains(round) && said.contains("closed nothing"),
+            "{said}"
+        );
+        assert!(said.contains("`ag review --project demo plan`"), "{said}");
+    };
+    let said = review("one", &["--done"]);
+    assert_eq!(said.trim(), format!("answered round {first}"));
+    refused("two", &first);
+    assert!(!is_open(&first) && is_open(&second));
+    assert_eq!(answers(), 1, "an answered round gets no second answer");
+
+    // One that reads the next round closes that one.
+    assert!(look("two").contains("Name the folder."));
+    review("two", &["--done"]);
+    assert!(!is_open(&second));
+
+    // A second press closes nothing more, and one that read no round closes
+    // none.
+    let third = send("Third.");
+    refused("two", &second);
+    let bare = ["review", "plan", "--project", "demo", "--done"];
+    let none = desk.session_runs("three", &work, &bare);
+    refuses_unread(&none, "--project demo plan", &third);
+    assert!(is_open(&third));
+
+    // The command that it names has the flag that the caller gave.
+    let own = ["review", "--user", "plan", "--done"];
+    let own = desk.session_runs("three", &work, &own);
+    refuses_unread(&own, "--user plan", &third);
+}
+
+// A bare `--done` with no kept round: it says how to read the open one, and
+// does not name it, so that nobody closes it unread.
+fn refuses_unread(ran: &Output, named: &str, open: &str) {
+    let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+    assert_eq!(ran.status.code(), Some(1), "{}{said}", stdout(ran));
+    assert!(said.contains(&format!("`ag review {named}`")), "{said}");
+    assert!(!said.contains(open), "{said}");
+}
+
+// The files in which this machine keeps the round that a session read.
+fn kept_rounds(desk: &Desk) -> Vec<PathBuf> {
+    let folder = desk.sb.root.join("home/ag-dev/read-rounds");
+    let Ok(sessions) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    sessions
+        .map(|s| s.unwrap().path().join("p/demo/docs/plan.json"))
+        .filter(|path| std::fs::symlink_metadata(path).is_ok())
+        .collect()
+}
+
+#[test]
+fn done_never_sends_an_older_round_than_the_one_that_was_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let desk = Desk::new("in_discussion");
+    let work = desk.sb.machine(&desk.server, "dev");
+    let run = |more: &[&str]| {
+        let args = [&["review", "plan", "--project", "demo"], more].concat();
+        desk.agent_runs(&work, &args)
+    };
+    let send = |note: &str| {
+        let sent = desk.form(&desk.server.bearer(), "send", &[("note", note)]);
+        assert_eq!(sent.0, 303);
+        desk.rounds().last().unwrap().id.clone()
+    };
+    let is_open = |id: &str| desk.rounds().iter().any(|r| r.id == id && !r.answered);
+    let stderr = |out: &Output| String::from_utf8_lossy(&out.stderr).into_owned();
+
+    // The kept round cannot be replaced or removed.
+    let first = send("One.");
+    assert_ok(&run(&["--timeout", "0"]));
+    assert_ok(&run(&["--done"]));
+    let kept = kept_rounds(&desk);
+    assert_eq!(kept.len(), 1);
+    let folder = kept[0].parent().unwrap();
+    let mode = |mode: u32| {
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let second = send("Two.");
+    mode(0o555);
+    if std::fs::write(folder.join("probe"), "").is_ok() {
+        return; // Root writes to any folder.
+    }
+    let read = run(&["--timeout", "0"]);
+    assert_ok(&read);
+    assert!(stdout(&read).contains("Two."), "{}", stdout(&read));
+    let close = format!("ag review --project demo plan --done {second}");
+    assert!(stdout(&read).contains(&close), "{}", stdout(&read));
+    assert!(stderr(&read).contains("cannot keep"), "{}", stderr(&read));
+    let refused = run(&["--done"]);
+    assert!(!refused.status.success());
+    let said = stderr(&refused);
+    assert!(
+        said.contains(&first) && said.contains("`ag review --project demo plan`"),
+        "{said}"
+    );
+    assert!(is_open(&second));
+    // The id that it printed wins over the one that is kept.
+    assert_ok(&run(&["--done", &second]));
+    assert!(!is_open(&second));
+    mode(0o755);
+
+    // One that cannot be replaced but can be removed is gone: a link is
+    // never written through. Another agent then closes the round that this
+    // one read, and the owner sends the next, which stays open.
+    let third = send("Three.");
+    let aside = work.join("kept.json");
+    std::fs::rename(&kept[0], &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, &kept[0]).unwrap();
+    assert_ok(&run(&["--timeout", "0"]));
+    assert!(kept_rounds(&desk).is_empty());
+    let other = ["review", "plan", "--project", "demo", "--done", &third];
+    assert_ok(&desk.session_runs("other", &work, &other));
+    let fourth = send("Four.");
+    refuses_unread(&run(&["--done"]), "--project demo plan", &fourth);
+    assert!(!is_open(&third) && is_open(&fourth));
+    assert_ok(&run(&["--done", &fourth]));
+
+    // One that cannot be read counts as none.
+    for spoil in [
+        |path: &Path| std::fs::write(path, "{").unwrap(),
+        |path: &Path| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap()
+        },
+    ] {
+        let next = send("Next.");
+        assert_ok(&run(&["--timeout", "0"]));
+        spoil(&kept_rounds(&desk)[0]);
+        refuses_unread(&run(&["--done"]), "--project demo plan", &next);
+        assert!(is_open(&next));
+        assert_ok(&run(&["--done", &next]));
+    }
+}
+
+#[test]
+fn done_tells_the_doc_from_the_round_in_every_order() {
+    let desk = Desk::new("in_discussion");
+    let work = desk.sb.machine(&desk.server, "dev");
+    let run = |args: &[&str]| {
+        let args = [&["review", "--project", "demo"], args].concat();
+        desk.agent_runs(&work, &args)
+    };
+    // A name that starts as a round id does.
+    let curve = "s-curve-notes-2026";
+    let folder = desk.server.data.join("projects/demo/docs").join(curve);
+    write(&folder.join("index.md"), "# Curve\n");
+    let mut sent = 0;
+    let mut send = |comments: &Path| {
+        sent += 1;
+        let id = format!("s-20261204T0901000{sent:02}-a");
+        write(
+            &comments.join(format!("{id}.json")),
+            &format!(
+                r#"{{"kind":"round","id":"{id}","at":"20261204T090100.0{sent:02}Z","author":"sam","comments":[],"blob":"0123","verdict":"feedback"}}"#
+            ),
+        );
+        id
+    };
+    let open = |comments: &Path| {
+        let loaded = ag_core::comments::load(comments).unwrap();
+        let rounds = loaded.rounds.into_iter().filter(|r| !r.answered);
+        rounds.map(|r| r.id).collect::<Vec<_>>()
+    };
+    for (doc, comments) in [
+        ("plan", desk.file("comments")),
+        (curve, folder.join("comments")),
+    ] {
+        let older = send(&comments);
+        for form in [
+            ["DOC", "--done", "ID"],
+            ["DOC", "ID", "--done"],
+            ["--done", "DOC", "ID"],
+            ["--done", "ID", "DOC"],
+            ["ID", "--done", "DOC"],
+        ] {
+            let id = send(&comments);
+            let args = form.map(|part| match part {
+                "DOC" => doc,
+                "ID" => id.as_str(),
+                flag => flag,
+            });
+            let ran = run(&args);
+            assert_ok(&ran);
+            assert_eq!(stdout(&ran).trim(), format!("answered round {id}"));
+            assert_eq!(open(&comments), std::slice::from_ref(&older), "{form:?}");
+        }
+        let last = send(&comments);
+        for (wrong, says) in [
+            (&[doc, "--done", "first"][..], "is not a round id"),
+            (&["--done", "first", doc], "is not a round id"),
+            (&[doc, &last], "--done"),
+            (&[&last, "--done"], "closes nothing"),
+        ] {
+            let ran = run(wrong);
+            let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+            assert!(
+                !ran.status.success() && said.contains(says),
+                "{wrong:?}: {said}"
+            );
+        }
+        assert_eq!(open(&comments), [older.clone(), last.clone()]);
+        // The bare flag, on either side of the doc.
+        assert_ok(&run(&[doc, "--timeout", "0"]));
+        assert_ok(&run(&[doc, "--done"]));
+        assert_eq!(open(&comments), [last]);
+        assert_ok(&run(&[doc, "--timeout", "0"]));
+        assert_ok(&run(&["--done", doc]));
+        assert!(open(&comments).is_empty());
+    }
+}
+
+#[test]
+fn the_server_closes_the_round_that_a_call_names() {
+    let desk = Desk::new("in_discussion");
+    let agent = desk.agent();
+    let send = |note: &str| {
+        let sent = desk.form(&desk.server.bearer(), "send", &[("note", note)]);
+        assert_eq!(sent.0, 303);
+        desk.rounds().last().unwrap().id.clone()
+    };
+    let done = |body: serde_json::Value| {
+        let (code, said) = desk.call("POST", "/p/demo/docs/plan/review/done", &agent, body);
+        let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+        (code, said["round"].as_str().unwrap_or_default().to_string())
+    };
+    let open = || {
+        let rounds = desk.rounds().into_iter().filter(|r| !r.answered);
+        rounds.map(|r| r.id).collect::<Vec<_>>()
+    };
+    let (first, second, third) = (send("One."), send("Two."), send("Three."));
+    let named = |id: &str| serde_json::json!({"round": id});
+    assert_eq!(done(named(&first)), (200, first.clone()));
+    assert_eq!(done(named(&first)).0, 409);
+    assert_eq!(open(), [second.clone(), third.clone()]);
+    for wrong in ["s-20260101T000000000-none", "../index.md", ""] {
+        let (code, _) = done(named(wrong));
+        assert!((400..500).contains(&code), "{wrong}: {code}");
+        assert_eq!(open(), [second.clone(), third.clone()]);
+    }
+    // The call of an older `ag`.
+    assert_eq!(done(serde_json::json!({})), (200, second));
+    assert_eq!(open(), [third]);
 }
 
 #[test]

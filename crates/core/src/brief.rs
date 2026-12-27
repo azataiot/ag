@@ -168,8 +168,8 @@ fn doc(home: &Home, project: Option<&str>, name: &str) -> Result<Brief> {
         format!("ag comments {name} {flag}"),
         format!("ag comments {name} {flag} reply --status done <id> \"<text>\""),
     ];
-    if open_round.is_some() {
-        next.push(format!("ag review {name} {flag} --done"));
+    if let Some(open) = open_round {
+        next.push(format!("ag review {name} {flag} --done {}", open.id));
     }
     next.push(format!("ag review {name} {flag}"));
     for (i, command) in next.into_iter().enumerate() {

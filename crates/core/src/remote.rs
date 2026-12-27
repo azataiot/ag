@@ -82,6 +82,8 @@ const RENEW_BEFORE: i64 = 10 * 60;
 // 30 or 60 seconds and answer 502 or 504 themselves, so a look ends well
 // before that and a wait reads again.
 pub const LONG_POLL: u64 = 25;
+// The round of each doc that a session read last, which its `--done` closes.
+const READ_ROUNDS: &str = "read-rounds";
 // The last approval rules read from the server, per project, and how many
 // seconds such a copy is used before the server is read again.
 const RULES_CACHE: &str = "approval-rules";
@@ -229,6 +231,12 @@ fn machine_name(config: Option<&Config>) -> Result<String> {
     Ok(config
         .map(|c| c.machine.clone())
         .unwrap_or_else(|| "unknown".into()))
+}
+
+#[derive(Serialize, Deserialize)]
+struct ReadRound {
+    url: String,
+    round: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -878,13 +886,59 @@ impl Remote {
         self.get(&path)
     }
 
-    pub fn review_done(&self, project: Option<&str>, doc: &str) -> Result<String> {
+    // Keeps which round this session read, for its `--done`. When it cannot,
+    // an older one goes, so that `--done` does not send that.
+    pub fn keep_read_round(&self, project: Option<&str>, doc: &str, round: &str) -> Result<()> {
+        let path = self.read_round_file(project, doc)?;
+        let read = ReadRound {
+            url: self.url.clone(),
+            round: round.to_string(),
+        };
+        let text = serde_json::to_string(&read).map_err(|e| Error::new(e.to_string()))?;
+        let folder = path.parent().unwrap_or(&self.dir);
+        std::fs::create_dir_all(folder)
+            .map_err(|e| Error::io(folder, e))
+            .and_then(|()| crate::fs_util::write_atomic(&path, text.as_bytes(), Some(0o600), true))
+            .inspect_err(|_| {
+                let _ = remove(&path);
+            })
+    }
+
+    // The round that this session read last. A sandboxed agent may have no
+    // client folder at all, so a file that cannot be read is the same as
+    // none.
+    pub fn read_round(&self, project: Option<&str>, doc: &str) -> Result<Option<String>> {
+        let path = self.read_round_file(project, doc)?;
+        let read = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<ReadRound>(&text).ok());
+        Ok(read.filter(|r| r.url == self.url).map(|r| r.round))
+    }
+
+    fn read_round_file(&self, project: Option<&str>, doc: &str) -> Result<PathBuf> {
+        let reader = match self.agent_session() {
+            Some((agent, harness)) => session_name(&agent, &harness),
+            None => "no-session".to_string(),
+        };
+        let doc = doc_path(project, doc)?;
+        let folder = self.dir.join(READ_ROUNDS).join(reader);
+        Ok(folder.join(format!("{}.json", doc.trim_start_matches('/'))))
+    }
+
+    // Closes this round alone. The server closes the oldest open one when a
+    // call names none, which can be one that nobody read, so the round is
+    // always named.
+    pub fn review_done(&self, project: Option<&str>, doc: &str, round: &str) -> Result<String> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            round: &'a str,
+        }
         #[derive(Deserialize)]
         struct Answered {
             round: String,
         }
         let path = format!("{}/review/done", doc_path(project, doc)?);
-        self.send::<Answered>("POST", &path, &serde_json::json!({}))
+        self.send::<Answered>("POST", &path, &Body { round })
             .map(|a| a.round)
     }
 
@@ -1057,12 +1111,7 @@ impl Remote {
     }
 
     fn session_file(&self, agent: &str, harness: &str) -> PathBuf {
-        // The harness id is checked by the agent detection: letters,
-        // digits and - _ . : only.
-        let name: String = format!("{agent}-{harness}")
-            .chars()
-            .map(|c| if c == ':' { '_' } else { c })
-            .collect();
+        let name = session_name(agent, harness);
         self.dir.join(SESSIONS).join(format!("{name}.json"))
     }
 
@@ -1629,6 +1678,12 @@ fn no_such_action(e: Error, action: &str, url: &str) -> Error {
         ));
     }
     e
+}
+
+// The harness id is checked by the agent detection: letters, digits and
+// - _ . : only.
+fn session_name(agent: &str, harness: &str) -> String {
+    format!("{agent}-{harness}").replace(':', "_")
 }
 
 fn doc_path(project: Option<&str>, doc: &str) -> Result<String> {

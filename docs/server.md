@@ -76,7 +76,7 @@ From then on these commands use the server:
 | `ag docs attach <doc> <file or folder>... [--project P] [--as PATH]` | Put files into the doc's folder beside its text, such as the images it links. A folder with an `index.md` is the doc's own, sent without its text and ag's names. Up to 25 MiB at once |
 | `ag docs status <doc> <value>`, `ag docs work <doc> <value>` | Set where the doc stands, or where its work stands, and change nothing else |
 | `ag comments <doc>`, `add`, `reply` | Read, add and answer comments |
-| `ag review <doc>`, `--done` | Wait for a round, and say it is answered |
+| `ag review <doc>`, `--done <round>` | Wait for a round, and say it is answered |
 | `ag search <words>` | Search every doc on the server |
 | `ag docs check <doc>` | Check the doc's typed questions and mermaid diagrams. `ag docs put` and `write_doc` refuse a diagram that does not parse. `ag docs fold` points to `ag server fold`, which runs where the server does |
 | `ag rules get`, `ag rules put <file> --base <revision>` | A project's `AGENTS.md`, or the global rules with `--global`. A put refreshes this machine's copy, which the repo's `AGENTS.md` links to |
@@ -202,7 +202,7 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 | `GET`, `PUT /{scope}/docs/{doc}` | Read a doc with its revision, or write its whole text. `base` is the revision you read, or `new` |
 | `PUT /{scope}/docs/{doc}/state` | Set the doc's `status`, its `work` or both: `{"status": "in_discussion", "work": "in_review"}`. Answers both, the revision and whether the text changed. An agent that sets `awaiting_approval` on an approved doc whose text changed opens an approval request, and the status stays `approved` |
 | `GET`, `POST /{scope}/docs/{doc}/comments`, `POST …/comments/{id}/replies` | Comments and replies |
-| `GET /{scope}/docs/{doc}/review?wait=N`, `POST …/review/done` | Wait up to a minute for a round, and answer it |
+| `GET /{scope}/docs/{doc}/review?wait=N`, `POST …/review/done` | Wait up to a minute for a round, and answer it. `{"round": "<id>"}` names the round to close, and a round that was answered before gives 409. Without it, the oldest open round is closed |
 | `POST /{scope}/docs/{doc}/handoff` | Record where the agent that waits on the doc works: its project, worktree, branch, commit and uncommitted count. Answers `recorded: false` when the latest record already shows that state. From an `ag` that cannot ask for approval, it also opens the request for an approved doc whose text changed |
 | `GET /search?q=…` | Search, with matched words in `[` and `]`, and each hit's `tags`. `kind` and `all=true` filter as `ag search` does. The former `disposition` is refused. A `#name` in `q`, or `tags=macos,rust`, keeps only the docs with every tag |
 | `GET /{scope}/memory`, `GET`, `PUT`, `DELETE /{scope}/memory/{path}` | Agents' memory files: markdown under the scope's `memory/` folder. A delete needs `?base=<revision>`, and one that changed since is a conflict |
@@ -274,4 +274,4 @@ dev$    ag docs get plan --project myapp > plan.md      # revision: 3f2a… on s
 dev$    ag docs put plan plan.md --project myapp --base 3f2a…
 ```
 
-You comment in the browser and press Send. On the dev box, `ag review plan --project myapp` prints the round, Claude answers each comment with `ag comments plan --project myapp reply <id> --status addressed "…"`, and `ag review plan --project myapp --done` closes it. `ag server log` shows each step with who made it.
+You comment in the browser and press Send. On the dev box, `ag review plan --project myapp` prints the round, Claude answers each comment with `ag comments plan --project myapp reply <id> --status addressed "…"`, and `ag review plan --project myapp --done <round>` closes it. `ag server log` shows each step with who made it.

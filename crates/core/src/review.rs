@@ -411,20 +411,37 @@ pub fn check(home: &Home, scope: Scope, name: &str) -> Result<Option<Outcome>> {
     }
 }
 
+/// Closes the round that the agent read, or the oldest open one for an `ag`
+/// that does not name it. A call that closes nothing is an error.
 pub fn done(
     home: &Home,
     scope: Scope,
     name: &str,
+    round: Option<&str>,
     author: &str,
     by: Option<&crate::agent::Detected>,
 ) -> Result<String> {
     let doc = docs::find(home, scope, name)?;
     let dir = doc.comments_dir();
-    let round = next_to_close(&comments::load(&dir)?)
-        .map(|r| r.id.clone())
-        .ok_or_else(|| Error::new(format!("{name} has no open round")))?;
-    comments::answer(&dir, &round, author, by)?;
-    Ok(round)
+    let loaded = comments::load(&dir)?;
+    let round = match round {
+        Some(id) => loaded.rounds.iter().find(|r| r.id == id).ok_or_else(|| {
+            Error::not_found(format!(
+                "{name} has no round {id:?}: read the open one with `ag review`"
+            ))
+        })?,
+        None => {
+            next_to_close(&loaded).ok_or_else(|| Error::new(format!("{name} has no open round")))?
+        }
+    };
+    if round.answered {
+        return Err(Error::conflict(format!(
+            "round {} of {name} was answered before, so this closed nothing",
+            round.id
+        )));
+    }
+    comments::answer(&dir, &round.id, author, by)?;
+    Ok(round.id.clone())
 }
 
 #[cfg(test)]

@@ -11,6 +11,7 @@ use ag_core::review::{self, Outcome};
 use ag_core::server::Actor;
 use axum::Json;
 use axum::Router;
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -335,29 +336,54 @@ pub(super) struct Answered {
     round: String,
 }
 
+#[derive(Deserialize)]
+struct DoneBody {
+    // The round that the agent read. An older client names none.
+    #[serde(default)]
+    round: Option<String>,
+}
+
 async fn done(
     State(app): Shared,
     viewer: Viewer,
     headers: HeaderMap,
     Path(parts): Parts,
+    body: Bytes,
 ) -> Response {
     let actor = match writer(viewer, &headers) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
     let target = Target::of(&parts);
-    blocking(move || match answer(&app, actor, &target) {
-        Ok(answered) => Json(answered).into_response(),
-        Err(e) => failed(&app, &e),
-    })
+    // A client that names no round may send no body at all.
+    let round = if body.is_empty() {
+        None
+    } else {
+        match serde_json::from_slice::<DoneBody>(&body) {
+            Ok(body) => body.round,
+            Err(e) => return failed(&app, &ag_core::Error::invalid(e.to_string())),
+        }
+    };
+    blocking(
+        move || match answer(&app, actor, &target, round.as_deref()) {
+            Ok(answered) => Json(answered).into_response(),
+            Err(e) => failed(&app, &e),
+        },
+    )
     .await
 }
 
-pub(super) fn answer(app: &App, actor: Actor, target: &Target) -> ag_core::Result<Answered> {
+pub(super) fn answer(
+    app: &App,
+    actor: Actor,
+    target: &Target,
+    round: Option<&str>,
+) -> ag_core::Result<Answered> {
     let author = actor.comment_author();
     let by = actor.detected();
-    let round = review::done(&app.home, target.scope(), &target.doc, &author, by.as_ref())?;
-    let doc = docs::find(&app.home, target.scope(), &target.doc)?;
+    let (scope, doc) = (target.scope(), &target.doc);
+    let round = review::done(&app.home, scope, doc, round, &author, by.as_ref())?;
+    let doc = docs::find(&app.home, scope, doc)?;
     app.wrote(&Viewer(Some(actor)), "review.done", &doc.comments_dir());
     Ok(Answered { round })
 }

@@ -61,6 +61,10 @@ enum Command {
     /// Wait for the owner's Send on a doc, or answer the round with --done
     Review {
         doc: String,
+        /// With --done, the id of the round to close. Without it, the round
+        /// that this session read last, and none when no such round is kept
+        #[arg(requires = "done")]
+        round: Option<String>,
         #[arg(long)]
         user: bool,
         #[arg(
@@ -69,7 +73,9 @@ enum Command {
             help = "The project of the doc, from any folder"
         )]
         project: Option<String>,
-        #[arg(long, help = "Mark the open round answered")]
+        #[arg(long, help = "Mark the round that you read answered")]
+        // A flag, and the id a second positional: as the flag's value, the
+        // id would take the doc of `--done <doc>`.
         done: bool,
         #[arg(long, default_value_t = 30, help = "Seconds between pulls")]
         poll: u64,
@@ -617,6 +623,7 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
     let lines = match cli.command {
         Command::Review {
             doc,
+            round,
             user,
             project,
             done,
@@ -627,6 +634,7 @@ fn served(cli: Cli, cwd: &std::path::Path) -> ag_core::Result<Result<Vec<String>
             cwd,
             ReviewRequest {
                 doc,
+                round,
                 user,
                 project,
                 done,

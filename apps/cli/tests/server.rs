@@ -8097,6 +8097,71 @@ fn a_sandboxed_agent_reaches_the_server_with_an_agent_token_and_no_client_files(
     let log = text(&run(&["docs", "get", "plan", "--project", "demo"], &[], ""));
     assert_eq!(log, "# Plan\n");
 
+    // It reads and closes review rounds too, with no file to keep which
+    // round it read: a folder in place of the file refuses in its own way.
+    let events = data_dir.join("projects/demo/docs/plan/comments");
+    std::fs::create_dir_all(&events).unwrap();
+    let send = |n: u32| {
+        let id = format!("s-20261204T09010000{n}-a");
+        let round = format!(
+            r#"{{"kind":"round","id":"{id}","at":"20261204T090100.00{n}Z","author":"sam","comments":[],"blob":"0123","verdict":"feedback","note":"Round {n}."}}"#
+        );
+        std::fs::write(events.join(format!("{id}.json")), round).unwrap();
+        id
+    };
+    let is_open = |id: &str| {
+        let loaded = ag_core::comments::load(&events).unwrap();
+        loaded.rounds.iter().any(|r| r.id == id && !r.answered)
+    };
+    let shut = sb.root.join("shut");
+    std::fs::create_dir(&shut).unwrap();
+    let mode = |mode: u32| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o000);
+    let mut sent = 0;
+    for home in [blocked, shut.to_str().unwrap()] {
+        // Root reads and writes any folder.
+        if home != blocked && is_root() {
+            continue;
+        }
+        let mut envs = sandboxed;
+        envs[0].1 = home;
+        let (first, second, third) = (send(sent + 1), send(sent + 2), send(sent + 3));
+        sent += 3;
+        let look = ["review", "plan", "--project", "demo", "--timeout", "0"];
+        let read = text(&run(&look, &envs, ""));
+        let close = format!("`ag review --project demo plan --done {first}`");
+        assert!(read.contains(&close), "{read}");
+        // Another agent closes that round. A bare `--done` knows no round
+        // here, so it refuses and never closes the next one unread. It asks
+        // no server: one that is away changes nothing.
+        let bare = ["review", "plan", "--project", "demo", "--done"];
+        text(&run(&[&bare[..], &[first.as_str()]].concat(), &[], ""));
+        for url in [server.base.as_str(), "http://127.0.0.1:1"] {
+            envs[1].1 = url;
+            let refused = run(&bare, &envs, "");
+            let said = stderr(&refused);
+            assert_eq!(refused.status.code(), Some(1), "{said}");
+            assert!(said.contains("`ag review --project demo plan`"), "{said}");
+            assert!(!said.contains(&second), "{said}");
+        }
+        envs[1].1 = &server.base;
+        assert!(!is_open(&first) && is_open(&second) && is_open(&third));
+        let review = |more: &[&str]| {
+            let args = [&["review", "plan", "--project", "demo"], more].concat();
+            text(&run(&args, &envs, ""))
+        };
+        // The id closes that round alone, also when an older one is open.
+        let said = review(&["--done", &third]);
+        assert_eq!(said.trim(), format!("answered round {third}"));
+        assert!(is_open(&second) && !is_open(&third));
+        review(&["--done", &second]);
+        assert!(!is_open(&second));
+    }
+    mode(0o755);
+
     // An agent's token starts no other agent's session.
     let again = run(&["remote", "agent-token", "codex"], &sandboxed, "");
     assert!(!again.status.success());
@@ -8225,6 +8290,10 @@ fn review_done_with_a_server_writes_only_the_round_and_syncs_no_store() {
         .unwrap();
     assert_eq!(sent.status().as_u16(), 303);
 
+    text(&run(
+        &["review", "plan", "--project", "demo", "--timeout", "0"],
+        "",
+    ));
     let done = text(&run(&["review", "plan", "--project", "demo", "--done"], ""));
     assert_eq!(done.lines().count(), 1, "{done}");
     assert!(done.starts_with("answered round "), "{done}");

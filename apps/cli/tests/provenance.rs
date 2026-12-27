@@ -822,7 +822,7 @@ fn a_round_answer_names_its_agent() {
         env!("CARGO_BIN_EXE_ag"),
         "alpha",
         &repo,
-        &["review", "plan", "--done"],
+        &["review", "plan", "--done", round],
     );
     for (name, value) in CLAUDE {
         cmd.env(name, value);

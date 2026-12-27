@@ -166,11 +166,27 @@ pub enum DocsAction {
 
 pub struct ReviewRequest {
     pub doc: String,
+    pub round: Option<String>,
     pub user: bool,
     pub project: Option<String>,
     pub done: bool,
     pub poll: u64,
     pub timeout: u64,
+}
+
+// `--done` takes the doc and the round in both orders. The documented one,
+// the doc first, wins when both could be a round.
+pub(crate) fn doc_and_round(first: String, second: String) -> Result<(String, String)> {
+    use ag_core::comments::is_round_id;
+    if is_round_id(&second) {
+        Ok((first, second))
+    } else if is_round_id(&first) {
+        Ok((second, first))
+    } else {
+        Err(ag_core::Error::invalid(format!(
+            "{second:?} is not a round id: close a round with `ag review <doc> --done <id>`, as `ag review <doc>` prints it"
+        )))
+    }
 }
 
 // The typed questions and mermaid diagrams of a doc's text, read from a
@@ -287,7 +303,8 @@ pub(crate) fn round_lines(
     }
     if round.verdict == "approve" {
         lines.push(format!(
-            "next: approved. Run `ag review{flag} {doc} --done` and proceed."
+            "next: approved. Run `ag review{flag} {doc} --done {}` and proceed.",
+            round.id
         ));
     } else {
         if round.verdict == ag_core::comments::FEEDBACK {
@@ -297,7 +314,8 @@ pub(crate) fn round_lines(
             );
         }
         lines.push(format!(
-            "next: answer each comment with `ag comments{flag} {doc} reply <id> --status addressed|done|declined|open \"<text>\"`, then run `ag review{flag} {doc} --done` and `ag review{flag} {doc}` again."
+            "next: answer each comment with `ag comments{flag} {doc} reply <id> --status addressed|done|declined|open \"<text>\"`, then run `ag review{flag} {doc} --done {}` and `ag review{flag} {doc}` again.",
+            round.id
         ));
     }
     if !questions.is_empty() {
