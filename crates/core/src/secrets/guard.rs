@@ -2155,7 +2155,9 @@ done"#;
             format!("cat < /.vol/{device}/{file}"),
             format!("F=/.vol/{device}/{file}; cat $F"),
         ] {
-            wrong.extend(differs(&f, &command, true));
+            // A pattern in the root finds the place only where there is one.
+            let must = cfg!(target_os = "macos") || !command.contains("/.v*");
+            wrong.extend(differs(&f, &command, must));
         }
         none_wrong(&wrong);
         let event = |tool: &str, field: &str| {
@@ -2228,9 +2230,14 @@ done"#;
                 "{why}"
             );
         }
-        // A key that is found keeps the rule that found it.
+        // A key that is found keeps the rule that found it. Only macOS finds
+        // one there.
         let why = says(&f, "cat /.nofollow{root}/links/keys-link/identity");
-        assert!(!why.contains("special-path"), "{why}");
+        assert_eq!(
+            why.contains("special-path"),
+            !cfg!(target_os = "macos"),
+            "{why}"
+        );
     }
 
     // Says so when the guard gives another answer than one that asks each time,
