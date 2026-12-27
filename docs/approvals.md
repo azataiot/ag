@@ -121,9 +121,12 @@ These rules decide what a yes is good for:
 - **A yes answers the question on the page.** The page sends a fingerprint of the question, its reason and its files. If the agent asked anew with other words or files, the server refuses the old card.
 - **An edit voids the yes for that file.** The file then stands as “approved, then edited”, and the agent asks again. A new `status:` or `work:` line in the doc's text voids nothing.
 - **The last answer about a file counts.** A later answer that names the file replaces an earlier one, also when the two came from different questions.
-- **Approve needs the full text.** A file that its page does not show in full can only be sent back. The card lists each line that the page does not draw, as [Approve or send back](documents.md#approve-or-send-back) says.
+- **Approve needs the full text.** A file that its page does not show in full can only be sent back. The card lists each line that the page does not draw, as [Approve or send back](documents.md#approve-or-send-back) says. An image has an Approve only after the browser drew it.
+- **An agent writes no yes into the text.** The server refuses a doc write by an agent that sets `status: approved` when no approval of that text holds.
 
 Before an agent builds on an approved file, it runs `ag approvals show <n>`. The line `holds: yes` says that each file is still as the person approved it, and that no later answer replaced this one. After `holds: no`, the output names each file with the reason.
+
+A question on a doc outside projects belongs to the person whose agent asked. Only that person and their agents see it, and only that person answers it. It names no project, so an agent can ask from any folder. The lists show **your docs** in the place of its project. In a project's folder, `ag approvals list --everywhere` includes it.
 
 A request for the doc's own text and its `status:` line move together. A request for other files alone never moves the line, and only the last row of the table closes it.
 
@@ -134,6 +137,8 @@ A request for the doc's own text and its `status:` line move together. A request
 | A person approves the text | `approved` | That one closes |
 | A person sends the text back | `in_discussion` | That one closes, and from `awaiting_approval` each one that names the text |
 | Anyone moves the doc from `awaiting_approval` to `draft` or `in_discussion` | as set | Each one that names the text closes |
+| A person withdraws the approval of the text, or moves an approved doc to `draft` or `in_discussion` | as set, or `in_discussion` | Each one that names the text closes |
+| A person withdraws the approval of a doc that is `declined` or `superseded` | stays as it is | No change |
 | The doc becomes `declined` or `superseded`, or its `work` becomes `dropped` | as set | Each one closes |
 
 An approved doc that an agent edited keeps `approved`, and nobody can approve the new text until an agent asks. `ag review` on such a doc says that no request is open and names `ag docs ask`. An `ag` from before these requests cannot ask, so the server opens the request for the text when that `ag` starts its review wait.
@@ -142,7 +147,7 @@ A question about a doc that is no longer on the server is in no list and no coun
 
 `ag approvals withdraw <n>` takes a question back. A person takes a yes back with **Withdraw approval** on the page.
 
-An `ag` from before these requests does not know the kind `doc`. The server leaves such questions out of the lists that it sends to one. Against a server from before them, `ag docs ask` fails and says that the server is too old.
+An `ag` from before these requests does not know the kind `doc`. The server leaves such questions out of the lists that it sends to one. Against a server from before them, `ag docs ask` and `ag approvals withdraw` fail and say that the server is too old.
 
 ## Answer a question
 

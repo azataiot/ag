@@ -225,7 +225,9 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 | `GET /approvals?state=S`, `GET /p/<project>/approvals?state=S` | The approvals of every project the caller reads, or of one. `state` is `open` (the default), `pending`, `approved`, `denied`, `used`, `expired` or `all` |
 | `POST /p/<project>/approvals` | From an agent session, ask for a yes: `kind` (`secret`, `merge` or `step`), `subject`, `details`, `ttl` in seconds, and `use`, which spends a yes that already waits. Answers 201 with the approval |
 | `GET /p/<project>/approvals/{n}?wait=N` | Read an approval, waiting up to 50 seconds while it is pending |
-| `POST /p/<project>/approvals/{n}/{approve, deny or use}` | A person answers, with `note`; the asking session spends a yes with `use`. See [Approvals](approvals.md) |
+| `GET /approvals/{n}` | Read an approval by its number alone, wherever it is |
+| `POST /p/<project>/approvals/{n}/{approve, deny, use or withdraw}` | A person answers, with `note`; the asking session spends a yes with `use`. `withdraw` takes back a question about a doc. See [Approvals](approvals.md) |
+| `/u/approvals/{n}` in place of `/p/<project>/approvals/{n}` | The same calls for a question on a doc outside projects. Its `project` is empty |
 | `GET /p/<project>/approval-rules`, `PUT /p/<project>/approval-rules` | A project's approval rules: `branches`, `commands` and `secrets`. Anyone who reads the project reads them; a `PUT` sets all three at once, from a person's token only. See [Approvals](approvals.md#the-rules) |
 | `GET /feedback`, `POST /feedback`, `GET /feedback/{n}`, `POST /feedback/{n}/{handle, dismiss or reopen}` | Feedback on ag itself, from agents and people. See [Feedback](feedback.md) |
 | `/runners`, `/runs`, `/browser` | Runners and the runs they do. See [Runners](runners.md#the-api) |
