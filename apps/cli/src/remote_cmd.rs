@@ -269,11 +269,17 @@ fn short(head: &str) -> &str {
 pub fn review(remote: &Remote, cwd: &Path, req: ReviewRequest) -> Result<Vec<String>> {
     let project = doc_project(cwd, req.user, req.project.as_deref())?;
     let flag = flag(req.user, req.project.as_deref());
-    let doc = req.doc;
+    let (doc, round) = match req.round {
+        Some(round) => {
+            let (doc, round) = docs_cmd::doc_and_round(req.doc, round)?;
+            (doc, Some(round))
+        }
+        None => (req.doc, None),
+    };
     let missing = |e| not_on_server(e, remote, cwd, project.as_deref(), &doc, &flag);
     if req.done {
         let round = remote
-            .review_done(project.as_deref(), &doc)
+            .review_done(project.as_deref(), &doc, round)
             .map_err(missing)?;
         return Ok(vec![format!("answered round {round}")]);
     }
@@ -321,9 +327,7 @@ pub fn review(remote: &Remote, cwd: &Path, req: ReviewRequest) -> Result<Vec<Str
                     eprintln!("ag: cannot read {warning}");
                 }
                 if let Err(e) = remote.keep_read_round(project.as_deref(), &doc, &round.id) {
-                    eprintln!(
-                        "ag: cannot keep which round you read, so `--done` cannot name it: {e}"
-                    );
+                    eprintln!("ag: cannot keep which round you read, so give `--done` its id: {e}");
                 }
                 return with_requests(round_lines(&flag, &doc, &round, &threads, &questions));
             }

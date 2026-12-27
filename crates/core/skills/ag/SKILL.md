@@ -63,8 +63,8 @@ agent-token <agent>`, which they run) and `AG_MACHINE` in your environment
 - Review rounds: the owner sends a round of comments; answer each with
   `reply_comment` (status `addressed`, `done` or `declined`), then close the
   round with `finish_review` and the round's `id` as `round`, or with `ag
-  review <doc> --done`, which closes the round that your session read last.
-  Do so for every round. That writes only the round. `wait_for_review` / `ag review <doc>` waits for the next round.
+  review <doc> --done <id>`, as the `next:` line of the round prints it. Do so
+  for every round. That writes only the round. `wait_for_review` / `ag review <doc>` waits for the next round.
 - Ask for approval with `request_doc_approval` / `ag docs ask <doc>`. The
   doc's page shows Approve only while a question waits, or while the status
   is `awaiting_approval`. Ask when the text is ready, not before. Never answer

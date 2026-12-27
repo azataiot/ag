@@ -82,10 +82,10 @@ const RENEW_BEFORE: i64 = 10 * 60;
 // 30 or 60 seconds and answer 502 or 504 themselves, so a look ends well
 // before that and a wait reads again.
 pub const LONG_POLL: u64 = 25;
-// The last approval rules read from the server, per project, and how many
-// seconds such a copy is used before the server is read again.
 // The round of each doc that a session read last, which its `--done` closes.
 const READ_ROUNDS: &str = "read-rounds";
+// The last approval rules read from the server, per project, and how many
+// seconds such a copy is used before the server is read again.
 const RULES_CACHE: &str = "approval-rules";
 const RULES_FRESH: i64 = 60;
 
@@ -886,29 +886,32 @@ impl Remote {
         self.get(&path)
     }
 
-    // Keeps which round this session read, for its `--done`.
+    // Keeps which round this session read, for its `--done`. When it cannot,
+    // an older one goes, so that `--done` does not send that.
     pub fn keep_read_round(&self, project: Option<&str>, doc: &str, round: &str) -> Result<()> {
         let path = self.read_round_file(project, doc)?;
-        let folder = path.parent().unwrap_or(&self.dir);
-        std::fs::create_dir_all(folder).map_err(|e| client_file_error(folder, e))?;
         let read = ReadRound {
             url: self.url.clone(),
             round: round.to_string(),
         };
         let text = serde_json::to_string(&read).map_err(|e| Error::new(e.to_string()))?;
-        crate::fs_util::write_atomic(&path, text.as_bytes(), Some(0o600), true)
+        let folder = path.parent().unwrap_or(&self.dir);
+        std::fs::create_dir_all(folder)
+            .map_err(|e| Error::io(folder, e))
+            .and_then(|()| crate::fs_util::write_atomic(&path, text.as_bytes(), Some(0o600), true))
+            .inspect_err(|_| {
+                let _ = remove(&path);
+            })
     }
 
+    // A sandboxed agent may have no client folder at all, so a file that
+    // cannot be read is the same as none.
     fn read_round(&self, project: Option<&str>, doc: &str) -> Result<Option<String>> {
         let path = self.read_round_file(project, doc)?;
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(client_file_error(&path, e)),
-        };
-        let read: ReadRound = serde_json::from_str(&text)
-            .map_err(|e| Error::new(format!("cannot read {}: {e}", path.display())))?;
-        Ok((read.url == self.url).then_some(read.round))
+        let read = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<ReadRound>(&text).ok());
+        Ok(read.filter(|r| r.url == self.url).map(|r| r.round))
     }
 
     fn read_round_file(&self, project: Option<&str>, doc: &str) -> Result<PathBuf> {
@@ -921,10 +924,15 @@ impl Remote {
         Ok(folder.join(format!("{}.json", doc.trim_start_matches('/'))))
     }
 
-    // Closes the round that this session read last, and never a later one
-    // that came since. With none read here, the server takes the oldest open
-    // one.
-    pub fn review_done(&self, project: Option<&str>, doc: &str) -> Result<String> {
+    // Closes the round that is named, else the one that this session read
+    // last, and never a later one that came since. With none kept here, the
+    // server takes the oldest open one.
+    pub fn review_done(
+        &self,
+        project: Option<&str>,
+        doc: &str,
+        round: Option<String>,
+    ) -> Result<String> {
         #[derive(Serialize)]
         struct Body {
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -935,7 +943,10 @@ impl Remote {
             round: String,
         }
         let path = format!("{}/review/done", doc_path(project, doc)?);
-        let round = self.read_round(project, doc)?;
+        let round = match round {
+            Some(round) => Some(round),
+            None => self.read_round(project, doc)?,
+        };
         self.send::<Answered>("POST", &path, &Body { round })
             .map(|a| a.round)
     }

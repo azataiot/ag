@@ -76,7 +76,7 @@ From then on these commands use the server:
 | `ag docs attach <doc> <file or folder>... [--project P] [--as PATH]` | Put files into the doc's folder beside its text, such as the images it links. A folder with an `index.md` is the doc's own, sent without its text and ag's names. Up to 25 MiB at once |
 | `ag docs status <doc> <value>`, `ag docs work <doc> <value>` | Set where the doc stands, or where its work stands, and change nothing else |
 | `ag comments <doc>`, `add`, `reply` | Read, add and answer comments |
-| `ag review <doc>`, `--done` | Wait for a round, and say it is answered |
+| `ag review <doc>`, `--done <round>` | Wait for a round, and say it is answered |
 | `ag search <words>` | Search every doc on the server |
 | `ag docs check <doc>` | Check the doc's typed questions and mermaid diagrams. `ag docs put` and `write_doc` refuse a diagram that does not parse. `ag docs fold` points to `ag server fold`, which runs where the server does |
 | `ag rules get`, `ag rules put <file> --base <revision>` | A project's `AGENTS.md`, or the global rules with `--global`. A put refreshes this machine's copy, which the repo's `AGENTS.md` links to |
@@ -274,4 +274,4 @@ dev$    ag docs get plan --project myapp > plan.md      # revision: 3f2a… on s
 dev$    ag docs put plan plan.md --project myapp --base 3f2a…
 ```
 
-You comment in the browser and press Send. On the dev box, `ag review plan --project myapp` prints the round, Claude answers each comment with `ag comments plan --project myapp reply <id> --status addressed "…"`, and `ag review plan --project myapp --done` closes it. `ag server log` shows each step with who made it.
+You comment in the browser and press Send. On the dev box, `ag review plan --project myapp` prints the round, Claude answers each comment with `ag comments plan --project myapp reply <id> --status addressed "…"`, and `ag review plan --project myapp --done <round>` closes it. `ag server log` shows each step with who made it.

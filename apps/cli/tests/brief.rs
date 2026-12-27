@@ -157,7 +157,7 @@ fn example(s: &Sandbox, server: &TestServer, repo: &Path) -> String {
         "next      ag comments plan --project myapp".to_string(),
         "          ag comments plan --project myapp reply --status done <id> \"<text>\""
             .to_string(),
-        "          ag review plan --project myapp --done".to_string(),
+        "          ag review plan --project myapp --done s-20261204T094000000-two".to_string(),
         "          ag review plan --project myapp".to_string(),
     ]
     .join("\n")
@@ -425,7 +425,7 @@ fn the_review_hint_names_the_project_flag() {
     assert_ok(&out);
     assert!(
         stdout(&out).contains(
-            "next: answer each comment with `ag comments --project myapp plan reply <id> --status addressed|done|declined|open \"<text>\"`, then run `ag review --project myapp plan --done` and `ag review --project myapp plan` again."
+            "next: answer each comment with `ag comments --project myapp plan reply <id> --status addressed|done|declined|open \"<text>\"`, then run `ag review --project myapp plan --done s-20261204T094000000-two` and `ag review --project myapp plan` again."
         ),
         "{}",
         stdout(&out)

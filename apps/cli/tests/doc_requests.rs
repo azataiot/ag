@@ -1309,6 +1309,170 @@ fn done_closes_the_round_that_its_agent_read() {
     assert!(is_open(&fourth));
 }
 
+// The files in which this machine keeps the round that a session read.
+fn kept_rounds(desk: &Desk) -> Vec<PathBuf> {
+    let folder = desk.sb.root.join("home/ag-dev/read-rounds");
+    let Ok(sessions) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    sessions
+        .map(|s| s.unwrap().path().join("p/demo/docs/plan.json"))
+        .filter(|path| std::fs::symlink_metadata(path).is_ok())
+        .collect()
+}
+
+#[test]
+fn done_never_sends_an_older_round_than_the_one_that_was_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let desk = Desk::new("in_discussion");
+    let work = desk.sb.machine(&desk.server, "dev");
+    let run = |more: &[&str]| {
+        let args = [&["review", "plan", "--project", "demo"], more].concat();
+        desk.agent_runs(&work, &args)
+    };
+    let send = |note: &str| {
+        let sent = desk.form(&desk.server.bearer(), "send", &[("note", note)]);
+        assert_eq!(sent.0, 303);
+        desk.rounds().last().unwrap().id.clone()
+    };
+    let is_open = |id: &str| desk.rounds().iter().any(|r| r.id == id && !r.answered);
+    let stderr = |out: &Output| String::from_utf8_lossy(&out.stderr).into_owned();
+
+    // The kept round cannot be replaced or removed.
+    let first = send("One.");
+    assert_ok(&run(&["--timeout", "0"]));
+    assert_ok(&run(&["--done"]));
+    let kept = kept_rounds(&desk);
+    assert_eq!(kept.len(), 1);
+    let folder = kept[0].parent().unwrap();
+    let mode = |mode: u32| {
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let second = send("Two.");
+    mode(0o555);
+    if std::fs::write(folder.join("probe"), "").is_ok() {
+        return; // Root writes to any folder.
+    }
+    let read = run(&["--timeout", "0"]);
+    assert_ok(&read);
+    assert!(stdout(&read).contains("Two."), "{}", stdout(&read));
+    let close = format!("ag review --project demo plan --done {second}");
+    assert!(stdout(&read).contains(&close), "{}", stdout(&read));
+    assert!(stderr(&read).contains("cannot keep"), "{}", stderr(&read));
+    let refused = run(&["--done"]);
+    assert!(!refused.status.success());
+    let said = stderr(&refused);
+    assert!(
+        said.contains(&first) && said.contains("`ag review plan --done <id>`"),
+        "{said}"
+    );
+    assert!(is_open(&second));
+    // The id that it printed wins over the one that is kept.
+    assert_ok(&run(&["--done", &second]));
+    assert!(!is_open(&second));
+    mode(0o755);
+
+    // One that cannot be replaced but can be removed is gone: a link is
+    // never written through.
+    let third = send("Three.");
+    let aside = work.join("kept.json");
+    std::fs::rename(&kept[0], &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, &kept[0]).unwrap();
+    assert_ok(&run(&["--timeout", "0"]));
+    assert!(kept_rounds(&desk).is_empty());
+    assert_ok(&run(&["--done"]));
+    assert!(!is_open(&third));
+
+    // One that cannot be read counts as none.
+    for spoil in [
+        |path: &Path| std::fs::write(path, "{").unwrap(),
+        |path: &Path| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap()
+        },
+    ] {
+        let next = send("Next.");
+        assert_ok(&run(&["--timeout", "0"]));
+        spoil(&kept_rounds(&desk)[0]);
+        assert_ok(&run(&["--done"]));
+        assert!(!is_open(&next));
+    }
+}
+
+#[test]
+fn done_tells_the_doc_from_the_round_in_every_order() {
+    let desk = Desk::new("in_discussion");
+    let work = desk.sb.machine(&desk.server, "dev");
+    let run = |args: &[&str]| {
+        let args = [&["review", "--project", "demo"], args].concat();
+        desk.agent_runs(&work, &args)
+    };
+    // A name that starts as a round id does.
+    let curve = "s-curve-notes-2026";
+    let folder = desk.server.data.join("projects/demo/docs").join(curve);
+    write(&folder.join("index.md"), "# Curve\n");
+    let mut sent = 0;
+    let mut send = |comments: &Path| {
+        sent += 1;
+        let id = format!("s-20261204T0901000{sent:02}-a");
+        write(
+            &comments.join(format!("{id}.json")),
+            &format!(
+                r#"{{"kind":"round","id":"{id}","at":"20261204T090100.0{sent:02}Z","author":"sam","comments":[],"blob":"0123","verdict":"feedback"}}"#
+            ),
+        );
+        id
+    };
+    let open = |comments: &Path| {
+        let loaded = ag_core::comments::load(comments).unwrap();
+        let rounds = loaded.rounds.into_iter().filter(|r| !r.answered);
+        rounds.map(|r| r.id).collect::<Vec<_>>()
+    };
+    for (doc, comments) in [
+        ("plan", desk.file("comments")),
+        (curve, folder.join("comments")),
+    ] {
+        let older = send(&comments);
+        for form in [
+            ["DOC", "--done", "ID"],
+            ["DOC", "ID", "--done"],
+            ["--done", "DOC", "ID"],
+            ["--done", "ID", "DOC"],
+            ["ID", "--done", "DOC"],
+        ] {
+            let id = send(&comments);
+            let args = form.map(|part| match part {
+                "DOC" => doc,
+                "ID" => id.as_str(),
+                flag => flag,
+            });
+            let ran = run(&args);
+            assert_ok(&ran);
+            assert_eq!(stdout(&ran).trim(), format!("answered round {id}"));
+            assert_eq!(open(&comments), [older.clone()], "{form:?}");
+        }
+        let last = send(&comments);
+        for (wrong, says) in [
+            (&[doc, "--done", "first"][..], "is not a round id"),
+            (&["--done", "first", doc], "is not a round id"),
+            (&[doc, &last], "--done"),
+            (&[&last, "--done"], "has no doc"),
+        ] {
+            let ran = run(wrong);
+            let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+            assert!(
+                !ran.status.success() && said.contains(says),
+                "{wrong:?}: {said}"
+            );
+        }
+        assert_eq!(open(&comments), [older.clone(), last.clone()]);
+        // The bare flag, on either side of the doc.
+        assert_ok(&run(&[doc, "--done"]));
+        assert_eq!(open(&comments), [last]);
+        assert_ok(&run(&["--done", doc]));
+        assert!(open(&comments).is_empty());
+    }
+}
+
 #[test]
 fn the_server_closes_the_round_that_a_call_names() {
     let desk = Desk::new("in_discussion");

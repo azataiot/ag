@@ -446,6 +446,14 @@ pub fn check_round_id(id: &str) -> Result<()> {
     }
 }
 
+/// Whether this is an id that ag gave a round: `s-`, the time to the
+/// millisecond and a tag. An older one has a `T` in its time.
+pub fn is_round_id(id: &str) -> bool {
+    let time = id.get(2..).and_then(|rest| rest.split('-').next());
+    let digits = time.unwrap_or_default().replacen('T', "", 1);
+    check_round_id(id).is_ok() && digits.len() == 17 && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
 pub fn check_question_key(key: &str) -> Result<()> {
     let ok = !key.is_empty()
         && key.len() <= 80

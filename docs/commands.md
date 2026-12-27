@@ -20,7 +20,7 @@
 | `ag docs get`, `ag docs put` | Print a doc's text, or write it whole. `--base` refuses a write over a newer edit. `ag docs get --legacy` reads an old store's copy |
 | `ag docs attach <doc> <file or folder>...` | Put files into a doc's folder beside its text, such as the images it links |
 | `ag docs ask <doc>` | From an agent's session, ask a person to approve a doc's text, or files beside it with `--file`. See [Approvals](approvals.md#approval-of-a-doc) |
-| `ag review <doc>` | Wait for the next round of comments and for the answers to approval requests, or answer the round with `--done` |
+| `ag review <doc>` | Wait for the next round of comments and for the answers to approval requests, or answer the round with `--done <round>` |
 | `ag brief <address>` | Print what an agent needs to join the work on a doc or a sheet |
 | `ag docs tag <doc> +T -T` | Put tags on a doc and take some off |
 | `ag docs check` | Check the typed questions and mermaid diagrams of a doc or of Markdown files (`--path`). `ag docs fold` points to `ag server fold` |

@@ -436,7 +436,7 @@ pub fn done(
     };
     if round.answered {
         return Err(Error::conflict(format!(
-            "round {} of {name} was answered before, so this closed nothing: `ag review` reads the next open round",
+            "round {} of {name} was answered before, so this closed nothing. Read the open round with `ag review`, and close it by its id: `ag review {name} --done <id>`",
             round.id
         )));
     }
