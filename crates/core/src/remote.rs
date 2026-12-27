@@ -20,7 +20,7 @@ use crate::server::db::{
     Approval, Claimed, Feedback, NewApproval, NewFeedback, NewRun, NewRunner, Place, Run, RunEnd,
     RunLog, Runner, Task, TaskStep,
 };
-use crate::{Error, Home, Result};
+use crate::{Error, ErrorKind, Home, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -1187,6 +1187,7 @@ impl Remote {
             &format!("{}/requests", doc_path(project, doc)?),
             ask,
         )
+        .map_err(|e| too_old(e, "approval requests"))
     }
 
     // The request on a doc that an approval holds, and whether its yes counts.
@@ -1195,6 +1196,7 @@ impl Remote {
             "{}/approvals/{id}/request",
             scope_path(Some(project))?
         ))
+        .map_err(|e| too_old(e, "approval requests"))
     }
 
     pub fn approvals(&self, project: Option<&str>, state: &str) -> Result<Vec<Approval>> {
@@ -1605,6 +1607,17 @@ fn answer_error(status: u16, text: &str, url: &str) -> Error {
     }
 }
 
+// A server that has no such route answers 404 with no reason, unlike one that
+// does not find the thing.
+fn too_old(e: Error, for_what: &str) -> Error {
+    match e.to_string().strip_suffix(" answered 404") {
+        Some(server) if e.kind() == ErrorKind::NotFound => Error::invalid(format!(
+            "{server} is too old for {for_what}: update the server first"
+        )),
+        _ => e,
+    }
+}
+
 fn doc_path(project: Option<&str>, doc: &str) -> Result<String> {
     crate::docs::check_part(doc)?;
     Ok(match project {
@@ -1938,6 +1951,23 @@ mod tests {
         }
         assert!(Error::unreachable("down").is_transient());
         assert!(!Error::new("broken").is_transient());
+    }
+
+    #[test]
+    fn a_server_with_no_such_route_is_too_old_and_a_doc_that_is_not_there_is_not() {
+        let url = "https://ag.example.org";
+        let e = too_old(answer_error(404, "", url), "approval requests");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "the ag server at {url} is too old for approval requests: update the server first"
+            )
+        );
+        for (status, text) in [(404, "{\"error\":\"demo has no doc plan\"}"), (502, "")] {
+            let said = answer_error(status, text, url).to_string();
+            let e = too_old(answer_error(status, text, url), "approval requests");
+            assert_eq!(e.to_string(), said);
+        }
     }
 
     #[test]
