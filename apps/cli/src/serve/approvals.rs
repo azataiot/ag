@@ -35,8 +35,10 @@ pub(super) struct ApprovalRow {
     // All of it.
     pub(super) ask: String,
     pub(super) details: String,
+    // Empty for a question about a doc in the user scope.
     pub(super) project: String,
-    pub(super) project_mark: side::Mark,
+    pub(super) place: String,
+    pub(super) place_mark: side::Mark,
     // The agent session that asks.
     pub(super) session: String,
     pub(super) kind: &'static str,
@@ -380,6 +382,15 @@ fn heading(kind: ApprovalKind) -> &'static str {
     }
 }
 
+// Where a question belongs, as a list names it.
+pub(super) fn place(project: &str) -> &str {
+    if project.is_empty() {
+        super::docs::OWN_DOCS
+    } else {
+        project
+    }
+}
+
 pub(super) fn row(db: &Db, viewer: &Viewer, now: i64, a: &Approval) -> ApprovalRow {
     let expires = (a.state == ApprovalState::Pending && !a.is_lasting()).then_some(a.expires_at);
     let lapsed = a.state == ApprovalState::Expired && a.expires_at <= now;
@@ -403,7 +414,8 @@ pub(super) fn row(db: &Db, viewer: &Viewer, now: i64, a: &Approval) -> ApprovalR
         doc,
         ask: a.subject.trim_end().to_string(),
         details: a.details.clone(),
-        project_mark: side::Mark::of(&a.project),
+        place_mark: side::Mark::of(place(&a.project)),
+        place: place(&a.project).to_string(),
         project: a.project.clone(),
         session: a.session.clone(),
         kind: a.kind.as_str(),
@@ -499,7 +511,7 @@ pub(super) fn rows(
     let now = view::now();
     let shown: Vec<&Approval> = found
         .iter()
-        .filter(|a| reach.can(&a.project, Level::Read))
+        .filter(|a| reach.reads_queue(&a.project))
         .filter(|a| project.is_none_or(|p| p == a.project))
         .filter(|a| super::api::approvals::may_see(&db, viewer.0.as_ref(), a))
         .collect();
@@ -549,7 +561,7 @@ pub(super) fn to_decide(
     let mut found = Vec::new();
     for approval in db.approvals(None, ApprovalFilter::Open)? {
         if !gone.contains_key(&approval.id)
-            && reach.can(&approval.project, Level::Read)
+            && reach.reads_queue(&approval.project)
             && db.sees_approval(by, &approval)?
             && db.decides_approval(by, &approval)?
         {
@@ -646,7 +658,7 @@ impl Sight {
 fn seen(db: &Db, reach: &Reach, viewer: &Viewer, id: i64) -> ag_core::Result<Option<Approval>> {
     match db.approval(id) {
         Ok(a) => Ok(Some(a).filter(|a| {
-            reach.can(&a.project, Level::Read)
+            reach.reads_queue(&a.project)
                 && super::api::approvals::may_see(db, viewer.0.as_ref(), a)
         })),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),

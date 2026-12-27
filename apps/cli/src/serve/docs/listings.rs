@@ -103,13 +103,16 @@ impl Entry {
         Ok(docs::body(&docs::read(&doc)?).to_string())
     }
 
+    // The project of the doc, or what stands for it in the user scope.
     pub(in crate::serve) fn context(&self) -> String {
         match &self.project {
             Some(p) => p.clone(),
-            None => "your docs".to_string(),
+            None => OWN_DOCS.to_string(),
         }
     }
 }
+
+pub(in crate::serve) const OWN_DOCS: &str = "your docs";
 
 // A list shows the newest PAGE docs, and "Load older" the next PAGE. A
 // window named by `through` (as the page's script keeps it in the address

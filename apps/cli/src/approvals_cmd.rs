@@ -7,7 +7,7 @@ use ag_core::gate::Rules;
 use ag_core::remote::Remote;
 use ag_core::server::db::ProjectRules;
 use ag_core::server::db::{Approval, ApprovalKind, ApprovalState, NewApproval};
-use ag_core::{Error, Result};
+use ag_core::{Error, ErrorKind, Result};
 use clap::Subcommand;
 use std::path::Path;
 use std::time::Duration;
@@ -157,11 +157,18 @@ fn server() -> Result<Remote> {
 }
 
 // The project of a question: the one named, else the one the server knows
-// it by, so a question is reached by its number from anywhere.
+// it by, so a question is reached by its number from anywhere. It is empty
+// for a question about a doc in the user scope.
 fn project_of(remote: &Remote, id: i64, named: Option<String>) -> Result<String> {
     if let Some(project) = named {
         return Ok(project);
     }
+    match remote.approval_by_number(id) {
+        Ok(approval) => return Ok(approval.project),
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+        Err(_) => {}
+    }
+    // An older server finds a question only by a list.
     remote
         .approvals(None, "all")?
         .into_iter()
@@ -546,7 +553,11 @@ fn line(approval: &Approval) -> String {
         "{}\t{}\t{}\t{}\t{}\t{}",
         approval.id,
         approval.state.as_str(),
-        approval.project,
+        if approval.project.is_empty() {
+            "your docs"
+        } else {
+            &approval.project
+        },
         approval.kind.as_str(),
         approval.what(),
         approval.asked_by

@@ -256,7 +256,7 @@ pub(in crate::serve) fn doc_page(
             (
                 vec![
                     home_crumb(),
-                    Crumb::link("your docs", "/#yours".to_string()),
+                    Crumb::link(super::listings::OWN_DOCS, "/#yours".to_string()),
                     Crumb::here(&title),
                 ],
                 links,

@@ -388,7 +388,7 @@ fn also_waits(
         let mut others = Vec::new();
         for approval in db.approvals(None, ApprovalFilter::Open)? {
             if approval.kind == ApprovalKind::Doc
-                && reach.reads(&approval.project)
+                && reach.reads_queue(&approval.project)
                 && may_see(db, viewer.0.as_ref(), &approval)
             {
                 others.push(db.doc_request(approval.id)?);

@@ -83,7 +83,11 @@ pub(super) fn between(
             notices.push(Notice {
                 kind: "approval".into(),
                 id: row.id,
-                title: format!("{} asks for a yes in {}", row.asked_by.full, row.project),
+                title: if row.project.is_empty() {
+                    format!("{} asks for your yes", row.asked_by.full)
+                } else {
+                    format!("{} asks for a yes in {}", row.asked_by.full, row.project)
+                },
                 body: clip(&row.what),
                 path: match &row.doc {
                     Some(doc) => doc.href(),

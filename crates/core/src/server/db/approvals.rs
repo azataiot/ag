@@ -695,7 +695,7 @@ impl Db {
                 }
                 ApprovalKind::Other => false,
             };
-            if decides && reach.reads(&project) {
+            if decides && reach.reads_queue(&project) {
                 found.push(id);
             }
         }
@@ -735,9 +735,8 @@ impl Db {
     // Whether this actor sees this question at all. A note question shows
     // only to the person whose note it is, and to their agents, since the
     // name, the reason and the text are theirs alone. So does a question
-    // about a doc in the user scope, which is in a project's queue only for
-    // the session that asked. Every other kind shows to whoever reads its
-    // project, which the caller checks.
+    // about a doc in the user scope, which is in no project. Every other kind
+    // shows to whoever reads its project, which the caller checks.
     pub fn may_see_approval(&self, by: &Actor, approval: &Approval) -> bool {
         self.sees_approval(by, approval).unwrap_or(false)
     }
@@ -1073,17 +1072,16 @@ mod tests {
                     .unwrap();
                 db.propose_note(by, project, &format!("{tag}-{project}"), None, "x", "why")
                     .unwrap();
-                for user in [false, true] {
+                for scope in [Some(project), None] {
                     let ask = NewDocRequest {
-                        user,
                         doc: format!("{tag}-{project}"),
                         label: "plan".into(),
                         files: vec![("index.md".into(), "hash".into())],
                         ..Default::default()
                     };
-                    let asked = db.ask_doc_request(by, project, &ask);
+                    let asked = db.ask_doc_request(by, scope, &ask);
                     let writes = db.reach(by).unwrap().can(project, Level::Write);
-                    assert_eq!(asked.is_ok(), user || writes);
+                    assert_eq!(asked.is_ok(), scope.is_none() || writes);
                 }
             }
         };
@@ -1113,7 +1111,7 @@ mod tests {
                 .approvals(None, ApprovalFilter::Open)
                 .unwrap()
                 .iter()
-                .filter(|a| reach.reads(&a.project))
+                .filter(|a| reach.reads_queue(&a.project))
                 .filter(|a| db.sees_approval(by, a).unwrap())
                 .filter(|a| db.decides_approval(by, a).unwrap())
                 .map(|a| a.id)

@@ -77,6 +77,13 @@ impl Reach {
         self.can(project, Level::Read)
     }
 
+    // Whether the queue that holds a question is in reach. A question about a
+    // doc in the user scope is in no project: `sees_approval` alone says whose
+    // it is.
+    pub fn reads_queue(&self, project: &str) -> bool {
+        project.is_empty() || self.reads(project)
+    }
+
     // The projects this person may not read, to leave out of a search.
     pub fn hidden(&self) -> HashSet<String> {
         self.closed

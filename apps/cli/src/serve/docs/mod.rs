@@ -4,7 +4,9 @@ mod page;
 mod requests;
 mod writes;
 
-pub(super) use listings::{Entry, Shelf, Sight, index, project, render_index, render_sheet, sheet};
+pub(super) use listings::{
+    Entry, OWN_DOCS, Shelf, Sight, index, project, render_index, render_sheet, sheet,
+};
 pub(super) use page::{doc_file, doc_page};
 
 use super::{App, shown};

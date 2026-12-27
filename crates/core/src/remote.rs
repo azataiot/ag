@@ -1192,11 +1192,8 @@ impl Remote {
 
     // The request on a doc that an approval holds, and whether its yes counts.
     pub fn doc_request(&self, project: &str, id: i64) -> Result<RequestNow> {
-        self.get(&format!(
-            "{}/approvals/{id}/request",
-            scope_path(Some(project))?
-        ))
-        .map_err(|e| too_old(e, "approval requests"))
+        self.get(&format!("{}/request", approval_path(project, id)?))
+            .map_err(|e| too_old(e, "approval requests"))
     }
 
     pub fn approvals(&self, project: Option<&str>, state: &str) -> Result<Vec<Approval>> {
@@ -1221,10 +1218,12 @@ impl Remote {
 
     // Reads a question, waiting up to `wait` seconds while it is pending.
     pub fn approval(&self, project: &str, id: i64, wait: u64) -> Result<Approval> {
-        self.get(&format!(
-            "{}/approvals/{id}?wait={wait}",
-            scope_path(Some(project))?
-        ))
+        self.get(&format!("{}?wait={wait}", approval_path(project, id)?))
+    }
+
+    // A question by its number alone, for one that no list has.
+    pub fn approval_by_number(&self, id: i64) -> Result<Approval> {
+        self.get(&format!("/approvals/{id}"))
     }
 
     // approve, deny, use or withdraw; or always, for a question to open a room: a yes
@@ -1238,9 +1237,10 @@ impl Remote {
     ) -> Result<Approval> {
         self.send(
             "POST",
-            &format!("{}/approvals/{id}/{action}", scope_path(Some(project))?),
+            &format!("{}/{action}", approval_path(project, id)?),
             &serde_json::json!({"note": note}),
         )
+        .map_err(|e| no_such_action(e, action, &self.url))
     }
 
     // Sends feedback on ag itself, from this CLI.
@@ -1618,6 +1618,19 @@ fn too_old(e: Error, for_what: &str) -> Error {
     }
 }
 
+// A server from before doc requests knows the route and not `withdraw`.
+fn no_such_action(e: Error, action: &str, url: &str) -> Error {
+    if e.kind() == ErrorKind::NotFound
+        && e.to_string()
+            .starts_with(&format!("no approval action {action}"))
+    {
+        return Error::invalid(format!(
+            "the ag server at {url} is too old for `ag approvals {action}`: update the server first"
+        ));
+    }
+    e
+}
+
 fn doc_path(project: Option<&str>, doc: &str) -> Result<String> {
     crate::docs::check_part(doc)?;
     Ok(match project {
@@ -1682,6 +1695,12 @@ fn scope_path(project: Option<&str>) -> Result<String> {
         }
         None => "/u".to_string(),
     })
+}
+
+// A question about a doc in the user scope names no project.
+fn approval_path(project: &str, id: i64) -> Result<String> {
+    let scope = scope_path(Some(project).filter(|p| !p.is_empty()))?;
+    Ok(format!("{scope}/approvals/{id}"))
 }
 
 // A memory file's parts are plain names, so its path needs no escaping.
@@ -1968,6 +1987,23 @@ mod tests {
             let e = too_old(answer_error(status, text, url), "approval requests");
             assert_eq!(e.to_string(), said);
         }
+    }
+
+    #[test]
+    fn a_server_that_cannot_take_a_question_back_is_too_old() {
+        let url = "https://ag.example.org";
+        let answered = |text| {
+            let e = answer_error(404, &serde_json::json!({"error": text}).to_string(), url);
+            no_such_action(e, "withdraw", url).to_string()
+        };
+        assert_eq!(
+            answered("no approval action withdraw: use approve, always, deny, use"),
+            format!(
+                "the ag server at {url} is too old for `ag approvals withdraw`: update the server first"
+            )
+        );
+        let missing = "no approval 4 in the project demo";
+        assert_eq!(answered(missing), missing);
     }
 
     #[test]

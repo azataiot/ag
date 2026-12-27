@@ -206,7 +206,7 @@ impl Item {
     fn project(&self) -> Option<&str> {
         match &self.what {
             What::Doc(d) => d.project.as_deref(),
-            What::Approval(a, ..) => Some(&a.project),
+            What::Approval(a, ..) => Some(a.project.as_str()).filter(|p| !p.is_empty()),
             What::Mail(m) => Some(&m.project),
         }
     }
@@ -275,8 +275,8 @@ impl Item {
                 subject: doc
                     .as_deref()
                     .map_or_else(|| Subject::of(a), DocQuestion::subject),
-                mark: Mark::of(&a.project),
-                project: a.project.clone(),
+                mark: Mark::of(approvals::place(&a.project)),
+                project: approvals::place(&a.project).to_string(),
                 from: vec![format!("asked by {}", name.shown)],
                 when: view::ago(now, a.created_at),
                 left: self.expires().map(|at| Left::of(now, at)),

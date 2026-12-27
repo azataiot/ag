@@ -760,7 +760,7 @@ fn put_doc(
     let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
     let mut text = tags::checked_doc_text(app, &viewer, project, name, &input.text)?;
     let base = base_of(input.base.as_deref());
-    let mut asks = None;
+    let mut asks = false;
     let mut withdraws = false;
     let mut before = String::new();
     match docs::find(&app.home, scope_of(project), name) {
@@ -769,9 +769,9 @@ fn put_doc(
             before = status_of(&now);
             if by_agent(&viewer) {
                 if before == "approved" && status_of(&text) == "awaiting_approval" {
-                    asks = doc_requests::asks_anew(app, &viewer, project, &doc, &text)?;
+                    asks = doc_requests::asks_anew(&viewer, &doc, &text)?;
                 }
-                if asks.is_some() {
+                if asks {
                     text = docs::with_state(&text, Some("approved"), None)?;
                 }
                 docs::check_reopen(name, Some(&now), &text)?;
@@ -800,9 +800,10 @@ fn put_doc(
     if withdraws || !by_agent(&viewer) && goes_back(&text) {
         doc_requests::end_withdrawal(app, &viewer, project, &put.doc)?;
     }
-    match asks {
-        Some(queue) => doc_requests::ask_anew(app, &viewer, project, &queue, name)?,
-        None => doc_requests::follow_status(app, &viewer, project, &put.doc, &before),
+    if asks {
+        doc_requests::ask_anew(app, &viewer, project, name)?;
+    } else {
+        doc_requests::follow_status(app, &viewer, project, &put.doc, &before);
     }
     Ok(DocWritten {
         revision: put.revision,
@@ -1036,14 +1037,13 @@ fn write_state(
     let doc = docs::find(&app.home, scope, name).map_err(|e| docs::rules_not_doc(name, e))?;
     let text = docs::read(&doc)?;
     let before = status_of(&text);
-    let asks = if by_agent(&viewer) && before == "approved" && status == Some("awaiting_approval") {
-        doc_requests::asks_anew(app, &viewer, project, &doc, &text)?
-    } else {
-        None
-    };
+    let asks = by_agent(&viewer)
+        && before == "approved"
+        && status == Some("awaiting_approval")
+        && doc_requests::asks_anew(&viewer, &doc, &text)?;
     // The question is the request, and the status line stays.
-    let status = status.filter(|_| asks.is_none());
-    let updated = if asks.is_some() && work.is_none() {
+    let status = status.filter(|_| !asks);
+    let updated = if asks && work.is_none() {
         text.clone()
     } else {
         docs::with_state(&text, status, work)?
@@ -1071,9 +1071,10 @@ fn write_state(
     if by_person && status.is_some() && goes_back(&updated) {
         doc_requests::end_withdrawal(app, &viewer, project, &put.doc)?;
     }
-    match asks {
-        Some(queue) => doc_requests::ask_anew(app, &viewer, project, &queue, name)?,
-        None => doc_requests::follow_status(app, &viewer, project, &put.doc, &before),
+    if asks {
+        doc_requests::ask_anew(app, &viewer, project, name)?;
+    } else {
+        doc_requests::follow_status(app, &viewer, project, &put.doc, &before);
     }
     Ok(state_written(&updated, put.changed))
 }

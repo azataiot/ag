@@ -649,7 +649,10 @@ async fn approval_call(
     name: &str,
     args: Args,
 ) -> ag_core::Result<Value> {
-    let project = need(args.project.clone(), "project")?;
+    let project = match args.project.clone() {
+        None if name == "read_approval" => approvals::OWN.to_string(),
+        named => need(named, "project")?,
+    };
     let wait = Duration::from_secs(args.wait.unwrap_or(30).min(approvals::MAX_WAIT));
     let id = if name == "request_approval" {
         let ask = NewApproval {
@@ -1440,8 +1443,8 @@ const TOOLS: [Tool; 49] = [
         "read_approval",
         "One question you asked, waiting up to `wait` seconds (at most 50) while it is pending.",
         true,
-        r#"TASK_PROJECT, "approval": {"type": "integer", "description": "The question's number, as request_approval gives it."}, "wait": {"type": "integer", "minimum": 0, "maximum": 50}"#,
-        &["project", "approval"],
+        r#""project": {"type": "string", "description": "The project's name. Leave it out for a question about a doc in your user scope."}, "approval": {"type": "integer", "description": "The question's number, as request_approval or request_doc_approval gives it."}, "wait": {"type": "integer", "minimum": 0, "maximum": 50}"#,
+        &["approval"],
     ),
     (
         "list_approvals",

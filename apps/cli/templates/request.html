@@ -7,10 +7,10 @@
 {% macro request(a, from, error) %}
 <article class="request" data-item="a{{ a.id }}" data-state="{{ a.state.as_str() }}" aria-labelledby="ag_request">
 <header class="request-head" data-part="head">
-<span class="side-dot {{ a.project_mark.tone }}" aria-hidden="true">{{ a.project_mark.initial }}</span>
+<span class="side-dot {{ a.place_mark.tone }}" aria-hidden="true">{{ a.place_mark.initial }}</span>
 <div class="request-who">
 <h2 id="ag_request" tabindex="-1">{{ a.heading }}</h2>
-<p class="row-meta"><span>#{{ a.id }}</span><a href="/p/{{ a.project }}">{{ a.project }}</a><span dir="auto" title="{{ a.asked_by.full }}">{{ a.asked_by.full }}</span><time title="{{ a.asked.full }}">{{ a.asked.short }}</time></p>
+<p class="row-meta"><span>#{{ a.id }}</span>{% if a.project.is_empty() %}<span>{{ a.place }}</span>{% else %}<a href="/p/{{ a.project }}">{{ a.project }}</a>{% endif %}<span dir="auto" title="{{ a.asked_by.full }}">{{ a.asked_by.full }}</span><time title="{{ a.asked.full }}">{{ a.asked.short }}</time></p>
 </div>
 {%- if let Some(left) = a.left %}
 <span class="mark {{ a.ground }}">{% call s::clock() %}{% endcall %}{% call s::left(left) %}{% endcall %}</span>

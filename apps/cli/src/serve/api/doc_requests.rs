@@ -44,8 +44,8 @@ fn person(viewer: &Viewer) -> Result<&Actor> {
     }
 }
 
-// An agent asks for approval of files of a doc, in the queue of the doc's
-// project, or for a doc in the user scope of the project the agent works in.
+// An agent asks for approval of files of a doc. A question about a doc in the
+// user scope is its person's own, so it needs no project of the session.
 pub(super) fn ask(
     app: &App,
     actor: &Actor,
@@ -53,27 +53,13 @@ pub(super) fn ask(
     name: &str,
     ask: &DocAsk,
 ) -> Result<RequestNow> {
-    let Some(session) = actor.session_id() else {
+    if actor.session_id().is_none() {
         return Err(Error::invalid(
             "only an agent session asks for approval of a doc: a person answers on its page",
         ));
-    };
-    let queue = queue_of(app, session, project)?.ok_or_else(|| {
-        Error::invalid(format!(
-            "this session works in no project, so no queue can hold its question. `ag docs status {name} awaiting_approval --user` asks for the doc's own text"
-        ))
-    })?;
-    let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
-    ask_in_turn(app, actor, project, &queue, name, ask)
-}
-
-// The project whose queue holds a question about a doc of `project`, or of
-// the user scope when that is None.
-fn queue_of(app: &App, session: &str, project: Option<&str>) -> Result<Option<String>> {
-    match project {
-        Some(project) => Ok(Some(project.to_string())),
-        None => Ok(with_db(app, |db| db.session(session))?.project),
     }
+    let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    ask_in_turn(app, actor, project, name, ask)
 }
 
 // The caller holds the write turn.
@@ -81,7 +67,6 @@ fn ask_in_turn(
     app: &App,
     actor: &Actor,
     project: Option<&str>,
-    queue: &str,
     name: &str,
     ask: &DocAsk,
 ) -> Result<RequestNow> {
@@ -131,9 +116,8 @@ fn ask_in_turn(
     let request = with_db(app, |db| {
         db.ask_doc_request(
             actor,
-            queue,
+            project,
             &NewDocRequest {
-                user: project.is_none(),
                 doc: doc.name.clone(),
                 label,
                 why: ask.why.clone(),
@@ -153,8 +137,8 @@ const CLOSED: [&str; 2] = ["declined", "superseded"];
 
 // What a new status line does to the questions of a doc. An agent that sets
 // `awaiting_approval` asks for the doc's own text, as it did before there
-// were requests. A doc that goes back from there to discussion asks for its
-// text no more, and one that is declined, replaced or dropped asks nothing.
+// were requests. A doc that goes back to its discussion asks for its text no
+// more, and one that is declined, replaced or dropped asks nothing.
 // `before` is the status that the write replaced. The caller holds the write
 // turn. The text is written already, so a failure here stays in the log: the
 // status alone still gives the page its Approve.
@@ -189,7 +173,7 @@ fn try_follow_status(
         Some((format!("the doc became {status}"), false))
     } else if meta.get("work").map(String::as_str) == Some("dropped") {
         Some(("the work was dropped".to_string(), false))
-    } else if before == "awaiting_approval" && ["draft", "in_discussion"].contains(&status) {
+    } else if before != status && ["draft", "in_discussion"].contains(&status) {
         Some((format!("the doc went back to {status}"), true))
     } else {
         None
@@ -204,64 +188,44 @@ fn try_follow_status(
             Ok(())
         });
     }
-    if status == "awaiting_approval"
-        && let Some(queue) = queue_to_ask(app, viewer, project)?
-    {
-        ask_for_text(app, actor, project, &queue, &doc.name)?;
+    if status == "awaiting_approval" && actor.session_id().is_some() {
+        ask_for_text(app, actor, project, &doc.name)?;
     }
     Ok(())
 }
 
-// The queue for a question of this caller, when it is an agent session that
-// has one.
-fn queue_to_ask(app: &App, viewer: &Viewer, project: Option<&str>) -> Result<Option<String>> {
-    match viewer.0.as_ref().and_then(Actor::session_id) {
-        Some(session) => queue_of(app, session, project),
-        None => Ok(None),
-    }
-}
-
-// Asks for the doc's own text, unless an open question does. The caller holds
-// the write turn.
-fn ask_for_text(
-    app: &App,
-    actor: &Actor,
-    project: Option<&str>,
-    queue: &str,
-    name: &str,
-) -> Result<()> {
-    if !asks_for_text(app, project, name)? {
-        ask_in_turn(app, actor, project, queue, name, &DocAsk::default())?;
+// Asks for the doc's own text, unless an open question does: for a doc in the
+// user scope, one to the same person. The caller holds the write turn.
+fn ask_for_text(app: &App, actor: &Actor, project: Option<&str>, name: &str) -> Result<()> {
+    let asked = open_on_text(app, project, name)?
+        .iter()
+        .any(|r| !r.user || r.person == actor.person);
+    if !asked {
+        ask_in_turn(app, actor, project, name, &DocAsk::default())?;
     }
     Ok(())
 }
 
 // An agent that sets `awaiting_approval` on an approved doc whose text the
 // approval does not cover asks for that text, and the status line stays
-// `approved`. This gives the queue of that question, before the write.
-pub(super) fn asks_anew(
-    app: &App,
-    viewer: &Viewer,
-    project: Option<&str>,
-    doc: &Doc,
-    text: &str,
-) -> Result<Option<String>> {
+// `approved`. This says, before the write, whether it asks.
+pub(super) fn asks_anew(viewer: &Viewer, doc: &Doc, text: &str) -> Result<bool> {
     let loaded = comments::load(&doc.comments_dir())?;
-    if review::approval_covers(&loaded, text) {
-        return Ok(None);
-    }
-    queue_to_ask(app, viewer, project)
+    Ok(is_session(viewer) && !review::approval_covers(&loaded, text))
+}
+
+fn is_session(viewer: &Viewer) -> bool {
+    viewer.0.as_ref().and_then(Actor::session_id).is_some()
 }
 
 pub(super) fn ask_anew(
     app: &App,
     viewer: &Viewer,
     project: Option<&str>,
-    queue: &str,
     name: &str,
 ) -> Result<()> {
     match &viewer.0 {
-        Some(actor) => ask_for_text(app, actor, project, queue, name),
+        Some(actor) => ask_for_text(app, actor, project, name),
         None => Ok(()),
     }
 }
@@ -276,9 +240,9 @@ pub(super) fn ask_by_wait(app: &App, viewer: &Viewer, project: Option<&str>, nam
         let loaded = comments::load(&doc.comments_dir())?;
         if doc.meta.get("status").map(String::as_str) == Some("approved")
             && review::approval_is_stale(&doc, &loaded)
-            && let Some(queue) = queue_to_ask(app, viewer, project)?
+            && is_session(viewer)
         {
-            ask_anew(app, viewer, project, &queue, name)?;
+            ask_anew(app, viewer, project, name)?;
         }
         Ok::<_, Error>(())
     };
@@ -312,9 +276,9 @@ pub(super) fn take_back(app: &App, actor: &Actor, request: &DocRequest) -> Resul
     };
     if let Some(doc) = doc.filter(|_| request.names(INDEX)) {
         let project = (!request.user).then_some(request.project.as_str());
-        let others = with_db(app, |db| db.doc_requests(project, &doc.name))?
+        let others = open_on_text(app, project, &doc.name)?
             .iter()
-            .any(|r| r.id != request.id && r.is_open() && r.names(INDEX));
+            .any(|r| r.id != request.id);
         let waits = doc.meta.get("status").map(String::as_str) == Some("awaiting_approval");
         if waits && !others {
             let viewer = Viewer(Some(actor.clone()));
@@ -325,10 +289,11 @@ pub(super) fn take_back(app: &App, actor: &Actor, request: &DocRequest) -> Resul
     Ok(())
 }
 
-// Whether an open request names the doc's own text.
-fn asks_for_text(app: &App, project: Option<&str>, name: &str) -> Result<bool> {
-    let requests = with_db(app, |db| db.doc_requests(project, name))?;
-    Ok(requests.iter().any(|r| r.is_open() && r.names(INDEX)))
+// The open requests that name the doc's own text, of any person.
+fn open_on_text(app: &App, project: Option<&str>, name: &str) -> Result<Vec<DocRequest>> {
+    let mut requests = with_db(app, |db| db.doc_requests(project, name))?;
+    requests.retain(|r| r.is_open() && r.names(INDEX));
+    Ok(requests)
 }
 
 // The open questions about a doc that is not there, by number, each with the
@@ -440,12 +405,16 @@ pub(in crate::serve) fn answer(
             ));
         };
         let files = write_withdrawal(app, viewer, &doc, &request, answer.note)?;
-        if files.iter().any(|f| f.path == INDEX) {
+        let on_text = files.iter().any(|f| f.path == INDEX);
+        if on_text {
             move_status(app, viewer, scope, &doc, "in_discussion")?;
         }
         with_db(app, |db| {
             db.withdraw_doc_approval(actor, request.id, Some(answer.note))
         })?;
+        if on_text {
+            follow_status(app, viewer, project, &doc, status_of(&doc));
+        }
         return Ok(());
     }
     if answer.decision == Decision::SendBack && answer.note.trim().is_empty() {
@@ -551,10 +520,13 @@ pub(in crate::serve) fn answer(
         })?;
     }
     if on_doc && !yes {
-        let before = doc.meta.get("status").map_or("", String::as_str);
-        follow_status(app, viewer, project, &doc, before);
+        follow_status(app, viewer, project, &doc, status_of(&doc));
     }
     Ok(())
+}
+
+fn status_of(doc: &Doc) -> &str {
+    doc.meta.get("status").map_or("", String::as_str)
 }
 
 // Names what a card asks, for a request or for the status alone. The page,
@@ -632,7 +604,7 @@ fn check_status_asks(app: &App, project: Option<&str>, doc: &Doc) -> Result<()> 
             doc.name
         )));
     }
-    if asks_for_text(app, project, &doc.name)? {
+    if !open_on_text(app, project, &doc.name)?.is_empty() {
         return Err(Error::conflict(
             "an agent asked for this approval since the page was opened: reload it",
         ));

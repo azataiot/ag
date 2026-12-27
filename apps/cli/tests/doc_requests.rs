@@ -4,8 +4,10 @@
 mod common;
 
 use common::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Output;
 
+const NONE: serde_json::Value = serde_json::Value::Null;
 const PLAN: &str = "# Plan\n\nKeep the store in files.\n";
 
 struct Desk {
@@ -65,6 +67,19 @@ impl Desk {
             response.status().as_u16(),
             response.body_mut().read_to_string().unwrap(),
         )
+    }
+
+    // A command of an agent, whose session starts as each harness starts it.
+    fn agent_runs(&self, work: &Path, args: &[&str]) -> Output {
+        self.sb
+            .command(env!("CARGO_BIN_EXE_ag"), "dev", work, args)
+            .env("CLAUDECODE", "1")
+            .env(
+                "CLAUDE_CODE_SESSION_ID",
+                "11111111-2222-4333-8444-555555555555",
+            )
+            .output()
+            .unwrap()
     }
 
     // An agent session of the person with this token.
@@ -610,57 +625,186 @@ fn the_cli_asks_waits_and_shows_what_holds() {
     assert_eq!(desk.status(), "in_discussion");
 }
 
-#[test]
-fn a_question_on_a_user_doc_is_for_the_person_whose_agent_asked() {
-    let desk = Desk::new("draft");
-    let user_doc = desk.server.data.join("user/docs/notes/index.md");
-    write(
-        &user_doc,
-        "---\ntitle: Notes\ntype: note\nstatus: draft\n---\n\nText.\n",
-    );
-    let added = desk
-        .sb
-        .server_cmd(&desk.server.data, &["person", "add", "Bo"]);
-    assert_ok(&added);
-    let bo = stdout(&added).lines().nth(1).unwrap().to_string();
+const NOTES_PAGE: &str = "/u/docs/notes";
 
-    let path = "/u/docs/notes/requests";
-    let (code, said) = desk.call("POST", path, &desk.agent(), serde_json::json!({}));
-    assert_eq!(code, 400, "a session with no project has no queue: {said}");
-    let (code, body) = desk.call(
-        "POST",
-        "/sessions",
-        &desk.server.bearer(),
-        serde_json::json!({"agent": "claude", "machine": "dev", "project": "demo"}),
-    );
-    assert_eq!(code, 201, "{body}");
-    let started: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let agent = format!("Bearer {}", started["token"].as_str().unwrap());
-    let (code, said) = desk.call("POST", path, &agent, serde_json::json!({}));
-    assert_eq!(code, 201, "{said}");
-    let request: serde_json::Value = serde_json::from_str(&said).unwrap();
-    let id = request["id"].to_string();
-    assert_eq!(request["project"], "demo");
+// A doc in the user scope, a folder with no project and one with, and the
+// token of another person.
+struct UserDesk {
+    desk: Desk,
+    doc: PathBuf,
+    folders: [PathBuf; 2],
+    bo: String,
+}
 
-    let text = std::fs::read_to_string(&user_doc).unwrap();
-    let page = desk.page("/u/docs/notes");
-    let decide = |token: &str| {
+impl UserDesk {
+    fn new() -> UserDesk {
+        let desk = Desk::new("draft");
+        let doc = desk.server.data.join("user/docs/notes/index.md");
+        write(
+            &doc,
+            "---\ntitle: Notes\ntype: note\nstatus: draft\n---\n\nText.\n",
+        );
+        let added = desk
+            .sb
+            .server_cmd(&desk.server.data, &["person", "add", "Bo"]);
+        assert_ok(&added);
+        let bo = stdout(&added).lines().nth(1).unwrap().to_string();
+        desk.sb.machine(&desk.server, "dev");
+        let plain = desk.sb.root.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let repo = desk.sb.repo("work-demo", "[project]\nname = \"demo\"\n");
+        UserDesk {
+            desk,
+            doc,
+            folders: [plain, repo],
+            bo: format!("Bearer {bo}"),
+        }
+    }
+
+    fn text(&self) -> String {
+        std::fs::read_to_string(&self.doc).unwrap()
+    }
+
+    fn page(&self, token: &str) -> String {
+        let mut response = http()
+            .get(format!("{}{NOTES_PAGE}", self.desk.server.base))
+            .header("Authorization", token)
+            .call()
+            .unwrap();
+        response.body_mut().read_to_string().unwrap()
+    }
+
+    // A press on the card that the owner's page has now.
+    fn answers(&self, token: &str, decision: &str) -> u16 {
+        let page = self.page(&self.desk.server.bearer());
         http()
-            .post(&format!("{}/u/docs/notes/decide", desk.server.base))
-            .header("Origin", &desk.server.base)
-            .header("Authorization", format!("Bearer {token}"))
+            .post(format!("{}{NOTES_PAGE}/decide", self.desk.server.base))
+            .header("Origin", &self.desk.server.base)
+            .header("Authorization", token)
             .send_form([
-                ("request", id.as_str()),
-                ("decision", "approve"),
-                ("seen", &ag_core::docs::review_subject(&text)),
+                ("request", field(&page, "request")),
+                ("decision", decision),
+                ("seen", field(&page, "seen")),
                 ("asked", field(&page, "asked")),
+                ("note", "Say why."),
             ])
             .unwrap()
             .status()
             .as_u16()
-    };
-    assert_ne!(decide(&bo), 303, "the question is Ana's");
-    assert_eq!(decide(&desk.server.token), 303);
+    }
+
+    // An agent writes another text over the one that is there.
+    fn edit(&self, work: &Path, from: &str, to: &str) {
+        let file = work.join("n.md");
+        write(&file, &self.text().replace(from, to));
+        let file = file.to_str().unwrap();
+        let put = ["docs", "put", "notes", file, "--user"];
+        assert_ok(&self.desk.agent_runs(work, &put));
+    }
+}
+
+#[test]
+fn an_agent_asks_for_an_edited_user_doc_from_any_folder() {
+    let status = ["docs", "status", "notes", "awaiting_approval", "--user"];
+    let ask = ["docs", "ask", "notes", "--user"];
+    for (at, again) in [(0, &ask[..]), (0, &status), (1, &ask), (1, &status)] {
+        let user = UserDesk::new();
+        let (desk, work) = (&user.desk, &user.folders[at]);
+        let owner = desk.server.bearer();
+        assert_ok(&desk.agent_runs(work, &status));
+        assert_eq!(user.answers(&owner, "approve"), 303);
+        user.edit(work, "Text.", "Other text.");
+        offers_no_yes(&user.page(&owner));
+        let wait = ["review", "notes", "--user", "--timeout", "0"];
+        let waits = stdout(&desk.agent_runs(work, &wait));
+        assert!(waits.contains("ag docs ask --user notes"), "{waits}");
+
+        let asked = desk.agent_runs(work, again);
+        assert_ok(&asked);
+        assert!(user.text().contains("status: approved"), "{}", user.text());
+        let page = user.page(&owner);
+        let id = field(&page, "request").to_string();
+        assert!(!id.is_empty(), "the request is a question: {again:?}");
+        assert_eq!(user.answers(&owner, "approve"), 303);
+        let shown = desk.agent_runs(work, &["approvals", "show", &id]);
+        assert_ok(&shown);
+        assert!(stdout(&shown).contains("holds: yes"), "{}", stdout(&shown));
+    }
+}
+
+#[test]
+fn an_older_ag_that_waits_on_an_edited_user_doc_asks_by_its_wait() {
+    let user = UserDesk::new();
+    let (desk, owner) = (&user.desk, user.desk.server.bearer());
+    let agent = desk.agent();
+    let status = serde_json::json!({"status": "awaiting_approval"});
+    let path = format!("{NOTES_PAGE}/state");
+    assert_eq!(desk.call("PUT", &path, &agent, status).0, 200);
+    assert_eq!(user.answers(&owner, "approve"), 303);
+    std::fs::write(&user.doc, user.text().replace("Text.", "Other text.")).unwrap();
+    offers_no_yes(&user.page(&owner));
+    let status = http()
+        .post(format!("{}/api/v1{NOTES_PAGE}/handoff", desk.server.base))
+        .header("Authorization", &agent)
+        .header("User-Agent", "ag/0.1.0")
+        .header("Content-Type", "application/json")
+        .send(serde_json::json!({"machine": "dev"}).to_string())
+        .unwrap()
+        .status();
+    assert_eq!(status.as_u16(), 200);
+    assert!(!field(&user.page(&owner), "request").is_empty());
+}
+
+#[test]
+fn a_question_on_a_user_doc_is_for_the_person_whose_agent_asked() {
+    let user = UserDesk::new();
+    let (desk, work, bo) = (&user.desk, &user.folders[1], &user.bo);
+    let owner = desk.server.bearer();
+    assert_ok(&desk.agent_runs(work, &["docs", "ask", "notes", "--user"]));
+    let id = field(&user.page(&owner), "request").to_string();
+
+    let list = |token: &str| desk.call("GET", "/approvals?state=all", token, NONE).1;
+    assert!(list(&owner).contains("of notes"), "{}", list(&owner));
+    assert_eq!(list(bo), "[]");
+    let inbox = desk.page("/");
+    assert!(inbox.contains("<title>(1) Inbox"), "{inbox}");
+    assert!(inbox.contains("your docs"), "{inbox}");
+    let approvals = desk.page(&format!("/approvals/{id}"));
+    assert!(approvals.contains("your docs"), "{approvals}");
+    assert!(!approvals.contains("href=\"/p/\""), "{approvals}");
+    let (_, notices) = desk.call("GET", "/notify?after=0.0", &owner, NONE);
+    assert!(notices.contains("asks for your yes"), "{notices}");
+
+    let bos_agent = desk.agent_of(bo.strip_prefix("Bearer ").unwrap());
+    for token in [bo, &bos_agent] {
+        for path in [
+            format!("/approvals/{id}"),
+            format!("/u/approvals/{id}"),
+            format!("/u/approvals/{id}/request"),
+            format!("/p/demo/approvals/{id}"),
+        ] {
+            assert_eq!(desk.call("GET", &path, token, NONE).0, 404, "{path}");
+        }
+        let back = format!("/u/approvals/{id}/withdraw");
+        let nothing = serde_json::json!({});
+        assert_eq!(desk.call("POST", &back, token, nothing).0, 404);
+    }
+    assert!(!user.page(bo).contains("name=\"decision\""));
+    assert_ne!(user.answers(bo, "approve"), 303, "the question is Ana's");
+    assert_eq!(user.answers(&desk.agent(), "approve"), 403);
+
+    // The agent of Bo asks Bo, whatever waits for Ana.
+    let path = format!("{NOTES_PAGE}/state");
+    let waits = serde_json::json!({"status": "awaiting_approval"});
+    assert_eq!(desk.call("PUT", &path, &bos_agent, waits).0, 200);
+    let theirs = field(&user.page(bo), "request").to_string();
+    assert_ne!(theirs, id);
+    assert!(!theirs.is_empty());
+
+    let back = desk.agent_runs(&user.folders[0], &["approvals", "withdraw", &id]);
+    assert_ok(&back);
+    let answered = desk.call("GET", &format!("/approvals/{theirs}"), bo, NONE);
+    assert!(answered.1.contains("\"pending\""), "{}", answered.1);
 }
 
 #[test]
@@ -730,6 +874,19 @@ fn an_agent_over_mcp_asks_and_has_no_tool_that_answers() {
     );
     assert_eq!(state["result"]["isError"], true, "{state}");
     assert!(desk.rounds().is_empty());
+
+    // A doc in the user scope names no project, and neither does its question.
+    let notes = desk.server.data.join("user/docs/notes/index.md");
+    write(&notes, "---\ntitle: Notes\nstatus: draft\n---\n\nText.\n");
+    let asked = call("request_doc_approval", serde_json::json!({"doc": "notes"}));
+    let id = &asked["result"]["structuredContent"]["id"];
+    let read = call(
+        "read_approval",
+        serde_json::json!({"approval": id, "wait": 0}),
+    );
+    let question = &read["result"]["structuredContent"];
+    assert_eq!(question["state"], "pending", "{read}");
+    assert_eq!(question["project"], "", "{read}");
 }
 
 #[test]
@@ -789,27 +946,45 @@ fn a_status_that_an_agent_sets_to_awaiting_approval_asks_once() {
     assert_eq!(open().len(), 1);
 }
 
+// The owner takes the doc back to its discussion while an agent asks about
+// the text that came after the approval.
 #[test]
-fn a_user_doc_waits_by_its_status_when_the_session_has_no_project() {
-    let desk = Desk::new("draft");
-    let user_doc = desk.server.data.join("user/docs/notes/index.md");
-    write(
-        &user_doc,
-        "---\ntitle: Notes\nstatus: draft\n---\n\nText.\n",
-    );
-    let agent = desk.agent();
-    let waits = serde_json::json!({"status": "awaiting_approval"});
-    let (code, said) = desk.call("PUT", "/u/docs/notes/state", &agent, waits);
-    assert_eq!(code, 200, "{said}");
-    let (_, looked) = desk.call(
-        "GET",
-        "/u/docs/notes/review?wait=0",
-        &agent,
-        serde_json::Value::Null,
-    );
-    let looked: serde_json::Value = serde_json::from_str(&looked).unwrap();
-    assert_eq!(looked["requests"]["open"], true, "{looked}");
-    assert_eq!(looked["requests"]["all"], serde_json::json!([]));
+fn a_question_on_the_text_ends_when_the_owner_reopens_an_approved_doc() {
+    for (status, by_page) in [("in_discussion", false), ("draft", false), ("", true)] {
+        let desk = Desk::new("draft");
+        let agent = desk.agent();
+        let first = desk.asked(&agent, serde_json::json!({}));
+        let form = [
+            ("request", &*first.to_string()),
+            ("decision", "approve"),
+            ("seen", &desk.subject()),
+        ];
+        assert_eq!(desk.decide(&form).0, 303);
+        let text = desk.text().replace("in files", "in a table");
+        std::fs::write(desk.file("index.md"), text).unwrap();
+        let next = desk.asked(&agent, serde_json::json!({}));
+        let spec = desk.asked(&agent, serde_json::json!({"files": ["spec.md"]}));
+        assert_eq!(desk.status(), "approved");
+
+        let owner = desk.server.bearer();
+        if by_page {
+            let form = [
+                ("request", &*first.to_string()),
+                ("decision", "withdraw"),
+                ("note", "Wait."),
+            ];
+            let (code, said) = desk.decide(&form);
+            assert_eq!(code, 303, "{said}");
+        } else {
+            let to = serde_json::json!({"status": status});
+            let (code, said) = desk.call("PUT", "/p/demo/docs/plan/state", &owner, to);
+            assert_eq!(code, 200, "{said}");
+        }
+        let ended = desk.request(&agent, next);
+        assert_eq!(ended["state"], "expired", "{status}: {ended}");
+        assert_eq!(desk.request(&agent, spec)["state"], "pending");
+        assert_eq!(desk.question(&next.to_string()), "", "no card is left");
+    }
 }
 
 const PLAN_PAGE: &str = "/p/demo/docs/plan";
@@ -1743,6 +1918,12 @@ fn a_question_about_a_doc_that_is_gone_waits_nowhere() {
     let (folder, away) = (desk.file(""), desk.server.data.join("away"));
     std::fs::rename(&folder, &away).unwrap();
     assert!(!waits());
+    let work = desk.sb.machine(&desk.server, "dev");
+    let show = ["approvals", "show", &id.to_string()];
+    let shown = desk.sb.az("dev", &work, &show);
+    assert_ok(&shown);
+    let shown = stdout(&shown);
+    assert!(shown.contains("the doc plan is gone"), "{shown}");
     std::fs::rename(&away, &folder).unwrap();
     assert!(waits(), "it came back");
     // A text that cannot be read for now is still there.

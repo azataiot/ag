@@ -33,8 +33,8 @@ pub struct RequestFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocRequest {
     pub id: i64,
-    // The project whose queue the question waits in: the doc's own, or for a
-    // doc in the user scope the one the agent works in.
+    // The project of the doc. A doc in the user scope has none, and this is
+    // empty: its question belongs to the person whose agent asked.
     pub project: String,
     // Whether the doc is in the user scope.
     #[serde(default)]
@@ -87,6 +87,12 @@ impl DocRequest {
         format!("{}/{}", self.scope().web_path(), self.doc)
     }
 
+    // What the event log calls this question.
+    fn target(&self) -> String {
+        let queue = if self.user { "user" } else { &self.project };
+        format!("{queue}#a{}", self.id)
+    }
+
     pub fn outcome(&self) -> &'static str {
         match self.state {
             ApprovalState::Pending => "waiting",
@@ -100,7 +106,6 @@ impl DocRequest {
 // What an agent asks for: files of one doc, each with its hash now.
 #[derive(Debug, Clone, Default)]
 pub struct NewDocRequest {
-    pub user: bool,
     pub doc: String,
     pub label: String,
     pub why: String,
@@ -125,14 +130,14 @@ fn no_request(id: i64) -> Error {
 }
 
 impl Db {
-    // An agent session asks a person to approve files of a doc, in the queue
-    // of `project`. The caller has checked the doc, its files and that no
-    // yes on them holds. Asking again for the same files, from any session,
-    // updates the question that is still open.
+    // An agent session asks a person to approve files of a doc: of `project`,
+    // or of the user scope when that is None. The caller has checked the doc,
+    // its files and that no yes on them holds. Asking again for the same
+    // files, from any session, updates the question that is still open.
     pub fn ask_doc_request(
         &self,
         by: &Actor,
-        project: &str,
+        project: Option<&str>,
         ask: &NewDocRequest,
     ) -> Result<DocRequest> {
         let Some(session) = by.session_id() else {
@@ -140,7 +145,6 @@ impl Db {
                 "only an agent session asks for approval of a doc: a person answers on its page",
             ));
         };
-        crate::docs::check_part(project)?;
         crate::docs::check_part(&ask.doc)?;
         let label = ask.label.trim();
         check_label(label)?;
@@ -163,11 +167,14 @@ impl Db {
                 "a request names between 1 and {MAX_FILES} files of the doc"
             )));
         }
-        let level = if ask.user { Level::Read } else { Level::Write };
-        self.check_access(by, project, level)?;
+        if let Some(project) = project {
+            crate::docs::check_part(project)?;
+            self.check_access(by, project, Level::Write)?;
+        }
+        let queue = project.unwrap_or_default();
 
         let mut open = None;
-        for request in self.doc_requests((!ask.user).then_some(project), &ask.doc)? {
+        for request in self.doc_requests(project, &ask.doc)? {
             let same = request.is_open()
                 && request
                     .files
@@ -175,7 +182,7 @@ impl Db {
                     .map(|f| &f.path)
                     .eq(files.iter().map(|f| &f.0));
             // The question about a doc in the user scope is its person's alone.
-            if same && (!ask.user || self.approval_person_id(request.id)? == by.person_id) {
+            if same && (project.is_some() || self.approval_person_id(request.id)? == by.person_id) {
                 open = Some(request.id);
             }
         }
@@ -185,19 +192,9 @@ impl Db {
         let id = match open {
             Some(id) => {
                 tx.execute(
-                    "UPDATE approvals SET project = ?2, subject = ?3, details = ?4,
-                     person_id = ?5, session_id = ?6, asked_by = ?7, created_at = ?8
-                     WHERE id = ?1",
-                    params![
-                        id,
-                        project,
-                        subject,
-                        why,
-                        by.person_id,
-                        session,
-                        by.to_string(),
-                        at
-                    ],
+                    "UPDATE approvals SET subject = ?2, details = ?3, person_id = ?4,
+                     session_id = ?5, asked_by = ?6, created_at = ?7 WHERE id = ?1",
+                    params![id, subject, why, by.person_id, session, by.to_string(), at],
                 )
                 .map_err(sql)?;
                 tx.execute(
@@ -213,7 +210,7 @@ impl Db {
                      session_id, asked_by, state, created_at, expires_at)
                      VALUES (?1, 'doc', ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8)",
                     params![
-                        project,
+                        queue,
                         subject,
                         why,
                         by.person_id,
@@ -228,7 +225,7 @@ impl Db {
                 tx.execute(
                     "INSERT INTO doc_requests (approval_id, scope, doc, label)
                      VALUES (?1, ?2, ?3, ?4)",
-                    params![id, scope_name(ask.user), ask.doc, label],
+                    params![id, scope_name(project.is_none()), ask.doc, label],
                 )
                 .map_err(sql)?;
                 id
@@ -243,8 +240,9 @@ impl Db {
             .map_err(sql)?;
         }
         tx.commit().map_err(sql)?;
-        self.record(by, "approval.ask", &format!("{project}#a{id}"), None)?;
-        self.doc_request(id)
+        let request = self.doc_request(id)?;
+        self.record(by, "approval.ask", &request.target(), None)?;
+        Ok(request)
     }
 
     // The request that a `doc` approval holds.
@@ -386,12 +384,7 @@ impl Db {
         }
         tx.commit().map_err(sql)?;
         let action = if yes { "approve" } else { "deny" };
-        self.record(
-            by,
-            &format!("approval.{action}"),
-            &format!("{}#a{id}", request.project),
-            None,
-        )?;
+        self.record(by, &format!("approval.{action}"), &request.target(), None)?;
         self.doc_request(id)
     }
 
@@ -425,12 +418,7 @@ impl Db {
                 ],
             )
             .map_err(sql)?;
-        self.record(
-            by,
-            "approval.withdraw",
-            &format!("{}#a{id}", request.project),
-            None,
-        )?;
+        self.record(by, "approval.withdraw", &request.target(), None)?;
         self.doc_request(id)
     }
 
@@ -500,12 +488,7 @@ impl Db {
         )
         .map_err(sql)?;
         tx.commit().map_err(sql)?;
-        self.record(
-            by,
-            "approval.close",
-            &format!("{}#a{}", request.project, request.id),
-            None,
-        )
+        self.record(by, "approval.close", &request.target(), None)
     }
 }
 
@@ -571,10 +554,10 @@ mod tests {
             &[("index.md", "i1"), ("adr/001.md", "a1")],
         );
         assert!(
-            db.ask_doc_request(&ana, "demo", &ask).is_err(),
+            db.ask_doc_request(&ana, Some("demo"), &ask).is_err(),
             "a person never asks"
         );
-        let asked = db.ask_doc_request(&claude, "demo", &ask).unwrap();
+        let asked = db.ask_doc_request(&claude, Some("demo"), &ask).unwrap();
         assert_eq!(asked.question(), "Do you approve this storage decision?");
         assert_eq!(asked.page(), "/p/demo/docs/search");
         assert_eq!(
@@ -598,12 +581,14 @@ mod tests {
     fn asking_again_for_the_same_files_updates_the_open_question() {
         let (db, ana, _, claude) = setup();
         let plan = |sha| of("search", "plan", &[("index.md", sha)]);
-        let first = db.ask_doc_request(&claude, "demo", &plan("i1")).unwrap();
+        let first = db
+            .ask_doc_request(&claude, Some("demo"), &plan("i1"))
+            .unwrap();
         let other = agent(&db, &ana);
         let again = db
             .ask_doc_request(
                 &other,
-                "demo",
+                Some("demo"),
                 &of("search", "second plan", &[("index.md", "i2")]),
             )
             .unwrap();
@@ -618,14 +603,16 @@ mod tests {
             ("alpha", "search", vec![("index.md", "i1")]),
         ] {
             let new = db
-                .ask_doc_request(&claude, project, &of(doc, "plan", &files))
+                .ask_doc_request(&claude, Some(project), &of(doc, "plan", &files))
                 .unwrap();
             assert_ne!(new.id, first.id, "{project} {doc} {files:?}");
         }
         assert_eq!(db.doc_requests(Some("demo"), "search").unwrap().len(), 3);
         db.settle_doc_request(&ana, first.id, true, None, &seen(&again))
             .unwrap();
-        let after = db.ask_doc_request(&claude, "demo", &plan("i3")).unwrap();
+        let after = db
+            .ask_doc_request(&claude, Some("demo"), &plan("i3"))
+            .unwrap();
         assert_ne!(after.id, first.id, "an answered question stays answered");
     }
 
@@ -635,7 +622,7 @@ mod tests {
         let asked = db
             .ask_doc_request(
                 &claude,
-                "demo",
+                Some("demo"),
                 &of("search", "plan", &[("index.md", "i1")]),
             )
             .unwrap();
@@ -689,21 +676,21 @@ mod tests {
     #[test]
     fn a_request_on_a_user_doc_is_for_its_person_alone() {
         let (db, ana, bo, claude) = setup();
-        let ask = NewDocRequest {
-            user: true,
-            ..of("notes", "outline", &[("index.md", "i1")])
-        };
-        let asked = db.ask_doc_request(&claude, "demo", &ask).unwrap();
+        let ask = of("notes", "outline", &[("index.md", "i1")]);
+        let asked = db.ask_doc_request(&claude, None, &ask).unwrap();
         assert_eq!(asked.page(), "/u/docs/notes");
+        assert_eq!(asked.project, "", "the question is in no project");
         let question = db.approval(asked.id).unwrap();
         assert!(db.may_see_approval(&ana, &question));
         assert!(!db.may_see_approval(&bo, &question));
         assert!(db.may_decide_approval(&ana, &question));
         assert!(!db.may_decide_approval(&bo, &question));
+        let own = db.approvals_to_decide(&ana, &db.reach(&ana).unwrap());
+        assert_eq!(own.unwrap(), [asked.id]);
         let reach = db.reach(&bo).unwrap();
         assert!(db.approvals_to_decide(&bo, &reach).unwrap().is_empty());
         let theirs = agent(&db, &bo);
-        let other = db.ask_doc_request(&theirs, "demo", &ask).unwrap();
+        let other = db.ask_doc_request(&theirs, None, &ask).unwrap();
         assert_ne!(other.id, asked.id, "each person answers their own agent");
         assert!(db.take_back_doc_request(&theirs, asked.id).is_err());
         assert_eq!(db.doc_requests(None, "notes").unwrap().len(), 2);
@@ -714,7 +701,7 @@ mod tests {
     fn a_question_is_taken_back_once_and_then_reads_as_closed() {
         let (db, ana, _, claude) = setup();
         let ask = of("search", "plan", &[("index.md", "i1")]);
-        let asked = db.ask_doc_request(&claude, "demo", &ask).unwrap();
+        let asked = db.ask_doc_request(&claude, Some("demo"), &ask).unwrap();
         let other = agent(&db, &ana);
         let closed = db.take_back_doc_request(&other, asked.id).unwrap();
         assert_eq!(closed.outcome(), "closed");
@@ -729,7 +716,7 @@ mod tests {
                 .is_err()
         );
         assert_ne!(
-            db.ask_doc_request(&claude, "demo", &ask).unwrap().id,
+            db.ask_doc_request(&claude, Some("demo"), &ask).unwrap().id,
             asked.id
         );
     }
@@ -745,7 +732,7 @@ mod tests {
             ("secret", of("search", "plan", &[("index.md", "i")])),
         ] {
             assert!(
-                db.ask_doc_request(&claude, project, &ask).is_err(),
+                db.ask_doc_request(&claude, Some(project), &ask).is_err(),
                 "{project} {ask:?}"
             );
         }
