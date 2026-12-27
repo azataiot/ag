@@ -1,4 +1,4 @@
-use crate::comments::{self, Loaded, QuestionAnswer, Round, Thread};
+use crate::comments::{self, Decision, Loaded, QuestionAnswer, Round, Thread};
 use crate::docs::{self, Scope};
 use crate::{Error, Home, Result};
 
@@ -119,6 +119,90 @@ pub fn approval_holds(doc: &docs::Doc, loaded: &Loaded) -> bool {
     standing_approval(loaded).is_some_and(|r| now.covered_by(r))
 }
 
+/// Where one file of a doc stands: the owner's latest decision that names it,
+/// against its bytes now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileState {
+    Undecided,
+    Approved,
+    // Approved, and changed since.
+    Edited,
+    SentBack,
+    Withdrawn,
+}
+
+impl FileState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FileState::Undecided => "not approved",
+            FileState::Approved => "approved",
+            FileState::Edited => "approved, then edited",
+            FileState::SentBack => "sent back",
+            FileState::Withdrawn => "approval withdrawn",
+        }
+    }
+}
+
+// The latest decision of a person on one file, with its round. A round from
+// before requests, or without one, decides on the doc's own text.
+fn decision_on<'a>(loaded: &'a Loaded, path: &str) -> Option<(&'a Round, Decision)> {
+    if path == docs::INDEX {
+        let round = comments::last_decision(loaded)?;
+        let decision = match round.verdict.as_str() {
+            "approve" => Decision::Approve,
+            _ if round.reopen => Decision::Withdraw,
+            _ => Decision::SendBack,
+        };
+        return Some((round, decision));
+    }
+    loaded.rounds.iter().rev().find_map(|round| {
+        let answer = round.request.as_ref()?;
+        let named = round.files.iter().any(|f| f.path == path);
+        (named && !round.author.starts_with("agent@")).then_some((round, answer.decision))
+    })
+}
+
+/// The request that the latest decision on this file answered, if it did.
+pub fn decided_by(loaded: &Loaded, path: &str) -> Option<i64> {
+    decision_on(loaded, path)?.0.request.as_ref().map(|r| r.id)
+}
+
+/// Every file of the doc that a person decided on, `index.md` included.
+pub fn decided_files(loaded: &Loaded) -> Vec<String> {
+    let mut paths: Vec<String> = loaded
+        .rounds
+        .iter()
+        .flat_map(|r| r.files.iter().map(|f| f.path.clone()))
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// A file that is gone or cannot be read has no approval that holds.
+pub fn file_state(doc: &docs::Doc, loaded: &Loaded, path: &str) -> FileState {
+    let Some((round, decision)) = decision_on(loaded, path) else {
+        return FileState::Undecided;
+    };
+    match decision {
+        Decision::SendBack => FileState::SentBack,
+        Decision::Withdraw => FileState::Withdrawn,
+        Decision::Approve => {
+            let same = if path == docs::INDEX {
+                Now::of(doc).is_ok_and(|now| now.covered_by(round))
+            } else {
+                docs::file_hash(doc, path)
+                    .is_ok_and(|sha| round.files.iter().any(|f| f.path == path && f.sha == sha))
+            };
+            if same {
+                FileState::Approved
+            } else {
+                FileState::Edited
+            }
+        }
+    }
+}
+
 /// The approval that holds on the doc's text, as a migration must keep it.
 pub fn approval_of(doc: &docs::Doc) -> Result<docs::Approval> {
     // A flat doc, which only an older store has, keeps its comments beside it.
@@ -196,4 +280,106 @@ pub fn done(
         .ok_or_else(|| Error::new(format!("{name} has no open round")))?;
     comments::answer(&dir, &round, author, by)?;
     Ok(round)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::comments::{RequestAnswer, SeenFile, send_decision, send_verdict};
+
+    fn plan(dir: &std::path::Path) -> docs::Doc {
+        let folder = dir.join("plan");
+        std::fs::create_dir_all(folder.join("adr")).unwrap();
+        std::fs::write(
+            folder.join("index.md"),
+            "---\ntitle: Plan\nstatus: awaiting_approval\nwork: not_started\n---\n\nStep one.\n",
+        )
+        .unwrap();
+        std::fs::write(folder.join("adr/001.md"), "Use files.\n").unwrap();
+        docs::Doc {
+            name: "plan".into(),
+            path: folder.join("index.md"),
+            meta: docs::frontmatter(&std::fs::read_to_string(folder.join("index.md")).unwrap()),
+        }
+    }
+
+    fn decide(doc: &docs::Doc, id: i64, decision: Decision, paths: &[&str]) {
+        send_decision(
+            &doc.comments_dir(),
+            "Ana",
+            &docs::blob(doc).unwrap(),
+            &docs::file_hash(doc, docs::INDEX).unwrap(),
+            RequestAnswer {
+                id,
+                label: "thing".into(),
+                decision,
+            },
+            paths
+                .iter()
+                .map(|p| SeenFile {
+                    path: p.to_string(),
+                    sha: docs::file_hash(doc, p).unwrap(),
+                })
+                .collect(),
+            "note",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_yes_holds_for_each_named_file_until_that_file_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let doc = plan(tmp.path());
+        let adr = doc.dir().join("adr/001.md");
+        let state = |path: &str| {
+            let loaded = comments::load(&doc.comments_dir()).unwrap();
+            file_state(&doc, &loaded, path)
+        };
+        assert_eq!(state("adr/001.md"), FileState::Undecided);
+        decide(&doc, 1, Decision::Approve, &["adr/001.md"]);
+        assert_eq!(state("adr/001.md"), FileState::Approved);
+        assert_eq!(
+            state("index.md"),
+            FileState::Undecided,
+            "a yes on a file is none on the plan"
+        );
+        decide(&doc, 2, Decision::Approve, &["index.md"]);
+        std::fs::write(&adr, "Use tables.\n").unwrap();
+        assert_eq!(state("adr/001.md"), FileState::Edited);
+        assert_eq!(state("index.md"), FileState::Approved);
+
+        let text = std::fs::read_to_string(&doc.path).unwrap();
+        let moved = text
+            .replace("not_started", "in_progress")
+            .replace("awaiting_approval", "approved");
+        std::fs::write(&doc.path, &moved).unwrap();
+        assert_eq!(state("index.md"), FileState::Approved);
+        std::fs::write(&doc.path, moved.replace("one", "two")).unwrap();
+        assert_eq!(state("index.md"), FileState::Edited);
+
+        decide(&doc, 3, Decision::Approve, &["adr/001.md", "index.md"]);
+        assert_eq!(state("adr/001.md"), FileState::Approved);
+        assert_eq!(state("index.md"), FileState::Approved);
+        decide(&doc, 3, Decision::Withdraw, &["adr/001.md", "index.md"]);
+        assert_eq!(state("adr/001.md"), FileState::Withdrawn);
+        assert_eq!(state("index.md"), FileState::Withdrawn);
+        std::fs::remove_file(&adr).unwrap();
+        decide(&doc, 4, Decision::SendBack, &["index.md"]);
+        assert_eq!(state("index.md"), FileState::SentBack);
+    }
+
+    #[test]
+    fn an_approval_from_before_requests_counts_for_the_text_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let doc = plan(tmp.path());
+        let subject = docs::file_hash(&doc, docs::INDEX).unwrap();
+        send_verdict(&doc.comments_dir(), "Ana", "", &subject, "approve", "").unwrap();
+        let loaded = comments::load(&doc.comments_dir()).unwrap();
+        assert_eq!(file_state(&doc, &loaded, "index.md"), FileState::Approved);
+        assert_eq!(
+            file_state(&doc, &loaded, "adr/001.md"),
+            FileState::Undecided
+        );
+        assert_eq!(decided_by(&loaded, "index.md"), None);
+    }
 }

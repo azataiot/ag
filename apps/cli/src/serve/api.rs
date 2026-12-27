@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 pub(super) mod approvals;
 mod data;
+pub(super) mod doc_requests;
 pub(in crate::serve) use data::tags_of;
 pub(super) mod feedback;
 pub(super) mod hub;
@@ -1018,15 +1019,7 @@ fn write_state(
     if reopened {
         // The status line alone is text: the round is what takes the
         // approval back, so an agent cannot set `approved` again.
-        let blob = docs::blob(&put.doc)?;
-        ag_core::comments::send_reopen(
-            &put.doc.comments_dir(),
-            &app.author(&viewer),
-            &blob,
-            &docs::review_subject(&updated),
-            note,
-        )?;
-        app.wrote(&viewer, "review.round", &put.doc.comments_dir());
+        doc_requests::reopened(app, &viewer, &put.doc, note)?;
     }
     let meta = docs::frontmatter(&updated);
     let field = |k: &str| meta.get(k).cloned().unwrap_or_default();

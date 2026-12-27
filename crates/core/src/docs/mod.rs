@@ -178,6 +178,22 @@ pub fn asset(doc: &Doc, rel: &str) -> Result<PathBuf> {
     file_in(doc.dir(), rel)
 }
 
+/// The hash that an approval of one file of a doc is for: of `index.md` its
+/// review subject, so a new status or work keeps the approval, and of any
+/// other file all its bytes.
+pub fn file_hash(doc: &Doc, rel: &str) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    if rel == INDEX {
+        return Ok(review_subject(&read(doc)?));
+    }
+    let path = asset(doc, rel)?;
+    let bytes = std::fs::read(&path).map_err(|e| Error::io(&path, e))?;
+    Ok(Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
 // Tool folders that a doc can hold, such as the virtual environment of a
 // uv project. The store never tracks them.
 pub const TOOL_FOLDERS: [&str; 3] = [".venv", "__pycache__", "node_modules"];

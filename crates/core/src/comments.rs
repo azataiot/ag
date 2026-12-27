@@ -138,6 +138,12 @@ pub enum Event {
         // the owner's own next round supersedes it with no wait.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         reopen: bool,
+        // The approval request that the round answers, and the files it
+        // answers for: see `send_decision`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<RequestAnswer>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<SeenFile>,
     },
     Answer {
         round: String,
@@ -159,6 +165,31 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    Approve,
+    SendBack,
+    // The owner takes an earlier approval back.
+    Withdraw,
+}
+
+/// What the owner decided on one approval request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestAnswer {
+    pub id: i64,
+    pub label: String,
+    pub decision: Decision,
+}
+
+/// A file of the doc, `index.md` for its own text, with the hash of what the
+/// owner saw: see `docs::file_hash`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeenFile {
+    pub path: String,
+    pub sha: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -225,6 +256,10 @@ pub struct Round {
     // Sent by the owner's Reopen: see `send_reopen`.
     #[serde(default)]
     pub reopen: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<RequestAnswer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<SeenFile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -536,6 +571,8 @@ pub fn load(dir: &Path) -> Result<Loaded> {
                 verdict,
                 note,
                 reopen,
+                request,
+                files,
             } => Some(Round {
                 id: id.clone(),
                 at: at.clone(),
@@ -549,6 +586,8 @@ pub fn load(dir: &Path) -> Result<Loaded> {
                 note: note.clone().unwrap_or_default(),
                 answered: false,
                 reopen: *reopen,
+                request: request.clone(),
+                files: files.clone(),
             }),
             _ => None,
         })
@@ -924,19 +963,43 @@ pub fn send_verdict(
             round.id, round.verdict
         )));
     }
-    let answers = unsent_answers(&loaded);
-    let comments: Vec<String> = loaded
-        .threads
-        .into_iter()
-        .filter(|t| t.is_open())
-        .map(|t| t.id)
-        .collect();
-    if verdict == "request_changes" && comments.is_empty() && note.is_empty() {
+    let open = loaded.threads.iter().any(|t| t.is_open());
+    if verdict == "request_changes" && !open && note.is_empty() {
         return Err(Error::invalid("no open comment to send"));
     }
-    if feedback && comments.is_empty() && answers == 0 && note.is_empty() {
+    if feedback && !open && unsent_answers(&loaded) == 0 && note.is_empty() {
         return Err(Error::invalid("no open comment or new answer to send"));
     }
+    write_round(
+        dir,
+        &loaded,
+        NewRound {
+            author,
+            blob,
+            subject,
+            verdict,
+            note,
+            reopen: false,
+            request: None,
+            files: Vec::new(),
+        },
+    )
+}
+
+struct NewRound<'a> {
+    author: &'a str,
+    blob: &'a str,
+    subject: &'a str,
+    verdict: &'a str,
+    note: &'a str,
+    reopen: bool,
+    request: Option<RequestAnswer>,
+    files: Vec<SeenFile>,
+}
+
+// Each round carries the comments that are open, whatever it decides. The
+// caller holds the lock of the folder.
+fn write_round(dir: &Path, loaded: &Loaded, round: NewRound) -> Result<String> {
     let id = format!("s-{}", &new_id()[2..]);
     write_event(
         dir,
@@ -944,16 +1007,109 @@ pub fn send_verdict(
         &Event::Round {
             id: id.clone(),
             at: stamp::now(),
-            author: author.to_string(),
-            comments,
-            blob: blob.to_string(),
-            subject: (!subject.is_empty()).then(|| subject.to_string()),
-            verdict: Some(verdict.to_string()),
-            note: (!note.is_empty()).then(|| note.to_string()),
-            reopen: false,
+            author: round.author.to_string(),
+            comments: loaded
+                .threads
+                .iter()
+                .filter(|t| t.is_open())
+                .map(|t| t.id.clone())
+                .collect(),
+            blob: round.blob.to_string(),
+            subject: (!round.subject.is_empty()).then(|| round.subject.to_string()),
+            verdict: Some(round.verdict.to_string()),
+            note: (!round.note.is_empty()).then(|| round.note.to_string()),
+            reopen: round.reopen,
+            request: round.request,
+            files: round.files,
         },
     )?;
     Ok(id)
+}
+
+// The owner's answer to an approval request, for `files` as they saw them.
+// With `index.md` among them the round decides on the doc, as an Approve or
+// a send-back always did. Without it the round is feedback, which decides
+// nothing on the doc in any version of `ag`: its note then says the
+// decision, for a client that does not read `request`. The same answer to
+// the same request is one round, so a second press after a stop writes none.
+pub fn send_decision(
+    dir: &Path,
+    author: &str,
+    blob: &str,
+    subject: &str,
+    request: RequestAnswer,
+    files: Vec<SeenFile>,
+    note: &str,
+) -> Result<String> {
+    let note = note.trim();
+    if request.decision == Decision::SendBack && note.is_empty() {
+        return Err(Error::invalid(
+            "say in a note what has to change before you approve it",
+        ));
+    }
+    let _lock = lock_dir(dir)?;
+    let loaded = load(dir)?;
+    let plain = note.is_empty();
+    let on_doc = files.iter().any(|f| f.path == crate::docs::INDEX);
+    let withdraw = request.decision == Decision::Withdraw;
+    let said;
+    let note = if on_doc {
+        if withdraw && note.is_empty() {
+            REOPEN_NOTE
+        } else {
+            note
+        }
+    } else {
+        said = decision_note(&request, &files, note);
+        &said
+    };
+    let latest = loaded
+        .rounds
+        .iter()
+        .rev()
+        .find(|r| r.request.as_ref().is_some_and(|q| q.id == request.id));
+    if let Some(round) = latest
+        && round.request.as_ref() == Some(&request)
+        && round.files == files
+        && (plain || round.note == note)
+    {
+        return Ok(round.id.clone());
+    }
+    write_round(
+        dir,
+        &loaded,
+        NewRound {
+            author,
+            blob,
+            subject,
+            verdict: match request.decision {
+                _ if !on_doc => FEEDBACK,
+                Decision::Approve => "approve",
+                Decision::SendBack | Decision::Withdraw => "request_changes",
+            },
+            note,
+            reopen: withdraw && on_doc,
+            request: Some(request),
+            files,
+        },
+    )
+}
+
+fn decision_note(request: &RequestAnswer, files: &[SeenFile], note: &str) -> String {
+    let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    let decided = match request.decision {
+        Decision::Approve => "The owner approved",
+        Decision::SendBack => "The owner sent back",
+        Decision::Withdraw => "The owner took back the approval of",
+    };
+    format!(
+        "{decided} the {} ({}), request {}. {note}",
+        request.label,
+        paths.join(", "),
+        request.id
+    )
+    .trim()
+    .to_string()
 }
 
 /// The note a reopen round carries when the owner gives none.
@@ -977,29 +1133,20 @@ pub fn send_reopen(
     };
     let _lock = lock_dir(dir)?;
     let loaded = load(dir)?;
-    let comments: Vec<String> = loaded
-        .threads
-        .into_iter()
-        .filter(|t| t.is_open())
-        .map(|t| t.id)
-        .collect();
-    let id = format!("s-{}", &new_id()[2..]);
-    write_event(
+    write_round(
         dir,
-        &dir.join(format!("{id}.json")),
-        &Event::Round {
-            id: id.clone(),
-            at: stamp::now(),
-            author: author.to_string(),
-            comments,
-            blob: blob.to_string(),
-            subject: (!subject.is_empty()).then(|| subject.to_string()),
-            verdict: Some("request_changes".to_string()),
-            note: Some(note.to_string()),
+        &loaded,
+        NewRound {
+            author,
+            blob,
+            subject,
+            verdict: "request_changes",
+            note,
             reopen: true,
+            request: None,
+            files: Vec::new(),
         },
-    )?;
-    Ok(id)
+    )
 }
 
 pub fn answer_question(
@@ -1171,6 +1318,87 @@ mod tests {
             serde_json::to_value(decoded).unwrap()["ui_target"],
             event["ui_target"]
         );
+    }
+
+    fn decide(
+        dir: &Path,
+        id: i64,
+        label: &str,
+        decision: Decision,
+        files: &[(&str, &str)],
+        note: &str,
+    ) -> Result<String> {
+        send_decision(
+            dir,
+            "sam",
+            "abcdef1234",
+            "subject",
+            RequestAnswer {
+                id,
+                label: label.into(),
+                decision,
+            },
+            files
+                .iter()
+                .map(|(path, sha)| SeenFile {
+                    path: path.to_string(),
+                    sha: sha.to_string(),
+                })
+                .collect(),
+            note,
+        )
+    }
+
+    #[test]
+    fn a_decision_on_a_file_decides_nothing_on_the_doc() {
+        let dir = scratch("decision");
+        let adr = [("adr/001.md", "a1")];
+        let plan = decide(
+            &dir,
+            1,
+            "plan",
+            Decision::Approve,
+            &[("index.md", "i1")],
+            "",
+        )
+        .unwrap();
+        let back = decide(&dir, 2, "storage decision", Decision::SendBack, &adr, " ");
+        assert!(back.is_err(), "a send-back says what has to change");
+        let yes = decide(&dir, 2, "storage decision", Decision::Approve, &adr, "Good").unwrap();
+        let again = decide(&dir, 2, "storage decision", Decision::Approve, &adr, "").unwrap();
+        assert_eq!(again, yes, "one answer is one round");
+        let again = decide(&dir, 2, "storage decision", Decision::Approve, &adr, "Good").unwrap();
+        assert_eq!(again, yes, "one answer is one round");
+        let taken = decide(&dir, 2, "storage decision", Decision::Withdraw, &adr, "").unwrap();
+
+        let loaded = load(&dir).unwrap();
+        assert_eq!(
+            loaded.rounds.iter().map(|r| &r.id).collect::<Vec<_>>(),
+            [&plan, &yes, &taken]
+        );
+        assert_eq!(last_decision(&loaded).unwrap().id, plan);
+        assert_eq!(loaded.rounds[1].verdict, FEEDBACK);
+        assert_eq!(
+            loaded.rounds[1].note,
+            "The owner approved the storage decision (adr/001.md), request 2. Good"
+        );
+        assert_eq!(loaded.rounds[1].files[0].sha, "a1");
+        assert_eq!(
+            unanswered(&loaded).count(),
+            3,
+            "the agent reads each of them"
+        );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn a_round_from_before_requests_still_reads_and_writes_the_same() {
+        let old = serde_json::json!({
+            "kind": "round", "id": "s-20261204100000011-abc", "at": "t", "author": "sam",
+            "comments": [], "blob": "abc", "subject": "s", "verdict": "approve"
+        });
+        let event: Event = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(event).unwrap(), old);
     }
 
     #[test]

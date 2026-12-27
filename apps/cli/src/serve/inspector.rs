@@ -41,6 +41,11 @@ pub(super) struct FilePreview {
 }
 
 impl FilePreview {
+    // Whether the page shows all of the file, so that a person can approve it.
+    pub fn is_whole(&self) -> bool {
+        !self.partial && !self.binary
+    }
+
     pub fn read(doc: &Doc, rel: &str, scope: &Scope) -> Result<Self> {
         const LIMIT: u64 = 64 * 1024;
         let path = docs::asset(doc, rel)?;
