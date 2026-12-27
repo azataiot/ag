@@ -1125,8 +1125,9 @@ mod tests {
             found.len()
         });
         // Ana's own 18, the tags, notes and docs of two agents that are gone, a
-        // merge and a step of Bo in each project, and his doc in one.
-        assert_eq!(counts, [39, 9, 15, 14]);
+        // merge and a step of Bo in each project, and Bo's doc in one. Their own
+        // docs are in no project, so Bo still answers for both.
+        assert_eq!(counts, [39, 9, 15, 15]);
         let by = &agents[0];
         assert!(offered(by).is_empty());
         assert!(
