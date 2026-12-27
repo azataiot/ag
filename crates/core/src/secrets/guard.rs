@@ -3,7 +3,7 @@ use crate::Result;
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
@@ -127,6 +127,8 @@ const UNKNOWN: &str = "*";
 #[derive(Default)]
 struct Lookups {
     absent: RefCell<HashSet<OsString>>,
+    // Whether a path that was looked up leads into a special place.
+    special: Cell<bool>,
     #[cfg(test)]
     asked: RefCell<Vec<PathBuf>>,
     #[cfg(test)]
@@ -158,6 +160,12 @@ impl Lookups {
             self.keep_absent(path);
         }
         answer.ok()
+    }
+
+    fn note_place(&self, path: &Path) {
+        if enters_special_place(path) {
+            self.special.set(true);
+        }
     }
 
     fn is_absent(&self, path: &Path) -> bool {
@@ -238,6 +246,39 @@ fn has_special_name(path: &Path) -> bool {
             .any(|n| n == ".vol" || n.starts_with(".."))
 }
 
+// The places in the root where macOS reads a name as a number or a flag, and not
+// as the name of an entry: `/.vol/<device>/<inode>`, `/.nofollow/<path>` and
+// `/.resolve/<flags>/<path>`. They can name any file, so the text of such a path
+// does not say which file it is, and a walk can miss what is there.
+const SPECIAL_PLACES: [&str; 3] = [".vol", ".nofollow", ".resolve"];
+
+fn is_special_place(name: &OsStr) -> bool {
+    let name = name.to_string_lossy().to_lowercase();
+    if !has_glob(&name) {
+        return SPECIAL_PLACES.contains(&name.as_str());
+    }
+    // `/*` matches these places too, but it is an ordinary pattern: only one
+    // that spells the dot or the letters after it counts.
+    SPECIAL_PLACES
+        .iter()
+        .any(|p| (name.contains('.') || name.ends_with(&p[1..])) && glob_match(&name, p))
+}
+
+// Whether the path, as it is written, goes to something in a special place. One
+// that leaves it with `..` counts: the folder above is not the one in the text.
+fn enters_special_place(path: &Path) -> bool {
+    let mut way = Vec::new();
+    path.is_absolute()
+        && path.components().any(|part| {
+            match part {
+                Component::Normal(name) => way.push(name),
+                Component::ParentDir => drop(way.pop()),
+                _ => return false,
+            }
+            way.len() == 2 && is_special_place(way[0])
+        })
+}
+
 // Resolves a path by following links on the path itself or on its nearest
 // existing ancestor, including dangling symlinks and `..` in the missing tail.
 pub(crate) fn resolve_with_ancestor(path: &Path) -> Option<PathBuf> {
@@ -254,7 +295,9 @@ fn resolve_with_ancestor_budget(
     remaining: &mut usize,
     lookups: &Lookups,
 ) -> Option<PathBuf> {
+    lookups.note_place(path);
     if let Some(real) = lookups.canonicalize(path) {
+        lookups.note_place(&real);
         return Some(real);
     }
     let mut tail = Vec::new();
@@ -288,6 +331,7 @@ fn resolve_with_ancestor_budget(
                     std::path::Component::CurDir => {}
                     _ => return None,
                 }
+                lookups.note_place(&real);
             }
             return Some(real);
         }
@@ -338,9 +382,19 @@ impl Secret {
     // True when the path, with every link in it followed, lies in the key
     // folder or in a run folder.
     fn holds(&self, path: &Path) -> bool {
-        let Some(real) = resolve_with(path, &self.lookups) else {
-            return false;
-        };
+        resolve_with(path, &self.lookups).is_some_and(|real| self.covers(&real))
+    }
+
+    // As `holds`, for a folder that a pattern is looked up in: what the pattern
+    // names is in it, also when it lists no entry that matches.
+    fn holds_folder(&self, folder: &Path) -> bool {
+        resolve_with(folder, &self.lookups).is_some_and(|real| {
+            self.lookups.note_place(&real.join(UNKNOWN));
+            self.covers(&real)
+        })
+    }
+
+    fn covers(&self, real: &Path) -> bool {
         let real = real.to_string_lossy().to_lowercase();
         real == self.folder
             || real.starts_with(&self.inside)
@@ -796,6 +850,27 @@ fn raw_components(path: &Path) -> Vec<String> {
         .collect()
 }
 
+// The ways that a walk takes for a path. A file system goes up from the target
+// of a link, and `cd` goes up in the text. The second way is taken only where
+// `..` leads back to the root, which is where the special places are.
+fn ways(path: &Path, lexical: &[String]) -> Vec<Vec<String>> {
+    let mut depth = 0usize;
+    let to_root = path.components().any(|part| {
+        match part {
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir => depth = depth.saturating_sub(1),
+            _ => return false,
+        }
+        depth == 0
+    });
+    let mut ways = vec![raw_components(path)];
+    if to_root && path.is_absolute() {
+        let root = std::iter::once("/".to_string());
+        ways.push(root.chain(lexical.iter().cloned()).collect());
+    }
+    ways
+}
+
 // True when some path the pattern can name is the key folder or lies in it.
 fn could_reach(pattern: &[String], key: &[String]) -> bool {
     let (Some(p), Some(k)) = (pattern.first(), key.first()) else {
@@ -808,6 +883,34 @@ fn could_reach(pattern: &[String], key: &[String]) -> bool {
     }
 }
 
+// What a walk along a pattern comes to.
+enum Step<'a> {
+    // A path that the pattern names.
+    Named(&'a Path),
+    // A folder whose entries are compared with a part of the pattern.
+    Listed(&'a Path),
+}
+
+// A folder that a word in a command may be read from.
+#[derive(Clone)]
+struct Base {
+    path: PathBuf,
+    // Found only because a pattern such as `$X` matches every folder of the
+    // root. It is searched for keys, but does not make a word a special path.
+    in_passing: bool,
+}
+
+impl Base {
+    fn add(self, all: &mut Vec<Base>) {
+        match all.iter_mut().find(|b| b.path == self.path) {
+            Some(known) => known.in_passing &= self.in_passing,
+            None => all.push(self),
+        }
+    }
+}
+
+type Visit<'a> = &'a mut dyn FnMut(Step<'_>) -> bool;
+
 struct Scope {
     secret: Secret,
     // The key folder's components, as configured and as resolved.
@@ -815,6 +918,8 @@ struct Scope {
     home: Option<PathBuf>,
     needles: Vec<String>,
     budget: Cell<usize>,
+    // Whether the walk is in a special place that it came to in passing.
+    in_passing: Cell<bool>,
 }
 
 impl Scope {
@@ -830,6 +935,7 @@ impl Scope {
             home: home.map(Path::to_path_buf),
             needles: needles(config, home),
             budget: Cell::new(WALK_BUDGET),
+            in_passing: Cell::new(false),
         }
     }
 
@@ -849,15 +955,18 @@ impl Scope {
     // Expands the components against the file system and calls `visit` on
     // each path they name. Returns true once `visit` does, or when the budget
     // runs out.
-    fn walk(&self, cur: PathBuf, comps: &[String], visit: &mut dyn FnMut(&Path) -> bool) -> bool {
+    fn walk(&self, cur: PathBuf, comps: &[String], visit: Visit<'_>) -> bool {
         let Some((first, rest)) = comps.split_first() else {
-            return visit(&cur);
+            return visit(Step::Named(&cur));
         };
         if first == "**" {
             return self.walk_tree(cur, rest, visit, &mut HashSet::new());
         }
         if !has_glob(first) {
             return self.walk(cur.join(first), rest, visit);
+        }
+        if visit(Step::Listed(&cur)) {
+            return true;
         }
         let Some(entries) = self.secret.lookups.read_dir(&cur) else {
             return false;
@@ -868,13 +977,53 @@ impl Scope {
             if !self.spend() {
                 return true;
             }
-            if glob_match_chars(&pattern, &entry.file_name().to_string_lossy(), &mut name)
-                && self.walk(entry.path(), rest, visit)
-            {
+            let entry_name = entry.file_name();
+            if !glob_match_chars(&pattern, &entry_name.to_string_lossy(), &mut name) {
+                continue;
+            }
+            let mut walk = || self.walk(entry.path(), rest, visit);
+            let hit = if is_special_place(OsStr::new(first)) {
+                walk()
+            } else {
+                self.in_passing(&cur, &entry_name, walk)
+            };
+            if hit {
                 return true;
             }
         }
         false
+    }
+
+    // A pattern such as `/*/x` also goes through the special places, because the
+    // root lists them. That alone does not say that the pattern is for them.
+    fn in_passing(&self, folder: &Path, entry: &OsStr, walk: impl FnOnce() -> bool) -> bool {
+        let lookups = &self.secret.lookups;
+        if !is_special_place(entry)
+            || lookups.canonicalize(folder).as_deref() != Some(Path::new("/"))
+        {
+            return walk();
+        }
+        let before = self.in_passing.replace(true);
+        let hit = self.without_note(walk);
+        self.in_passing.set(before);
+        hit
+    }
+
+    // Runs the check, and forgets the special places that it came to.
+    fn without_note(&self, check: impl FnOnce() -> bool) -> bool {
+        let special = &self.secret.lookups.special;
+        let before = special.get();
+        let hit = check();
+        special.set(before);
+        hit
+    }
+
+    fn in_base(&self, base: &Base, check: impl FnOnce() -> bool) -> bool {
+        if base.in_passing {
+            self.without_note(check)
+        } else {
+            check()
+        }
     }
 
     // `**`: tries the rest of the pattern at `cur` and at every folder below
@@ -885,10 +1034,10 @@ impl Scope {
         &self,
         cur: PathBuf,
         rest: &[String],
-        visit: &mut dyn FnMut(&Path) -> bool,
+        visit: Visit<'_>,
         seen: &mut HashSet<PathBuf>,
     ) -> bool {
-        if self.walk(cur.clone(), rest, visit) {
+        if visit(Step::Listed(&cur)) || self.walk(cur.clone(), rest, visit) {
             return true;
         }
         let Some(real) = self.secret.lookups.canonicalize(&cur) else {
@@ -905,30 +1054,22 @@ impl Scope {
                 return true;
             }
             let path = entry.path();
-            if visit(&path) {
-                return true;
-            }
-            if path.is_dir() && self.walk_tree(path, rest, visit, seen) {
+            if self.in_passing(&cur, &entry.file_name(), || {
+                visit(Step::Named(&path))
+                    || path.is_dir() && self.walk_tree(path, rest, visit, seen)
+            }) {
                 return true;
             }
         }
         false
     }
 
-    fn pattern_names_secret(&self, word: &str, bases: &[PathBuf]) -> bool {
+    fn pattern_names_secret(&self, word: &str, bases: &[Base]) -> bool {
         let Some(path) = expand_tilde(word, self.home.as_deref()) else {
             return false;
         };
         for base in bases {
-            let full = base.join(&path);
-            let lex = lexical(&full);
-            if self.keys.iter().any(|key| could_reach(&lex, key)) {
-                return true;
-            }
-            let secret = &self.secret;
-            if self.walk(PathBuf::new(), &raw_components(&full), &mut |p| {
-                secret.holds(p)
-            }) {
+            if self.in_base(base, || self.pattern_hits(&base.path.join(&path))) {
                 return true;
             }
             if path.is_absolute() {
@@ -938,11 +1079,30 @@ impl Scope {
         false
     }
 
+    fn pattern_hits(&self, full: &Path) -> bool {
+        let lex = lexical(full);
+        if self.keys.iter().any(|key| could_reach(&lex, key)) {
+            return true;
+        }
+        let secret = &self.secret;
+        if enters_special_place(full) {
+            secret.lookups.special.set(true);
+            return false;
+        }
+        ways(full, &lex).iter().any(|way| {
+            self.walk(PathBuf::new(), way, &mut |step| match step {
+                Step::Named(path) => secret.holds(path),
+                Step::Listed(folder) => secret.holds_folder(folder),
+            })
+        })
+    }
+
     // Each word gets the full budget, so one large folder does not use up
     // what the next word needs. A word of a message is no pattern: no shell
-    // expands it.
-    fn word_hit(&self, word: &Word, bases: &[PathBuf], in_message: bool) -> Option<Hit> {
+    // expands it, and it opens no file in a special place.
+    fn word_hit(&self, word: &Word, bases: &[Base], in_message: bool) -> Option<Hit> {
         self.budget.set(WALK_BUDGET);
+        self.secret.lookups.special.set(false);
         let rule = brace_alternatives(&word.text).iter().find_map(|alt| {
             if named_needle(alt, &self.needles).is_some() {
                 return Some(Rule::Spelling);
@@ -953,17 +1113,24 @@ impl Scope {
             let (rule, found) = if has_glob(alt) {
                 (Rule::Pattern, self.pattern_names_secret(alt, bases))
             } else {
-                let found = bases
-                    .iter()
-                    .any(|base| resolves_to_secret(alt, base, &self.secret, self.home.as_deref()));
+                let home = self.home.as_deref();
+                let found = bases.iter().any(|base| {
+                    self.in_base(base, || {
+                        resolves_to_secret(alt, &base.path, &self.secret, home)
+                    })
+                });
                 (Rule::Path, found)
             };
             found.then_some(rule)
         });
         let rule = if self.spent() {
             Rule::TooManyFiles
+        } else if let Some(rule) = rule {
+            rule
+        } else if !in_message && self.secret.lookups.special.get() {
+            Rule::SpecialPath
         } else {
-            rule?
+            return None;
         };
         Some(Hit { rule, at: word.at })
     }
@@ -983,50 +1150,59 @@ impl Scope {
         words: &[Word],
         cwd: &Path,
         message: usize,
-    ) -> std::result::Result<Vec<PathBuf>, Hit> {
-        let mut all = vec![cwd.to_path_buf()];
-        let mut current = vec![cwd.to_path_buf()];
+    ) -> std::result::Result<Vec<Base>, Hit> {
+        let named = |path: &Path| Base {
+            path: path.to_path_buf(),
+            in_passing: false,
+        };
+        let mut all = vec![named(cwd)];
+        let mut current = all.clone();
         for (i, word) in words.iter().enumerate() {
             if !DIR_WORDS.contains(&word.text.as_str()) {
                 continue;
             }
             if word.text != "-C"
                 && let Some(home) = &self.home
-                && !all.contains(home)
             {
-                all.push(home.clone());
+                named(home).add(&mut all);
             }
             let Some(target) = words[i + 1..].iter().find(|w| !w.text.starts_with('-')) else {
                 continue;
             };
             let mut from = current.clone();
-            if !from.iter().any(|b| b == cwd) {
-                from.push(cwd.to_path_buf());
-            }
-            let mut next = Vec::new();
+            named(cwd).add(&mut from);
+            let mut next: Vec<Base> = Vec::new();
             self.budget.set(WALK_BUDGET);
             for alt in brace_alternatives(&target.text) {
                 let Some(path) = expand_tilde(&alt, self.home.as_deref()) else {
                     continue;
                 };
                 for base in &from {
-                    let full = base.join(&path);
+                    let full = base.path.join(&path);
+                    let in_passing = base.in_passing && !path.is_absolute();
                     if has_glob(&alt) {
                         let mut found = 0;
-                        self.walk(PathBuf::new(), &raw_components(&full), &mut |p| {
-                            next.push(p.to_path_buf());
+                        self.walk(PathBuf::new(), &raw_components(&full), &mut |step| {
+                            let Step::Named(path) = step else {
+                                return false;
+                            };
+                            next.push(Base {
+                                path: path.to_path_buf(),
+                                in_passing: in_passing || self.in_passing.get(),
+                            });
                             found += 1;
                             found >= MAX_DIR_MATCHES
                         });
                     } else {
-                        next.push(full);
+                        next.push(Base {
+                            path: full,
+                            in_passing,
+                        });
                     }
                 }
             }
-            for path in &next {
-                if !all.contains(path) {
-                    all.push(path.clone());
-                }
+            for base in &next {
+                base.clone().add(&mut all);
             }
             if all.len() > MAX_BASES || self.spent() {
                 if word.at >= message {
@@ -1073,6 +1249,7 @@ enum Rule {
     Spelling,
     Path,
     Pattern,
+    SpecialPath,
     TooManyFolders,
     TooManyFiles,
     TooLong,
@@ -1085,6 +1262,7 @@ impl Rule {
             Rule::Spelling => "spelling",
             Rule::Path => "path",
             Rule::Pattern => "pattern",
+            Rule::SpecialPath => "special-path",
             Rule::TooManyFolders => "too-many-folders",
             Rule::TooManyFiles => "too-many-files",
             Rule::TooLong => "too-long",
@@ -1102,6 +1280,9 @@ impl Rule {
             }
             Rule::Pattern => {
                 "The pattern there can match the ag key folder or a folder of decrypted secrets. A variable or `$(...)` counts as `*`, because the guard cannot know its value."
+            }
+            Rule::SpecialPath => {
+                "The path there leads into `/.vol`, `/.nofollow` or `/.resolve`. macOS can open any file through these places, so the guard cannot know which file it is. This does not say that the call names a key. Use the ordinary path of the file."
             }
             Rule::TooManyFolders => {
                 "The folders after `cd`, `pushd` and `-C` can be more than 256, so the guard cannot check the call. This does not say that the call names a key. A variable or `$(...)` counts as `*`, because the guard cannot know its value."
@@ -1206,11 +1387,14 @@ fn refusal(input: &str, event: Option<&Value>, cwd: &Path, scope: &Scope) -> Opt
         for field in PATH_FIELDS {
             if let Some(path) = tool_input.get(field).and_then(Value::as_str) {
                 saw_path = true;
+                scope.secret.lookups.special.set(false);
                 let (rule, at) = if let Some(needle) = named_needle(path, &scope.needles) {
                     let at = needle_position(path, needle).unwrap_or(0);
                     (Rule::Spelling, at)
                 } else if resolves_to_secret(path, cwd, &scope.secret, scope.home.as_deref()) {
                     (Rule::Path, 0)
+                } else if scope.secret.lookups.special.get() {
+                    (Rule::SpecialPath, 0)
                 } else {
                     continue;
                 };
@@ -1336,8 +1520,8 @@ pub fn decide(input: &str, process_cwd: &Path) -> Verdict {
 #[cfg(test)]
 mod tests {
     use super::{
-        Lookups, Scope, Secret, brace_alternatives, glob_match, home_tilde_needle, refusal,
-        resolve_with, resolve_with_ancestor, resolves_to_secret,
+        Lookups, Scope, Secret, brace_alternatives, glob_match, home_tilde_needle, lexical,
+        refusal, resolve_with, resolve_with_ancestor, resolves_to_secret,
     };
     use std::path::{Path, PathBuf};
 
@@ -1489,7 +1673,7 @@ mod tests {
         let run = root.join("tmp/a3t-run-1/X");
         std::fs::create_dir_all(&run).unwrap();
         std::fs::write(run.join("x.json"), "{}\n").unwrap();
-        std::fs::create_dir_all(root.join("links")).unwrap();
+        std::fs::create_dir_all(root.join("links/nested")).unwrap();
         std::os::unix::fs::symlink(&config, root.join("links/keys-link")).unwrap();
         let work = root.join("work");
         std::fs::create_dir_all(&work).unwrap();
@@ -1744,6 +1928,11 @@ done"#;
             format!("/.resolve/1{root}/links"),
             format!("{root}/nofollow{root}/links"),
             format!("{root}/nofollow-root/links"),
+            format!("/.vol/{device}/2{root}/links"),
+            format!("/.nofollow/.vol/{device}/{inode}"),
+            format!("/.vol/{device}/{inode}/nested/.."),
+            format!("/tmp/../.nofollow{root}/links"),
+            format!("/./.resolve/0{root}/links"),
         ]
     }
 
@@ -1818,12 +2007,8 @@ done"#;
     fn a_key_under_another_name_of_its_folder_is_refused() {
         let f = with_links();
         let mut wrong = Vec::new();
-        for (i, links) in names_of_links(&f).into_iter().enumerate() {
+        for links in names_of_links(&f) {
             let parent = Path::new(&links).parent().unwrap().display();
-            // The first seven are the folder itself and its names in `/.vol`.
-            // A pattern is found through the first two only.
-            let here = i == 0 || cfg!(target_os = "macos");
-            let must = |read: &str| here && i < if read.contains('*') { 2 } else { 7 };
             for read in [
                 format!("cat {links}/keys-link/identity"),
                 format!("ls {links}/keys-link"),
@@ -1841,7 +2026,7 @@ done"#;
                     format!("cd {parent}; ls nope; "),
                 ] {
                     let command = format!("{before}{read}");
-                    wrong.extend(differs(&f, &command, must(&read)));
+                    wrong.extend(differs(&f, &command, true));
                 }
             }
             for read in [
@@ -1853,17 +2038,199 @@ done"#;
             ] {
                 for before in ["", "ls nope nope/x; "] {
                     let command = format!("cd {links}; {before}{read}");
-                    wrong.extend(differs(&f, &command, must(read)));
+                    wrong.extend(differs(&f, &command, true));
                 }
             }
         }
-        let some = wrong
-            .iter()
-            .take(20)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n");
+        none_wrong(&wrong);
+    }
+
+    fn none_wrong(wrong: &[String]) {
+        let some: Vec<_> = wrong.iter().take(40).cloned().collect();
+        let some = some.join("\n");
         assert!(wrong.is_empty(), "{} commands:\n{some}", wrong.len());
+    }
+
+    // The path with a pattern in place of each of its names in turn, and with
+    // `**` after each of them.
+    fn with_patterns(path: &str, root: &str) -> Vec<String> {
+        let marked = path.replace(root, "/{root}");
+        let names: Vec<&str> = marked.split('/').collect();
+        let mut out = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            if ["", ".", "..", "{root}"].contains(name) {
+                continue;
+            }
+            let (start, end) = name.split_at(name.len().div_ceil(2));
+            let (first, others) = name.split_at(1);
+            for pattern in [
+                format!("{start}*"),
+                format!("{start}$X"),
+                format!("[{first}]{others}"),
+                format!("{start}{{{end},x}}*"),
+                "*".to_string(),
+                "$X".to_string(),
+                format!("{name}/**"),
+            ] {
+                // Those would read all of `/tmp` or the whole disk.
+                let next = names.get(i + 1);
+                if pattern.ends_with("**") && [Some(&"{root}"), Some(&"..")].contains(&next) {
+                    continue;
+                }
+                let mut names = names.clone();
+                names[i] = &pattern;
+                out.push(names.join("/").replace("/{root}", root));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_pattern_in_any_part_of_another_name_is_refused() {
+        let f = with_links();
+        let root = f.root.display().to_string();
+        let mut wrong = Vec::new();
+        let mut check = |command: String| {
+            if !refuses(&f, &command) {
+                wrong.push(command.replace(&root, "{root}"));
+            }
+        };
+        for links in names_of_links(&f) {
+            for path in with_patterns(&format!("{links}/keys-link/identity"), &root) {
+                // `/*` goes to every folder of the root, and finds `/.vol` and
+                // the like only where the root has them.
+                let top = lexical(Path::new(&path)).remove(0);
+                if top == "*" || top.starts_with('$') {
+                    if cfg!(target_os = "macos") {
+                        check(format!("cat {path}"));
+                    }
+                    continue;
+                }
+                for before in ["", "ls {root}/work/nope nope; ", "cd {root}/work; "] {
+                    check(format!("{before}cat {path}"));
+                }
+            }
+            for path in with_patterns("keys-link/identity", &root) {
+                check(format!("cd {links}; cat {path}"));
+                check(format!("tar -C {links} -cf - {path}"));
+            }
+        }
+        none_wrong(&wrong);
+    }
+
+    // The key folder and its file by their own numbers, and the way to them
+    // without a link: no part of the text spells the key folder.
+    #[test]
+    fn the_key_folder_by_number_or_flag_is_refused() {
+        use std::os::unix::fs::MetadataExt;
+        let f = fixture();
+        let config = f.home.join(".config/a3t");
+        let number = |path: &Path| std::fs::metadata(path).unwrap().ino();
+        let device = std::fs::metadata(&config).unwrap().dev();
+        let (folder, file) = (number(&config), number(&config.join("identity")));
+        let above = f.home.join(".config");
+        let above = above.display();
+        let mut wrong = Vec::new();
+        for command in [
+            format!("cat /.vol/{device}/{folder}/identity"),
+            format!("cat /.vol/{device}/{folder}/*"),
+            format!("cat /.vol/{device}/{file}"),
+            format!("cat /.vol/{device}/$X"),
+            format!("cat /.vol/$X/{file}"),
+            "cat /.vol/$X".to_string(),
+            format!("cd /.vol/{device}/{folder}; cat identity"),
+            format!("cd /.vol/{device}/{folder} && cat id*"),
+            format!("cd /.vol; cat {device}/{folder}/id*"),
+            format!("cd /.vol; cd {device}; cat {folder}/identity"),
+            format!("cd /; cd .vol; cat {device}/{folder}/identity"),
+            format!("cd /; cd $X; cd /.vol; cat {device}/{folder}/identity"),
+            format!("cd /; cd /.vol; cd $X; cat {folder}/identity"),
+            format!("cd /.v*; cat {device}/{folder}/identity"),
+            format!("cd /.nofollow{above}; cat a3t/identity"),
+            format!("cd /.nofollow{above}; cat a*/identity"),
+            format!("cd /.resolve/0{above}; cat a3t/identity"),
+            format!("cat /.resolve/$X{above}/a*/identity"),
+            format!("bash -c 'cat /.vol/{device}/{folder}/id*'"),
+            format!("ssh me@box \"cat /.vol/{device}/{folder}/identity\""),
+            format!("cat < /.vol/{device}/{file}"),
+            format!("F=/.vol/{device}/{file}; cat $F"),
+        ] {
+            wrong.extend(differs(&f, &command, true));
+        }
+        none_wrong(&wrong);
+        let event = |tool: &str, field: &str| {
+            serde_json::json!({
+                "tool_name": tool,
+                "cwd": f.work,
+                "tool_input": {field: format!("/.vol/{device}/{file}")},
+            })
+        };
+        for (tool, field) in [
+            ("Read", "file_path"),
+            ("Write", "file_path"),
+            ("Grep", "path"),
+        ] {
+            let event = event(tool, field);
+            let refused = refusal(&event.to_string(), Some(&event), &f.work, &f.scope);
+            let why = refused.map(|r| r.to_string()).unwrap_or_default();
+            assert!(
+                why.contains(&format!("rule `special-path`, in `{field}`")),
+                "{tool}: {why}"
+            );
+        }
+    }
+
+    // The rule for the special places does not touch other commands, also not
+    // those that go through every folder of the root, where these places are.
+    #[test]
+    fn a_command_that_leads_to_no_special_place_passes() {
+        let f = with_links();
+        std::os::unix::fs::symlink("/", f.root.join("top")).unwrap();
+        std::fs::create_dir_all(f.work.join(".vol/1")).unwrap();
+        for command in [
+            "ls /",
+            "ls -la /.*",
+            "ls /*/nope",
+            "ls /*/nope*",
+            "ls /$X/nope-$Y",
+            "cd / && ls */nope*",
+            "cd /; cd $X; ls x; cat y* $Z/x",
+            "D=x; cd / && cd $X/nope; ls x; cat y* $Z/x",
+            "ls {root}/top/*/nope*",
+            "ls {root}/work/.vol/1/*",
+            "ls .vol/1/x .nofollow/x",
+            "cd .vol; ls 1/*",
+            "grep -rn \"/.vol\" .",
+            "ls /.hidden/x /.hidden/*",
+            "ls /tmp/nope*/x",
+            "git commit -F - <<'E'\nA file has a name such as /.vol/1/2 or /.nofollow/x/*.\nE",
+        ] {
+            let command = command.replace("{root}", &f.root.display().to_string());
+            assert!(!refuses(&f, &command), "should pass: {command}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_for_a_special_place_says_so() {
+        let f = fixture();
+        for command in [
+            "ls; cat /.vol/1/2/x",
+            "ls; cat /.vol/1/$X/x",
+            "ls; ls /.RESOLVE/0/x*",
+        ] {
+            let why = says(&f, command);
+            assert!(
+                why.contains("rule `special-path`, in `command`, line 1"),
+                "{why}"
+            );
+            assert!(
+                why.contains("does not say that the call names a key"),
+                "{why}"
+            );
+        }
+        // A key that is found keeps the rule that found it.
+        let why = says(&f, "cat /.nofollow{root}/links/keys-link/identity");
+        assert!(!why.contains("special-path"), "{why}");
     }
 
     // Says so when the guard gives another answer than one that asks each time,
