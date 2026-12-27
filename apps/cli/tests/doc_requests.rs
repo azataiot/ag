@@ -1651,7 +1651,26 @@ fn an_image_is_approved_only_as_the_picture_that_its_page_shows() {
             .as_u16()
     };
     assert_eq!(get(), 200);
-    assert!(desk.card(path, id).contains("value=\"approve\""));
+    // The browser says if it drew the picture, so no page has a yes to press
+    // before its script ran. The plan does not show the picture itself.
+    for page in [path, PLAN_PAGE] {
+        let card = desk.card(page, id);
+        assert!(
+            card.contains(&format!("data-picture=\"{picture}\"")),
+            "{card}"
+        );
+        assert!(
+            card.contains("when your browser has drawn its pictures"),
+            "{card}"
+        );
+    }
+    let page = desk.page(path);
+    let approve = "name=\"decision\" value=\"approve\"";
+    assert!(page.matches(approve).count() > 1, "in the header too");
+    for (at, _) in page.match_indices(approve) {
+        let rest = page[at..].split('>').next().unwrap();
+        assert!(rest.contains(" disabled"), "{rest}");
+    }
     let mut other = PNG.to_vec();
     other[50] ^= 1;
     std::fs::write(desk.file("flow.png"), &other).unwrap();
@@ -1985,6 +2004,33 @@ fn a_page_with_old_text_approves_nothing_and_keeps_a_half_written_note_in_a_brow
         .unwrap();
     assert!(status.success());
     assert_eq!(desk.request(&agent, adr)["holds"], true);
+}
+
+#[test]
+#[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
+fn a_picture_that_the_browser_does_not_draw_has_no_approve_in_a_browser() {
+    let desk = Desk::new("in_discussion");
+    let agent = desk.agent();
+    std::fs::write(desk.file("flow.png"), PNG).unwrap();
+    // One whole image by its parts, with no width.
+    let mut lost = PNG.to_vec();
+    lost[19] = 0;
+    std::fs::write(desk.file("lost.png"), &lost).unwrap();
+    let ask = |files: &[&str]| desk.asked(&agent, serde_json::json!({"files": files}));
+    let (flow, lost) = (ask(&["flow.png"]), ask(&["lost.png"]));
+    let both = ask(&["index.md", "flow.png", "lost.png"]);
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/doc-pictures.cjs");
+    let status = std::process::Command::new("node")
+        .arg(script)
+        .args([&desk.server.base, &desk.server.token])
+        .arg(PLAN_PAGE)
+        .args([flow, lost, both].map(|id| id.to_string()))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(desk.request(&agent, flow)["holds"], true);
+    assert!(desk.request(&agent, lost)["holds"] != true);
 }
 
 // An approval that nobody can take back would let an agent set `approved`

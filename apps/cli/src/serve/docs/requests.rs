@@ -47,6 +47,9 @@ pub(super) struct CardFile {
     pub(super) changed: bool,
     // The lines that a yes covers and the page does not show.
     pub(super) hidden: Vec<HiddenLine>,
+    // The address of the bytes of an image. Only the browser can tell that it
+    // draws them, so a card with one has no Approve before its script asked.
+    pub(super) picture: Option<String>,
 }
 
 impl Card {
@@ -57,6 +60,10 @@ impl Card {
 
     pub(super) fn may_approve(&self) -> bool {
         self.may_answer && self.blocked.is_none()
+    }
+
+    pub(super) fn has_picture(&self) -> bool {
+        self.files.iter().any(|f| f.picture.is_some())
     }
 }
 
@@ -321,6 +328,7 @@ fn text_of(page: &Page, doc_url: &str, changed: bool) -> CardFile {
         sha: page.subject.to_string(),
         changed,
         hidden: docs::hidden_in_doc(page.text, page.html, &page.loaded.questions),
+        picture: None,
     }
 }
 
@@ -369,6 +377,9 @@ fn files_of(
             href: format!("{doc_url}/preview/{}", href_path(&file.path)),
             changed: sha != file.asked,
             hidden: shown.map_or_else(Vec::new, |shown| shown.hidden.clone()),
+            picture: shown
+                .filter(|shown| shown.image)
+                .map(|shown| format!("{}?sha={sha}", shown.download)),
             path: file.path.clone(),
             sha,
         });

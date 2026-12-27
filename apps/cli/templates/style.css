@@ -982,6 +982,7 @@ a.mb-primary { display: inline-flex; align-items: center; margin-left: auto; }
 .ask-answer button { min-height: 36px; padding: 0 14px; font-size: 13.5px; }
 .ask-answer .is-yes { background: var(--ok); }
 .ask-answer .is-yes:hover { background: var(--ok-hover); }
+.ask-answer .is-yes:disabled, .is-approve:disabled, .is-approve:disabled:hover { background: var(--sunk); color: var(--muted); cursor: default; }
 .ask-answer summary { display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 8px; color: var(--ink-2); font: 600 13.5px/1 var(--sans); list-style: none; cursor: pointer; }
 .ask-answer summary::-webkit-details-marker { display: none; }
 .ask-answer details[open] { flex: 1 1 100%; }

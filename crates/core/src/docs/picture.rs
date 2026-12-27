@@ -1,8 +1,9 @@
 // Whether the bytes of an image file are one whole image of the type that its
-// name says, with nothing after it. A person approves the picture, so bytes
-// that a browser draws as nothing, or leaves out, must not come with it. What
-// an image format keeps inside itself, such as the camera that took a photo,
-// is not looked at.
+// name says, with a picture in it and nothing after it. A person approves the
+// picture, so bytes that a browser draws as nothing, or leaves out, must not
+// come with it. What an image format keeps inside itself, such as the camera
+// that took a photo, is not looked at. Only a browser can tell that it draws
+// the picture, so the page asks it before it offers an Approve.
 
 /// `rel` is the name of the file, for its extension.
 pub fn is_picture(rel: &str, bytes: &[u8]) -> bool {
@@ -33,13 +34,15 @@ fn png_end(bytes: &[u8]) -> Option<usize> {
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.get(12..16)? != b"IHDR" {
         return None;
     }
+    let mut has_picture = false;
     loop {
         let len = number(bytes, at, 4)?;
         let kind = bytes.get(at + 4..at + 8)?;
         // The length, the type and the checksum.
         at = at.checked_add(len)?.checked_add(12)?;
+        has_picture |= kind == b"IDAT" && len > 0;
         if kind == b"IEND" {
-            return Some(at);
+            return has_picture.then_some(at);
         }
     }
 }
@@ -48,7 +51,7 @@ fn jpeg_end(bytes: &[u8]) -> Option<usize> {
     if !bytes.starts_with(b"\xff\xd8\xff") {
         return None;
     }
-    let mut at = 2;
+    let (mut at, mut has_picture) = (2, false);
     loop {
         if *bytes.get(at)? != 0xff {
             return None;
@@ -56,10 +59,11 @@ fn jpeg_end(bytes: &[u8]) -> Option<usize> {
         let kind = *bytes.get(at + 1)?;
         match kind {
             0xff => at += 1,
-            0xd9 => return Some(at + 2),
+            0xd9 => return has_picture.then_some(at + 2),
             _ => {
                 at += 2 + number(bytes, at + 2, 2)?;
                 if kind == 0xda {
+                    has_picture = true;
                     // The picture itself, up to the next marker.
                     let data = bytes.get(at..)?;
                     at += data.windows(2).position(|pair| {
@@ -87,11 +91,15 @@ fn gif_end(bytes: &[u8]) -> Option<usize> {
         }
     };
     let mut at = 13 + colors(*bytes.get(10)?);
+    let mut has_picture = false;
     loop {
         at = match *bytes.get(at)? {
-            0x3b => return Some(at + 1),
+            0x3b => return has_picture.then_some(at + 1),
             0x21 => blocks(at + 2)?,
-            0x2c => blocks(at + 11 + colors(*bytes.get(at + 9)?))?,
+            0x2c => {
+                has_picture = true;
+                blocks(at + 11 + colors(*bytes.get(at + 9)?))?
+            }
             _ => return None,
         };
     }
@@ -101,9 +109,25 @@ fn webp_end(bytes: &[u8]) -> Option<usize> {
     if !bytes.starts_with(b"RIFF") || bytes.get(8..12)? != b"WEBP" {
         return None;
     }
-    let size: [u8; 4] = bytes.get(4..8)?.try_into().ok()?;
-    let len = usize::try_from(u32::from_le_bytes(size)).ok()?;
-    Some(8 + len + len % 2)
+    let size = |at: usize| {
+        let size: [u8; 4] = bytes.get(at..at + 4)?.try_into().ok()?;
+        usize::try_from(u32::from_le_bytes(size)).ok()
+    };
+    let end = 8 + size(4)?;
+    let (mut at, mut has_picture) = (12, false);
+    while at < end {
+        let kind = bytes.get(at..at + 4)?;
+        let len = size(at + 4)?;
+        let data = bytes.get(at + 8..at + 8 + len)?;
+        has_picture |= match kind {
+            b"VP8 " => data.get(3..6) == Some(b"\x9d\x01\x2a"),
+            b"VP8L" => data.first() == Some(&0x2f),
+            b"ANMF" => len > 16,
+            _ => false,
+        };
+        at += 8 + len + len % 2;
+    }
+    (has_picture && at == end).then_some(at)
 }
 
 #[cfg(test)]
@@ -133,7 +157,7 @@ mod tests {
             b"\x3b",
         ]
         .concat();
-        let webp = b"RIFF\x0c\0\0\0WEBPVP8 abcd".to_vec();
+        let webp = b"RIFF\x16\0\0\0WEBPVP8 \x0a\0\0\0\0\0\0\x9d\x01\x2a\x01\0\x01\0".to_vec();
         vec![
             ("a.png", png),
             ("a.JPG", jpeg),
@@ -157,6 +181,29 @@ mod tests {
             for cut in 0..bytes.len() {
                 assert!(!is_picture(name, &bytes[..cut]), "{name} cut at {cut}");
             }
+        }
+        // The frame of an image, with words in the place of the picture.
+        let png = [
+            &all[0].1[..33],
+            b"\0\0\0\x0etEXtdrop the table\0\0\0\0",
+            b"\0\0\0\0IEND\xae\x42\x60\x82",
+        ]
+        .concat();
+        let gif = [&all[2].1[..19], b"\x21\xfe\x0edrop the table\0\x3b"].concat();
+        let webp = |words: &[u8]| {
+            let size = u32::try_from(words.len() + 4).unwrap().to_le_bytes();
+            [b"RIFF", size.as_slice(), b"WEBP", words].concat()
+        };
+        for (name, bytes) in [
+            ("a.png", png),
+            ("a.jpg", b"\xff\xd8\xff\xfe\0\x06drop\xff\xd9".to_vec()),
+            ("a.gif", gif),
+            ("a.webp", webp(b"drop every table")),
+            ("a.webp", webp(b"EXIF\x0e\0\0\0drop the table")),
+            ("a.webp", webp(b"VP8 \x0e\0\0\0drop the table")),
+            ("a.webp", webp(b"VP8L\x0e\0\0\0drop the table")),
+        ] {
+            assert!(!is_picture(name, &bytes), "{name}: {bytes:?}");
         }
         assert!(is_picture("a.svg", b"<?xml version=\"1.0\"?>\n<svg/>"));
         assert!(!is_picture("a.svg", b"drop the table"));

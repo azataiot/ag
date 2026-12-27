@@ -137,6 +137,41 @@ export function initComments(doc, deps) {
   var fileView = document.querySelector(".file-preview");
   if (fileView && fileView.dataset.sha) shown.set(fileView.dataset.file, fileView.dataset.sha);
 
+  // Whether this browser draws the image at an address. Bytes that pass for
+  // an image can still hold no picture, and a person cannot approve that.
+  var pictures = new Map();
+  function draws(src) {
+    if (!pictures.has(src)) {
+      var image = new Image();
+      image.src = src;
+      pictures.set(src, image.decode().then(
+        function () { return image.naturalWidth > 0 && image.naturalHeight > 0; },
+        function () { return false; }));
+    }
+    return pictures.get(src);
+  }
+
+  function holdPictures(ask, forms) {
+    var files = Array.from(ask.querySelectorAll("[data-picture]"));
+    if (!files.length) return;
+    Promise.all(files.map(function (file) { return draws(file.dataset.picture); })).then(function (drawn) {
+      var lost = files.filter(function (_, i) { return !drawn[i]; });
+      forms.forEach(function (form) {
+        form.querySelectorAll("[value=approve]").forEach(function (button) {
+          if (lost.length) button.remove();
+          else button.disabled = false;
+        });
+      });
+      var wait = ask.querySelector("[data-picture-wait]");
+      if (!wait) return;
+      if (!lost.length) return wait.remove();
+      wait.removeAttribute("data-picture-wait");
+      wait.className = "ask-blocked";
+      wait.textContent = "Your browser did not draw " + lost.map(function (file) { return file.dataset.path; }).join(", ") +
+        ", so you cannot approve this here. You can reload the page to try again.";
+    });
+  }
+
   function holdShown(opening) {
     document.querySelectorAll("#a3t_requests [data-request]").forEach(function (ask) {
       var key = ask.dataset.request, behind = false;
@@ -161,7 +196,9 @@ export function initComments(doc, deps) {
         form.querySelectorAll("[value=approve]").forEach(function (button) { button.remove(); });
         form.querySelectorAll("[value=send_back]").forEach(function (button) { button.disabled = true; });
       });
-      if (!behind) return;
+      if (!behind) return holdPictures(ask, forms);
+      var waits = ask.querySelector("[data-picture-wait]");
+      if (waits) waits.remove();
       var why = document.createElement("p");
       why.className = "ask-blocked";
       why.textContent = "This changed after you opened the page. Reload the page to answer it.";
