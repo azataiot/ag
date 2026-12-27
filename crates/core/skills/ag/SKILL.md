@@ -64,9 +64,25 @@ agent-token <agent>`, which they run) and `AG_MACHINE` in your environment
   `reply_comment` (status `addressed`, `done` or `declined`), then close the
   round with `finish_review` / `ag review <doc> --done`, every round. That
   writes only the round. `wait_for_review` / `ag review <doc>` waits for the next round.
-- An approval holds only for the revision the owner approved. Act on an
-  approval only when it is of the revision you wrote last; after any change,
-  wait for a new one.
+- Ask for approval with `request_doc_approval` / `ag docs ask <doc>`. The
+  doc's page shows Approve only while a question waits, or while the status
+  is `awaiting_approval`. Ask when the text is ready, not before. Never answer
+  a question yourself.
+  - Ask one question for each thing the owner decides on its own: the plan
+    with `ag docs ask <doc>`, a decision record beside it with `ag docs ask
+    <doc> --file adr/001.md --as "storage decision" --why "Step 2 needs it."`.
+    Put files in one question only when one answer fits them all.
+  - `wait_for_review` / `ag review <doc>` brings each answer. An answer covers
+    only the files that it names: a yes on a decision record is no yes on the
+    plan.
+  - A yes covers the bytes that the owner read. After an edit it no longer
+    holds for that file, so ask again. A new `status:` or `work:` line in the
+    doc's own text voids nothing.
+  - Before you build on an approved file, run `ag approvals show <n>`. Go on
+    only when it says `holds: yes`. Over MCP, read `holds` of the question in
+    the `requests` that `wait_for_review` gives.
+  - `ag approvals withdraw <n>` takes back a question about a doc that you no
+    longer need.
 - A doc has three fields of fixed sets, and a write with any other value is
   refused. Write `type` in the frontmatter. Set the other two with
   `set_doc_status` / `ag docs status <doc> <value>` and `ag docs work <doc>
@@ -77,9 +93,12 @@ agent-token <agent>`, which they run) and `AG_MACHINE` in your environment
     `reference` for how things are, a spec too, `runbook`, `domain`,
     `system`, `note`. There is no `disposition`: say it with the two below.
   - `status`, where the doc stands: `draft`, `in_discussion` while agents
-    still shape it together, `awaiting_approval` when it is ready for the
-    owner's decision, `approved`, `declined`, `superseded`. Never set
-    `approved` yourself: only the owner's Approve does.
+    still shape it together, `awaiting_approval` while the owner decides on
+    its text, `approved`, `declined`, `superseded`. `ag docs ask <doc>` sets
+    `awaiting_approval`. An approved doc that you ask about again stays
+    `approved`, and a question about other files alone changes no status.
+    Never set `approved` yourself, also not in the text of a doc write: only
+    the owner's Approve does.
   - `work`, where the work the doc describes stands: `todo`, `in_progress`
     when you start it, `in_review` while it waits on a review such as a pull
     request, `done` once it has landed (the pull request merged), `dropped`.
@@ -100,7 +119,7 @@ agent-token <agent>`, which they run) and `AG_MACHINE` in your environment
     | --- | --- | --- |
     | drafting | `draft` | `todo` |
     | discussed, RFC | `in_discussion` | `todo` |
-    | proposed, ready for sign-off | `awaiting_approval` | `todo` |
+    | proposed, ready for sign-off: `ag docs ask <doc>` | `awaiting_approval` | `todo` |
     | accepted (the owner's Approve) | `approved` | `todo` |
     | implementing | `approved` | `in_progress` |
     | pull request open | `approved` | `in_review` |
