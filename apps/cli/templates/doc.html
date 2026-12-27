@@ -18,7 +18,7 @@
 </details>
 {% endif %}
 {% if deciding && pending == 0 %}
-{% if reopen %}<form method="post" action="{{ reopen_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="hdr-btn" title="Take your approval back and move the doc to in_discussion">Withdraw approval</button></form>{% endif %}
+{% if reopen %}<form method="post" action="{{ reopen_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="hdr-btn" title="{{ reopen_title }}">Withdraw approval</button></form>{% endif %}
 {% else if ui_queue %}
 {% if pending > 0 %}<form method="post" action="{{ send_url }}"><input type="hidden" name="subject" value="{{ subject }}"><input type="hidden" name="verdict" value="feedback"><button type="submit" class="dec-primary">Send to agents</button></form>{% endif %}
 {% else if reopen || !finished || pending > 0 %}
@@ -38,7 +38,7 @@
 <div class="dec-menu" data-dec-menu role="menu">
 <button type="button" class="dec-item" role="menuitem" data-dec-note>Send a note…</button>
 {% if reopen %}
-<form method="post" action="{{ reopen_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="dec-item" role="menuitem" title="Take your approval back and move the doc to in_discussion">Withdraw approval</button></form>
+<form method="post" action="{{ reopen_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="dec-item" role="menuitem" title="{{ reopen_title }}">Withdraw approval</button></form>
 {% endif %}
 </div>
 <form class="dec-composer" data-dec-composer method="post" action="{{ send_url }}" hidden><input type="hidden" name="subject" value="{{ subject }}">

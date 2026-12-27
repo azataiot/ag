@@ -147,6 +147,7 @@ struct DocPage {
     reopen: bool,
     // The doc was edited after the owner approved it.
     stale: bool,
+    reopen_title: &'static str,
     reopen_url: String,
     reply_url: String,
     question_url: String,
@@ -414,7 +415,14 @@ pub(in crate::serve) fn doc_page(
         send_url,
         pending,
         stale,
-        reopen: !ui_queue && docs::same_value(meta("status"), "approved"),
+        reopen: !ui_queue
+            && (docs::same_value(meta("status"), "approved")
+                || ag_core::review::approval_stands(&loaded)),
+        reopen_title: if docs::same_value(meta("status"), "approved") {
+            "Take your approval back and move the doc to in_discussion"
+        } else {
+            "Take your approval back"
+        },
         reopen_url,
         reply_url,
         question_url,

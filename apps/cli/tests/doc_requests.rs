@@ -1961,3 +1961,104 @@ fn a_page_with_old_text_approves_nothing_and_keeps_a_half_written_note_in_a_brow
     assert!(status.success());
     assert_eq!(desk.request(&agent, adr)["holds"], true);
 }
+
+// An approval that nobody can take back would let an agent set `approved`
+// again after the owner put the doc back.
+#[test]
+fn the_owner_takes_a_yes_back_after_the_doc_left_its_review() {
+    for status in ["superseded", "declined"] {
+        for way in ["state", "write", "reopen", "decide"] {
+            let desk = Desk::new("draft");
+            let (agent, owner) = (desk.agent(), desk.server.bearer());
+            let id = desk.approved(&agent);
+            let (code, said) = desk.state(&agent, serde_json::json!({"status": status}));
+            assert_eq!(code, 200, "{said}");
+            assert_eq!(desk.request(&agent, id)["holds"], true);
+            let page = desk.page(PLAN_PAGE);
+            assert!(page.contains("Withdraw approval"), "{status}: {page}");
+
+            let back = serde_json::json!({"status": "in_discussion"});
+            let (code, said) = match way {
+                "state" => desk.state(&owner, back),
+                "write" => {
+                    let text = desk.text().replace(status, "in_discussion");
+                    let write = serde_json::json!({"text": text});
+                    desk.call("PUT", "/p/demo/docs/plan", &owner, write)
+                }
+                "reopen" => desk.form(&owner, "reopen", &[]),
+                _ => desk.decide(&[("request", &id.to_string()), ("decision", "withdraw")]),
+            };
+            assert!([200, 303].contains(&code), "{status} {way}: {code} {said}");
+            // Taking the yes back alone leaves the doc where it is.
+            let stands = ["reopen", "decide"].contains(&way);
+            assert_eq!(desk.status(), if stands { status } else { "in_discussion" });
+            let now = desk.request(&agent, id);
+            assert_eq!(now["holds"], false, "{status} {way}: {now}");
+            assert_eq!(now["state"], "denied", "{status} {way}: {now}");
+            assert_eq!(desk.rounds().len(), 2, "{status} {way}");
+            assert!(!desk.page(PLAN_PAGE).contains("Withdraw approval"));
+            let (code, _) = desk.state(&agent, serde_json::json!({"status": "approved"}));
+            assert_eq!(code, 403, "{status} {way}");
+            assert_eq!(desk.form(&owner, "reopen", &[]).0, 400, "nothing stands");
+        }
+    }
+}
+
+#[test]
+fn an_agent_writes_no_approval_into_the_text_of_a_doc() {
+    let desk = Desk::new("in_discussion");
+    let (agent, owner) = (desk.agent(), desk.server.bearer());
+    let write = |auth: &str, doc: &str, text: &str| {
+        let path = format!("/p/demo/docs/{doc}");
+        desk.call("PUT", &path, auth, serde_json::json!({"text": text}))
+    };
+    let approved = desk.text().replace("in_discussion", "approved");
+    for doc in ["plan", "other"] {
+        let (code, said) = write(&agent, doc, &approved);
+        assert_eq!(code, 403, "{doc}: {said}");
+        assert!(said.contains("only the owner's Approve"), "{said}");
+    }
+    assert_eq!(desk.status(), "in_discussion");
+    assert!(!desk.page(PLAN_PAGE).contains("Approved ▾"));
+    assert!(!desk.server.data.join("projects/demo/docs/other").exists());
+
+    // The status line of a doc that is approved stays through an edit, and
+    // comes back with the text that the approval is for.
+    desk.approved(&agent);
+    let yes = desk.text();
+    let edited = yes.replace("in files", "in a table");
+    assert_eq!(write(&agent, "plan", &edited).0, 200);
+    let gone = edited.replace("status: approved", "status: superseded");
+    assert_eq!(write(&agent, "plan", &gone).0, 200);
+    assert_eq!(write(&agent, "plan", &edited).0, 403, "another text");
+    assert_eq!(write(&agent, "plan", &yes).0, 200);
+
+    let own = desk.server.data.join("projects/demo/docs/own/index.md");
+    assert_eq!(write(&owner, "own", &approved).0, 201, "a person may");
+    assert!(own.exists());
+}
+
+#[test]
+fn a_send_back_still_stands_for_the_file_that_no_later_answer_names() {
+    let desk = Desk::new("in_discussion");
+    let agent = desk.agent();
+    let ask = |files: &[&str], label: &str| {
+        desk.asked(&agent, serde_json::json!({"files": files, "label": label}))
+    };
+    let both = ask(&["adr/001.md", "spec.md"], "design");
+    let card = desk.card(PLAN_PAGE, both);
+    assert_eq!(desk.press(&card, "send_back", "Name the owner.").0, 303);
+    let adr = ask(&["adr/001.md"], "record");
+    assert_eq!(desk.press(&desk.card(PLAN_PAGE, adr), "approve", "").0, 303);
+
+    let round = desk.review(&agent)["round"].clone();
+    let note = round["note"].as_str().unwrap();
+    let says = "The owner sent back the design (spec.md), request 1. Name the owner.";
+    assert!(note.starts_with(says), "{note}");
+    let not = "It does not hold for adr/001.md: a later answer replaced it, approved.";
+    assert!(note.contains(not), "{note}");
+    assert_eq!(round["request"]["decision"], "send_back", "{round}");
+    let files = round["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{round}");
+    assert_eq!(files[0]["path"], "spec.md", "{round}");
+}

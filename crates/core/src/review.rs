@@ -191,6 +191,12 @@ fn standing_approval(loaded: &Loaded) -> Option<&Round> {
     comments::last_decision(loaded).filter(|r| r.verdict == "approve")
 }
 
+/// Whether the owner approved the doc's text, this one or an earlier one, and
+/// has not taken that back.
+pub fn approval_stands(loaded: &Loaded) -> bool {
+    standing_approval(loaded).is_some()
+}
+
 // Whether the owner approved an earlier text of the doc than the one now. A
 // round from before the subject was kept cannot tell.
 pub fn approval_is_stale(doc: &docs::Doc, loaded: &Loaded) -> bool {
@@ -651,12 +657,6 @@ mod tests {
         assert!(note.contains("adr/001.md: approved, then edited"), "{note}");
     }
 
-    #[test]
-    fn a_note_that_a_later_answer_replaced_is_read_first_and_marked() {
-        let tmp = tempfile::tempdir().unwrap();
-        let doc = plan(tmp.path());
-        let dir = doc.comments_dir();
-        let send = |verdict: &str, note: &str| {
     // An `ag` that reads the verdict alone must not take it for the doc's.
     #[test]
     fn an_answer_on_a_doc_and_a_file_stands_for_the_file_alone() {
@@ -677,6 +677,12 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_note_that_a_later_answer_replaced_is_read_first_and_marked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let doc = plan(tmp.path());
+        let dir = doc.comments_dir();
+        let send = |verdict: &str, note: &str| {
             let subject = docs::file_hash(&doc, docs::INDEX).unwrap();
             send_verdict(&dir, "Ana", "", &subject, verdict, note).unwrap()
         };
