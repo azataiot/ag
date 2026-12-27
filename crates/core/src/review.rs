@@ -71,11 +71,20 @@ pub fn open_for<'a>(doc: &docs::Doc, loaded: &'a Loaded) -> Option<&'a Round> {
     now.covered_by(round).then_some(round)
 }
 
-// The approval that stands: the latest round, when it approves. A later
+// The approval that stands: the latest decision, when it approves. A later
 // round that sends the doc back, such as the owner's Reopen, takes the
-// approval back.
+// approval back. Feedback does not.
 fn standing_approval(loaded: &Loaded) -> Option<&Round> {
-    loaded.rounds.last().filter(|r| r.verdict == "approve")
+    comments::last_decision(loaded).filter(|r| r.verdict == "approve")
+}
+
+// Whether the owner approved an earlier text of the doc than the one now. A
+// round from before the subject was kept cannot tell.
+pub fn approval_is_stale(doc: &docs::Doc, loaded: &Loaded) -> bool {
+    let Ok(now) = Now::of(doc) else {
+        return false;
+    };
+    standing_approval(loaded).is_some_and(|r| r.subject.is_some() && !now.covered_by(r))
 }
 
 // Whether the doc's `approved` status is backed by an approval sent on its
@@ -109,13 +118,18 @@ pub fn approval_of(doc: &docs::Doc) -> Result<docs::Approval> {
 
 fn pending_round(doc: &docs::Doc) -> Result<Option<Outcome>> {
     let status = doc.meta.get("status");
+    let loaded = comments::load(&doc.comments_dir())?;
+    // Feedback is for the agent whatever the owner decided on the doc.
+    if let Some(round) = comments::open_round(&loaded).filter(|r| r.verdict == comments::FEEDBACK) {
+        let round = round.clone();
+        return Ok(Some(round_outcome(loaded, round)));
+    }
     if let Some(status) = status
         && !IN_REVIEW.contains(&status.as_str())
         && status != "approved"
     {
         return Ok(Some(Outcome::Ended(status.clone())));
     }
-    let loaded = comments::load(&doc.comments_dir())?;
     let now = Now::of(doc)?;
     // An approval counts only for the text it was sent on. One sent on an
     // earlier version, open or answered, is for another subject: the wait

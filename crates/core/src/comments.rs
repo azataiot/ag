@@ -14,7 +14,10 @@ fn next_seq() -> u64 {
 }
 
 pub const STATUSES: [&str; 4] = ["open", "addressed", "done", "declined"];
-pub const VERDICTS: [&str; 2] = ["approve", "request_changes"];
+/// A plain Send: the open comments and the answers, with no decision on the
+/// doc, so an approval that stands keeps standing.
+pub const FEEDBACK: &str = "feedback";
+pub const VERDICTS: [&str; 3] = ["approve", "request_changes", FEEDBACK];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Anchor {
@@ -255,9 +258,47 @@ pub struct Loaded {
 }
 
 // The round an agent has to answer: the latest one, while no agent has
-// answered it. A later round supersedes an earlier one, answered or not.
+// answered it. A later round supersedes an earlier one, answered or not,
+// except that feedback decides nothing: once it is answered, a decision sent
+// before it that no agent has read is still to be read.
 pub fn open_round(loaded: &Loaded) -> Option<&Round> {
-    loaded.rounds.last().filter(|r| !r.answered)
+    loaded
+        .rounds
+        .last()
+        .filter(|r| !r.answered)
+        .or_else(|| last_decision(loaded).filter(|r| !r.answered))
+}
+
+// The latest round that decides on the doc, approve or request_changes.
+pub fn last_decision(loaded: &Loaded) -> Option<&Round> {
+    loaded.rounds.iter().rev().find(|r| r.verdict != FEEDBACK)
+}
+
+fn last_round_at(loaded: &Loaded) -> &str {
+    loaded.rounds.last().map_or("", |r| r.at.as_str())
+}
+
+// The answers no round has carried to the agents yet.
+pub fn unsent_answers(loaded: &Loaded) -> usize {
+    let last = last_round_at(loaded);
+    loaded
+        .questions
+        .iter()
+        .filter(|q| q.at.as_str() > last)
+        .count()
+}
+
+// What the owner wrote since the last round: comments, replies and answers.
+pub fn unsent(loaded: &Loaded) -> usize {
+    let last = last_round_at(loaded);
+    let threads = loaded.threads.iter().filter(|t| {
+        t.is_open()
+            && (!t.sent_in_round
+                || t.replies
+                    .last()
+                    .is_some_and(|r| !r.author.starts_with("agent@") && r.at.as_str() > last))
+    });
+    threads.count() + unsent_answers(loaded)
 }
 
 impl Round {
@@ -849,16 +890,22 @@ pub fn send_verdict(
         )));
     }
     let note = note.trim();
-    if verdict == "request_changes" && note.is_empty() && dir_missing(dir)? {
+    if verdict != "approve" && note.is_empty() && dir_missing(dir)? {
         return Err(Error::invalid("no open comment to send"));
     }
     let _lock = lock_dir(dir)?;
     let loaded = load(dir)?;
-    if let Some(round) = open_round(&loaded)
+    let feedback = verdict == FEEDBACK;
+    let already = if feedback {
+        open_round(&loaded).filter(|_| note.is_empty() && unsent(&loaded) == 0)
+    } else {
+        last_decision(&loaded).filter(|r| !r.answered)
+    };
+    if let Some(round) = already
         && !round.reopen
         && round.covers(subject, blob)
     {
-        if round.verdict == verdict {
+        if feedback || round.verdict == verdict {
             return Ok(round.id.clone());
         }
         return Err(Error::new(format!(
@@ -866,6 +913,7 @@ pub fn send_verdict(
             round.id, round.verdict
         )));
     }
+    let answers = unsent_answers(&loaded);
     let comments: Vec<String> = loaded
         .threads
         .into_iter()
@@ -874,6 +922,9 @@ pub fn send_verdict(
         .collect();
     if verdict == "request_changes" && comments.is_empty() && note.is_empty() {
         return Err(Error::invalid("no open comment to send"));
+    }
+    if feedback && comments.is_empty() && answers == 0 && note.is_empty() {
+        return Err(Error::invalid("no open comment or new answer to send"));
     }
     let id = format!("s-{}", &new_id()[2..]);
     write_event(

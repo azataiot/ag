@@ -583,10 +583,10 @@ pub struct RoundView {
 }
 
 pub fn round_view(now: i64, number: usize, r: &Round) -> RoundView {
-    let (verdict, verdict_class) = if r.verdict == "approve" {
-        ("approved".to_string(), "ok")
-    } else {
-        ("changes".to_string(), "attn")
+    let (verdict, verdict_class) = match r.verdict.as_str() {
+        "approve" => ("approved".to_string(), "ok"),
+        ag_core::comments::FEEDBACK => ("feedback".to_string(), "linked"),
+        _ => ("changes".to_string(), "attn"),
     };
     RoundView {
         number,
