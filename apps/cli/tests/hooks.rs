@@ -950,6 +950,33 @@ fn guard_lets_a_message_with_the_same_text_through() {
     }
 }
 
+// `/home` on macOS belongs to the automounter, which can take 20 ms to say that
+// a name is not there. Commands for a Linux machine name it often.
+#[cfg(target_os = "macos")]
+#[test]
+fn guard_checks_a_command_for_a_linux_machine_in_time() {
+    let s = Sandbox::new();
+    s.cache("alpha");
+    let dir = s.root.join("plain");
+    std::fs::create_dir_all(&dir).unwrap();
+    let guard = |read: &str| {
+        let command = format!(
+            r#"ssh me@box 'cd /home/me/data; git ls-files | wc -l; for i in 1 2 3; do bash -c "time git status --porcelain >/dev/null" 2>&1 | tr "\n" " "; {read}; done; git log --since="3 days ago" --format=%s | cut -d" " -f1 | sort | uniq -c | sort -rn | head -15'"#
+        );
+        let input = serde_json::json!({ "command": command }).to_string();
+        s.az_input("alpha", &dir, &["guard"], &tool_input(&dir, "Bash", &input))
+    };
+    let start = std::time::Instant::now();
+    let out = guard("echo");
+    let took = start.elapsed();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(took.as_secs() < 3, "{took:?}");
+    let key = s.config_dir("alpha").join("identity");
+    let out = guard(&format!("cat {}", key.display()));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("rule `spelling`"), "{}", stderr(&out));
+}
+
 // Each pattern reads every folder, so all of them take minutes.
 #[test]
 fn guard_refuses_a_call_that_it_cannot_check_in_time() {
