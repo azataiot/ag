@@ -200,10 +200,10 @@ Every route is under `/api/v1` and takes `Authorization: Bearer <token>`. `{scop
 | `GET /projects` | The projects |
 | `GET /{scope}/docs` | The docs, with titles, kinds and statuses |
 | `GET`, `PUT /{scope}/docs/{doc}` | Read a doc with its revision, or write its whole text. `base` is the revision you read, or `new` |
-| `PUT /{scope}/docs/{doc}/state` | Set the doc's `status`, its `work` or both: `{"status": "in_discussion", "work": "in_review"}`. Answers both, the revision and whether the text changed |
+| `PUT /{scope}/docs/{doc}/state` | Set the doc's `status`, its `work` or both: `{"status": "in_discussion", "work": "in_review"}`. Answers both, the revision and whether the text changed. An agent that sets `awaiting_approval` on an approved doc whose text changed opens an approval request, and the status stays `approved` |
 | `GET`, `POST /{scope}/docs/{doc}/comments`, `POST …/comments/{id}/replies` | Comments and replies |
 | `GET /{scope}/docs/{doc}/review?wait=N`, `POST …/review/done` | Wait up to a minute for a round, and answer it |
-| `POST /{scope}/docs/{doc}/handoff` | Record where the agent that waits on the doc works: its project, worktree, branch, commit and uncommitted count. Answers `recorded: false` when the latest record already shows that state |
+| `POST /{scope}/docs/{doc}/handoff` | Record where the agent that waits on the doc works: its project, worktree, branch, commit and uncommitted count. Answers `recorded: false` when the latest record already shows that state. From an `ag` that cannot ask for approval, it also opens the request for an approved doc whose text changed |
 | `GET /search?q=…` | Search, with matched words in `[` and `]`, and each hit's `tags`. `kind` and `all=true` filter as `ag search` does. The former `disposition` is refused. A `#name` in `q`, or `tags=macos,rust`, keeps only the docs with every tag |
 | `GET /{scope}/memory`, `GET`, `PUT`, `DELETE /{scope}/memory/{path}` | Agents' memory files: markdown under the scope's `memory/` folder. A delete needs `?base=<revision>`, and one that changed since is a conflict |
 | `GET /u/notes?q=…&tag=…`, `GET`, `PUT`, `DELETE /u/notes/{name}` | The caller's own notes: the list (`notes`), or with `q` the matches (`hits`); one note with `?at=<commit>` for an old version; a write takes `text` and `base`. An agent session's token lists and reads only the notes referenced in it, with no `q` or `at`, and writes none. See [Notes](notes.md) |

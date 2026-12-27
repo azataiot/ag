@@ -132,7 +132,7 @@ A request for the doc's own text and its `status:` line move together. A request
 | An agent asks for the text, or sets `awaiting_approval` | `awaiting_approval` | One for the text opens |
 | The same, on an approved doc whose text changed | stays `approved` | One for the text opens |
 | A person approves the text | `approved` | That one closes |
-| A person sends the text back | `in_discussion` | Each one that names the text closes |
+| A person sends the text back | `in_discussion` | That one closes, and from `awaiting_approval` each one that names the text |
 | Anyone moves the doc from `awaiting_approval` to `draft` or `in_discussion` | as set | Each one that names the text closes |
 | The doc becomes `declined` or `superseded`, or its `work` becomes `dropped` | as set | Each one closes |
 
