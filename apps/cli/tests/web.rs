@@ -2565,7 +2565,13 @@ fn approve(server: &Server, home: &Path, url: &str, note: &str) -> u16 {
     };
     let text = std::fs::read_to_string(path.join("index.md")).unwrap();
     let seen = ag_core::docs::review_subject(&text);
-    let form = [("decision", "approve"), ("seen", &*seen), ("note", note)];
+    let (_, page) = get(server, url);
+    let form = [
+        ("decision", "approve"),
+        ("seen", &*seen),
+        ("asked", field(&page, "asked")),
+        ("note", note),
+    ];
     post(server, &format!("{url}/decide"), &form)
 }
 
@@ -2930,6 +2936,20 @@ fn approve_verdict_flips_frontmatter_and_wakes_review_and_inbox_shows_badge() {
     );
 }
 
+// Reads an approval that a later answer replaced, which is no approval any
+// more, and closes it.
+fn close_replaced(s: &Sandbox, repo: &Path, doc: &str) {
+    let wait = ["review", doc, "--poll", "1", "--timeout", "10"];
+    let read = s.az("alpha", repo, &wait);
+    assert_ok(&read);
+    let out = stdout(&read);
+    assert!(
+        out.contains("verdict: feedback") && out.contains("a later answer replaced it"),
+        "{out}"
+    );
+    assert_ok(&s.az("alpha", repo, &["review", doc, "--done"]));
+}
+
 #[test]
 fn an_approval_holds_only_for_the_text_it_was_sent_on() {
     let s = Sandbox::new();
@@ -2991,25 +3011,27 @@ fn an_approval_holds_only_for_the_text_it_was_sent_on() {
     assert!(stdout(&again).contains("timed out"), "{}", stdout(&again));
 
     // A page opened on other text cannot approve this text.
+    let (_, page) = get(&server, "/p/myapp/docs/plan-move");
     assert_eq!(
         post(
             &server,
             "/p/myapp/docs/plan-move/decide",
             &[
                 ("decision", "approve"),
+                ("asked", field(&page, "asked")),
                 ("seen", "not-the-text-on-the-page")
             ]
         ),
         409
     );
-    let (_, page) = get(&server, "/p/myapp/docs/plan-move");
-    assert!(page.contains("name=\"seen\""), "{page}");
 
     // Approving the text that is there now is what ends the wait.
     assert_eq!(
         approve(&server, &home, "/p/myapp/docs/plan-move", "Second is fine"),
         303
     );
+    // The agent never closed the first approval, so that one comes first.
+    close_replaced(&s, &repo, "plan-move");
     let second = s.az(
         "alpha",
         &repo,
@@ -3101,7 +3123,9 @@ fn the_owner_reopens_an_approved_doc_from_its_page() {
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("status: in_discussion"), "{text}");
 
-    // The agent hears that the approval was taken back.
+    // The agent hears that the approval was taken back, after the approval
+    // itself, which it did not close.
+    close_replaced(&s, &repo, "plan-open");
     let reopened = s.az(
         "alpha",
         &repo,
@@ -3284,13 +3308,16 @@ fn an_unread_send_back_hides_the_other_decisions_and_drops_no_note() {
     let server = on_server_for(&s, &data, "alpha");
     let url = "/p/myapp/docs/plan-b";
     let (_, page) = get(&server, url);
-    let seen = page.split("name=\"seen\" value=\"").nth(1).unwrap();
-    let seen = seen.split('"').next().unwrap();
     let back = |note: &str| {
         post(
             &server,
             &format!("{url}/decide"),
-            &[("decision", "send_back"), ("seen", seen), ("note", note)],
+            &[
+                ("decision", "send_back"),
+                ("seen", field(&page, "seen")),
+                ("asked", field(&page, "asked")),
+                ("note", note),
+            ],
         )
     };
     assert_eq!(back("First"), 303);
@@ -4579,7 +4606,7 @@ fn user_file_previews_bound_content_and_keep_downloads_and_links_current() {
     assert!(
         preview("diagram.svg")
             .1
-            .contains("<img src=\"/u/docs/source/files/diagram.svg\"")
+            .contains("<img src=\"/u/docs/source/files/diagram.svg?sha=")
     );
     assert_ne!(preview("linked.txt").0, 200);
     let graph = || get(&server, "/u/docs/source/connections").1;

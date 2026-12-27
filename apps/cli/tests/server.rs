@@ -1,6 +1,6 @@
 mod common;
 
-use common::{OldStore, Sandbox, start};
+use common::{OldStore, Sandbox, field, start};
 
 fn text(out: &std::process::Output) -> String {
     assert!(
@@ -793,7 +793,19 @@ fn the_owner_reopens_an_approved_doc_and_the_approval_no_longer_counts() {
     let approve = || {
         let text = std::fs::read_to_string(&doc).unwrap();
         let seen = ag_core::docs::review_subject(&text);
-        let form = format!("decision=approve&seen={seen}");
+        let request = ureq::http::Request::builder()
+            .uri(format!("{}/p/demo/docs/plan", server.base))
+            .header("Authorization", &person)
+            .body(())
+            .unwrap();
+        let mut shown = http.run(request).unwrap();
+        let shown = shown.body_mut().read_to_string().unwrap();
+        // A page that nobody asks about has no card.
+        let asked = match shown.contains("name=\"asked\"") {
+            true => field(&shown, "asked"),
+            false => "",
+        };
+        let form = format!("decision=approve&seen={seen}&asked={asked}");
         page("/p/demo/docs/plan/decide", &person, &form)
     };
     assert_eq!(approve(), 303);

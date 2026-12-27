@@ -842,14 +842,6 @@ fn part<'a>(page: &'a str, id: &str, end: &str) -> &'a str {
 }
 
 // The value of the first hidden field of this name in a part of a page.
-fn field<'a>(html: &'a str, name: &str) -> &'a str {
-    let rest = html
-        .split_once(&format!("name=\"{name}\" value=\""))
-        .unwrap_or_else(|| panic!("no field {name} in {html}"))
-        .1;
-    rest.split_once('"').unwrap().0
-}
-
 fn offers_no_yes(page: &str) {
     for sign in ["is-approve", "value=\"approve\"", ">Approve<"] {
         assert!(!page.contains(sign), "{sign} in {page}");
