@@ -4,7 +4,7 @@
 // all read it here, so they agree. A source that cannot be read is named,
 // since an empty list says that nothing waits.
 
-use super::approvals::{ApprovalRow, Subject};
+use super::approvals::{ApprovalRow, DocQuestion, Subject};
 use super::docs::Entry;
 use super::mail::Waiting;
 use super::side::Mark;
@@ -34,7 +34,7 @@ pub(super) struct Failure {
 enum What {
     Doc(Entry),
     // With the name in the crew of the agent that asks.
-    Approval(Approval, view::Who),
+    Approval(Approval, view::Who, Option<Box<DocQuestion>>),
     Mail(Waiting),
 }
 
@@ -175,7 +175,7 @@ impl Item {
     pub(super) fn key(&self) -> String {
         match &self.what {
             What::Doc(d) => d.href().trim_start_matches('/').to_string(),
-            What::Approval(a, _) => approval_key(a.id),
+            What::Approval(a, ..) => approval_key(a.id),
             What::Mail(m) => format!("m{}", m.thread),
         }
     }
@@ -184,7 +184,7 @@ impl Item {
     fn at(&self) -> i64 {
         let own = match &self.what {
             What::Doc(d) => d.at,
-            What::Approval(a, _) => a.created_at,
+            What::Approval(a, ..) => a.created_at,
             What::Mail(m) => m.at,
         };
         self.mail.iter().map(|m| m.at).fold(own, i64::max)
@@ -193,7 +193,7 @@ impl Item {
     // When it stops waiting on its own. A tag or a note question never does.
     fn expires(&self) -> Option<i64> {
         match &self.what {
-            What::Approval(a, _) if !a.kind.is_lasting() => Some(a.expires_at),
+            What::Approval(a, ..) if !a.kind.is_lasting() => Some(a.expires_at),
             _ => None,
         }
     }
@@ -205,7 +205,7 @@ impl Item {
     fn project(&self) -> Option<&str> {
         match &self.what {
             What::Doc(d) => d.project.as_deref(),
-            What::Approval(a, _) => Some(&a.project),
+            What::Approval(a, ..) => Some(&a.project),
             What::Mail(m) => Some(&m.project),
         }
     }
@@ -265,13 +265,15 @@ impl Item {
                 left: None,
                 also,
             },
-            What::Approval(a, name) => Need {
+            What::Approval(a, name, doc) => Need {
                 ask: Ask::Approval,
                 key,
                 href,
-                page: None,
+                page: doc.as_deref().map(DocQuestion::href),
                 icon: a.kind.as_str(),
-                subject: Subject::of(a),
+                subject: doc
+                    .as_deref()
+                    .map_or_else(|| Subject::of(a), DocQuestion::subject),
                 mark: Mark::of(&a.project),
                 project: a.project.clone(),
                 from: vec![format!("asked by {}", name.shown)],
@@ -464,18 +466,42 @@ impl Inbox {
         self.unsure.extend(self.projects.iter().cloned());
     }
 
-    // The item that is this doc of `project`, or this approval.
+    // The item that is this doc of `project`, or a question about it.
     fn doc(&self, project: &str, name: &str) -> Option<usize> {
-        self.items.iter().position(|i| {
+        let own = self.items.iter().position(|i| {
             matches!(&i.what, What::Doc(d)
                 if d.project.as_deref() == Some(project) && d.name == name)
+        });
+        own.or_else(|| {
+            self.items.iter().position(|i| {
+                matches!(&i.what, What::Approval(_, _, Some(q))
+                    if !q.request.user && q.request.project == project && q.request.doc == name)
+            })
         })
+    }
+
+    // A doc that waits by its status has no row beside the question about its
+    // text. One with questions of its own keeps its row for those.
+    fn join_docs(&mut self) {
+        let asked: BTreeSet<String> = self
+            .items
+            .iter()
+            .filter_map(|i| match &i.what {
+                What::Approval(_, _, Some(q)) if q.request.names(docs::INDEX) => {
+                    Some(q.request.page())
+                }
+                _ => None,
+            })
+            .collect();
+        self.items.retain(
+            |i| !matches!(&i.what, What::Doc(d) if d.waiting == 0 && asked.contains(&d.href())),
+        );
     }
 
     fn approval(&self, id: i64) -> Option<usize> {
         self.items
             .iter()
-            .position(|i| matches!(&i.what, What::Approval(a, _) if a.id == id))
+            .position(|i| matches!(&i.what, What::Approval(a, ..) if a.id == id))
     }
 
     // The items that a conversation only points at. It has none, and keeps
@@ -562,13 +588,12 @@ pub(super) fn find(app: &App, viewer: &Viewer) -> ag_core::Result<Inbox> {
         c.unread(Listing::Inbox(&inbox.projects))
     });
     let decide = approvals::to_decide(&db, &reach, by).map(|found| {
-        let named = found.into_iter().map(|a| (approvals::asker(&db, &a), a));
-        let mut named: Vec<_> = named.collect();
-        view::tell_apart(named.iter_mut().map(|(name, _)| name));
-        named
+        let named = found
             .into_iter()
-            .map(|(name, a)| Item::of(What::Approval(a, name)))
-            .collect::<Vec<_>>()
+            .map(|a| (approvals::asker(&db, &a), DocQuestion::of(&db, &a), a));
+        let mut named: Vec<_> = named.collect();
+        view::tell_apart(named.iter_mut().map(|(name, ..)| name));
+        named
     });
     let (found, no_mail) = mail::waiting(&db, &app.home, catalog.as_ref().ok(), by);
     // Every other request waits for the database, so the rest does without.
@@ -591,7 +616,17 @@ pub(super) fn find(app: &App, viewer: &Viewer) -> ag_core::Result<Inbox> {
     }
     inbox.fail(DOCS, why);
     match decide {
-        Ok(found) => inbox.items.extend(found),
+        Ok(found) => {
+            inbox
+                .items
+                .extend(found.into_iter().map(|(name, mut doc, a)| {
+                    if let Some(doc) = &mut doc {
+                        doc.read_title(app);
+                    }
+                    Item::of(What::Approval(a, name, doc.map(Box::new)))
+                }));
+            inbox.join_docs();
+        }
         Err(e) => {
             inbox.unsure_of_all();
             inbox.fail(APPROVALS, vec![e.to_string()]);

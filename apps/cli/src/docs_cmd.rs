@@ -320,19 +320,11 @@ pub(crate) fn timed_out_lines(doc: &str) -> Vec<String> {
 }
 
 // The approval requests of a doc, after what a review look returned.
-pub(crate) fn request_lines(
-    flag: &str,
-    doc: &str,
-    requests: Option<&ag_core::remote::Requests>,
-) -> Vec<String> {
-    let Some(requests) = requests else {
-        return Vec::new();
-    };
-    let mut lines: Vec<String> = requests.all.iter().map(request_line).collect();
-    if !requests.open {
-        lines.push(no_request_line(flag, doc));
-    }
-    lines
+pub(crate) fn request_lines(requests: Option<&ag_core::remote::Requests>) -> Vec<String> {
+    requests
+        .iter()
+        .flat_map(|r| r.all.iter().map(request_line))
+        .collect()
 }
 
 pub(crate) fn no_request_line(flag: &str, doc: &str) -> String {

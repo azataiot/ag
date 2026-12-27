@@ -73,9 +73,8 @@ export function initComments(doc, deps) {
       var comp = wrap.querySelector("[data-dec-composer]");
       if (!caret || !pop || !menu || !comp) return;
       var ta = comp.querySelector("textarea");
-      var vInput = comp.querySelector("[name=verdict]");
-      var titleEl = comp.querySelector("[data-dec-title]");
-      var submitBtn = comp.querySelector("[data-dec-submit]");
+      // A button that opens the note itself has no menu to go back to.
+      var straight = caret.dataset.decCaret === "note";
 
       function closePop() {
         pop.hidden = true;
@@ -88,17 +87,14 @@ export function initComments(doc, deps) {
         e.stopPropagation();
         var open = pop.hidden;
         pop.hidden = !open;
-        menu.hidden = false;
-        comp.hidden = true;
+        menu.hidden = straight;
+        comp.hidden = !straight;
         caret.setAttribute("aria-expanded", String(open));
+        if (open && straight) ta.focus();
       };
 
       wrap.querySelectorAll("[data-dec-note]").forEach(function (item) {
         item.onclick = function () {
-          var verdict = item.dataset.decNote;
-          vInput.value = verdict;
-          titleEl.textContent = { approve: "Approve with note", feedback: "Send with note" }[verdict] || "Send back with note";
-          submitBtn.textContent = { approve: "Approve", feedback: "Send to agents" }[verdict] || "Send changes";
           menu.hidden = true;
           comp.hidden = false;
           ta.focus();
@@ -106,7 +102,12 @@ export function initComments(doc, deps) {
       });
 
       var back = comp.querySelector("[data-dec-back]");
-      if (back) back.onclick = function () { comp.hidden = true; menu.hidden = false; };
+      function goBack() {
+        if (straight) { closePop(); caret.focus(); return; }
+        comp.hidden = true;
+        menu.hidden = false;
+      }
+      if (back) back.onclick = goBack;
 
       comp.onsubmit = function (e) {
         if (!ta.value.trim()) {
@@ -118,8 +119,7 @@ export function initComments(doc, deps) {
       comp.onkeydown = function (e) {
         if (e.key === "Escape") {
           e.stopPropagation();
-          if (!comp.hidden) { comp.hidden = true; menu.hidden = false; }
-          else { closePop(); caret.focus(); }
+          goBack();
         } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
           e.preventDefault();
           comp.requestSubmit();
@@ -128,7 +128,52 @@ export function initComments(doc, deps) {
     });
   }
 
+  // The hash of each file as this page showed it first. A yes is for what is
+  // on screen, so a card that is patched in later keeps these, and the server
+  // refuses it when the file is another by now.
+  var shown = new Map([["index.md", doc.dataset.subject]]);
+  var fileView = document.querySelector(".file-preview");
+  if (fileView && fileView.dataset.sha) shown.set(fileView.dataset.file, fileView.dataset.sha);
+
+  function holdShown() {
+    document.querySelectorAll("#a3t_requests [data-request]").forEach(function (ask) {
+      var seen = Array.from(ask.querySelectorAll("[data-path]")).map(function (file) {
+        var path = file.dataset.path;
+        if (!shown.has(path)) shown.set(path, file.dataset.sha);
+        if (shown.get(path) !== file.dataset.sha) onRevStale();
+        return shown.get(path);
+      }).join(" ");
+      document.querySelectorAll("[data-seen]").forEach(function (input) {
+        if (input.dataset.seen === ask.dataset.request) input.value = seen;
+      });
+    });
+  }
+
+  // What is typed in a card stays when the card is patched.
+  function swapRequests(page) {
+    var now = document.getElementById("a3t_requests"), next = page.getElementById("a3t_requests");
+    if (!now || !next) return;
+    now.querySelectorAll("[data-request]").forEach(function (ask) {
+      var same = Array.from(next.querySelectorAll("[data-request]")).find(function (n) {
+        return n.dataset.request === ask.dataset.request;
+      });
+      var from = ask.querySelector("details"), to = same && same.querySelector("details");
+      if (!from || !to) return;
+      to.open = from.open;
+      to.querySelector("textarea").value = from.querySelector("textarea").value;
+    });
+    var typing = now.contains(document.activeElement) && document.activeElement.matches("textarea")
+      ? document.activeElement : null;
+    var at = typing && [typing.closest("[data-request]").dataset.request, typing.selectionStart, typing.selectionEnd];
+    now.replaceWith(next);
+    if (!at) return;
+    var again = document.querySelector("[data-request=\"" + at[0] + "\"] textarea");
+    if (again) { again.focus(); again.setSelectionRange(at[1], at[2]); }
+  }
+
   function swapDocSections(page, submitted) {
+    // A page of a file has cards of its own, which only that page can give.
+    if (fileView && !page.querySelector(".file-preview")) { refreshPage(); return; }
     anchors.disconnectCardSizes();
     var nextDoc = page.getElementById("a3t_doc");
     var sections = ["#a3t_thread-list", "#a3t_hdr-decision", "#a3t_mobile-bar"];
@@ -142,6 +187,8 @@ export function initComments(doc, deps) {
       var now = document.querySelector(sel), next = page.querySelector(sel);
       if (now && next) now.replaceWith(next);
     });
+    swapRequests(page);
+    holdShown();
     // A round is for the text on screen: the server refuses it on a newer one.
     document.querySelectorAll("#a3t_hdr-decision [name=subject], #a3t_mobile-bar [name=subject]").forEach(function (input) {
       input.value = doc.dataset.subject;
@@ -150,6 +197,7 @@ export function initComments(doc, deps) {
       doc.dataset.open = nextDoc.dataset.open;
       doc.dataset.sent = nextDoc.dataset.sent;
       doc.dataset.rounds = nextDoc.dataset.rounds;
+      doc.dataset.asks = nextDoc.dataset.asks;
     }
     wireDecisionControl();
     wireHideResolved();
@@ -159,7 +207,7 @@ export function initComments(doc, deps) {
 
   function refreshPage() {
     var mine = ++mutations.reads;
-    return fetch(docUrl)
+    return fetch(location.pathname)
       .then(function (r) { return r.ok ? r.text() : Promise.reject(); })
       .then(parseHtml)
       .then(function (page) {
@@ -377,8 +425,22 @@ export function initComments(doc, deps) {
   }
 
   wireHideResolved();
+  holdShown();
+
+  // An answer is given once. A second press while the first is on its way
+  // would show its refusal in place of the page.
+  var answering = false;
+  document.addEventListener("submit", function (e) {
+    if (!e.target.querySelector("[name=decision]")) return;
+    if (answering) e.preventDefault();
+    answering = true;
+  });
+  window.addEventListener("pageshow", function () { answering = false; });
 
   document.addEventListener("click", function (e) {
+    document.querySelectorAll(".ask-ways[open]").forEach(function (ways) {
+      if (!ways.contains(e.target) || e.target.closest("a")) ways.open = false;
+    });
     document.querySelectorAll("[data-decision]").forEach(function (wrap) {
       var pop = wrap.querySelector("[data-dec-pop]");
       var menu = wrap.querySelector("[data-dec-menu]");

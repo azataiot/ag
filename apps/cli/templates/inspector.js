@@ -51,7 +51,9 @@
       const path = link.dataset.filePath;
       paths.set(path, link);
       const bits = path.split("/");
+      const mark = link.querySelector(".file-mark");
       link.textContent = bits.pop();
+      if (mark) link.append(mark);
       link.title = path;
       if (path === preview?.dataset.file) link.setAttribute("aria-current", "page");
       directory(bits.join("/")).append(link);

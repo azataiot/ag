@@ -345,26 +345,11 @@ fn a_route_that_could_leave_the_store_or_names_no_page_is_refused() {
 }
 
 #[test]
-fn set_status_if_in_review_handles_crlf_and_single_quotes() {
-    let root =
-        std::env::temp_dir().join(format!("a3t-docs-status-{}", crate::fs_util::unique_tag()));
-    std::fs::create_dir_all(&root).unwrap();
-    let path = root.join("index.md");
-    std::fs::write(
-        &path,
-        "---\r\ntitle: 'Plan'\r\nstatus: 'draft'\r\n---\r\nBody\r\n",
-    )
-    .unwrap();
-    let doc = Doc {
-        name: "plan".to_string(),
-        path: path.clone(),
-        meta: BTreeMap::new(),
-    };
-    assert!(set_status_if_in_review(&doc, "approved").unwrap());
-    let after = std::fs::read_to_string(&path).unwrap();
-    assert!(after.contains("status: approved"), "got: {after:?}");
+fn a_new_status_keeps_windows_line_ends_and_drops_quotes() {
+    let text = "---\r\ntitle: 'Plan'\r\nstatus: 'draft'\r\n---\r\nBody\r\n";
+    let after = with_state(text, Some("approved"), None).unwrap();
+    assert!(after.contains("status: approved\r\n"), "got: {after:?}");
     assert!(after.contains("\r\nBody\r\n"), "got: {after:?}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

@@ -14,9 +14,7 @@ mod tests;
 pub use attach::{ATTACH_LIMIT, AttachFile, Attached, AttachedFile, attach, check_file_path};
 pub use fold::{flat_docs, fold_with};
 pub(crate) use frontmatter::{FINISHED, FINISHED_DISPOSITIONS, FINISHED_WORK};
-pub use frontmatter::{
-    body, frontmatter, is_finished, review_subject, same_value, set_status_if_in_review,
-};
+pub use frontmatter::{body, frontmatter, is_finished, review_subject, same_value};
 pub(crate) use history::take_turn;
 pub use history::{
     COMMIT_PREFIX, History, MIGRATION_TRAILER, blob, changed_at, commit_times, doc_folder_key,
@@ -182,16 +180,21 @@ pub fn asset(doc: &Doc, rel: &str) -> Result<PathBuf> {
 /// review subject, so a new status or work keeps the approval, and of any
 /// other file all its bytes.
 pub fn file_hash(doc: &Doc, rel: &str) -> Result<String> {
-    use sha2::{Digest, Sha256};
     if rel == INDEX {
         return Ok(review_subject(&read(doc)?));
     }
     let path = asset(doc, rel)?;
     let bytes = std::fs::read(&path).map_err(|e| Error::io(&path, e))?;
-    Ok(Sha256::digest(&bytes)
+    Ok(bytes_hash(&bytes))
+}
+
+/// The hash of a file other than `index.md`, for a caller that has its bytes.
+pub fn bytes_hash(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect())
+        .collect()
 }
 
 // Tool folders that a doc can hold, such as the virtual environment of a

@@ -38,6 +38,11 @@ pub(super) struct FilePreview {
     pub table: bool,
     pub rows: Vec<Vec<String>>,
     pub lines: Vec<String>,
+    // A markdown file as a doc, and its frontmatter as it is written.
+    pub html: Option<String>,
+    pub front: String,
+    // The hash of the bytes that this preview shows, when it read all of them.
+    pub sha: Option<String>,
 }
 
 impl FilePreview {
@@ -47,7 +52,6 @@ impl FilePreview {
     }
 
     pub fn read(doc: &Doc, rel: &str, scope: &Scope) -> Result<Self> {
-        const LIMIT: u64 = 64 * 1024;
         let path = docs::asset(doc, rel)?;
         let file = std::fs::File::open(&path).map_err(|e| Error::io(&path, e))?;
         let bytes = file.metadata().map_err(|e| Error::io(&path, e))?.len();
@@ -56,6 +60,9 @@ impl FilePreview {
             .and_then(|s| s.to_str())
             .unwrap_or("file")
             .to_ascii_lowercase();
+        let markdown = matches!(format.as_str(), "md" | "markdown");
+        // The page of a markdown file is where a person approves it.
+        let limit: u64 = if markdown { 1024 * 1024 } else { 64 * 1024 };
         let mut preview = Self {
             path: rel.to_owned(),
             download: format!("{}/{}/files/{}", scope.web_path(), doc.name, href_path(rel)),
@@ -67,16 +74,20 @@ impl FilePreview {
             format,
             rows: Vec::new(),
             lines: Vec::new(),
+            html: None,
+            front: String::new(),
+            sha: None,
         };
         if preview.image {
             return Ok(preview);
         }
         let mut buf = Vec::new();
-        file.take(LIMIT + 1)
+        file.take(limit + 1)
             .read_to_end(&mut buf)
             .map_err(|e| Error::io(&path, e))?;
-        preview.partial = buf.len() as u64 > LIMIT;
-        buf.truncate(LIMIT as usize);
+        preview.partial = buf.len() as u64 > limit;
+        preview.sha = (!preview.partial).then(|| docs::bytes_hash(&buf));
+        buf.truncate(limit as usize);
         let text = match std::str::from_utf8(&buf) {
             Ok(text) => Some(text),
             Err(e) if preview.partial && e.error_len().is_none() => {
@@ -108,6 +119,10 @@ impl FilePreview {
                 row.truncate(16);
             }
             preview.rows = rows;
+        } else if markdown && !preview.partial {
+            let body = docs::body(text);
+            preview.front = text[..text.len() - body.len()].trim().to_string();
+            preview.html = Some(docs::render_markdown(text));
         } else {
             preview.lines = text.lines().take(500).map(String::from).collect();
             preview.partial |= text.lines().nth(500).is_some();

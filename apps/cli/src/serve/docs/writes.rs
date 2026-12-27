@@ -623,11 +623,13 @@ fn send_round(
         Ok(found) => found,
         Err(e) => return app.fail_error(&e),
     };
-    let verdict = if input.verdict.trim().is_empty() {
-        "request_changes"
-    } else {
-        input.verdict.trim()
-    };
+    // An approval answers a request, on the card that names it.
+    if !["", comments::FEEDBACK].contains(&input.verdict.trim()) {
+        return app.fail(
+            StatusCode::BAD_REQUEST,
+            "Send carries your comments and answers and decides nothing: reload the page to answer an approval request on it",
+        );
+    }
     let subject = match docs::read(&found).map(|text| docs::review_subject(&text)) {
         Ok(subject) => subject,
         Err(e) => return app.fail_error(&e),
@@ -638,21 +640,16 @@ fn send_round(
             "the doc changed since this page was opened: reload it and read the new text before you send",
         );
     }
-    let sent = (|| -> ag_core::Result<String> {
-        let blob = docs::blob(&found)?;
-        let id = comments::send_verdict(
+    let sent = docs::blob(&found).and_then(|blob| {
+        comments::send_verdict(
             &found.comments_dir(),
             &app.author(viewer),
             &blob,
             &subject,
-            verdict,
+            comments::FEEDBACK,
             &input.note,
-        )?;
-        if verdict == "approve" {
-            docs::set_status_if_in_review(&found, "approved")?;
-        }
-        Ok(id)
-    })();
+        )
+    });
     if let Err(e) = sent {
         return app.fail(StatusCode::BAD_REQUEST, &e.to_string());
     }

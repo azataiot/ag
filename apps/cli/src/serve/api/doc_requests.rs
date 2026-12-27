@@ -26,6 +26,10 @@ pub(in crate::serve) struct Answer<'a> {
     pub(in crate::serve) seen: Vec<&'a str>,
 }
 
+// What a page has in place of the hash of a file that is gone. Such a file is
+// only sent back.
+pub(in crate::serve) const GONE: &str = "-";
+
 fn person(viewer: &Viewer) -> Result<&Actor> {
     match &viewer.0 {
         Some(actor) if actor.agent.is_none() => Ok(actor),
@@ -344,7 +348,12 @@ pub(in crate::serve) fn answer(
     }
     let mut files = Vec::new();
     for (path, seen) in paths.into_iter().zip(&answer.seen) {
-        let sha = docs::file_hash(&doc, path)?;
+        let sha = match docs::file_hash(&doc, path) {
+            Err(e) if e.kind() == ErrorKind::NotFound && answer.decision == Decision::SendBack => {
+                GONE.to_string()
+            }
+            found => found?,
+        };
         if sha != *seen {
             return Err(Error::conflict(format!(
                 "{path} changed since this page was opened: reload it and read the new text before you answer"

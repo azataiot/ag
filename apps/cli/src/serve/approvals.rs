@@ -13,7 +13,7 @@ use ag_core::ErrorKind;
 use ag_core::gate::Rules;
 use ag_core::server::Actor;
 use ag_core::server::db::{
-    Approval, ApprovalFilter, ApprovalKind, ApprovalState, Db, Level, Reach,
+    Approval, ApprovalFilter, ApprovalKind, ApprovalState, Db, DocRequest, Level, Reach,
 };
 use askama::Template;
 use axum::extract::{Form, Path, Query, State};
@@ -61,6 +61,64 @@ pub(super) struct ApprovalRow {
     pub(super) tag: Option<TagCard>,
     // A proposed change to one of the viewer's notes, as a word diff.
     pub(super) note: Option<NoteChange>,
+    // The doc that a doc question is about.
+    pub(super) doc: Option<DocQuestion>,
+}
+
+// A question about files of a doc. A list only leads to it: the yes is given
+// on the doc's page, beside the text that it is for.
+pub(super) struct DocQuestion {
+    pub(super) request: DocRequest,
+    pub(super) title: String,
+}
+
+impl DocQuestion {
+    // The caller may hold the database, and this reads nothing from disk.
+    pub(super) fn of(db: &Db, a: &Approval) -> Option<DocQuestion> {
+        if a.kind != ApprovalKind::Doc {
+            return None;
+        }
+        let request = db.doc_request(a.id).ok()?;
+        Some(DocQuestion {
+            title: request.doc.clone(),
+            request,
+        })
+    }
+
+    // Puts the title of the doc in place of its name.
+    pub(super) fn read_title(&mut self, app: &App) {
+        let r = &self.request;
+        if let Ok(doc) = ag_core::docs::find(&app.home, r.scope(), &r.doc) {
+            self.title = doc.title();
+        }
+    }
+
+    pub(super) fn href(&self) -> String {
+        format!("{}#a3t_request-{}", self.request.page(), self.request.id)
+    }
+
+    pub(super) fn subject(&self) -> Subject {
+        Subject {
+            title: format!("Approve this {}?", self.request.label),
+            line: Some(self.title.clone()),
+            exact: false,
+        }
+    }
+
+    pub(super) fn files(&self) -> Vec<(String, String)> {
+        let page = self.request.page();
+        self.request
+            .files
+            .iter()
+            .map(|f| match f.path.as_str() {
+                ag_core::docs::INDEX => (self.title.clone(), page.clone()),
+                path => (
+                    path.to_string(),
+                    format!("{page}/preview/{}", super::docs::href_path(path)),
+                ),
+            })
+            .collect()
+    }
 }
 
 // What a row calls a question: a command as the agent sent it, or else what
@@ -293,8 +351,10 @@ pub(super) struct DecideForm {
     seen: String,
 }
 
-fn mark(state: ApprovalState) -> Mark {
+fn mark(kind: ApprovalKind, state: ApprovalState) -> Mark {
     let (icon, word, class) = match state {
+        ApprovalState::Denied if kind == ApprovalKind::Doc => ("cross", "sent back", "no"),
+        ApprovalState::Expired if kind == ApprovalKind::Doc => ("dash", "closed", "over"),
         ApprovalState::Pending => ("clock", "waits", "attn"),
         ApprovalState::Approved => ("check", "approved", "ok"),
         ApprovalState::Used => ("check", "approved and used", "ok"),
@@ -328,14 +388,17 @@ pub(super) fn row(db: &Db, viewer: &Viewer, now: i64, a: &Approval) -> ApprovalR
         .0
         .as_ref()
         .is_some_and(|by| db.may_decide_approval(by, a));
+    let doc = DocQuestion::of(db, a);
     let answer = a.decided_by.as_ref().map(|who| match &a.note {
         Some(note) => format!("{who}: {note}"),
         None => who.clone(),
     });
+    let doc_is_private = doc.as_ref().is_some_and(|d| d.request.user);
     ApprovalRow {
         id: a.id,
         what: a.what(),
         subject: Subject::of(a),
+        doc,
         ask: a.subject.trim_end().to_string(),
         details: a.details.clone(),
         project_mark: side::Mark::of(&a.project),
@@ -344,10 +407,10 @@ pub(super) fn row(db: &Db, viewer: &Viewer, now: i64, a: &Approval) -> ApprovalR
         kind: a.kind.as_str(),
         heading: heading(a.kind),
         state: a.state,
-        mark: mark(a.state),
+        mark: mark(a.kind, a.state),
         ground: match a.state {
             ApprovalState::Pending if !may_decide => "over",
-            state => mark(state).class,
+            state => mark(a.kind, state).class,
         },
         asked_by: asker(db, a),
         asked: view::ago(now, a.created_at),
@@ -366,6 +429,7 @@ pub(super) fn row(db: &Db, viewer: &Viewer, now: i64, a: &Approval) -> ApprovalR
                 .map(|people| people.join(" or "))
                 .unwrap_or_else(|_| a.person.clone()),
             ag_core::server::db::ApprovalKind::Note => a.person.clone(),
+            ApprovalKind::Doc if doc_is_private => a.person.clone(),
             _ => format!("anyone who writes in {}", a.project),
         },
         tag: tag_card(db, now, a),
@@ -451,11 +515,23 @@ pub(super) fn rows(
     drop(db);
     // A note question shows its diff while it is open: the note is read
     // from disk, so the database is free meanwhile.
-    let mut open: Vec<ApprovalRow> = open;
+    let (mut open, mut answered): (Vec<ApprovalRow>, Vec<ApprovalRow>) = (open, answered);
     for row in open.iter_mut().filter(|r| r.kind == "note") {
         row.note = note_change(app, viewer, row.id);
     }
+    for row in open.iter_mut().chain(&mut answered) {
+        row.name_doc(app);
+    }
     Ok((open, answered))
+}
+
+impl ApprovalRow {
+    fn name_doc(&mut self, app: &App) {
+        if let Some(doc) = &mut self.doc {
+            doc.read_title(app);
+            self.subject = doc.subject();
+        }
+    }
 }
 
 // The questions that wait for this person's yes or no, newest first.
@@ -572,7 +648,10 @@ pub(super) fn answer_given(app: &App, viewer: &Viewer, id: i64) -> ag_core::Resu
     let reach = app.reach(viewer)?;
     let db = app.server.db.lock().unwrap_or_else(|e| e.into_inner());
     let found = seen(&db, &reach, viewer, id)?;
-    Ok(found.map(|a| format!("#{id} is {}: {}", mark(a.state).word, Subject::of(&a).title)))
+    Ok(found.map(|a| {
+        let word = mark(a.kind, a.state).word;
+        format!("#{id} is {word}: {}", Subject::of(&a).title)
+    }))
 }
 
 // One question in full, with its note change.
@@ -586,6 +665,7 @@ pub(super) fn in_full(app: &App, viewer: &Viewer, id: i64) -> ag_core::Result<Op
         if row.kind == "note" && row.state == ApprovalState::Pending {
             row.note = note_change(app, viewer, id);
         }
+        row.name_doc(app);
         row
     }))
 }

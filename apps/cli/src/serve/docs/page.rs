@@ -1,3 +1,4 @@
+use super::requests::{self, Asks};
 use super::{DocAssetPath, DocPath, href_path, in_store, loaded_of};
 use crate::serve::inspector::FilePreview;
 use crate::serve::pages::{MERMAID, PIERRE, content_type};
@@ -87,6 +88,8 @@ struct ProjectLink {
 #[template(path = "doc.html")]
 struct DocPage {
     finished: bool,
+    // The approvals that agents ask for: with none, the page offers none.
+    asks: Asks,
     layout: Layout,
     title: String,
     kind: view::Kind,
@@ -99,6 +102,7 @@ struct DocPage {
     // A decision waits for an agent to read it: no other one can be sent.
     deciding: bool,
     doc_url: String,
+    decide_url: String,
     send_url: String,
     // The comments and answers a plain Send would carry.
     pending: usize,
@@ -181,11 +185,12 @@ pub(in crate::serve) fn doc_page(
     } else {
         open + comments::unsent_answers(&loaded)
     };
-    let mut threads = loaded.threads;
+    let mut threads = loaded.threads.clone();
     threads.sort_by_key(|t| !t.is_open());
     let title = found.title();
     let doc_url = format!("{}/{}", scope.web_path(), found.name);
     let send_url = format!("{doc_url}/send");
+    let decide_url = format!("{doc_url}/decide");
     let reopen_url = format!("{doc_url}/reopen");
     let reply_url = format!("{doc_url}/reply");
     let question_url = format!("{doc_url}/question");
@@ -329,13 +334,35 @@ pub(in crate::serve) fn doc_page(
 
     let meta = |key: &str| found.meta.get(key).map(String::as_str).unwrap_or("");
     let ui_queue = matches!(scope, Scope::User) && ag_core::ui_feedback::is_queue(&found);
+    let asks = requests::of_page(
+        app,
+        viewer,
+        &requests::Page {
+            scope,
+            doc: &found,
+            loaded: &loaded,
+            subject: &subject,
+            preview: preview.as_ref(),
+            waits: !ui_queue && !deciding && docs::same_value(meta("status"), "awaiting_approval"),
+        },
+    );
+    let asks = match asks {
+        Ok(asks) => asks,
+        Err(e) => return app.fail_error(&e),
+    };
     let (stored_project, stored_name) = docs::stored_names(&app.home, &found);
     let prompt = view::doc_prompt(&title, stored_project.as_deref(), &stored_name);
     let page_title = preview
         .as_ref()
         .map_or_else(|| title.clone(), |file| format!("{} · {title}", file.path));
+    let file_html = preview.as_ref().and_then(|f| f.html.as_deref());
+    let has_mermaid = [Some(html.as_str()), file_html]
+        .into_iter()
+        .flatten()
+        .any(|html| html.contains("language-mermaid"));
     render(DocPage {
         finished: found.is_finished(),
+        asks,
         layout: Layout::new(&page_title, crumbs).with_agent_prompt(prompt),
         kind: view::kind(meta("type")),
         status: view::doc_badge(meta("status")),
@@ -345,6 +372,7 @@ pub(in crate::serve) fn doc_page(
         sent,
         deciding,
         doc_url,
+        decide_url,
         send_url,
         pending,
         stale,
@@ -379,7 +407,7 @@ pub(in crate::serve) fn doc_page(
         diff_added,
         diff_removed,
         has_heading: html.trim_start().starts_with("<h1"),
-        has_mermaid: html.contains("language-mermaid"),
+        has_mermaid,
         mermaid: MERMAID,
         pierre: html
             .contains(" data-pierre-patch><div class=\"code-head\">")

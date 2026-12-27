@@ -6,7 +6,7 @@ Approvals need an ag server, and are new in this release: their commands and API
 
 ## What asks
 
-Six things ask, each from an agent's session. A person never asks: they just go ahead.
+Eight things ask, each from an agent's session. A person never asks: they just go ahead.
 
 | Kind | Asked by | Who may answer |
 |---|---|---|
@@ -17,6 +17,7 @@ Six things ask, each from an agent's session. A person never asks: they just go 
 | `room` | The server, when an agent opens a [mail room](mail.md) and its person has not let it open rooms with `ag mail allow-rooms`. The question names the room, the agent and the room's purpose | Only the person who started the agent |
 | `tag` | `ag tags propose` or the `propose_tag` tool, when an agent needs a tag the list lacks. One question per tag: a second agent that proposes the same name adds its reason to it. A yes approves the tag, a no declines it and takes it off every item. `ag tags approve`, or the tag card on the approvals page, can also approve it as an alias of a tag in use or under another name. The question never lapses. See [Tags](documents.md#tags) | Only the people whose agents proposed it |
 | `note` | The `propose_note_revision` or `propose_note` tool, when an agent proposes new text for one of its person's notes or a new note. Only that person sees the question. A yes writes the note, a no leaves it. The approvals page shows a word diff and lets them edit the text first; `ag note accept` and `ag note decline` decide it too. The question never lapses. See [Notes](notes.md#proposed-changes) | Only the person whose note it is |
+| `doc` | `ag docs ask` or the `request_doc_approval` tool, when an agent wants a yes on a plan, a spec or a decision record. The question names the files that it is about. It never lapses. See [Approval of a doc](#approval-of-a-doc) | For a project's doc, anyone who can write in the project. For a doc outside projects, only the person who started the agent |
 
 ## The rules
 
@@ -99,9 +100,38 @@ Asking the same thing twice gives the same question while it waits. A question w
 
 When the server cannot be reached, or the machine has no server set, the command is refused. An agent may not run `ag approvals approve`, `deny` or a change of the rules, however it sets its environment.
 
+## Approval of a doc
+
+An agent asks for each thing that needs a yes in a doc: the plan itself, a spec, or a decision record beside it. A doc can have several open questions, and each one gets its own answer.
+
+```sh
+ag docs ask plan                                        # the text of the doc
+ag docs ask plan --file adr/001-storage.md \
+  --as "storage decision" --why "Step 2 builds on it."  # one file beside it
+ag review plan                                          # wait for the answers
+```
+
+The doc's page then shows a card for each question, such as “Do you approve this storage decision?”, with **Approve** and **Send back…**. A page that nobody asks about shows no Approve. [Approve or send back](documents.md#approve-or-send-back) describes the page.
+
+These rules decide what a yes is good for:
+
+- **Only a person answers.** The server refuses an agent's session on the page, in the API, in the CLI and over MCP.
+- **A yes covers the named files alone.** A yes on a decision record is no yes on the plan, and a later edit of a spec keeps the yes on the plan.
+- **A yes covers the bytes on the page.** The page sends the hash of each file with the answer. If a file changed after the page opened, the server refuses the answer and saves nothing.
+- **An edit voids the yes for that file.** The file then stands as “approved, then edited”, and the agent asks again. A new `status:` or `work:` line in the doc's text voids nothing.
+- **Approve needs the full text.** A file that its page does not show in full can only be sent back.
+
+Before an agent builds on an approved file, it runs `ag approvals show <n>`. The line `holds: yes` says that each file is still as the person approved it. After `holds: no`, the output names each file with the reason.
+
+A request for the doc's own text moves its `status:` line: to `awaiting_approval` when the agent asks, to `approved` after a yes, and to `in_discussion` after a send back. A request for another file never moves it. An approved doc that an agent edited keeps `approved` while the agent asks again. When an agent sets the status to `awaiting_approval`, the server opens the request for the text. A doc that is `declined` or `superseded` closes its open requests.
+
+`ag approvals withdraw <n>` takes a question back. A person takes a yes back with **Withdraw approval** on the page.
+
+An `ag` from before these requests does not know the kind `doc`. The server leaves such questions out of the lists that it sends to one.
+
 ## Answer a question
 
-In the web view, **Approvals** is in the sidebar, right below Inbox (`/approvals`, or `G` then `A`), with the count of the questions that you may answer. It lists the questions that wait for a person, with Approve and Deny and a note. Each one shows its text as the agent sent it, and the agent, the person who started it and the machine. Then come the ones answered lately, led by any yes the agent has not used yet, then each project's approval rules. A question to open a room also has **Always allow**, which says yes and lets that agent open rooms on its own from now on. A person who writes in a project changes its rules there, one entry a line; an agent's session gets no form, and the server refuses its post. The inbox lists the questions that you may decide, the one that expires first at the top, and Work shows such a question as the reason of a blocked session.
+In the web view, **Approvals** is in the sidebar, right below Inbox (`/approvals`, or `G` then `A`), with the count of the questions that you may answer. It lists the questions that wait for a person, with Approve and Deny and a note. A question about a doc has a link to the doc's page instead, since the yes is for the text there. Each one shows its text as the agent sent it, and the agent, the person who started it and the machine. Then come the ones answered lately, led by any yes the agent has not used yet, then each project's approval rules. A question to open a room also has **Always allow**, which says yes and lets that agent open rooms on its own from now on. A person who writes in a project changes its rules there, one entry a line; an agent's session gets no form, and the server refuses its post. The inbox lists the questions that you may decide, the one that expires first at the top, and Work shows such a question as the reason of a blocked session.
 
 In a shell of your own:
 
@@ -110,12 +140,13 @@ In a shell of your own:
 | `ag approvals list [--state S] [--project P \| --everywhere]` | The questions of this folder's project, or of every project you read. `--state` is `open` (pending and approved, the default), `pending`, `approved`, `denied`, `used`, `expired` or `all` |
 | `ag approvals show <n>` | One question and its answer |
 | `ag approvals approve <n> [--note N] [--always]`, `ag approvals deny <n> [--note N]` | Answer a question. Refused in an agent's session. `--always` answers a `room` question with a yes and lets that agent open rooms on its own from now on, as `ag mail allow-rooms` does |
+| `ag approvals withdraw <n>` | Take back a question about a doc, from an agent's session or as a person |
 | `ag approvals wait <n> [--timeout S]` | Wait for an answer, up to 600 seconds by default. Fails when the answer is no or the question lapses |
 | `ag approvals ask <subject> [--kind K] [--details D] [--wait S]` | From an agent's session, ask a person for a yes. `--kind` is `step` (the default), `merge` or `secret` |
 
 ## Over MCP and the API
 
-An agent connected over [MCP](server.md#mcp) asks with `request_approval` (`subject`, `details`), which waits up to 30 seconds for the answer, reads a question with `read_approval`, and lists questions with `list_approvals`. The JSON API routes are in [The ag server](server.md#the-json-api).
+An agent connected over [MCP](server.md#mcp) asks with `request_approval` (`subject`, `details`), which waits up to 30 seconds for the answer, reads a question with `read_approval`, and lists questions with `list_approvals`. It asks for approval of a doc with `request_doc_approval` (`doc`, `paths`, `label`, `why`), and `wait_for_review` brings the answer. No tool answers a question. The JSON API routes are in [The ag server](server.md#the-json-api).
 
 ## What it does not do
 

@@ -35,7 +35,7 @@ export function initMermaidAndZoom(onLayout) {
   }
   function arm() {
     if (!dlg.showModal) return;
-    document.querySelectorAll("#a3t_doc .mermaid svg, #a3t_doc img, .file-preview img").forEach(function (el) {
+    document.querySelectorAll(".prose .mermaid svg, #a3t_doc img, .file-preview img").forEach(function (el) {
       if (el.classList.contains("zoomable")) return;
       el.classList.add("zoomable");
       el.setAttribute("tabindex", "0");
@@ -90,18 +90,18 @@ export function initMermaidAndZoom(onLayout) {
 
   function draw() {
     window.mermaid.initialize(window.agConsole.diagrams());
-    var divs = Array.prototype.slice.call(document.querySelectorAll("#a3t_doc .mermaid"));
+    var divs = Array.prototype.slice.call(document.querySelectorAll(".prose .mermaid"));
     Promise.all(divs.map(function (div) {
       return window.mermaid.parse(div.textContent).then(function () {}, function (e) { broken(div, e); });
     })).then(function () {
-      return window.mermaid.run({ querySelector: "#a3t_doc .mermaid" });
+      return window.mermaid.run({ querySelector: ".prose .mermaid" });
     }).then(function () { arm(); onLayout(); }, function () { arm(); onLayout(); });
   }
 
   arm();
   var doc = document.getElementById("a3t_doc");
   var src = doc && doc.dataset.mermaid;
-  var diagrams = document.querySelectorAll("#a3t_doc .mermaid");
+  var diagrams = document.querySelectorAll(".prose .mermaid");
   if (!src || !diagrams.length) return;
   // Mermaid is the largest script a doc can need, so it loads only
   // when a diagram comes near the screen.

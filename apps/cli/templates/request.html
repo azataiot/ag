@@ -28,6 +28,15 @@
 <p class="tag-card-head">{% call m::tag_links(std::slice::from_ref(card.chip)) %}{% endcall %} <span class="calm">Only the sessions on the proposal use it until it is decided.</span></p>
 <ul class="tag-reasons">{% for r in card.reasons %}<li><span dir="auto">{{ r.reason }}</span> <span class="calm">· {{ r.by }}, <span title="{{ r.when.full }}">{{ r.when.short }}</span></span></li>{% endfor %}</ul>
 </div>
+{%- else if let Some(q) = a.doc %}
+<h3>The question</h3>
+<p class="request-why" dir="auto"><b>{{ q.request.question() }}</b></p>
+<h3>{% if q.request.files.len() == 1 %}What to read{% else %}What to read, all of it{% endif %}</h3>
+<ul class="ask-files">{% for (name, href) in q.files() %}<li><a href="{{ href }}" dir="auto">{{ name }}</a></li>{% endfor %}</ul>
+{%- if !a.details.is_empty() %}
+<h3>Why the agent asks</h3>
+<p class="request-why" dir="auto">{{ a.details }}</p>
+{%- endif %}
 {%- else %}
 <h3>{% if a.kind == "note" %}The note{% else if a.kind == "room" %}The room{% else if a.kind == "skill" %}What the agent asks for{% else %}A yes allows this, one time{% endif %}{% if a.subject.line.is_some() %} <span class="count">{{ a.subject.title }}</span>{% endif %}</h3>
 <pre class="ask" dir="auto"><code>{{ a.ask }}</code></pre>
@@ -78,7 +87,9 @@
 </div>
 <footer class="request-answer" data-part="answer">
 {% call s::more() %}{% endcall %}
-{%- if a.may_decide %}
+{%- if let (true, Some(q)) = (a.may_decide, a.doc.as_ref()) %}
+<a class="act is-main" href="{{ q.href() }}">Read and answer in the doc</a>
+{%- else if a.may_decide %}
 <form method="post" action="/approvals/{{ a.id }}/approve" class="decide" data-decide>
 <input type="hidden" name="from" value="{{ from }}"><input type="hidden" name="seen" value="{{ a.state.as_str() }}">
 <label class="sr-only" for="ag_note-{{ a.id }}">Note to the agent</label>
@@ -98,6 +109,8 @@
 <p>For {{ a.decider }} to answer.</p>
 {%- else if let Some(answer) = a.answer %}
 <p dir="auto">{{ a.mark.word }} by {{ answer }} <time title="{{ a.when.full }}">{{ a.when.short }}</time></p>
+{%- else if let Some(q) = a.doc %}
+<p dir="auto">{% if let Some(why) = q.request.closed %}Closed: {{ why }}{% else %}The question was closed{% endif %}</p>
 {%- else %}
 <p>Nobody answered in time, or the session of the agent ended. The agent asks again if it still needs this.</p>
 {%- endif %}

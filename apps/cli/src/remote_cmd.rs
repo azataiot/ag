@@ -304,7 +304,10 @@ pub fn review(remote: &Remote, cwd: &Path, req: ReviewRequest) -> Result<Vec<Str
                 looked.review
             });
         let with_requests = |mut lines: Vec<String>| {
-            lines.extend(request_lines(&flag, &doc, requests.as_ref()));
+            lines.extend(request_lines(requests.as_ref()));
+            if requests.as_ref().is_some_and(|r| !r.open) {
+                lines.push(docs_cmd::no_request_line(&flag, &doc));
+            }
             Ok(lines)
         };
         match looked {
@@ -319,7 +322,12 @@ pub fn review(remote: &Remote, cwd: &Path, req: ReviewRequest) -> Result<Vec<Str
                 }
                 return with_requests(round_lines(&flag, &doc, &round, &threads, &questions));
             }
-            Ok(Review::Ended { status }) => return with_requests(ended_lines(&doc, &status)),
+            Ok(Review::Ended { status }) => {
+                // Nobody waits on it any more, so it needs no question.
+                let mut lines = ended_lines(&doc, &status);
+                lines.extend(request_lines(requests.as_ref()));
+                return Ok(lines);
+            }
             Ok(Review::Waiting) => {
                 if !told && requests.as_ref().is_some_and(|r| !r.open) {
                     eprintln!("ag: {}", docs_cmd::no_request_line(&flag, &doc));

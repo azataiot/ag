@@ -1,0 +1,45 @@
+{# The approvals that agents ask for on a doc. Each form carries the hash of
+   each file as this page read it, and the server refuses it for other bytes.
+   doc/comments.js keeps those hashes when it patches the page. #}
+
+{% macro requests(asks, decide_url) %}
+<section id="a3t_requests" class="asks" aria-label="Approval requests">
+{%- for card in asks.cards %}
+<article class="ask-card" id="a3t_request-{{ card.key }}" data-request="{{ card.key }}">
+<h2 dir="auto">{{ card.question }}</h2>
+{%- if let Some(who) = card.asked_by %}
+<p class="ask-who"><span dir="auto" title="{{ who.full }}">{{ who.shown }}</span>{% if let Some(when) = card.when %} · <time title="{{ when.full }}">{{ when.short }}</time>{% endif %}</p>
+{%- endif %}
+{%- if !card.why.is_empty() %}<p class="request-why" dir="auto">{{ card.why }}</p>{% endif %}
+<ul class="ask-files">
+{%- for f in card.files %}
+<li data-path="{{ f.path }}" data-sha="{{ f.sha }}"><a href="{{ f.href }}" dir="auto">{{ f.name }}</a>{% if f.changed %} <span class="badge attn">Changed since the agent asked</span>{% endif %}</li>
+{%- endfor %}
+</ul>
+{%- if let Some(blocked) = card.blocked %}<p class="ask-blocked">{{ blocked }}</p>{% endif %}
+{%- if card.may_answer %}
+<form method="post" action="{{ decide_url }}" class="ask-answer">
+<input type="hidden" name="request" value="{{ card.request }}"><input type="hidden" name="seen" value="{{ card.seen() }}" data-seen="{{ card.key }}"><input type="hidden" name="view" value="{{ card.view }}">
+{%- if card.may_approve() %}
+<button type="submit" class="is-yes" name="decision" value="approve" formnovalidate>Approve</button>
+{%- endif %}
+<details><summary>Send back…</summary>
+<textarea name="note" rows="3" required aria-label="What has to change" placeholder="What has to change?"></textarea>
+<button type="submit" name="decision" value="send_back">Send back</button>
+</details>
+</form>
+{%- else %}
+<p class="ask-who">For {{ card.decider }} to answer.</p>
+{%- endif %}
+</article>
+{%- endfor %}
+{%- if !asks.also.is_empty() %}
+<p class="ask-also">Also waits: {% for (title, href) in asks.also %}{% if !loop.first %}, {% endif %}<a href="{{ href }}">{{ title }}</a>{% endfor %}</p>
+{%- endif %}
+</section>
+{% endmacro %}
+
+{# The yes on the text of this page, from its header. #}
+{% macro now(card, decide_url, class) %}
+<form method="post" action="{{ decide_url }}"{% if class == "mb-primary" %} class="mb-form"{% endif %}><input type="hidden" name="request" value="{{ card.request }}"><input type="hidden" name="seen" value="{{ card.seen() }}" data-seen="{{ card.key }}"><input type="hidden" name="view" value="{{ card.view }}"><button type="submit" class="{{ class }} is-approve" name="decision" value="approve">Approve {{ card.label }}</button></form>
+{% endmacro %}

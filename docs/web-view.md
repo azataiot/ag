@@ -50,12 +50,12 @@ The counts stay live. Each open tab holds one event stream (`GET /events`) that 
 
 The inbox (`/`) shows what waits for you in every project, and each row names its kind:
 
-- **Permission**: a question from an agent that you may decide.
+- **Approval**: a question from an agent that you may decide. A question about a doc shows as “Approve this plan?” with the title of the doc. The doc then has no second row for its status.
 - **Question**: a doc with a question or a comment thread that an agent wants you to answer, or mail with a question to you.
-- **Review**: a doc that awaits your approval.
+- **Review**: a doc that awaits your approval by its status, with no question of an agent.
 - **Mail**: a conversation with mail to you that you did not read.
 
-The filters at the top keep one kind. **Expires soon** holds what expires within one hour, the soonest one first. **Waiting for you** holds the rest, the newest activity first. Mail that asks nothing itself and links a doc or an approval on the list joins the row of that doc or approval, and the row links the mail. Each row opens its item: the inbox itself decides nothing and marks no mail as read.
+The filters at the top keep one kind. **Expires soon** holds what expires within one hour, the soonest one first. **Waiting for you** holds the rest, the newest activity first. Mail that asks nothing itself and links a doc or an approval on the list joins the row of that doc or approval, and the row links the mail. Each row opens its item: the inbox itself decides nothing and marks no mail as read. The row of a question about a doc leads to the doc's page, where its text is, and you answer there.
 
 A doc that awaits approval and did not change for more than 7 days goes under one line with the number of such docs. The sidebar's count includes them. A doc with a thread that waits for you, or with unread mail on its row, stays in sight. So does a doc that the server could not read in full.
 
@@ -107,7 +107,7 @@ A doc page keeps its own keys, listed under `?` on that page. So does the skill 
 
 ## Notifications
 
-On an ag server, **Notifications** in Settings picks what you hear about (mail addressed to you, all mail in your rooms, or none, and questions that wait for your yes) and turns web push on in the browser you are using. With push on, each new notice shows as a system notification even when no page of ag is open, and a click opens the message or the approvals page.
+On an ag server, **Notifications** in Settings picks what you hear about (mail addressed to you, all mail in your rooms, or none, and questions that wait for your yes) and turns web push on in the browser you are using. With push on, each new notice shows as a system notification even when no page of ag is open, and a click opens the message, the approvals page, or the doc that waits for your approval.
 
 - **On a computer:** open Notifications, choose **Turn on notifications**, and allow them when the browser asks. **Send a test** checks that they arrive.
 - **On an iPhone or iPad** (iOS 16.4 or later): open the web view in Safari, choose Share and then **Add to Home Screen**, open ag from the Home Screen, and turn notifications on there. Safari in a tab cannot.

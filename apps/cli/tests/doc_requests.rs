@@ -87,7 +87,7 @@ impl Desk {
     // A form that the page of `plan` sends, with somebody's token.
     fn form(&self, auth: &str, action: &str, form: &[(&str, &str)]) -> (u16, String) {
         let mut response = http()
-            .post(&format!("{}/p/demo/docs/plan/{action}", self.server.base))
+            .post(format!("{}/p/demo/docs/plan/{action}", self.server.base).trim_end_matches('/'))
             .header("Origin", &self.server.base)
             .header("Authorization", auth)
             .send_form(form.iter().copied())
@@ -187,6 +187,46 @@ fn a_send_back_needs_a_note_and_returns_the_doc_to_its_discussion() {
     assert_eq!(code, 303, "{said}");
     assert_eq!(desk.status(), "in_discussion");
     assert_eq!(desk.rounds()[0].verdict, "request_changes");
+    // The page from before the send back cannot approve the same text.
+    let (code, _) = desk.decide(&[("decision", "approve"), ("seen", &seen)]);
+    assert_eq!(code, 409);
+    assert_eq!(desk.status(), "in_discussion");
+    assert_eq!(desk.rounds().len(), 1);
+}
+
+#[test]
+fn a_person_who_only_reads_a_project_answers_nothing_in_it() {
+    let desk = Desk::new("awaiting_approval");
+    let added = desk
+        .sb
+        .server_cmd(&desk.server.data, &["person", "add", "Bo"]);
+    assert_ok(&added);
+    let bo = format!("Bearer {}", stdout(&added).lines().nth(1).unwrap());
+    for grant in [["Ana", "demo", ""], ["Bo", "demo", "--read"]] {
+        let args = [&["access", "grant"], &grant[..]].concat();
+        let args: Vec<&str> = args.into_iter().filter(|a| !a.is_empty()).collect();
+        assert_ok(&desk.sb.server_cmd(&desk.server.data, &args));
+    }
+    let agent = desk.agent();
+    let adr = desk.asked(&agent, serde_json::json!({"files": ["adr/001.md"]}));
+    let (adr, sha, seen) = (adr.to_string(), desk.sha("adr/001.md"), desk.subject());
+    for (request, seen) in [("", &seen), (&*adr, &sha)] {
+        for decision in ["approve", "send_back"] {
+            let form = [
+                ("request", request),
+                ("decision", decision),
+                ("seen", seen),
+                ("note", "x"),
+            ];
+            let (code, said) = desk.form(&bo, "decide", &form);
+            assert_eq!(code, 403, "{decision}: {said}");
+        }
+    }
+    assert_eq!(desk.status(), "awaiting_approval");
+    assert!(desk.rounds().is_empty());
+    let page = desk.look(&bo, PLAN_PAGE);
+    assert!(page.contains("Do you approve this plan?"), "{page}");
+    offers_no_yes(&page);
 }
 
 #[test]
@@ -747,4 +787,376 @@ fn a_user_doc_waits_by_its_status_when_the_session_has_no_project() {
     let looked: serde_json::Value = serde_json::from_str(&looked).unwrap();
     assert_eq!(looked["requests"]["open"], true, "{looked}");
     assert_eq!(looked["requests"]["all"], serde_json::json!([]));
+}
+
+const PLAN_PAGE: &str = "/p/demo/docs/plan";
+const ADR_PAGE: &str = "/p/demo/docs/plan/preview/adr/001.md";
+
+impl Desk {
+    fn look(&self, auth: &str, path: &str) -> String {
+        let mut response = http()
+            .get(&format!("{}{path}", self.server.base))
+            .header("Authorization", auth)
+            .call()
+            .unwrap();
+        let page = response.body_mut().read_to_string().unwrap();
+        assert_eq!(response.status().as_u16(), 200, "{path}: {page}");
+        page
+    }
+
+    fn page(&self, path: &str) -> String {
+        self.look(&self.server.bearer(), path)
+    }
+}
+
+// The part of a page from the element with this id to the end mark.
+fn part<'a>(page: &'a str, id: &str, end: &str) -> &'a str {
+    let rest = page
+        .split_once(&format!("id=\"{id}\""))
+        .unwrap_or_else(|| panic!("no {id} in {page}"))
+        .1;
+    rest.split_once(end).map_or(rest, |(part, _)| part)
+}
+
+// The value of the first hidden field of this name in a part of a page.
+fn field<'a>(html: &'a str, name: &str) -> &'a str {
+    let rest = html
+        .split_once(&format!("name=\"{name}\" value=\""))
+        .unwrap_or_else(|| panic!("no field {name} in {html}"))
+        .1;
+    rest.split_once('"').unwrap().0
+}
+
+fn offers_no_yes(page: &str) {
+    for sign in ["is-approve", "value=\"approve\"", ">Approve<"] {
+        assert!(!page.contains(sign), "{sign} in {page}");
+    }
+}
+
+#[test]
+fn a_page_that_nobody_asks_about_offers_no_approve() {
+    for status in ["draft", "in_discussion", "approved"] {
+        let desk = Desk::new(status);
+        offers_no_yes(&desk.page(PLAN_PAGE));
+        offers_no_yes(&desk.page(ADR_PAGE));
+        // Nor beside a comment that is not sent yet.
+        let comment = [("quote", ""), ("body", "Name the owner.")];
+        assert_eq!(desk.form(&desk.server.bearer(), "", &comment).0, 303);
+        let page = desk.page(PLAN_PAGE);
+        assert!(page.contains("Send to agents"), "{page}");
+        offers_no_yes(&page);
+    }
+}
+
+#[test]
+fn a_waiting_doc_shows_its_card_and_its_approve_counts() {
+    let desk = Desk::new("awaiting_approval");
+    let page = desk.page(PLAN_PAGE);
+    let card = part(&page, "a3t_request-text", "</article>");
+    assert!(card.contains("Do you approve this plan?"), "{card}");
+    for (id, end) in [
+        ("a3t_hdr-decision", "id=\"a3t_doc-shell\""),
+        ("a3t_mobile-bar", "</nav>"),
+    ] {
+        let bar = part(&page, id, end);
+        assert!(bar.contains(">Approve plan</button>"), "{bar}");
+        assert_eq!(field(bar, "seen"), desk.subject());
+    }
+    let (code, said) = desk.decide(&[
+        ("request", field(card, "request")),
+        ("seen", field(card, "seen")),
+        ("decision", "approve"),
+    ]);
+    assert_eq!(code, 303, "{said}");
+    assert_eq!(desk.status(), "approved");
+    offers_no_yes(&desk.page(PLAN_PAGE));
+}
+
+#[test]
+fn each_open_request_is_a_card_and_the_header_leads_to_it() {
+    let desk = Desk::new("in_discussion");
+    let agent = desk.agent();
+    let adr = desk.asked(
+        &agent,
+        serde_json::json!({"files": ["adr/001.md"], "label": "storage decision", "why": "Step 2 builds on it."}),
+    );
+    // The doc's page does not show the text of the file, so its header goes
+    // to the card, which has the link.
+    let page = desk.page(PLAN_PAGE);
+    let header = part(&page, "a3t_hdr-decision", "id=\"a3t_doc-shell\"");
+    assert!(
+        header.contains(&format!("href=\"#a3t_request-{adr}\"")),
+        "{header}"
+    );
+    assert!(header.contains(">Approve storage decision</a>"), "{header}");
+
+    let plan = desk.asked(&agent, serde_json::json!({}));
+    std::fs::write(desk.file("adr/001.md"), "# Storage\n\nUse tables.\n").unwrap();
+    let page = desk.page(PLAN_PAGE);
+    let header = part(&page, "a3t_hdr-decision", "id=\"a3t_doc-shell\"");
+    assert!(header.contains("Approvals 2"), "{header}");
+    for id in [adr, plan] {
+        let link = format!("href=\"#a3t_request-{id}\"");
+        assert!(header.contains(&link), "{header}");
+    }
+    assert!(!header.contains("value=\"approve\""), "{header}");
+    let bar = part(&page, "a3t_mobile-bar", "</nav>");
+    assert!(bar.contains(">Approvals 2</a>"), "{bar}");
+
+    let card = part(&page, &format!("a3t_request-{adr}"), "</article>");
+    assert!(
+        card.contains("Do you approve this storage decision?")
+            && card.contains("Step 2 builds on it.")
+            && card.contains(&format!("href=\"{ADR_PAGE}\""))
+            && card.contains("Changed since the agent asked"),
+        "{card}"
+    );
+    assert_eq!(field(card, "seen"), desk.sha("adr/001.md"));
+    let card = part(&page, &format!("a3t_request-{plan}"), "</article>");
+    assert!(
+        card.contains("Do you approve this plan?") && !card.contains("Changed since"),
+        "{card}"
+    );
+    assert!(!page.contains("a3t_request-text"), "asked once: {page}");
+}
+
+#[test]
+fn the_page_of_a_file_shows_its_card_and_what_was_decided() {
+    let desk = Desk::new("in_discussion");
+    let agent = desk.agent();
+    let adr = desk.asked(
+        &agent,
+        serde_json::json!({"files": ["adr/001.md"], "label": "storage decision"}),
+    );
+    let plan = desk.asked(&agent, serde_json::json!({}));
+    let page = desk.page(ADR_PAGE);
+    let shown = part(&page, "a3t_file-text", "</section>");
+    assert!(shown.contains(">Use files.</p>"), "{shown}");
+    let card = part(&page, &format!("a3t_request-{adr}"), "</article>");
+    assert_eq!(field(card, "view"), "adr/001.md");
+    assert!(
+        !page.contains(&format!("id=\"a3t_request-{plan}\"")),
+        "a card for text that is not here: {page}"
+    );
+    let header = part(&page, "a3t_hdr-decision", "id=\"a3t_doc-shell\"");
+    assert!(
+        header.contains(&format!("href=\"{PLAN_PAGE}#a3t_request-{plan}\"")),
+        "{header}"
+    );
+    let form = [
+        ("request", field(card, "request")),
+        ("seen", field(card, "seen")),
+        ("view", "adr/001.md"),
+        ("decision", "approve"),
+    ];
+    assert_eq!(desk.decide(&form).0, 303);
+
+    let file = |page: &str| part(page, "a3t_file-tree", "</nav>").to_string();
+    let page = desk.page(ADR_PAGE);
+    assert!(
+        page.contains("value=\"withdraw\"") && file(&page).contains(">approved</span>"),
+        "{page}"
+    );
+    std::fs::write(desk.file("adr/001.md"), "# Storage\n\nUse tables.\n").unwrap();
+    let page = desk.page(PLAN_PAGE);
+    assert!(
+        file(&page).contains(">approved, then edited</span>"),
+        "{page}"
+    );
+    let withdraw = [
+        ("request", &*adr.to_string()),
+        ("decision", "withdraw"),
+        ("view", "adr/001.md"),
+    ];
+    assert_eq!(desk.decide(&withdraw).0, 303);
+    assert!(!desk.page(ADR_PAGE).contains("value=\"withdraw\""));
+}
+
+#[test]
+fn a_file_that_does_not_show_in_full_offers_no_approve() {
+    let desk = Desk::new("in_discussion");
+    let agent = desk.agent();
+    let long: String = (0..600).map(|n| format!("line {n}\n")).collect();
+    std::fs::write(desk.file("notes.txt"), &long).unwrap();
+    std::fs::write(desk.file("long.md"), format!("# Long\n\n{long}")).unwrap();
+    let notes = desk.asked(&agent, serde_json::json!({"files": ["notes.txt"]}));
+    let id = notes.to_string();
+    for path in [PLAN_PAGE, "/p/demo/docs/plan/preview/notes.txt"] {
+        let page = desk.page(path);
+        let card = part(&page, &format!("a3t_request-{id}"), "</article>");
+        assert!(
+            card.contains("does not show in full") && !card.contains("value=\"approve\""),
+            "{card}"
+        );
+        assert!(card.contains("value=\"send_back\""), "{card}");
+    }
+    let sha = desk.sha("notes.txt");
+    let yes = [("request", &*id), ("seen", &sha), ("decision", "approve")];
+    let (code, said) = desk.decide(&yes);
+    assert_eq!(code, 409, "{said}");
+    assert!(desk.rounds().is_empty());
+
+    // A markdown file is a doc: its page has all of it.
+    let whole = desk.asked(&agent, serde_json::json!({"files": ["long.md"]}));
+    let page = desk.page("/p/demo/docs/plan/preview/long.md");
+    assert!(page.contains("line 599"), "{page}");
+    let card = part(&page, &format!("a3t_request-{whole}"), "</article>");
+    assert!(card.contains("value=\"approve\""), "{card}");
+
+    // A file that is gone can only be sent back.
+    std::fs::rename(desk.file("long.md"), desk.file("other.md")).unwrap();
+    let page = desk.page(PLAN_PAGE);
+    let card = part(&page, &format!("a3t_request-{whole}"), "</article>");
+    assert!(
+        card.contains("is not in this doc any more") && !card.contains("value=\"approve\""),
+        "{card}"
+    );
+    let (code, said) = desk.decide(&[
+        ("request", &whole.to_string()),
+        ("seen", field(card, "seen")),
+        ("decision", "send_back"),
+        ("note", "Where is it?"),
+    ]);
+    assert_eq!(code, 303, "{said}");
+}
+
+#[test]
+fn send_to_agents_decides_nothing() {
+    let desk = Desk::new("awaiting_approval");
+    for verdict in ["approve", "request_changes"] {
+        let form = [("verdict", verdict), ("note", "Ship it")];
+        let (code, said) = desk.form(&desk.server.bearer(), "send", &form);
+        assert_eq!(code, 400, "{verdict}: {said}");
+    }
+    assert_eq!(desk.status(), "awaiting_approval");
+    assert!(desk.rounds().is_empty());
+    let form = [("note", "Mind the cost")];
+    assert_eq!(desk.form(&desk.server.bearer(), "send", &form).0, 303);
+    assert_eq!(desk.rounds()[0].verdict, "feedback");
+    assert_eq!(desk.status(), "awaiting_approval");
+}
+
+#[test]
+fn an_agent_reads_the_card_and_gets_no_button() {
+    let desk = Desk::new("in_discussion");
+    let agent = desk.agent();
+    let id = desk.asked(&agent, serde_json::json!({"files": ["adr/001.md"]}));
+    for path in [PLAN_PAGE, ADR_PAGE] {
+        let page = desk.look(&agent, path);
+        let card = part(&page, &format!("a3t_request-{id}"), "</article>");
+        assert!(card.contains("Do you approve this 001.md?"), "{card}");
+        assert!(!page.contains("name=\"decision\""), "{page}");
+        assert!(!page.contains("is-approve"), "{page}");
+    }
+}
+
+#[test]
+fn a_request_is_one_row_in_the_inbox_and_is_answered_on_the_doc() {
+    let desk = Desk::new("in_discussion");
+    let agent = desk.agent();
+    let auth = desk.server.bearer();
+    let start = |after: &str| -> serde_json::Value {
+        let path = format!("/notify{after}");
+        let (code, body) = desk.call("GET", &path, &auth, serde_json::Value::Null);
+        assert_eq!(code, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let cursor = start("")["cursor"].as_str().unwrap().to_string();
+    let plan = desk.asked(&agent, serde_json::json!({}));
+    let card = format!("{PLAN_PAGE}#a3t_request-{plan}");
+
+    let inbox = desk.page("/");
+    assert!(inbox.contains("<title>(1) Inbox"), "one row: {inbox}");
+    assert!(
+        inbox.contains("Approve this plan?") && inbox.contains("Search plan"),
+        "{inbox}"
+    );
+    let asked = desk.page(&format!("/approvals/{plan}"));
+    for page in [&desk.page(&format!("/?on=a{plan}")), &asked] {
+        let pane = part(page, "ag_request", "</article>");
+        assert!(pane.contains(&format!("href=\"{card}\"")), "{pane}");
+        assert!(pane.contains("Search plan"), "{pane}");
+        assert!(!pane.contains("<form"), "no answer here: {pane}");
+    }
+    let told = start(&format!("?after={cursor}"));
+    assert_eq!(told["notices"][0]["path"], card, "{told}");
+
+    let answer = |action: &str| {
+        http()
+            .post(&format!("{}/approvals/{plan}/{action}", desk.server.base))
+            .header("Origin", &desk.server.base)
+            .header("Authorization", &auth)
+            .send_form([("seen", "pending")])
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    for action in ["approve", "deny", "always"] {
+        let code = answer(action);
+        assert!((400..500).contains(&code), "{action}: {code}");
+    }
+    assert_eq!(desk.request(&agent, plan)["state"], "pending");
+
+    // A question of the agent keeps a row of its own beside the approval.
+    let question = [("quote", ""), ("body", "Which store?")];
+    assert_eq!(desk.form(&agent, "", &question).0, 303);
+    let inbox = desk.page("/");
+    assert!(inbox.contains("<title>(2) Inbox"), "{inbox}");
+    assert!(inbox.contains("data-reason=\"question\""), "{inbox}");
+}
+
+#[test]
+fn a_page_names_the_linked_docs_that_wait_too() {
+    let desk = Desk::new("in_discussion");
+    write(
+        &desk.server.data.join("projects/demo/docs/adr-001/index.md"),
+        "---\ntitle: ADR 001\ntype: adr\nstatus: in_discussion\n---\n\nUse files.\n",
+    );
+    let agent = desk.agent();
+    std::fs::write(
+        desk.file("index.md"),
+        format!("{}\nSee [the storage](../adr-001/index.md).\n", desk.text()),
+    )
+    .unwrap();
+    assert!(!desk.page(PLAN_PAGE).contains("Also waits"));
+    let (code, said) = desk.call(
+        "POST",
+        "/p/demo/docs/adr-001/requests",
+        &agent,
+        serde_json::json!({}),
+    );
+    assert_eq!(code, 201, "{said}");
+    let page = desk.page(PLAN_PAGE);
+    assert!(
+        page.contains("Also waits: <a href=\"/p/demo/docs/adr-001#a3t_requests\">ADR 001</a>"),
+        "{page}"
+    );
+    offers_no_yes(&page);
+}
+
+#[test]
+#[ignore = "needs Node with Playwright and Chromium; CI's browser job runs it"]
+fn a_page_with_old_text_approves_nothing_and_keeps_a_half_written_note_in_a_browser() {
+    let desk = Desk::new("in_discussion");
+    let agent = desk.agent();
+    let adr = desk.asked(
+        &agent,
+        serde_json::json!({"files": ["adr/001.md"], "label": "storage decision", "why": "Step 2 builds on it."}),
+    );
+    let plan = desk.asked(&agent, serde_json::json!({}));
+    let id = ag_core::comments::new_id();
+    let comment = [("id", &*id), ("body", "Name the folder.")];
+    assert_eq!(desk.form(&desk.server.bearer(), "", &comment).0, 303);
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/doc-requests.cjs");
+    let status = std::process::Command::new("node")
+        .arg(script)
+        .args([&desk.server.base, &desk.server.token])
+        .arg(PLAN_PAGE)
+        .arg(desk.file(""))
+        .args([adr.to_string(), plan.to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(desk.request(&agent, adr)["holds"], true);
 }
