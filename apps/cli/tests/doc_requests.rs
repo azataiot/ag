@@ -668,3 +668,83 @@ fn an_agent_over_mcp_asks_and_has_no_tool_that_answers() {
     assert_eq!(state["result"]["isError"], true, "{state}");
     assert!(desk.rounds().is_empty());
 }
+
+#[test]
+fn a_status_that_an_agent_sets_to_awaiting_approval_asks_once() {
+    let desk = Desk::new("draft");
+    let agent = desk.agent();
+    let waits = serde_json::json!({"status": "awaiting_approval"});
+    let path = "/p/demo/docs/plan/state";
+    let open = || {
+        let all = desk.review(&agent)["requests"]["all"].clone();
+        let all = all.as_array().unwrap().clone();
+        all.into_iter()
+            .filter(|r| r["state"] == "pending")
+            .collect::<Vec<_>>()
+    };
+    // A person's own status line asks by itself: a row needs a session.
+    assert_eq!(
+        desk.call("PUT", path, &desk.server.bearer(), waits.clone())
+            .0,
+        200
+    );
+    assert!(open().is_empty());
+    assert_eq!(desk.review(&agent)["requests"]["open"], true);
+
+    for _ in 0..2 {
+        assert_eq!(desk.call("PUT", path, &agent, waits.clone()).0, 200);
+        let asked = open();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0]["label"], "plan");
+        assert_eq!(asked[0]["files"][0]["path"], "index.md");
+    }
+
+    // A write of the text with that status is the same question.
+    let id = open()[0]["id"].clone();
+    let text = desk.text().replace("in files", "in rows");
+    let write = |text: &str, auth: &str| {
+        desk.call(
+            "PUT",
+            "/p/demo/docs/plan",
+            auth,
+            serde_json::json!({"text": text}),
+        )
+    };
+    assert_eq!(write(&text, &agent).0, 200);
+    assert_eq!((open().len(), &open()[0]["id"]), (1, &id));
+    desk.asked(&agent, serde_json::json!({"files": ["spec.md"]}));
+
+    // A doc that something replaced asks nothing more, whoever says so.
+    let gone = text.replace("awaiting_approval", "superseded");
+    assert_eq!(write(&gone, &desk.server.bearer()).0, 200);
+    assert!(open().is_empty());
+    let closed = desk.review(&agent)["requests"]["all"][1].clone();
+    assert_eq!(closed["closed"], "the doc became superseded");
+
+    // A new text that waits asks for itself.
+    assert_eq!(write(&text, &agent).0, 200);
+    assert_eq!(open().len(), 1);
+}
+
+#[test]
+fn a_user_doc_waits_by_its_status_when_the_session_has_no_project() {
+    let desk = Desk::new("draft");
+    let user_doc = desk.server.data.join("user/docs/notes/index.md");
+    write(
+        &user_doc,
+        "---\ntitle: Notes\nstatus: draft\n---\n\nText.\n",
+    );
+    let agent = desk.agent();
+    let waits = serde_json::json!({"status": "awaiting_approval"});
+    let (code, said) = desk.call("PUT", "/u/docs/notes/state", &agent, waits);
+    assert_eq!(code, 200, "{said}");
+    let (_, looked) = desk.call(
+        "GET",
+        "/u/docs/notes/review?wait=0",
+        &agent,
+        serde_json::Value::Null,
+    );
+    let looked: serde_json::Value = serde_json::from_str(&looked).unwrap();
+    assert_eq!(looked["requests"]["open"], true, "{looked}");
+    assert_eq!(looked["requests"]["all"], serde_json::json!([]));
+}

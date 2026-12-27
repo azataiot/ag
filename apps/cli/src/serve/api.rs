@@ -781,6 +781,7 @@ fn put_doc(
         };
         app.wrote(&viewer, action, &put.doc.path);
     }
+    doc_requests::follow_status(app, &viewer, project, &put.doc);
     Ok(DocWritten {
         revision: put.revision,
         created: put.created,
@@ -1020,6 +1021,9 @@ fn write_state(
         // The status line alone is text: the round is what takes the
         // approval back, so an agent cannot set `approved` again.
         doc_requests::reopened(app, &viewer, &put.doc, note)?;
+    }
+    if status.is_some() {
+        doc_requests::follow_status(app, &viewer, project, &put.doc);
     }
     let meta = docs::frontmatter(&updated);
     let field = |k: &str| meta.get(k).cloned().unwrap_or_default();

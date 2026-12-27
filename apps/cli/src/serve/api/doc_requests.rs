@@ -49,16 +49,34 @@ pub(super) fn ask(
             "only an agent session asks for approval of a doc: a person answers on its page",
         ));
     };
-    let queue = match project {
-        Some(project) => project.to_string(),
-        None => with_db(app, |db| db.session(session))?.project.ok_or_else(|| {
-            Error::invalid(format!(
-                "this session works in no project, so no queue can hold its question. `ag docs status {name} awaiting_approval --user` asks for the doc's own text"
-            ))
-        })?,
-    };
-    let scope = scope_of(project);
+    let queue = queue_of(app, session, project)?.ok_or_else(|| {
+        Error::invalid(format!(
+            "this session works in no project, so no queue can hold its question. `ag docs status {name} awaiting_approval --user` asks for the doc's own text"
+        ))
+    })?;
     let _turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    ask_in_turn(app, actor, project, &queue, name, ask)
+}
+
+// The project whose queue holds a question about a doc of `project`, or of
+// the user scope when that is None.
+fn queue_of(app: &App, session: &str, project: Option<&str>) -> Result<Option<String>> {
+    match project {
+        Some(project) => Ok(Some(project.to_string())),
+        None => Ok(with_db(app, |db| db.session(session))?.project),
+    }
+}
+
+// The caller holds the write turn.
+fn ask_in_turn(
+    app: &App,
+    actor: &Actor,
+    project: Option<&str>,
+    queue: &str,
+    name: &str,
+    ask: &DocAsk,
+) -> Result<RequestNow> {
+    let scope = scope_of(project);
     let doc = docs::find(&app.home, scope, name)?;
     let status = doc.meta.get("status").map_or("", String::as_str);
     if CLOSED.contains(&status) {
@@ -99,7 +117,7 @@ pub(super) fn ask(
     let request = with_db(app, |db| {
         db.ask_doc_request(
             actor,
-            &queue,
+            queue,
             &NewDocRequest {
                 user: project.is_none(),
                 doc: doc.name.clone(),
@@ -118,6 +136,50 @@ pub(super) fn ask(
 
 // The status of a doc whose text nobody decides on any more.
 const CLOSED: [&str; 2] = ["declined", "superseded"];
+
+// What a new status line does to the questions of a doc. An agent that sets
+// `awaiting_approval` asks for the doc's own text, as it did before there
+// were requests, and a doc that is declined or replaced asks nothing more.
+// The caller holds the write turn. The text is written already, so a failure
+// here stays in the log: the status alone still gives the page its Approve.
+pub(super) fn follow_status(app: &App, viewer: &Viewer, project: Option<&str>, doc: &Doc) {
+    if let Err(e) = try_follow_status(app, viewer, project, doc) {
+        eprintln!(
+            "ag: the requests of {} do not follow its status: {e}",
+            doc.name
+        );
+    }
+}
+
+fn try_follow_status(app: &App, viewer: &Viewer, project: Option<&str>, doc: &Doc) -> Result<()> {
+    let Some(actor) = &viewer.0 else {
+        return Ok(());
+    };
+    let text = docs::read(doc)?;
+    let status = docs::frontmatter(&text)
+        .remove("status")
+        .unwrap_or_default();
+    if CLOSED.contains(&status.as_str()) {
+        return with_db(app, |db| {
+            for request in db.doc_requests(project, &doc.name)? {
+                if request.is_open() {
+                    db.close_doc_request(actor, &request, &format!("the doc became {status}"))?;
+                }
+            }
+            Ok(())
+        });
+    }
+    let Some(session) = actor.session_id() else {
+        return Ok(());
+    };
+    if status != "awaiting_approval" || asks_for_text(app, project, &doc.name)? {
+        return Ok(());
+    }
+    if let Some(queue) = queue_of(app, session, project)? {
+        ask_in_turn(app, actor, project, &queue, &doc.name, &DocAsk::default())?;
+    }
+    Ok(())
+}
 
 fn label_of(doc: &Doc, paths: &[String]) -> String {
     let each: Vec<&str> = paths
