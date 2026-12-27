@@ -93,12 +93,12 @@ fn serve_rev(app: &App, scope: Scope, name: &str) -> Response {
         Ok(found) => found,
         Err(e) => return app.fail_error(&e),
     };
-    let blob = docs::blob(&app.home, &found).unwrap_or_default();
+    let blob = docs::blob(&found).unwrap_or_default();
     let loaded = comments::load(&found.comments_dir()).unwrap_or_default();
     let open = loaded.threads.iter().filter(|t| t.is_open()).count();
     // The owner does not wait on their own Reopen: the page offers the next
     // round at once.
-    let sent = ag_core::review::open_for(&app.home, &found, &loaded).is_some_and(|r| !r.reopen);
+    let sent = ag_core::review::open_for(&found, &loaded).is_some_and(|r| !r.reopen);
     axum::Json(RevResponse {
         blob,
         open,

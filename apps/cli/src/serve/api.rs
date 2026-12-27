@@ -999,7 +999,7 @@ fn write_state(
         && docs::frontmatter(&text).get("status").map(String::as_str) != Some("approved")
     {
         let loaded = ag_core::comments::load(&doc.comments_dir())?;
-        if !ag_core::review::approval_holds(&app.home, &doc, &loaded) {
+        if !ag_core::review::approval_holds(&doc, &loaded) {
             return Err(ag_core::Error::permission(format!(
                 "{name} has no approval of its text now: only the owner's Approve in the web view makes it approved"
             )));
@@ -1018,7 +1018,7 @@ fn write_state(
     if reopened {
         // The status line alone is text: the round is what takes the
         // approval back, so an agent cannot set `approved` again.
-        let blob = docs::blob(&app.home, &put.doc)?;
+        let blob = docs::blob(&put.doc)?;
         ag_core::comments::send_reopen(
             &put.doc.comments_dir(),
             &app.author(&viewer),

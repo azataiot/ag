@@ -2,7 +2,7 @@ use crate::agent::Detected;
 use crate::comments::{event_nonce, file_tag, refuse_linked_dir, write_event};
 use crate::docs::{self, Doc};
 use crate::secrets::stamp;
-use crate::{Home, Result, git};
+use crate::{Result, git};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -217,12 +217,7 @@ pub fn handoff(
 
 // Keeps the record of a hand-off beside the doc. None when the latest
 // record shows the same state.
-pub fn record(
-    home: &Home,
-    doc: &Doc,
-    handoff: Handoff,
-    by: Option<&Detected>,
-) -> Result<Option<PathBuf>> {
+pub fn record(doc: &Doc, handoff: Handoff, by: Option<&Detected>) -> Result<Option<PathBuf>> {
     let machine = handoff.machine;
     if machine.trim().is_empty() {
         return Err(crate::Error::invalid("a hand-off needs the machine's name"));
@@ -239,7 +234,7 @@ pub fn record(
         branch: handoff.branch,
         commit: handoff.commit,
         uncommitted: handoff.uncommitted,
-        blob: docs::content_id(home, doc)?,
+        blob: docs::blob(doc)?,
     };
     let dir = doc.provenance_dir();
     let known = latest(&dir)?;

@@ -5,12 +5,14 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, UNIX_EPOCH};
 
 mod list;
+mod revisions;
 pub use list::{Catalog, Count, Cursor, ListFilter, Listing, Page, Pick, Status, Unread, place};
+pub use revisions::history;
 
 // The index is derived from the doc files and never enters git, so a schema
 // change only drops it and builds it again.
 const INDEX: &str = "index.sqlite";
-const SCHEMA: i64 = 11;
+const SCHEMA: i64 = 12;
 const MARK_OPEN: char = '\u{1}';
 const MARK_CLOSE: char = '\u{2}';
 
@@ -364,6 +366,7 @@ fn open_file(path: &std::path::Path) -> Result<Connection> {
                  DROP TABLE IF EXISTS catalog_state;
                  DROP TABLE IF EXISTS doc_tags;
                  DROP TABLE IF EXISTS doc_unread;
+                 DROP TABLE IF EXISTS doc_revisions;
                  CREATE VIRTUAL TABLE docs USING fts5(
                      path UNINDEXED, project UNINDEXED, name, title, kind, status, body,
                      projects, disposition UNINDEXED, work UNINDEXED, tags,
@@ -413,6 +416,14 @@ fn open_file(path: &std::path::Path) -> Result<Connection> {
                  CREATE INDEX doc_rows_needs ON doc_rows(changed_at)
                      WHERE status = 'awaiting_approval' OR waiting > 0;
                  CREATE TABLE catalog_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE doc_revisions (
+                     path TEXT NOT NULL,
+                     seq INTEGER NOT NULL,
+                     commit_id TEXT NOT NULL,
+                     at INTEGER NOT NULL,
+                     subject TEXT NOT NULL,
+                     PRIMARY KEY (path, seq)
+                 ) WITHOUT ROWID;
                  PRAGMA user_version = {SCHEMA};"
             ))
             .map_err(db_error)?;
@@ -815,6 +826,7 @@ pub fn rebuild_with(
     home: &Home,
     mut read: impl FnMut(&std::path::Path) -> Result<String>,
 ) -> Result<Rebuilt> {
+    let unread_history = revisions::update(home).err();
     let mut db = open(home)?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -824,6 +836,10 @@ pub fn rebuild_with(
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
     let mut out = Rebuilt::default();
+    if let Some(e) = unread_history {
+        out.unreadable
+            .push(format!("the revisions of the docs: {e}"));
+    }
     let times = match docs::commit_times(home) {
         Ok(times) => times,
         Err(e) => {

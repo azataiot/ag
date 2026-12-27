@@ -569,7 +569,7 @@ fn send_round(
         );
     }
     let sent = (|| -> ag_core::Result<String> {
-        let blob = docs::blob(&app.home, &found)?;
+        let blob = docs::blob(&found)?;
         let id = comments::send_verdict(
             &found.comments_dir(),
             &app.author(viewer),

@@ -44,27 +44,11 @@ pub fn read_blob(home: &Home, blob: &str) -> Result<String> {
     crate::git::run_offline(&home.root, &["cat-file", "blob", blob])
 }
 
-// The id git gives the doc's bytes, so a review round names the exact text
-// it was sent on.
-pub fn blob(home: &Home, doc: &Doc) -> Result<String> {
-    let path = doc.path.to_string_lossy();
-    Ok(
-        crate::git::run_offline(&home.root, &["hash-object", "--", &path])?
-            .trim()
-            .to_string(),
-    )
-}
-
-// The id git gives the doc's bytes as they are on disk, with no filter, so
-// a hand-off record compares the same way on every machine. A filter, such
-// as the clean filter of LFS, can write into .git, and no read may write.
-pub fn content_id(home: &Home, doc: &Doc) -> Result<String> {
-    let path = doc.path.to_string_lossy();
-    Ok(
-        crate::git::run_offline(&home.root, &["hash-object", "--no-filters", "--", &path])?
-            .trim()
-            .to_string(),
-    )
+// The id git gives the doc's bytes as they are on disk, so a review round
+// and a hand-off record name the exact text they were made on.
+pub fn blob(doc: &Doc) -> Result<String> {
+    let bytes = std::fs::read(&doc.path).map_err(|e| Error::io(&doc.path, e))?;
+    Ok(crate::server::history::text_id(&bytes))
 }
 
 // No a3t code writes `updated_at`, so the frontmatter cannot say when a doc
@@ -198,7 +182,7 @@ pub fn history(home: &Home, doc: &Doc) -> Result<History> {
 }
 
 pub fn revision_text(home: &Home, doc: &Doc, revision: &str) -> Result<String> {
-    if !history(home, doc)?
+    if !crate::search::history(home, doc)?
         .commits
         .iter()
         .any(|(id, _)| id == revision)

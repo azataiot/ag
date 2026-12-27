@@ -19,8 +19,8 @@ pub use frontmatter::{
 };
 pub(crate) use history::take_turn;
 pub use history::{
-    COMMIT_PREFIX, History, MIGRATION_TRAILER, blob, changed_at, commit_times, content_id,
-    doc_folder_key, history, read_blob, revision_text,
+    COMMIT_PREFIX, History, MIGRATION_TRAILER, blob, changed_at, commit_times, doc_folder_key,
+    history, read_blob, revision_text,
 };
 pub use mail_questions::{
     ANSWERS_FENCE, AnswerSheet, MailAnswer, answer_body, answers_from_form, answers_in,
