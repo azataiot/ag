@@ -257,11 +257,17 @@ fn is_special_place(name: &OsStr) -> bool {
     if !has_glob(&name) {
         return SPECIAL_PLACES.contains(&name.as_str());
     }
-    // `/*` matches these places too, but it is an ordinary pattern: only one
-    // that spells the dot or the letters after it counts.
-    SPECIAL_PLACES
-        .iter()
-        .any(|p| (name.contains('.') || name.ends_with(&p[1..])) && glob_match(&name, p))
+    // `/*` matches these places too, and so does `/.*l`, which is a common
+    // shape of a regular expression. Only a pattern that spells the start of
+    // the name, the dot and the letter after it, is meant for the place.
+    let start = name.replace("[.]", ".");
+    SPECIAL_PLACES.iter().any(|place| {
+        let (dot, letter) = (&place[..1], &place[1..2]);
+        let spelled = start.strip_prefix(dot).is_some_and(|rest| {
+            rest.starts_with(letter) || rest.starts_with(&format!("[{letter}]"))
+        });
+        spelled && glob_match(&name, place)
+    })
 }
 
 // Whether the path, as it is written, goes to something in a special place. One
@@ -850,25 +856,18 @@ fn raw_components(path: &Path) -> Vec<String> {
         .collect()
 }
 
-// The ways that a walk takes for a path. A file system goes up from the target
-// of a link, and `cd` goes up in the text. The second way is taken only where
-// `..` leads back to the root, which is where the special places are.
-fn ways(path: &Path, lexical: &[String]) -> Vec<Vec<String>> {
+// Whether `..` leads back to the root somewhere in the text of the path.
+fn climbs_to_root(path: &Path) -> bool {
     let mut depth = 0usize;
-    let to_root = path.components().any(|part| {
-        match part {
-            Component::Normal(_) => depth += 1,
-            Component::ParentDir => depth = depth.saturating_sub(1),
-            _ => return false,
-        }
-        depth == 0
-    });
-    let mut ways = vec![raw_components(path)];
-    if to_root && path.is_absolute() {
-        let root = std::iter::once("/".to_string());
-        ways.push(root.chain(lexical.iter().cloned()).collect());
-    }
-    ways
+    path.is_absolute()
+        && path.components().any(|part| {
+            match part {
+                Component::Normal(_) => depth += 1,
+                Component::ParentDir => depth = depth.saturating_sub(1),
+                _ => return false,
+            }
+            depth == 0
+        })
 }
 
 // True when some path the pattern can name is the key folder or lies in it.
@@ -1085,16 +1084,29 @@ impl Scope {
             return true;
         }
         let secret = &self.secret;
-        if enters_special_place(full) {
-            secret.lookups.special.set(true);
-            return false;
+        // This only notes the place: the search for a key goes on.
+        secret.lookups.note_place(full);
+        let mut visit = |step: Step<'_>| match step {
+            Step::Named(path) => secret.holds(path),
+            Step::Listed(folder) => secret.holds_folder(folder),
+        };
+        if self.walk(PathBuf::new(), &raw_components(full), &mut visit) {
+            return true;
         }
-        ways(full, &lex).iter().any(|way| {
-            self.walk(PathBuf::new(), way, &mut |step| match step {
-                Step::Named(path) => secret.holds(path),
-                Step::Listed(folder) => secret.holds_folder(folder),
+        // A file system goes up from the target of a link, and `cd` goes up in
+        // the text. So a pattern after `..` can be in the root for `cd` alone.
+        let Some((top, rest)) = lex.split_first() else {
+            return false;
+        };
+        let root = Path::new("/");
+        climbs_to_root(full)
+            && has_glob(top)
+            && SPECIAL_PLACES.iter().any(|place| {
+                glob_match(top, place)
+                    && self.in_passing(root, OsStr::new(place), || {
+                        self.walk(root.join(place), rest, &mut visit)
+                    })
             })
-        })
     }
 
     // Each word gets the full budget, so one large folder does not use up
@@ -2179,6 +2191,85 @@ done"#;
                 why.contains(&format!("rule `special-path`, in `{field}`")),
                 "{tool}: {why}"
             );
+        }
+    }
+
+    // A pattern finds a special place among the folders of the root. The key is
+    // still searched for there, as in each other folder that it finds.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_key_in_a_special_place_that_a_pattern_finds_is_refused() {
+        use std::os::unix::fs::MetadataExt;
+        let f = with_links();
+        let links = std::fs::metadata(f.root.join("links")).unwrap();
+        let place = format!("{}/{}", links.dev(), links.ino());
+        // A `cd` keeps the first folders that a pattern finds, so `/*` counts
+        // only where `/.vol` is one of them.
+        let kept = std::fs::read_dir("/")
+            .unwrap()
+            .flatten()
+            .take(super::MAX_DIR_MATCHES)
+            .any(|e| e.file_name() == ".vol");
+        let mut wrong = Vec::new();
+        for (top, must) in [
+            ("????", true),
+            (".*", true),
+            (".?ol", true),
+            ("*l", true),
+            ("*", kept),
+            ("$X", kept),
+        ] {
+            for command in [
+                format!("cd /{top}/{place}; cat k*/identity"),
+                format!("cd /{top}/{place} && cat k*/id*"),
+                format!("cd /{top}/{place}; cat keys-link/identity"),
+                format!("cd /{top}/{place}; cd k*; cat identity"),
+                format!("cd /; cd {top}/{place}; cat k*/identity"),
+                format!("tar -C /{top}/{place} -cf - k*"),
+                format!("cat /{top}/{place}/keys-link/identity"),
+            ] {
+                if must && !refuses(&f, &command) {
+                    wrong.push(command);
+                }
+            }
+        }
+        none_wrong(&wrong);
+    }
+
+    // `/.*/x` is a common regular expression, and it matches `/.vol/x`.
+    #[test]
+    fn a_regular_expression_is_no_special_path() {
+        let f = with_links();
+        for command in [
+            "sed -n '/.*/p' notes.md",
+            "sed -E '/.*/d;/x/p' notes.md",
+            "sed -e 's/.*/x/' -e '/.*x/d' notes.md",
+            "awk '/.*/ {print}' notes.md",
+            "awk '/.*/{print $1}' notes.md",
+            "perl -ne 'print if /.*/i' notes.md",
+            "grep -rE '/.*/users' src",
+            "rg '/.*/api' src",
+            "rg \"/.*/$X\" src",
+            "rg '/.+/x' src",
+            "rg '/.?/x' src",
+            "rg '/.{3}/x' src",
+            "rg '/[^/]*/x' src",
+            "rg '/[^/]+/x' src",
+            "rg '/[.]*/x' src",
+            "rg '/.?ol/x' src",
+            "rg '/.*l/x' src",
+            "rg '/.*vol/x' src",
+            "rg '/.*e/x*' src",
+            "rg '/\\.v.*/x' src",
+            "rg '/\\..*/x' src",
+            "rg '/.*?/x' src",
+            "rg '/.*w/.*' src",
+            "cd /; grep -E '.*/foo' tmp",
+            "cd /; grep -E '.*l/foo.*' tmp",
+            "node - <<'E'\nconst a = b.replace(/.*\\/v2\\/archive\\//, '')\nE",
+            "python3 - <<'E'\nre.sub(r'/.*/x', '', a); re.match('/.*?/(.*)', a)\nE",
+        ] {
+            assert!(!refuses(&f, command), "should pass: {command}");
         }
     }
 
