@@ -328,7 +328,7 @@ impl Crew {
             .post(&format!("{base}/p/demo/docs/{doc}/send"))
             .header("Cookie", &cookie)
             .header("Origin", base)
-            .send_form([("verdict", "request_changes")])
+            .send_form([("verdict", "feedback")])
             .unwrap();
         assert_eq!(sent.status().as_u16(), 303);
     }

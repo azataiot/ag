@@ -1084,3 +1084,12 @@ impl OldStore {
         );
     }
 }
+
+/// What the first hidden field with this name holds on a page.
+pub fn field<'a>(html: &'a str, name: &str) -> &'a str {
+    let rest = html
+        .split_once(&format!("name=\"{name}\" value=\""))
+        .unwrap_or_else(|| panic!("no field {name} in {html}"))
+        .1;
+    rest.split_once('"').unwrap().0
+}

@@ -1,9 +1,12 @@
 mod diff;
 mod listings;
 mod page;
+mod requests;
 mod writes;
 
-pub(super) use listings::{Entry, Shelf, Sight, index, project, render_index, render_sheet, sheet};
+pub(super) use listings::{
+    Entry, OWN_DOCS, Shelf, Sight, index, project, render_index, render_sheet, sheet,
+};
 pub(super) use page::{doc_file, doc_page};
 
 use super::{App, shown};
@@ -18,6 +21,7 @@ pub(super) fn mount(router: Router<Arc<App>>, prefix: &str) -> Router<Arc<App>> 
     router
         .route(prefix, get(page::doc).post(writes::comment))
         .route(&format!("{prefix}/send"), post(writes::send))
+        .route(&format!("{prefix}/decide"), post(writes::decide))
         .route(&format!("{prefix}/reopen"), post(writes::reopen))
         .route(&format!("{prefix}/reply"), post(writes::reply_comment))
         .route(

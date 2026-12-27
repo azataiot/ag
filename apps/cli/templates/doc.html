@@ -1,12 +1,24 @@
 {% extends "base.html" %}
 {% import "macros.html" as m %}
+{% import "doc-requests.html" as q %}
+{% macro source(lines) %}<div class="source-scroll" tabindex="0" aria-label="File source"><ol>{% for line in lines.iter() %}<li><code>{{ line }}</code></li>{% endfor %}</ol></div>{% endmacro %}
 {% block body_class %} class="doc-page"{% endblock %}
 {% block header_actions %}
 <button type="button" id="a3t_rev-banner" class="rev-pill" hidden>Doc updated · Refresh</button>
 <div class="hdr-decision hide-mobile" id="a3t_hdr-decision">
 {% if sent && pending == 0 %}<span class="badge linked hdr-sent" role="status">Sent to agents</span>{% endif %}
+{% if let Some(card) = asks.direct() %}
+{% call q::now(card, decide_url, "dec-primary") %}{% endcall %}
+{% else if let [way] = asks.ways.as_slice() %}
+<a class="dec-primary is-approve" href="{{ way.href }}">Approve {{ way.label }}</a>
+{% else if !asks.ways.is_empty() %}
+<details class="ask-ways">
+<summary class="dec-primary is-approve">Approvals {{ asks.ways.len() }} ▾</summary>
+<div class="dec-pop">{% for way in asks.ways %}<a class="dec-item is-ok" href="{{ way.href }}">{{ way.label }}</a>{% endfor %}</div>
+</details>
+{% endif %}
 {% if deciding && pending == 0 %}
-{% if reopen %}<form method="post" action="{{ reopen_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="hdr-btn" title="Take your approval back and move the doc to in_discussion">Withdraw approval</button></form>{% endif %}
+{% if reopen %}<form method="post" action="{{ reopen_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="hdr-btn" title="{{ reopen_title }}">Withdraw approval</button></form>{% endif %}
 {% else if ui_queue %}
 {% if pending > 0 %}<form method="post" action="{{ send_url }}"><input type="hidden" name="subject" value="{{ subject }}"><input type="hidden" name="verdict" value="feedback"><button type="submit" class="dec-primary">Send to agents</button></form>{% endif %}
 {% else if reopen || !finished || pending > 0 %}
@@ -16,36 +28,26 @@
 <input type="hidden" name="verdict" value="feedback">
 <button type="submit" class="dec-primary" title="Send your comments and answers. This decides nothing on the doc.">Send to agents <span class="dec-count">{{ pending }}</span></button>
 </form>
-{% else if !reopen %}
-<form method="post" action="{{ send_url }}"><input type="hidden" name="subject" value="{{ subject }}">
-<input type="hidden" name="verdict" value="approve">
-<button type="submit" class="dec-primary is-approve">Approve</button>
-</form>
-{% endif %}
-{% if reopen && pending == 0 %}
+<button type="button" class="dec-caret" data-dec-caret aria-haspopup="menu" aria-expanded="false" aria-label="More review actions">▾</button>
+{% else if reopen %}
 <button type="button" class="hdr-btn" data-dec-caret aria-haspopup="menu" aria-expanded="false">{% if stale %}Approved, then edited{% else %}Approved{% endif %} ▾</button>
 {% else %}
-<button type="button" class="dec-caret" data-dec-caret aria-haspopup="menu" aria-expanded="false" aria-label="More review actions">▾</button>
+<button type="button" class="hdr-btn" data-dec-caret="note" aria-haspopup="dialog" aria-expanded="false">Send a note…</button>
 {% endif %}
 <div class="dec-pop" data-dec-pop hidden>
 <div class="dec-menu" data-dec-menu role="menu">
-<button type="button" class="dec-item" role="menuitem" data-dec-note="feedback">Send a note…</button>
+<button type="button" class="dec-item" role="menuitem" data-dec-note>Send a note…</button>
 {% if reopen %}
-{% if stale %}<form method="post" action="{{ send_url }}"><input type="hidden" name="subject" value="{{ subject }}"><input type="hidden" name="verdict" value="approve"><button type="submit" class="dec-item is-ok" role="menuitem">Approve this version</button></form>{% endif %}
-<form method="post" action="{{ reopen_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="dec-item" role="menuitem" title="Take your approval back and move the doc to in_discussion">Withdraw approval</button></form>
-{% else if !deciding %}
-{% if pending > 0 %}<form method="post" action="{{ send_url }}"><input type="hidden" name="subject" value="{{ subject }}"><input type="hidden" name="verdict" value="approve"><button type="submit" class="dec-item is-ok" role="menuitem">Approve now</button></form>{% endif %}
-<button type="button" class="dec-item is-ok" role="menuitem" data-dec-note="approve">Approve with note…</button>
-<button type="button" class="dec-item" role="menuitem" data-dec-note="request_changes">Send back with note…</button>
+<form method="post" action="{{ reopen_url }}"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="dec-item" role="menuitem" title="{{ reopen_title }}">Withdraw approval</button></form>
 {% endif %}
 </div>
 <form class="dec-composer" data-dec-composer method="post" action="{{ send_url }}" hidden><input type="hidden" name="subject" value="{{ subject }}">
-<input type="hidden" name="verdict" value="approve">
-<p class="dec-comp-title" data-dec-title></p>
-<textarea name="note" rows="3" aria-label="Review note" placeholder="Add a short review note…"></textarea>
+<input type="hidden" name="verdict" value="feedback">
+<p class="dec-comp-title">Send with note</p>
+<textarea name="note" rows="3" aria-label="Note to the agents" placeholder="Add a short note…"></textarea>
 <div class="dec-comp-actions">
 <button type="button" class="quiet" data-dec-back>Back</button>
-<button type="submit" data-dec-submit>Submit</button>
+<button type="submit">Send note</button>
 </div>
 </form>
 </div>
@@ -84,6 +86,7 @@
 {%- if open > 0 %}<a class="jump" href="#a3t_comments">{{ open }} open</a>{% endif %}
 </div>
 
+{% if preview.is_none() %}{% call q::requests(asks, decide_url) %}{% endcall %}{% endif %}
 <div class="diff-bar" id="a3t_diff-bar" hidden>
 <div class="diff-bar-left">
 <strong id="a3t_diff-bar-title">Changes</strong>
@@ -114,19 +117,28 @@
   data-question-url="{{ question_url }}"
   data-open="{{ open }}"
   data-sent="{{ sent }}"
-  data-rounds="{{ rounds.len() }}"{% if has_mermaid %}
+  data-rounds="{{ rounds.len() }}"
+  data-asks="{{ asks.open }}"{% if has_mermaid %}
   data-mermaid="{{ mermaid }}"{% endif %}{% if let Some(url) = pierre %}
   data-pierre="{{ url }}"{% endif %}>{{ html|safe }}</article>
 </div>
 {% if let Some(f) = preview %}
-<section class="file-preview" aria-labelledby="a3t_preview-title" data-file="{{ f.path }}">
+<section class="file-preview" aria-labelledby="a3t_preview-title" data-file="{{ f.path }}"{% if let Some(sha) = f.sha %} data-sha="{{ sha }}"{% endif %}>
 <a class="report-back" href="{{ doc_url }}" data-back-report>← Back to report</a>
-<header><div><h1 id="a3t_preview-title">{{ f.path }}</h1><p>{{ f.format|upper }} · {{ f.bytes }} bytes</p></div><a class="download" href="{{ f.download }}" download>Download</a></header>
-{% if f.image %}<img src="{{ f.download }}" alt="{{ f.path }}">
+<header><div><h1 id="a3t_preview-title">{{ f.path }}</h1><p>{{ f.format|upper }} · {{ f.bytes }} bytes{% if let Some(mark) = asks.mark(f.path) %} <span class="file-mark {{ mark.class }}">{{ mark.word }}</span>{% endif %}</p></div>
+<div class="file-actions">
+{%- if let Some(back) = asks.take_back %}<form method="post" action="{{ decide_url }}"><input type="hidden" name="request" value="{{ back.request }}"><input type="hidden" name="view" value="{{ f.path }}"><button type="submit" class="quiet" name="decision" value="withdraw" title="Take back your approval of {{ back.files }}">Withdraw approval</button></form>{% endif %}
+<a class="download" href="{{ f.download }}" download>Download</a></div></header>
+{% call q::requests(asks, decide_url) %}{% endcall %}
+<div id="a3t_file-text">
+{% if f.image %}{% if let Some(sha) = f.sha %}<img src="{{ f.download }}?sha={{ sha }}" alt="{{ f.path }}">{% endif %}
+{% if !f.lines.is_empty() %}{% call source(f.lines) %}{% endcall %}{% endif %}
+{% else if let Some(html) = f.html %}{% if !f.front.is_empty() %}<pre class="file-front"><code>{{ f.front }}</code></pre>{% endif %}<div class="prose" dir="auto">{{ html|safe }}</div>
 {% else if f.binary %}<p>Download this file to open it in its application.</p>
 {% else if f.table %}<div class="source-scroll" tabindex="0" aria-label="Table preview"><table><tbody>{% for row in f.rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
-{% else %}<div class="source-scroll" tabindex="0" aria-label="File source"><ol>{% for line in f.lines %}<li><code>{{ line }}</code></li>{% endfor %}</ol></div>{% endif %}
+{% else %}{% call source(f.lines) %}{% endcall %}{% endif %}
 {% if f.partial %}<p role="status">Partial preview. Download the original to read the complete file.</p>{% endif %}
+</div>
 </section>
 {% endif %}
 </div>
@@ -177,7 +189,7 @@
 <section class="inspector-panel" data-panel="files" aria-label="Document files">
 {% if files.is_empty() %}<p>This document has no attachments.</p>{% else %}
 <input type="search" class="file-search" aria-label="Search files" placeholder="Search files…" autocomplete="off">
-<nav class="file-tree" aria-label="Files of this document">{% for f in files %}<a data-file-path="{{ f.name }}" href="{{ f.href }}">{{ f.name }}</a>{% endfor %}</nav>{% endif %}
+<nav class="file-tree" id="a3t_file-tree" aria-label="Files of this document">{% for f in files %}<a data-file-path="{{ f.name }}" href="{{ f.href }}">{{ f.name }}{% if let Some(mark) = asks.mark(f.name) %}<span class="file-mark {{ mark.class }}">{{ mark.word }}</span>{% endif %}</a>{% endfor %}</nav>{% endif %}
 </section>
 <section id="a3t_comments" data-panel="comments" class="comment-col" aria-label="Comments">
 <div id="a3t_thread-list">
@@ -340,11 +352,11 @@
 {% else if sent %}
 <span class="badge linked mb-sent">Sent</span>
 {% endif %}
-{% if reopen %}
-{% if pending == 0 %}<form method="post" action="{{ reopen_url }}" class="mb-form"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="mb-btn">Withdraw approval</button></form>{% endif %}
-{% if stale %}<form method="post" action="{{ send_url }}" class="mb-form"><input type="hidden" name="subject" value="{{ subject }}"><input type="hidden" name="verdict" value="approve"><button type="submit" class="mb-primary is-approve">Approve</button></form>{% endif %}
-{% else if !ui_queue && !finished && !deciding %}
-<form method="post" action="{{ send_url }}" class="mb-form"><input type="hidden" name="subject" value="{{ subject }}"><input type="hidden" name="verdict" value="approve"><button type="submit" class="mb-primary is-approve">Approve</button></form>
+{% if reopen && pending == 0 %}<form method="post" action="{{ reopen_url }}" class="mb-form"><input type="hidden" name="subject" value="{{ subject }}"><button type="submit" class="mb-btn">Withdraw approval</button></form>{% endif %}
+{% if let Some(card) = asks.direct() %}
+{% call q::now(card, decide_url, "mb-primary") %}{% endcall %}
+{% else if let Some(way) = asks.ways.first() %}
+<a class="mb-primary is-approve" href="{{ way.href }}">{% if asks.ways.len() == 1 %}Approve {{ way.label }}{% else %}Approvals {{ asks.ways.len() }}{% endif %}</a>
 {% endif %}
 </nav>
 

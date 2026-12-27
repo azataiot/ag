@@ -27,6 +27,9 @@ pub(super) async fn user_preview(
     blocking(move || doc_page(&app, &viewer, Scope::User, &name, Some(&asset))).await
 }
 
+// How much of a source a page shows.
+const SOURCE_LINES: usize = 500;
+
 pub(super) struct FilePreview {
     pub path: String,
     pub download: String,
@@ -38,11 +41,37 @@ pub(super) struct FilePreview {
     pub table: bool,
     pub rows: Vec<Vec<String>>,
     pub lines: Vec<String>,
+    // A markdown file as a doc, and its frontmatter as it is written.
+    pub html: Option<String>,
+    pub front: String,
+    // The hash of the bytes that this preview shows, when it read all of them.
+    pub sha: Option<String>,
+    // The lines that the page does not show.
+    pub hidden: Vec<docs::HiddenLine>,
+    // An image whose bytes are not one, so no browser shows them.
+    pub broken: bool,
 }
 
 impl FilePreview {
+    // Why a person cannot approve the file by its page, when that does not
+    // show all of it.
+    pub fn no_approval(&self) -> Option<String> {
+        let path = &self.path;
+        if self.broken {
+            return Some(format!(
+                "{path} is not the {} image that its name says, so it cannot be approved here.",
+                self.format.to_uppercase()
+            ));
+        }
+        if self.partial || self.binary || self.sha.is_none() {
+            return Some(format!(
+                "{path} does not show in full on its page, so it cannot be approved here."
+            ));
+        }
+        None
+    }
+
     pub fn read(doc: &Doc, rel: &str, scope: &Scope) -> Result<Self> {
-        const LIMIT: u64 = 64 * 1024;
         let path = docs::asset(doc, rel)?;
         let file = std::fs::File::open(&path).map_err(|e| Error::io(&path, e))?;
         let bytes = file.metadata().map_err(|e| Error::io(&path, e))?.len();
@@ -51,6 +80,9 @@ impl FilePreview {
             .and_then(|s| s.to_str())
             .unwrap_or("file")
             .to_ascii_lowercase();
+        let markdown = matches!(format.as_str(), "md" | "markdown");
+        // The page of a markdown file is where a person approves it.
+        let limit: u64 = if markdown { 1024 * 1024 } else { 64 * 1024 };
         let mut preview = Self {
             path: rel.to_owned(),
             download: format!("{}/{}/files/{}", scope.web_path(), doc.name, href_path(rel)),
@@ -62,16 +94,31 @@ impl FilePreview {
             format,
             rows: Vec::new(),
             lines: Vec::new(),
+            html: None,
+            front: String::new(),
+            sha: None,
+            hidden: Vec::new(),
+            broken: false,
         };
-        if preview.image {
-            return Ok(preview);
-        }
         let mut buf = Vec::new();
-        file.take(LIMIT + 1)
+        let limit = if preview.image { u64::MAX - 1 } else { limit };
+        file.take(limit + 1)
             .read_to_end(&mut buf)
             .map_err(|e| Error::io(&path, e))?;
-        preview.partial = buf.len() as u64 > LIMIT;
-        buf.truncate(LIMIT as usize);
+        if preview.image {
+            preview.sha = Some(docs::bytes_hash(&buf));
+            preview.broken = !docs::is_picture(rel, &buf);
+            // The page shows the source of a drawing too, which is text.
+            if preview.format == "svg"
+                && let Ok(text) = std::str::from_utf8(&buf)
+            {
+                preview.show_lines(text);
+            }
+            return Ok(preview);
+        }
+        preview.partial = buf.len() as u64 > limit;
+        preview.sha = (!preview.partial).then(|| docs::bytes_hash(&buf));
+        buf.truncate(limit as usize);
         let text = match std::str::from_utf8(&buf) {
             Ok(text) => Some(text),
             Err(e) if preview.partial && e.error_len().is_none() => {
@@ -102,12 +149,31 @@ impl FilePreview {
                 preview.partial |= row.len() > 16;
                 row.truncate(16);
             }
+            let letters =
+                |text: &str| -> String { text.chars().filter(|c| c.is_alphanumeric()).collect() };
+            let shown: String = rows.iter().flatten().map(|cell| letters(cell)).collect();
+            preview.hidden = if shown == letters(text) {
+                docs::hidden_in_source(text)
+            } else {
+                docs::all_lines(text)
+            };
             preview.rows = rows;
+        } else if markdown && !preview.partial {
+            let body = docs::body(text);
+            preview.front = text[..text.len() - body.len()].trim().to_string();
+            let html = docs::render_markdown(text);
+            preview.hidden = docs::hidden_in_file(text, &html);
+            preview.html = Some(html);
         } else {
-            preview.lines = text.lines().take(500).map(String::from).collect();
-            preview.partial |= text.lines().nth(500).is_some();
+            preview.show_lines(text);
         }
         Ok(preview)
+    }
+
+    fn show_lines(&mut self, text: &str) {
+        self.lines = text.lines().take(SOURCE_LINES).map(String::from).collect();
+        self.partial |= text.lines().nth(SOURCE_LINES).is_some();
+        self.hidden = docs::hidden_in_source(text);
     }
 }
 

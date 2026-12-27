@@ -2556,6 +2556,25 @@ fn every_page_has_the_one_wide_page_width() {
     assert!(page.contains("No comments yet."), "{page}");
 }
 
+// The owner's yes to a doc that waits for one by its status, on the text
+// that is there now.
+fn approve(server: &Server, home: &Path, url: &str, note: &str) -> u16 {
+    let path = match url.strip_prefix("/u/") {
+        Some(rest) => home.join("user").join(rest),
+        None => home.join(url.replacen("/p/", "projects/", 1)),
+    };
+    let text = std::fs::read_to_string(path.join("index.md")).unwrap();
+    let seen = ag_core::docs::review_subject(&text);
+    let (_, page) = get(server, url);
+    let form = [
+        ("decision", "approve"),
+        ("seen", &*seen),
+        ("asked", field(&page, "asked")),
+        ("note", note),
+    ];
+    post(server, &format!("{url}/decide"), &form)
+}
+
 #[test]
 fn send_opens_a_review_round_with_the_open_comments() {
     let s = Sandbox::new();
@@ -2778,7 +2797,7 @@ fn anchored_comments_web_reply_resolve_edit_delete_and_foreign_origin_checks() {
         post(
             &server,
             "/p/myapp/docs/plan-x/send",
-            &[("verdict", "request_changes")]
+            &[("verdict", "feedback")]
         ),
         303
     );
@@ -2843,23 +2862,19 @@ fn approve_verdict_flips_frontmatter_and_wakes_review_and_inbox_shows_badge() {
         "{inbox_before}"
     );
 
-    // request_changes with zero comments and no note is refused.
+    // A send back with no note is refused.
     assert_eq!(
         post(
             &server,
-            "/p/myapp/docs/plan-clean/send",
-            &[("verdict", "request_changes"), ("note", "")]
+            "/p/myapp/docs/plan-clean/decide",
+            &[("decision", "send_back"), ("note", "")]
         ),
         400
     );
 
     // Approve with zero open comments succeeds and flips frontmatter to approved.
     assert_eq!(
-        post(
-            &server,
-            "/p/myapp/docs/plan-clean/send",
-            &[("verdict", "approve"), ("note", "Ship it")]
-        ),
+        approve(&server, &home, "/p/myapp/docs/plan-clean", "Ship it"),
         303
     );
     let md = std::fs::read_to_string(home.join("projects/myapp/docs/plan-clean/index.md")).unwrap();
@@ -2884,37 +2899,6 @@ fn approve_verdict_flips_frontmatter_and_wakes_review_and_inbox_shows_badge() {
         "{out}"
     );
 
-    // Approving while a request_changes round is open is refused and leaves
-    // frontmatter untouched.
-    doc(
-        &home,
-        "myapp",
-        "plan-open",
-        "plan",
-        "awaiting_approval",
-        "# Open plan\n\nNeeds tweaks.",
-    );
-    assert_eq!(
-        post(
-            &server,
-            "/p/myapp/docs/plan-open",
-            &[("id", "c-20261204100000009-opn"), ("body", "fix step 1")]
-        ),
-        303
-    );
-    assert_eq!(post(&server, "/p/myapp/docs/plan-open/send", &[]), 303);
-    assert_eq!(
-        post(
-            &server,
-            "/p/myapp/docs/plan-open/send",
-            &[("verdict", "approve")]
-        ),
-        400
-    );
-    let open_md =
-        std::fs::read_to_string(home.join("projects/myapp/docs/plan-open/index.md")).unwrap();
-    assert!(open_md.contains("status: awaiting_approval"), "{open_md}");
-
     // Approving a doc with open comments still delivers those comments in `ag review`.
     doc(
         &home,
@@ -2936,11 +2920,7 @@ fn approve_verdict_flips_frontmatter_and_wakes_review_and_inbox_shows_badge() {
         303
     );
     assert_eq!(
-        post(
-            &server,
-            "/p/myapp/docs/plan-with-note/send",
-            &[("verdict", "approve")]
-        ),
+        approve(&server, &home, "/p/myapp/docs/plan-with-note", ""),
         303
     );
     let rev_nit = s.az(
@@ -2954,6 +2934,20 @@ fn approve_verdict_flips_frontmatter_and_wakes_review_and_inbox_shows_badge() {
         nit_out.contains("verdict: approve") && nit_out.contains("minor wording nit"),
         "{nit_out}"
     );
+}
+
+// Reads an approval that a later answer replaced, which is no approval any
+// more, and closes it.
+fn close_replaced(s: &Sandbox, repo: &Path, doc: &str) {
+    let wait = ["review", doc, "--poll", "1", "--timeout", "10"];
+    let read = s.az("alpha", repo, &wait);
+    assert_ok(&read);
+    let out = stdout(&read);
+    assert!(
+        out.contains("verdict: feedback") && out.contains("a later answer replaced it"),
+        "{out}"
+    );
+    assert_ok(&s.az("alpha", repo, &["review", doc, "--done"]));
 }
 
 #[test]
@@ -2974,14 +2968,7 @@ fn an_approval_holds_only_for_the_text_it_was_sent_on() {
     let path = home.join("projects/myapp/docs/plan-move/index.md");
 
     // The owner approves the first version and the agent reads it.
-    assert_eq!(
-        post(
-            &server,
-            "/p/myapp/docs/plan-move/send",
-            &[("verdict", "approve")]
-        ),
-        303
-    );
+    assert_eq!(approve(&server, &home, "/p/myapp/docs/plan-move", ""), 303);
     let first = s.az(
         "alpha",
         &repo,
@@ -3024,29 +3011,27 @@ fn an_approval_holds_only_for_the_text_it_was_sent_on() {
     assert!(stdout(&again).contains("timed out"), "{}", stdout(&again));
 
     // A page opened on other text cannot approve this text.
+    let (_, page) = get(&server, "/p/myapp/docs/plan-move");
     assert_eq!(
         post(
             &server,
-            "/p/myapp/docs/plan-move/send",
+            "/p/myapp/docs/plan-move/decide",
             &[
-                ("verdict", "approve"),
-                ("subject", "not-the-text-on-the-page")
+                ("decision", "approve"),
+                ("asked", field(&page, "asked")),
+                ("seen", "not-the-text-on-the-page")
             ]
         ),
         409
     );
-    let (_, page) = get(&server, "/p/myapp/docs/plan-move");
-    assert!(page.contains("name=\"subject\""), "{page}");
 
     // Approving the text that is there now is what ends the wait.
     assert_eq!(
-        post(
-            &server,
-            "/p/myapp/docs/plan-move/send",
-            &[("verdict", "approve"), ("note", "Second is fine")]
-        ),
+        approve(&server, &home, "/p/myapp/docs/plan-move", "Second is fine"),
         303
     );
+    // The agent never closed the first approval, so that one comes first.
+    close_replaced(&s, &repo, "plan-move");
     let second = s.az(
         "alpha",
         &repo,
@@ -3082,14 +3067,7 @@ fn the_owner_reopens_an_approved_doc_from_its_page() {
     assert!(!page.contains("/reopen"), "{page}");
 
     // The owner approves it, and the agent reads the approval.
-    assert_eq!(
-        post(
-            &server,
-            "/p/myapp/docs/plan-open/send",
-            &[("verdict", "approve")]
-        ),
-        303
-    );
+    assert_eq!(approve(&server, &home, "/p/myapp/docs/plan-open", ""), 303);
 
     // Until the agent reads it, the header shows the sent status and the way
     // to take the approval back in one row, and so does the phone bar.
@@ -3145,7 +3123,9 @@ fn the_owner_reopens_an_approved_doc_from_its_page() {
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("status: in_discussion"), "{text}");
 
-    // The agent hears that the approval was taken back.
+    // The agent hears that the approval was taken back, after the approval
+    // itself, which it did not close.
+    close_replaced(&s, &repo, "plan-open");
     let reopened = s.az(
         "alpha",
         &repo,
@@ -3158,20 +3138,17 @@ fn the_owner_reopens_an_approved_doc_from_its_page() {
         "{out}"
     );
 
-    // The owner does not wait on it: the page offers Approve again, and
-    // nothing to take back.
+    // The owner does not wait on it. The page offers Approve again when the
+    // doc waits for it, and nothing to take back.
     let (_, page) = get(&server, "/p/myapp/docs/plan-open");
     assert!(!page.contains("Sent to agents</span>"), "{page}");
-    assert!(page.contains(">Approve</button>"), "{page}");
+    assert!(!page.contains(">Approve</button>"), "{page}");
     assert!(!page.contains("Withdraw approval"), "{page}");
-    assert_eq!(
-        post(
-            &server,
-            "/p/myapp/docs/plan-open/send",
-            &[("verdict", "approve")]
-        ),
-        303
-    );
+    let again = text.replace("in_discussion", "awaiting_approval");
+    std::fs::write(&path, again).unwrap();
+    let (_, page) = get(&server, "/p/myapp/docs/plan-open");
+    assert!(page.contains(">Approve</button>"), "{page}");
+    assert_eq!(approve(&server, &home, "/p/myapp/docs/plan-open", ""), 303);
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("status: approved"), "{text}");
 }
@@ -3222,7 +3199,7 @@ fn send_carries_answers_and_keeps_the_approval() {
         "{page}"
     );
     // It does not keep the owner from approving, on the phone too.
-    assert_eq!(page.matches(">Approve</button>").count(), 2, "{page}");
+    assert_eq!(page.matches(">Approve plan</button>").count(), 2, "{page}");
     let out = wait();
     assert!(
         out.contains("verdict: feedback") && out.contains("Files"),
@@ -3232,7 +3209,7 @@ fn send_carries_answers_and_keeps_the_approval() {
 
     // Approved, and the agent reads it. A later answer is still sent, and
     // the agent's `--done` closes the approval it read, not the answer.
-    assert_eq!(send("approve"), 303);
+    assert_eq!(approve(&server, &home, url, ""), 303);
     let out = wait();
     assert!(out.contains("verdict: approve"), "{out}");
     answer("region", "West");
@@ -3288,7 +3265,8 @@ fn send_carries_answers_and_keeps_the_approval() {
     );
     assert!(status().contains("status: approved"));
 
-    // An edit after the approval shows on the page, with Approve in the menu.
+    // An edit after the approval shows on the page, which offers no Approve
+    // until an agent asks for one.
     std::fs::write(
         home.join("projects/myapp/docs/plan-q/index.md"),
         status().replace("# Plan", "# Plan two"),
@@ -3309,7 +3287,7 @@ fn send_carries_answers_and_keeps_the_approval() {
     review(&["--done"]);
     let (_, page) = get(&server, url);
     assert!(
-        page.contains("Approved, then edited ▾") && page.contains("Approve this version"),
+        page.contains("Approved, then edited ▾") && !page.contains("is-approve"),
         "{page}"
     );
 }
@@ -3329,16 +3307,21 @@ fn an_unread_send_back_hides_the_other_decisions_and_drops_no_note() {
     );
     let server = on_server_for(&s, &data, "alpha");
     let url = "/p/myapp/docs/plan-b";
+    let (_, page) = get(&server, url);
     let back = |note: &str| {
         post(
             &server,
-            &format!("{url}/send"),
-            &[("verdict", "request_changes"), ("note", note)],
+            &format!("{url}/decide"),
+            &[
+                ("decision", "send_back"),
+                ("seen", field(&page, "seen")),
+                ("asked", field(&page, "asked")),
+                ("note", note),
+            ],
         )
     };
     assert_eq!(back("First"), 303);
-    assert_eq!(back("First"), 303);
-    assert_eq!(back("Second"), 400);
+    assert_eq!(back("Second"), 409, "it is with the agents already");
     assert_eq!(
         post(
             &server,
@@ -3350,9 +3333,7 @@ fn an_unread_send_back_hides_the_other_decisions_and_drops_no_note() {
     let (_, page) = get(&server, url);
     assert!(page.contains("Send to agents <span"), "{page}");
     assert!(
-        !page.contains("Approve now")
-            && !page.contains("Send back with note")
-            && !page.contains(">Approve</button>"),
+        !page.contains("is-approve") && !page.contains("name=\"decision\""),
         "{page}"
     );
 }
@@ -3626,7 +3607,7 @@ fn ui_feedback_picks_viewer_controls_and_keeps_one_target_per_note() {
         post(
             &server,
             "/u/docs/ui-feedback/send",
-            &[("verdict", "request_changes")]
+            &[("verdict", "feedback")]
         ),
         303
     );
@@ -4377,7 +4358,7 @@ fn typed_questions_validate_and_guide_both_scopes() {
         assert!(listed.contains(&expected), "{listed}");
         let (_, page) = get(&server, url);
         assert!(page.contains("All questions answered"));
-        assert!(page.contains("API, Worker"));
+        assert!(page.contains("<span>API</span>, <span>Worker</span>"));
         assert!(!page.contains(custom));
         assert!(page.contains(custom.split_whitespace().last().unwrap()));
 
@@ -4391,7 +4372,7 @@ fn typed_questions_validate_and_guide_both_scopes() {
         mixed.extend([("choices", "API"), ("choices", "Worker")]);
         assert_eq!(post(&server, &target, &mixed), 303);
         assert_eq!(
-            post(&server, &format!("{url}/send"), &[("verdict", "approve")]),
+            post(&server, &format!("{url}/send"), &[("verdict", "feedback")]),
             303
         );
         args[0] = "review";
@@ -4625,7 +4606,7 @@ fn user_file_previews_bound_content_and_keep_downloads_and_links_current() {
     assert!(
         preview("diagram.svg")
             .1
-            .contains("<img src=\"/u/docs/source/files/diagram.svg\"")
+            .contains("<img src=\"/u/docs/source/files/diagram.svg?sha=")
     );
     assert_ne!(preview("linked.txt").0, 200);
     let graph = || get(&server, "/u/docs/source/connections").1;
@@ -4963,7 +4944,7 @@ fn pages_use_hashed_immutable_assets_without_inline_scripts_and_expose_aria_labe
     );
 
     for label in [
-        "aria-label=\"Review note\"",
+        "aria-label=\"Note to the agents\"",
         "aria-label=\"Previous change\"",
         "aria-label=\"Next change\"",
         "aria-label=\"Copy link to comment\"",

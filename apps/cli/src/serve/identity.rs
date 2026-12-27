@@ -6,6 +6,7 @@
 // so the token does not stay in the address bar or the history.
 
 use super::{fail, grants, side, sign_in};
+use ag_core::Home;
 use ag_core::server::db::{Level, Reach};
 use ag_core::server::{Actor, Db, Server, db::WEB_TTL, history};
 use axum::extract::FromRequestParts;
@@ -80,22 +81,27 @@ impl ServerMode {
     // with each one. So is what the viewer may know of the runners, and which
     // questions they may decide, since a runner that goes away and a question
     // that lapses write nothing.
-    pub(super) fn state(&self, viewer: &Viewer) -> ag_core::Result<String> {
-        self.look(viewer)?.state
+    pub(super) fn state(&self, home: &Home, viewer: &Viewer) -> ag_core::Result<String> {
+        self.look(home, viewer)?.state
     }
 
     // The state, with what the viewer reaches and may decide, under one lock.
-    pub(super) fn look(&self, viewer: &Viewer) -> ag_core::Result<Look> {
+    pub(super) fn look(&self, home: &Home, viewer: &Viewer) -> ag_core::Result<Look> {
         let Some(actor) = &viewer.0 else {
             return Err(ag_core::Error::permission("this request needs a token"));
         };
+        let gone = super::api::doc_requests::gone(home, self);
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         // The writes are counted first: one that comes meanwhile from another
         // process moves the next state.
         let generation = db.generation();
         let written = self.written.load(Ordering::Relaxed);
         let reach = db.reach(actor)?;
-        let to_decide = db.approvals_to_decide(actor, &reach);
+        let to_decide = db.approvals_to_decide(actor, &reach).and_then(|mut ids| {
+            let gone = gone?;
+            ids.retain(|id| !gone.contains_key(id));
+            Ok(ids)
+        });
         let state = generation.and_then(|(writes, version)| {
             let runners = super::api::runs::pulse(&db, viewer, &reach)?;
             let mut asked = DefaultHasher::new();

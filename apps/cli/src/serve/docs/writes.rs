@@ -1,7 +1,9 @@
-use super::{DocCommentPath, DocPath};
+use super::{DocCommentPath, DocPath, href_path};
+use crate::serve::api::doc_requests::{self, Answer};
 use crate::serve::{App, Shared, Viewer, blocking, fail, same_origin};
+use ag_core::comments::Decision;
 use ag_core::docs::Scope;
-use ag_core::{comments, docs};
+use ag_core::{ErrorKind, comments, docs};
 use axum::extract::{Form, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -511,6 +513,72 @@ pub(super) async fn reopen(
     .await
 }
 
+#[derive(Deserialize)]
+pub(super) struct DecideForm {
+    // The number of the request, or empty for a doc that asks for its own
+    // text by its status alone.
+    #[serde(default)]
+    request: String,
+    decision: Decision,
+    #[serde(default)]
+    note: String,
+    // The hash of each file as the page showed it, with a space between.
+    #[serde(default)]
+    seen: String,
+    // What the card asked, as the page named it.
+    #[serde(default)]
+    asked: String,
+    // The file whose page the answer came from.
+    #[serde(default)]
+    view: String,
+}
+
+// A person's answer to an approval request, or the approval they take back.
+pub(super) async fn decide(
+    State(app): Shared,
+    viewer: Viewer,
+    Path(path): Path<DocPath>,
+    headers: HeaderMap,
+    Form(input): Form<DecideForm>,
+) -> Response {
+    blocking(move || {
+        if !same_origin(&headers, &app.listen) {
+            return fail(
+                StatusCode::FORBIDDEN,
+                "a request is answered only from this site's own pages",
+            );
+        }
+        let request = match input.request.trim() {
+            "" => None,
+            id => match id.parse() {
+                Ok(id) => Some(id),
+                Err(_) => return fail(StatusCode::BAD_REQUEST, "that is no request number"),
+            },
+        };
+        let answer = Answer {
+            request,
+            decision: input.decision,
+            note: &input.note,
+            seen: input.seen.split_whitespace().collect(),
+            asked: &input.asked,
+        };
+        let project = path.project.as_deref();
+        if let Err(e) = doc_requests::answer(&app, &viewer, project, &path.doc, &answer) {
+            return match e.kind() {
+                ErrorKind::Permission => app.fail(StatusCode::FORBIDDEN, &e.to_string()),
+                _ => app.fail_error(&e),
+            };
+        }
+        let back = path.back();
+        let back = match docs::check_file_path(&input.view) {
+            Ok(()) => format!("{back}/preview/{}", href_path(&input.view)),
+            Err(_) => back,
+        };
+        Redirect::to(&back).into_response()
+    })
+    .await
+}
+
 pub(super) async fn send(
     State(app): Shared,
     viewer: Viewer,
@@ -559,11 +627,13 @@ fn send_round(
         Ok(found) => found,
         Err(e) => return app.fail_error(&e),
     };
-    let verdict = if input.verdict.trim().is_empty() {
-        "request_changes"
-    } else {
-        input.verdict.trim()
-    };
+    // An approval answers a request, on the card that names it.
+    if !["", comments::FEEDBACK].contains(&input.verdict.trim()) {
+        return app.fail(
+            StatusCode::BAD_REQUEST,
+            "Send carries your comments and answers and decides nothing: reload the page to answer an approval request on it",
+        );
+    }
     let subject = match docs::read(&found).map(|text| docs::review_subject(&text)) {
         Ok(subject) => subject,
         Err(e) => return app.fail_error(&e),
@@ -574,21 +644,16 @@ fn send_round(
             "the doc changed since this page was opened: reload it and read the new text before you send",
         );
     }
-    let sent = (|| -> ag_core::Result<String> {
-        let blob = docs::blob(&found)?;
-        let id = comments::send_verdict(
+    let sent = docs::blob(&found).and_then(|blob| {
+        comments::send_verdict(
             &found.comments_dir(),
             &app.author(viewer),
             &blob,
             &subject,
-            verdict,
+            comments::FEEDBACK,
             &input.note,
-        )?;
-        if verdict == "approve" {
-            docs::set_status_if_in_review(&found, "approved")?;
-        }
-        Ok(id)
-    })();
+        )
+    });
     if let Err(e) = sent {
         return app.fail(StatusCode::BAD_REQUEST, &e.to_string());
     }

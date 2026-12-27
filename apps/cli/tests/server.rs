@@ -1,6 +1,6 @@
 mod common;
 
-use common::{OldStore, Sandbox, start};
+use common::{OldStore, Sandbox, field, start};
 
 fn text(out: &std::process::Output) -> String {
     assert!(
@@ -790,10 +790,25 @@ fn the_owner_reopens_an_approved_doc_and_the_approval_no_longer_counts() {
         assert_eq!(page("/p/demo/docs/plan/send", &agent, &form), 403);
     }
     assert_eq!(status(), before);
-    assert_eq!(
-        page("/p/demo/docs/plan/send", &person, "verdict=approve"),
-        303
-    );
+    let approve = || {
+        let text = std::fs::read_to_string(&doc).unwrap();
+        let seen = ag_core::docs::review_subject(&text);
+        let request = ureq::http::Request::builder()
+            .uri(format!("{}/p/demo/docs/plan", server.base))
+            .header("Authorization", &person)
+            .body(())
+            .unwrap();
+        let mut shown = http.run(request).unwrap();
+        let shown = shown.body_mut().read_to_string().unwrap();
+        // A page that nobody asks about has no card.
+        let asked = match shown.contains("name=\"asked\"") {
+            true => field(&shown, "asked"),
+            false => "",
+        };
+        let form = format!("decision=approve&seen={seen}&asked={asked}");
+        page("/p/demo/docs/plan/decide", &person, &form)
+    };
+    assert_eq!(approve(), 303);
     assert_eq!(status(), "approved");
 
     // An agent's session does not reopen it; Ana does.
@@ -817,11 +832,13 @@ fn the_owner_reopens_an_approved_doc_and_the_approval_no_longer_counts() {
     // A doc that is not approved is not reopened.
     assert_eq!(page("/p/demo/docs/plan/reopen", &person, ""), 400);
 
-    // Ana approves again, and the approval holds.
-    assert_eq!(
-        page("/p/demo/docs/plan/send", &person, "verdict=approve"),
-        303
-    );
+    // Nobody asks for it, so Ana cannot approve it either, until it waits
+    // for them again.
+    assert_eq!(approve(), 409);
+    let waits = r#"{"status":"awaiting_approval"}"#;
+    let set = api("PUT", "/p/demo/docs/plan/state", &person, waits);
+    assert_eq!(set.status().as_u16(), 200);
+    assert_eq!(approve(), 303);
     assert_eq!(status(), "approved");
 }
 
@@ -900,7 +917,7 @@ fn an_agent_waits_for_a_round_and_answers_it_through_the_api() {
         .post(&format!("{}/p/demo/docs/plan/send", server.base))
         .header("Cookie", &cookie)
         .header("Origin", &server.base)
-        .send_form([("verdict", "request_changes")])
+        .send_form([("verdict", "feedback")])
         .unwrap();
     assert_eq!(sent.status().as_u16(), 303);
 
@@ -1127,7 +1144,7 @@ fn two_machines_and_two_agents_share_a_doc_through_ag_remote() {
         .post(&format!("{}/p/demo/docs/plan/send", server.base))
         .header("Cookie", &cookie)
         .header("Origin", &server.base)
-        .send_form([("verdict", "request_changes")])
+        .send_form([("verdict", "feedback")])
         .unwrap();
     assert_eq!(sent.status().as_u16(), 303);
 
@@ -1136,7 +1153,7 @@ fn two_machines_and_two_agents_share_a_doc_through_ag_remote() {
         &["review", "plan", "--project", "demo", "--timeout", "10"],
         "",
     ));
-    assert!(round.contains("verdict: request_changes"), "{round}");
+    assert!(round.contains("verdict: feedback"), "{round}");
     assert!(round.contains("Which Friday?"), "{round}");
     text(&run(
         "dev",
@@ -8204,7 +8221,7 @@ fn review_done_with_a_server_writes_only_the_round_and_syncs_no_store() {
         .post(&format!("{}/p/demo/docs/plan/send", server.base))
         .header("Cookie", &cookie)
         .header("Origin", &server.base)
-        .send_form([("verdict", "request_changes")])
+        .send_form([("verdict", "feedback")])
         .unwrap();
     assert_eq!(sent.status().as_u16(), 303);
 

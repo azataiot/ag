@@ -10,7 +10,7 @@ Each other file in the folder belongs to the doc: an image, an HTML view, a scri
 
 Put those files on the server with `ag docs attach <doc> <file or folder>...` or the `attach_doc_file` tool, once the doc's text is there. A file keeps its name and a folder keeps its own, so `ag docs attach plan maps` serves `maps/o1.png`, which the text shows with `![map](maps/o1.png)`. A folder that holds an `index.md` is the doc's own: its other files go in at the top, and its `index.md`, `comments/` and `provenance/` stay out, so `ag docs put plan plan/index.md` and `ag docs attach plan plan` copy a doc folder from an agent's machine. `--as <path>` gives one file another path. A file of the same path is replaced, hidden files are left out, and one attach takes up to 25 MiB.
 
-The doc page lists the other files of the folder. An HTML file opens in a sandbox: its scripts run, but cannot act as the owner. An image shows as in the text. Every other file is a download. The `data: [<dataset>]` field names the datasets of the doc, and the page links each one to the project page.
+The doc page lists the other files of the folder. An HTML file opens in a sandbox: its scripts run, but cannot act as the owner. An image shows as in the text. Every other file is a download. **Files** on the doc page opens each file on a page of its own. The `data: [<dataset>]` field names the datasets of the doc, and the page links each one to the project page.
 
 Push a large file with `ag data push <name> <file>`.
 
@@ -22,7 +22,9 @@ ag search "rate limit" #billing               # only docs tagged #billing
 ag search --tag macos --tag rust              # docs with both tags
 ag comments plan                              # read the comments on the doc
 ag comments plan reply --status done <id> "fixed in step 2"
-ag review plan                                # wait for the owner's next round of comments
+ag docs ask plan                              # ask the owner to approve the doc's text
+ag docs ask plan --file adr/001.md            # ask for a file beside it, as a question of its own
+ag review plan                                # wait for the owner's next round and for the answers
 ag review plan --done                         # mark the round answered (with a server, only the round)
 ag brief /p/myapp/docs/plan                   # the round, the hand-off and the next commands
 ag comments plan --project myapp              # from any folder, not only from a checkout of myapp
@@ -77,7 +79,7 @@ ag docs status plan in_discussion    # only the status line changes
 ag docs work plan in_review          # only the work line changes
 ```
 
-The `set_doc_status` tool and `PUT /api/v1/p/<project>/docs/<doc>/state` set either field or both. Only the owner's Approve in the web view makes a doc `approved`: setting it any other way is refused unless an approval of the doc's text holds. Approve works on a doc that is `draft`, `in_discussion` or `awaiting_approval`. An agent's session never moves an approved doc back to one of those three, nor drops its status line: `ag docs status`, the tool, the state call and a doc write with such a `status:` line are all refused, with a message that says to keep `approved` and set `work`. `declined` and `superseded` stay open to agents. The owner reopens a doc they approved with **Withdraw approval** in the menu of its page, or with their own token, such as `ag docs status plan in_discussion` run as themselves. Either way the doc goes back to `in_discussion` with a round that takes the approval back: the agents waiting in `ag review` get it as `request_changes` with a note that says so, the earlier approval no longer counts, and the doc is approved again only by a new Approve. The owner does not wait for an agent to answer that round: the page offers comments, Send and Approve at once. When an agent edits the text of an approved doc, the `status:` line stays `approved`, but the approval holds only for the text it was sent on: the doc waits for the owner's Approve of the new text, as `ag review` below says. Comments never change either field; the doc's page and each list show how many comment threads are open.
+The `set_doc_status` tool and `PUT /api/v1/p/<project>/docs/<doc>/state` set either field or both. Only the owner's Approve in the web view makes a doc `approved`: setting it any other way is refused unless an approval of the doc's text holds. The page offers Approve only while an agent asks for it, or while the status is `awaiting_approval`. An agent's session never moves an approved doc back to `draft`, `in_discussion` or `awaiting_approval`, nor drops its status line: `ag docs status`, the tool, the state call and a doc write with such a `status:` line are all refused, with a message that says to keep `approved` and set `work`. `declined` and `superseded` stay open to agents. The owner reopens a doc they approved with **Withdraw approval** in the menu of its page, or with their own token, such as `ag docs status plan in_discussion` run as themselves. The page offers **Withdraw approval** while an approval holds, also after the doc became `declined` or `superseded`, and such a doc keeps its status. Any other doc goes back to `in_discussion`. Either way a round takes the approval back: the agents waiting in `ag review` get it as `request_changes` with a note that says so, the earlier approval no longer counts, and the doc is approved again only by a new Approve. The owner does not wait for an agent to answer that round: the page offers comments and Send at once, and Approve when an agent asks again. When an agent edits the text of an approved doc, the `status:` line stays `approved`, but the approval holds only for the text it was sent on: the agent asks for approval of the new text, with `ag docs ask` or by setting `awaiting_approval`. That call opens the request and leaves the line at `approved`. [Approvals](approvals.md#approval-of-a-doc) lists how requests and the `status:` line move together. Comments never change either field; the doc's page and each list show how many comment threads are open.
 
 `ag server statuses` lists every type, status, work and disposition in use on an ag server and what each would become; `--apply` changes them and records one commit. The docs keep their place in every list, since that commit does not count as a change of a doc. A value that plainly means a state of the doc goes to `status`, such as `review` to `awaiting_approval`. One that means a state of the work goes to `work`, such as `final` or `shipped` to `done`, and the doc is left with no status. The old text is kept under `_status:` either way, and any other value, such as `active`, moves there. The other two fields change as follows:
 
@@ -132,9 +134,35 @@ The project page opens on the open docs. It leaves out the finished ones, and ea
 
 To answer a question in your own words, type in **Write my own answer** and save. On multiple-choice questions, you can also select suggestions. With JavaScript off, select the custom choice before saving. Use **Optional note** for context. **Edit answer** lets you revise a saved response.
 
-`ag review <doc>` waits until the owner sends a round of comments in the web view. It pulls every 30 seconds and stops after 24 hours. `--poll` and `--timeout` change the two values, in seconds. When a round arrives, it prints the verdict, each comment and the next commands. An approval holds only for the text the owner approved: every line of the doc except its `status:` and `work:` lines counts. When the text changes after an approval, the approval no longer counts, and `ag review` waits for a new one. A page opened on older text cannot approve newer text: Send then asks the owner to reload.
+`ag review <doc>` waits until the owner sends a round of comments in the web view. It pulls every 30 seconds and stops after 24 hours. `--poll` and `--timeout` change the two values, in seconds. When a round arrives, it prints the verdict, each comment and the next commands. An approval holds only for the text the owner approved: every line of the doc except its `status:` and `work:` lines counts. When the text changes after an approval, the approval no longer counts, and `ag review` waits for a new one. A page opened on older text cannot approve newer text: the answer is refused, and the page asks the owner to reload.
 
-**Send to agents** on the doc's page sends the open comments and the answers that no round has carried yet. It decides nothing: the round has the verdict `feedback`, the `status:` line stays, and an approval keeps holding. `ag review` returns such a round on an approved doc too. Rounds wait in the order the owner sent them, so `--done` closes the one the agent read, and a round with more behind it says so in its note. Only a person sends a round: an agent's session is refused. **Send back with note** asks for changes, with the verdict `request_changes`.
+**Send to agents** on the doc's page sends the open comments and the answers that no round has carried yet. It decides nothing: the round has the verdict `feedback`, the `status:` line stays, and an approval keeps holding. `ag review` returns such a round on an approved doc too. Rounds wait in the order the owner sent them, so `--done` closes the one the agent read, and a round with more behind it says so in its note. Only a person sends a round: an agent's session is refused. **Send a note…** adds a line of your own to such a round.
+
+### Approve or send back
+
+An agent asks for approval with `ag docs ask <doc>`, or with the `request_doc_approval` tool. Each question is a card on the doc's page, above the text. The card shows:
+
+- the question, such as “Do you approve this plan?”
+- who asks, when and why
+- a link to each file that the question names, with a mark when the file changed after the agent asked
+
+**Approve** answers yes. **Send back…** needs a note that says what has to change. The agents get the answer from `ag review`, with the verdict `approve` or `request_changes` for the doc's text. An answer about another file comes as a `feedback` round that names the file, so it is never a yes on the plan. The round says what holds when the agent reads it: a yes that was withdrawn, or whose file changed, is not told as a yes. When a later answer replaced a part of an answer, the round names the files that the rest still decides on. An answer that a later one replaced before an agent read it comes first, marked as replaced, so its note is not lost.
+
+The top bar offers the same: **Approve plan** for one question, or **Approvals 3** with a link to each card. When the page does not show the file that the question is about, the button leads to the card. With no question, there is no Approve.
+
+The page of a file has the card too, below the file's name. It shows a Markdown file of up to 1 MiB in full, with its frontmatter. When a page cannot show all of a file, the card has no Approve. The same holds for an image whose bytes are not one whole image of its type.
+
+The **Approve** of an image waits until your browser drew the image. When the browser cannot draw it, the card says so and has no Approve. With scripts off, an image has no Approve.
+
+A page does not draw all of a Markdown source: comments, link definitions, the source of a diagram and some frontmatter fields stay out of sight. The card lists those lines with their numbers under **Not visible in the page**. A line stays off that list only when ag finds all its words in the text that the page draws. So the card can also list a line that hides nothing of interest, such as the key of a question block. After you answer a question block, its other choices are in a closed fold, and the card lists them. The address of an ordinary link is not listed. When ag cannot tell that all other text is drawn, it lists the whole source.
+
+When a question or a file changes while the page is open, its card loses Approve and asks you to reload the page.
+
+The **Files** panel marks each file that you decided on: approved, sent back, approval withdrawn, or approved and then edited. **Withdraw approval** on the page of a file takes your yes back for each file that it covered.
+
+A doc that links to another doc with an open question names it under **Also waits**.
+
+A doc with the status `awaiting_approval` and no question of an agent shows a card for its text. This covers a status that a person set, and docs from before the questions. [Approvals](approvals.md#approval-of-a-doc) has the rules for what a yes covers.
 
 A reply takes one of four statuses: `addressed`, `done`, `declined` or `open`.
 

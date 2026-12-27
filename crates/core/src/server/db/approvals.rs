@@ -53,7 +53,16 @@ pub enum ApprovalKind {
     // Only that person sees it or decides it, since the note is theirs
     // alone, and like a tag it waits for them however long it takes.
     Note,
+    // A yes on files of a doc: see `doc_requests`. It is answered on the
+    // doc's page, where the text shows, and waits like a tag.
+    Doc,
+    // A kind that a newer ag added. Nobody asks for it or decides it here.
+    #[serde(other)]
+    Other,
 }
+
+// The kinds that `ApprovalKind::is_lasting` names, for SQL.
+const LASTING: &str = "('tag', 'note', 'doc')";
 
 impl ApprovalKind {
     pub fn as_str(self) -> &'static str {
@@ -65,6 +74,8 @@ impl ApprovalKind {
             ApprovalKind::Room => "room",
             ApprovalKind::Tag => "tag",
             ApprovalKind::Note => "note",
+            ApprovalKind::Doc => "doc",
+            ApprovalKind::Other => "other",
         }
     }
 
@@ -77,8 +88,9 @@ impl ApprovalKind {
             "room" => Ok(ApprovalKind::Room),
             "tag" => Ok(ApprovalKind::Tag),
             "note" => Ok(ApprovalKind::Note),
+            "doc" => Ok(ApprovalKind::Doc),
             other => Err(Error::invalid(format!(
-                "{other:?} is not a kind of approval: use secret, merge, step, skill, room, tag or note"
+                "{other:?} is not a kind of approval: use secret, merge, step, skill, room, tag, note or doc"
             ))),
         }
     }
@@ -157,6 +169,8 @@ impl Approval {
                 Some(name) => format!("add the note {name}"),
                 None => format!("change the note {first}"),
             },
+            ApprovalKind::Doc => format!("approve the {first}"),
+            ApprovalKind::Other => first.to_string(),
         }
     }
 
@@ -169,7 +183,10 @@ impl Approval {
 
 impl ApprovalKind {
     pub fn is_lasting(self) -> bool {
-        matches!(self, ApprovalKind::Tag | ApprovalKind::Note)
+        matches!(
+            self,
+            ApprovalKind::Tag | ApprovalKind::Note | ApprovalKind::Doc
+        )
     }
 }
 
@@ -250,10 +267,12 @@ fn text(value: &str, what: &str, max: usize, may_be_empty: bool) -> Result<()> {
 
 const APPROVAL_SELECT: &str = "SELECT a.id, a.project, a.kind, a.subject, a.details,
     a.asked_by, p.name, a.session_id, a.state, a.created_at, a.expires_at,
-    a.decided_by, a.decided_at, a.note, a.used_at, s.ended_at
+    a.decided_by, a.decided_at, a.note, a.used_at, s.ended_at,
+    d.closed_why IS NOT NULL
     FROM approvals a
     JOIN people p ON p.id = a.person_id
-    JOIN sessions s ON s.id = a.session_id";
+    JOIN sessions s ON s.id = a.session_id
+    LEFT JOIN doc_requests d ON d.approval_id = a.id";
 
 // The state as of `at`: a stored pending or approved one lapses with time,
 // and with the end of the session that asked.
@@ -271,9 +290,11 @@ fn approval_row(row: &Row) -> rusqlite::Result<Approval> {
     let stored: String = row.get(8)?;
     let expires_at: i64 = row.get(10)?;
     let ended: Option<i64> = row.get(15)?;
-    let kind = ApprovalKind::parse(&row.get::<_, String>(2)?).unwrap_or(ApprovalKind::Step);
-    // A tag or note proposal waits for a person, however long, and
-    // outlives the sessions on it.
+    let kind = ApprovalKind::parse(&row.get::<_, String>(2)?).unwrap_or(ApprovalKind::Other);
+    // A doc question that was taken back or closed ended with no answer.
+    let closed: bool = row.get(16)?;
+    // A tag or note proposal and a doc request wait for a person, however
+    // long, and outlive the sessions on them.
     let lasting = kind.is_lasting();
     Ok(Approval {
         id: row.get(0)?,
@@ -284,12 +305,16 @@ fn approval_row(row: &Row) -> rusqlite::Result<Approval> {
         asked_by: row.get(5)?,
         person: row.get(6)?,
         session: row.get(7)?,
-        state: state_at(
-            &stored,
-            if lasting { i64::MAX } else { expires_at },
-            ended.is_some() && !lasting,
-            now(),
-        ),
+        state: if closed {
+            ApprovalState::Expired
+        } else {
+            state_at(
+                &stored,
+                if lasting { i64::MAX } else { expires_at },
+                ended.is_some() && !lasting,
+                now(),
+            )
+        },
         created_at: row.get(9)?,
         expires_at,
         decided_by: row.get(11)?,
@@ -324,6 +349,17 @@ impl Db {
             return Err(Error::invalid(
                 "a change to a note is proposed with the propose_note_revision or \
                  propose_note tool",
+            ));
+        }
+        if kind == ApprovalKind::Doc {
+            return Err(Error::invalid(
+                "approval of a doc is asked for with `ag docs ask` or the \
+                 request_doc_approval tool",
+            ));
+        }
+        if kind == ApprovalKind::Other {
+            return Err(Error::invalid(
+                "an approval needs a kind: secret, merge, step, skill or room",
             ));
         }
         text(&ask.subject, "subject", MAX_SUBJECT, false)?;
@@ -419,7 +455,7 @@ impl Db {
         // As `state_at` finds the state: a lapsed one is stored as open.
         let which = if open {
             format!(
-                "WHERE a.state IN ('pending', 'approved') AND (a.kind IN ('tag', 'note')
+                "WHERE a.state IN ('pending', 'approved') AND (a.kind IN {LASTING}
                  OR (s.ended_at IS NULL AND a.expires_at > {})) ORDER BY a.id DESC",
                 now()
             )
@@ -469,6 +505,12 @@ impl Db {
             return Err(Error::invalid(format!(
                 "approval {id} proposes a note's text, which `ag note accept` or \
                  `ag note decline` decides"
+            )));
+        }
+        if approval.kind == ApprovalKind::Doc {
+            return Err(Error::invalid(format!(
+                "approval {id} asks about the text of a doc: a person answers it on the page {}",
+                self.doc_request(id)?.page()
             )));
         }
         self.check_may_decide(by, &approval)?;
@@ -566,9 +608,24 @@ impl Db {
                 )))
             }
             ApprovalKind::Note => Ok(()),
-            ApprovalKind::Merge | ApprovalKind::Step => {
+            // A doc in the user scope belongs to no project, so the person
+            // whose agent asked answers for it.
+            ApprovalKind::Doc if self.doc_request(approval.id)?.user => {
+                if by.person_id == self.approval_person_id(approval.id)? {
+                    Ok(())
+                } else {
+                    Err(Error::permission(format!(
+                        "only {}, whose agent asked, approves this doc",
+                        approval.person
+                    )))
+                }
+            }
+            ApprovalKind::Merge | ApprovalKind::Step | ApprovalKind::Doc => {
                 self.check_access(by, &approval.project, Level::Write)
             }
+            ApprovalKind::Other => Err(Error::permission(
+                "this ag does not know what the question asks: update ag",
+            )),
         }
     }
 
@@ -599,14 +656,16 @@ impl Db {
         }
         let mut stmt = self
             .conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT a.id, a.project, a.kind, a.person_id = ?1,
                  EXISTS (SELECT 1 FROM tag_proposal_sessions t
-                         WHERE t.approval_id = a.id AND t.person_id = ?1)
+                         WHERE t.approval_id = a.id AND t.person_id = ?1),
+                 EXISTS (SELECT 1 FROM doc_requests d
+                         WHERE d.approval_id = a.id AND d.scope = 'user')
                  FROM approvals a JOIN sessions s ON s.id = a.session_id
-                 WHERE a.state = 'pending' AND (a.kind IN ('tag', 'note')
-                 OR (s.ended_at IS NULL AND a.expires_at > ?2)) ORDER BY a.id",
-            )
+                 WHERE a.state = 'pending' AND (a.kind IN {LASTING}
+                 OR (s.ended_at IS NULL AND a.expires_at > ?2)) ORDER BY a.id"
+            ))
             .map_err(sql)?;
         let rows = stmt
             .query_map(params![by.person_id, now()], |row| {
@@ -614,24 +673,29 @@ impl Db {
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, String>(1)?,
-                    kind.unwrap_or(ApprovalKind::Step),
+                    kind.unwrap_or(ApprovalKind::Other),
                     row.get::<_, bool>(3)?,
                     row.get::<_, bool>(4)?,
+                    row.get::<_, bool>(5)?,
                 ))
             })
             .map_err(sql)?;
         let mut found = Vec::new();
         for row in rows {
-            let (id, project, kind, own, proposed) = row.map_err(sql)?;
+            let (id, project, kind, own, proposed, user_doc) = row.map_err(sql)?;
             let decides = match kind {
                 ApprovalKind::Secret
                 | ApprovalKind::Skill
                 | ApprovalKind::Room
                 | ApprovalKind::Note => own,
                 ApprovalKind::Tag => proposed,
-                ApprovalKind::Merge | ApprovalKind::Step => reach.can(&project, Level::Write),
+                ApprovalKind::Doc if user_doc => own,
+                ApprovalKind::Merge | ApprovalKind::Step | ApprovalKind::Doc => {
+                    reach.can(&project, Level::Write)
+                }
+                ApprovalKind::Other => false,
             };
-            if decides && reach.reads(&project) {
+            if decides && reach.reads_queue(&project) {
                 found.push(id);
             }
         }
@@ -645,13 +709,13 @@ impl Db {
     pub fn lapsing_approvals(&self, reach: &Reach) -> Result<Vec<i64>> {
         let mut stmt = self
             .conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT a.id, a.project FROM approvals a
                  JOIN sessions s ON s.id = a.session_id
                  WHERE a.state IN ('pending', 'approved')
-                 AND a.kind NOT IN ('tag', 'note')
-                 AND s.ended_at IS NULL AND a.expires_at > ?1 ORDER BY a.id",
-            )
+                 AND a.kind NOT IN {LASTING}
+                 AND s.ended_at IS NULL AND a.expires_at > ?1 ORDER BY a.id"
+            ))
             .map_err(sql)?;
         let rows = stmt
             .query_map([now()], |row| {
@@ -670,7 +734,8 @@ impl Db {
 
     // Whether this actor sees this question at all. A note question shows
     // only to the person whose note it is, and to their agents, since the
-    // name, the reason and the text are theirs alone; every other kind
+    // name, the reason and the text are theirs alone. So does a question
+    // about a doc in the user scope, which is in no project. Every other kind
     // shows to whoever reads its project, which the caller checks.
     pub fn may_see_approval(&self, by: &Actor, approval: &Approval) -> bool {
         self.sees_approval(by, approval).unwrap_or(false)
@@ -678,8 +743,12 @@ impl Db {
 
     // The same, with a database that cannot answer told apart from a no.
     pub fn sees_approval(&self, by: &Actor, approval: &Approval) -> Result<bool> {
-        Ok(approval.kind != ApprovalKind::Note
-            || self.approval_person_id(approval.id)? == by.person_id)
+        let private = match approval.kind {
+            ApprovalKind::Note => true,
+            ApprovalKind::Doc => self.doc_request(approval.id)?.user,
+            _ => false,
+        };
+        Ok(!private || self.approval_person_id(approval.id)? == by.person_id)
     }
 
     pub(super) fn approval_person_id(&self, id: i64) -> Result<i64> {
@@ -696,6 +765,11 @@ impl Db {
         if by.session_id() != Some(approval.session.as_str()) {
             return Err(Error::permission(format!(
                 "approval {id} belongs to another session"
+            )));
+        }
+        if approval.kind == ApprovalKind::Doc {
+            return Err(Error::invalid(format!(
+                "approval {id} asks about a doc: `ag approvals show {id}` says whether its yes holds"
             )));
         }
         if approval.state != ApprovalState::Approved {
@@ -728,7 +802,7 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::db::NewSession;
+    use crate::server::db::{NewDocRequest, NewSession};
 
     fn person(db: &Db, name: &str) -> Actor {
         db.add_person(name).unwrap();
@@ -998,12 +1072,23 @@ mod tests {
                     .unwrap();
                 db.propose_note(by, project, &format!("{tag}-{project}"), None, "x", "why")
                     .unwrap();
+                for scope in [Some(project), None] {
+                    let ask = NewDocRequest {
+                        doc: format!("{tag}-{project}"),
+                        label: "plan".into(),
+                        files: vec![("index.md".into(), "hash".into())],
+                        ..Default::default()
+                    };
+                    let asked = db.ask_doc_request(by, scope, &ask);
+                    let writes = db.reach(by).unwrap().can(project, Level::Write);
+                    assert_eq!(asked.is_ok(), scope.is_none() || writes);
+                }
             }
         };
         let change = |by: &Actor, set: &str| {
             let sql = format!("UPDATE approvals SET {set} WHERE session_id = ?1");
             let changed = db.conn.execute(&sql, [by.session_id().unwrap()]).unwrap();
-            assert_eq!(changed, 14, "{set}");
+            assert_eq!(changed, 18, "{set}");
         };
         let agents = ["open", "lapsed", "approved", "ended"].map(|name| {
             let by = agent(&db, &ana);
@@ -1026,7 +1111,7 @@ mod tests {
                 .approvals(None, ApprovalFilter::Open)
                 .unwrap()
                 .iter()
-                .filter(|a| reach.reads(&a.project))
+                .filter(|a| reach.reads_queue(&a.project))
                 .filter(|a| db.sees_approval(by, a).unwrap())
                 .filter(|a| db.decides_approval(by, a).unwrap())
                 .map(|a| a.id)
@@ -1039,9 +1124,10 @@ mod tests {
             assert_eq!(found, offered(by), "{by}");
             found.len()
         });
-        // Ana's own 14, the tags and notes of two agents that are gone, and a
-        // merge and a step of Bo in each project.
-        assert_eq!(counts, [26, 5, 8, 9]);
+        // Ana's own 18, the tags, notes and docs of two agents that are gone, a
+        // merge and a step of Bo in each project, and Bo's doc in one. Their own
+        // docs are in no project, so Bo still answers for both.
+        assert_eq!(counts, [39, 9, 15, 15]);
         let by = &agents[0];
         assert!(offered(by).is_empty());
         assert!(

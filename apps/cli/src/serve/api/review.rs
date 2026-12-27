@@ -6,12 +6,13 @@ use crate::serve::{App, Shared, Viewer};
 use ag_core::comments::{self, QuestionAnswer, Round, Thread};
 use ag_core::docs::{self, Scope};
 use ag_core::provenance;
+use ag_core::remote::{DocAsk, Requests};
 use ag_core::review::{self, Outcome};
 use ag_core::server::Actor;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,7 @@ pub(super) fn mount(router: Router<Arc<App>>, doc: &str) -> Router<Arc<App>> {
     router
         .route(&format!("{doc}/comments"), get(list).post(add))
         .route(&format!("{doc}/comments/{{id}}/replies"), post(reply))
+        .route(&format!("{doc}/requests"), post(ask))
         .route(&format!("{doc}/review"), get(wait))
         .route(&format!("{doc}/review/done"), post(done))
         .route(&format!("{doc}/handoff"), post(handoff))
@@ -236,17 +238,49 @@ pub(super) enum Review {
     Waiting,
 }
 
+// A look for a round, with every approval request of the doc: a round names
+// one decision, and a later one may have come before the agent looked.
+#[derive(Serialize)]
+pub(super) struct Reviewed {
+    #[serde(flatten)]
+    review: Review,
+    requests: Requests,
+}
+
+async fn ask(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path(parts): Parts,
+    Json(input): Json<DocAsk>,
+) -> Response {
+    let actor = match writer(viewer, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let target = Target::of(&parts);
+    blocking(move || {
+        let project = target.project.as_deref();
+        match super::doc_requests::ask(&app, &actor, project, &target.doc, &input) {
+            Ok(request) => (StatusCode::CREATED, Json(request)).into_response(),
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
+}
+
 async fn wait(
     State(app): Shared,
     viewer: Viewer,
     Path(parts): Parts,
     Query(query): Query<WaitQuery>,
 ) -> Response {
-    if let Err(response) = reader(viewer) {
-        return response;
-    }
+    let actor = match reader(viewer) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
     let target = Arc::new(Target::of(&parts));
-    match wait_for(app.clone(), target, query.wait).await {
+    match wait_for(app.clone(), actor, target, query.wait).await {
         Ok(review) => Json(review).into_response(),
         Err(e) => failed(&app, &e),
     }
@@ -256,17 +290,22 @@ async fn wait(
 // minute.
 pub(super) async fn wait_for(
     app: Arc<App>,
+    actor: Actor,
     target: Arc<Target>,
     wait: u64,
-) -> ag_core::Result<Review> {
+) -> ag_core::Result<Reviewed> {
     let until = Instant::now() + Duration::from_secs(wait.min(MAX_WAIT));
     let mut woken = app.server.changed.subscribe();
     loop {
-        let (work, look) = (app.clone(), target.clone());
-        let checked =
-            tokio::task::spawn_blocking(move || review::check(&work.home, look.scope(), &look.doc))
-                .await
-                .map_err(|e| ag_core::Error::new(e.to_string()))??;
+        let (work, look, by) = (app.clone(), target.clone(), actor.clone());
+        let (checked, requests) = tokio::task::spawn_blocking(move || {
+            let checked = review::check(&work.home, look.scope(), &look.doc)?;
+            let requests =
+                super::doc_requests::of_doc(&work, &by, look.project.as_deref(), &look.doc)?;
+            Ok::<_, ag_core::Error>((checked, requests))
+        })
+        .await
+        .map_err(|e| ag_core::Error::new(e.to_string()))??;
         let review = match checked {
             Some(Outcome::Round {
                 round,
@@ -279,12 +318,13 @@ pub(super) async fn wait_for(
                 questions,
                 warnings,
             },
-            Some(Outcome::Ended(status)) => Review::Ended { status },
-            None => Review::Waiting,
+            // A question about another file outlives the decision on the text.
+            Some(Outcome::Ended(status)) if !requests.open => Review::Ended { status },
+            Some(Outcome::Ended(_)) | None => Review::Waiting,
         };
         let now = Instant::now();
         if !matches!(review, Review::Waiting) || now >= until {
-            return Ok(review);
+            return Ok(Reviewed { review, requests });
         }
         let _ = tokio::time::timeout(RECHECK.min(until - now), woken.changed()).await;
     }
@@ -342,9 +382,23 @@ async fn handoff(
         Err(response) => return response,
     };
     let target = Target::of(&parts);
-    blocking(move || match record_handoff(&app, actor, &target, input) {
-        Ok(recorded) => Json(recorded).into_response(),
-        Err(e) => failed(&app, &e),
+    let client = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let asks = ag_core::remote::reads_doc_approvals(client);
+    blocking(move || {
+        let viewer = Viewer(Some(actor.clone()));
+        match record_handoff(&app, actor, &target, input) {
+            Ok(recorded) => {
+                if !asks {
+                    let project = target.project.as_deref();
+                    super::doc_requests::ask_by_wait(&app, &viewer, project, &target.doc);
+                }
+                Json(recorded).into_response()
+            }
+            Err(e) => failed(&app, &e),
+        }
     })
     .await
 }

@@ -15,11 +15,12 @@
 use crate::agent::Detected;
 use crate::comments::{QuestionAnswer, Round, Thread};
 use crate::memory::files;
+use crate::review::RequestNow;
 use crate::server::db::{
     Approval, Claimed, Feedback, NewApproval, NewFeedback, NewRun, NewRunner, Place, Run, RunEnd,
     RunLog, Runner, Task, TaskStep,
 };
-use crate::{Error, Home, Result};
+use crate::{Error, ErrorKind, Home, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -45,6 +46,19 @@ pub use notes::{
 };
 pub use tags::{DocTagged, TagRenamed};
 pub use vault::{Rotated, Stale};
+
+// The second part says that this client reads every kind of approval. The
+// server leaves the questions about docs out of a list for an `ag` that does
+// not say so: one unknown kind makes its whole list fail.
+const READS_APPROVALS: &str = "approvals/2";
+
+pub fn user_agent() -> String {
+    format!("ag/{} {READS_APPROVALS}", env!("CARGO_PKG_VERSION"))
+}
+
+pub fn reads_doc_approvals(user_agent: &str) -> bool {
+    !user_agent.starts_with("ag/") || user_agent.split(' ').any(|part| part == READS_APPROVALS)
+}
 
 pub const HOME_ENV: &str = "AG_CLIENT_HOME";
 pub const URL_ENV: &str = "AG_SERVER_URL";
@@ -299,7 +313,7 @@ impl Remote {
                 .http_status_as_error(false)
                 .timeout_connect(Some(Duration::from_secs(15)))
                 .timeout_global(Some(Duration::from_secs(120)))
-                .user_agent(format!("ag/{}", env!("CARGO_PKG_VERSION")))
+                .user_agent(user_agent())
                 .build()
                 .new_agent(),
             deadline: None,
@@ -859,7 +873,7 @@ impl Remote {
     }
 
     // One look for a round, which the server holds open for up to `wait`.
-    pub fn review(&self, project: Option<&str>, doc: &str, wait: Duration) -> Result<Review> {
+    pub fn review(&self, project: Option<&str>, doc: &str, wait: Duration) -> Result<Reviewed> {
         let path = format!("{}/review?wait={}", doc_path(project, doc)?, wait.as_secs());
         self.get(&path)
     }
@@ -1161,6 +1175,27 @@ impl Remote {
         )
     }
 
+    // This shell's agent session asks a person to approve files of a doc.
+    pub fn ask_doc_request(
+        &self,
+        project: Option<&str>,
+        doc: &str,
+        ask: &DocAsk,
+    ) -> Result<RequestNow> {
+        self.send(
+            "POST",
+            &format!("{}/requests", doc_path(project, doc)?),
+            ask,
+        )
+        .map_err(|e| too_old(e, "approval requests"))
+    }
+
+    // The request on a doc that an approval holds, and whether its yes counts.
+    pub fn doc_request(&self, project: &str, id: i64) -> Result<RequestNow> {
+        self.get(&format!("{}/request", approval_path(project, id)?))
+            .map_err(|e| too_old(e, "approval requests"))
+    }
+
     pub fn approvals(&self, project: Option<&str>, state: &str) -> Result<Vec<Approval>> {
         let state = encode(state);
         match project {
@@ -1183,13 +1218,15 @@ impl Remote {
 
     // Reads a question, waiting up to `wait` seconds while it is pending.
     pub fn approval(&self, project: &str, id: i64, wait: u64) -> Result<Approval> {
-        self.get(&format!(
-            "{}/approvals/{id}?wait={wait}",
-            scope_path(Some(project))?
-        ))
+        self.get(&format!("{}?wait={wait}", approval_path(project, id)?))
     }
 
-    // approve, deny or use; or always, for a question to open a room: a yes
+    // A question by its number alone, for one that no list has.
+    pub fn approval_by_number(&self, id: i64) -> Result<Approval> {
+        self.get(&format!("/approvals/{id}"))
+    }
+
+    // approve, deny, use or withdraw; or always, for a question to open a room: a yes
     // that also lets the agent open rooms from now on.
     pub fn approval_action(
         &self,
@@ -1200,9 +1237,10 @@ impl Remote {
     ) -> Result<Approval> {
         self.send(
             "POST",
-            &format!("{}/approvals/{id}/{action}", scope_path(Some(project))?),
+            &format!("{}/{action}", approval_path(project, id)?),
             &serde_json::json!({"note": note}),
         )
+        .map_err(|e| no_such_action(e, action, &self.url))
     }
 
     // Sends feedback on ag itself, from this CLI.
@@ -1338,7 +1376,7 @@ impl Remote {
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(3)))
             .timeout_global(Some(Duration::from_secs(5)))
-            .user_agent(format!("ag/{}", env!("CARGO_PKG_VERSION")))
+            .user_agent(user_agent())
             .build()
             .new_agent();
         self
@@ -1569,6 +1607,30 @@ fn answer_error(status: u16, text: &str, url: &str) -> Error {
     }
 }
 
+// A server that has no such route answers 404 with no reason, unlike one that
+// does not find the thing.
+fn too_old(e: Error, for_what: &str) -> Error {
+    match e.to_string().strip_suffix(" answered 404") {
+        Some(server) if e.kind() == ErrorKind::NotFound => Error::invalid(format!(
+            "{server} is too old for {for_what}: update the server first"
+        )),
+        _ => e,
+    }
+}
+
+// A server from before doc requests knows the route and not `withdraw`.
+fn no_such_action(e: Error, action: &str, url: &str) -> Error {
+    if e.kind() == ErrorKind::NotFound
+        && e.to_string()
+            .starts_with(&format!("no approval action {action}"))
+    {
+        return Error::invalid(format!(
+            "the ag server at {url} is too old for `ag approvals {action}`: update the server first"
+        ));
+    }
+    e
+}
+
 fn doc_path(project: Option<&str>, doc: &str) -> Result<String> {
     crate::docs::check_part(doc)?;
     Ok(match project {
@@ -1633,6 +1695,12 @@ fn scope_path(project: Option<&str>) -> Result<String> {
         }
         None => "/u".to_string(),
     })
+}
+
+// A question about a doc in the user scope names no project.
+fn approval_path(project: &str, id: i64) -> Result<String> {
+    let scope = scope_path(Some(project).filter(|p| !p.is_empty()))?;
+    Ok(format!("{scope}/approvals/{id}"))
 }
 
 // A memory file's parts are plain names, so its path needs no escaping.
@@ -1811,6 +1879,35 @@ pub struct Comments {
     pub unreadable: Vec<String>,
 }
 
+// What to ask approval for: files of a doc, its own text when none is named.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct DocAsk {
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub why: String,
+}
+
+// A look for a round, with the approval requests of the doc.
+#[derive(Debug, Deserialize)]
+pub struct Reviewed {
+    #[serde(flatten)]
+    pub review: Review,
+    // None from a server that has no requests yet.
+    #[serde(default)]
+    pub requests: Option<Requests>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Requests {
+    // Whether the doc's page asks for an approval now.
+    pub open: bool,
+    // Every request of the doc, the oldest first.
+    pub all: Vec<RequestNow>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum Review {
@@ -1873,6 +1970,40 @@ mod tests {
         }
         assert!(Error::unreachable("down").is_transient());
         assert!(!Error::new("broken").is_transient());
+    }
+
+    #[test]
+    fn a_server_with_no_such_route_is_too_old_and_a_doc_that_is_not_there_is_not() {
+        let url = "https://ag.example.org";
+        let e = too_old(answer_error(404, "", url), "approval requests");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "the ag server at {url} is too old for approval requests: update the server first"
+            )
+        );
+        for (status, text) in [(404, "{\"error\":\"demo has no doc plan\"}"), (502, "")] {
+            let said = answer_error(status, text, url).to_string();
+            let e = too_old(answer_error(status, text, url), "approval requests");
+            assert_eq!(e.to_string(), said);
+        }
+    }
+
+    #[test]
+    fn a_server_that_cannot_take_a_question_back_is_too_old() {
+        let url = "https://ag.example.org";
+        let answered = |text| {
+            let e = answer_error(404, &serde_json::json!({"error": text}).to_string(), url);
+            no_such_action(e, "withdraw", url).to_string()
+        };
+        assert_eq!(
+            answered("no approval action withdraw: use approve, always, deny, use"),
+            format!(
+                "the ag server at {url} is too old for `ag approvals withdraw`: update the server first"
+            )
+        );
+        let missing = "no approval 4 in the project demo";
+        assert_eq!(answered(missing), missing);
     }
 
     #[test]

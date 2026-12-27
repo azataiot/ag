@@ -692,6 +692,7 @@ mod tests {
             "true; /usr/local/bin/ag approvals approve --note ok 4"
         ));
         assert!(!answers_approval("ag approvals wait 4"));
+        assert!(!answers_approval("ag approvals withdraw 4"));
         assert!(!answers_approval("ag approvals list"));
         assert!(!answers_approval("echo ag approvals approve"));
     }

@@ -118,6 +118,26 @@ fn lang_token(info: &str) -> &str {
     info.split_whitespace().next().unwrap_or("").trim()
 }
 
+// The words of a fence after its language.
+fn metadata(info: &str) -> Vec<String> {
+    shlex::split(
+        info.trim_start()
+            .strip_prefix(lang_token(info))
+            .unwrap_or(""),
+    )
+    .unwrap_or_default()
+}
+
+fn is_patch(lang: &str, metadata: &[String]) -> bool {
+    lang.eq_ignore_ascii_case("diff") && metadata.iter().any(|word| word == "viewer=pierre")
+}
+
+/// Whether a script of the page draws the block, in place of its code.
+pub fn is_drawn(info: &str) -> bool {
+    let lang = lang_token(info);
+    lang.eq_ignore_ascii_case("mermaid") || is_patch(lang, &metadata(info))
+}
+
 pub fn render_code_block(info: &str, code: &str) -> String {
     let lang = lang_token(info);
     let mut out = String::new();
@@ -139,9 +159,8 @@ pub fn render_code_block(info: &str, code: &str) -> String {
         out.push_str(&escaped_lang);
         out.push('"');
     }
-    let metadata =
-        shlex::split(info.trim_start().strip_prefix(lang).unwrap_or("")).unwrap_or_default();
-    if lang.eq_ignore_ascii_case("diff") && metadata.iter().any(|word| word == "viewer=pierre") {
+    let metadata = metadata(info);
+    if is_patch(lang, &metadata) {
         out.push_str(" data-pierre-patch");
     }
     out.push_str("><div class=\"code-head\">");

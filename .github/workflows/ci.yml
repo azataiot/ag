@@ -108,6 +108,10 @@ jobs:
           grep -q '1 passed;' "$log"
           cargo test -p ag-cli --test look -- --ignored --exact the_page_says_when_it_is_cut_off_and_the_sidebar_comes_back_in_a_browser | tee "$log"
           grep -q '1 passed;' "$log"
+          AG_SCREENSHOTS="$RUNNER_TEMP/screenshots" cargo test -p ag-cli --test doc_requests -- --ignored --exact a_page_with_old_text_approves_nothing_and_keeps_a_half_written_note_in_a_browser | tee "$log"
+          grep -q '1 passed;' "$log"
+          AG_SCREENSHOTS="$RUNNER_TEMP/screenshots" cargo test -p ag-cli --test doc_requests -- --ignored --exact a_picture_that_the_browser_does_not_draw_has_no_approve_in_a_browser | tee "$log"
+          grep -q '1 passed;' "$log"
       - name: Keep the layout screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

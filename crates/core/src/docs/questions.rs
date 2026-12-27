@@ -34,6 +34,10 @@ pub(super) fn question_token(index: usize) -> String {
 #[derive(Default)]
 pub struct ParsedQuestions {
     pub(super) markdown: String,
+    // The line of the source that each line of `markdown` comes from, empty
+    // when they are the same, and the lines of each block.
+    pub(super) origin: Vec<usize>,
+    pub(super) spans: Vec<std::ops::Range<usize>>,
     pub blocks: Vec<QuestionBlock>,
     pub errors: Vec<String>,
 }
@@ -67,6 +71,8 @@ pub(super) fn extract_questions(body: &str, line_offset: usize) -> ParsedQuestio
     }
     let mut errors = Vec::new();
     let mut out = Vec::new();
+    let mut origin = Vec::new();
+    let mut spans = Vec::new();
     let mut questions = Vec::new();
     let mut seen_keys = std::collections::HashMap::new();
     let lines: Vec<&str> = body.lines().collect();
@@ -77,6 +83,7 @@ pub(super) fn extract_questions(body: &str, line_offset: usize) -> ParsedQuestio
         let trimmed = line.trim();
         if code_lines[i] {
             out.push(line.to_string());
+            origin.push(i);
             i += 1;
             continue;
         }
@@ -104,6 +111,8 @@ pub(super) fn extract_questions(body: &str, line_offset: usize) -> ParsedQuestio
                     out.push(String::new());
                     out.push(format!("{indent}{}", question_token(idx)));
                     out.push(String::new());
+                    origin.extend([i; 3]);
+                    spans.push(i..end + 1);
                     i = end + 1;
                     continue;
                 }
@@ -118,11 +127,14 @@ pub(super) fn extract_questions(body: &str, line_offset: usize) -> ParsedQuestio
             }
         }
         out.push(line.to_string());
+        origin.push(i);
         i += 1;
     }
 
     ParsedQuestions {
         markdown: out.join("\n"),
+        origin,
+        spans,
         blocks: questions,
         errors,
     }
@@ -297,113 +309,9 @@ pub fn render_questions_into_html(
     answers: &[crate::comments::QuestionAnswer],
     action_url: &str,
 ) -> String {
-    use pulldown_cmark_escape::escape_html;
     let mut out = html.to_string();
-    for (idx, q) in questions.iter().enumerate() {
-        let answer = answers.iter().find(|a| a.question == q.key);
-        let mut card = String::new();
-        card.push_str("<form class=\"q-card");
-        if answer.is_some() {
-            card.push_str(" is-answered");
-        }
-        card.push_str("\" tabindex=\"-1\" id=\"a3t_question-");
-        card.push_str(&q.key);
-        card.push_str("\" method=\"post\" action=\"");
-        let _ = escape_html(&mut card, action_url);
-        card.push_str("\" data-question=\"");
-        let _ = escape_html(&mut card, &q.key);
-        card.push_str("\"><input type=\"hidden\" name=\"question\" value=\"");
-        let _ = escape_html(&mut card, &q.key);
-        card.push_str("\"><div class=\"q-head\"><span class=\"q-eyebrow\">");
-        card.push_str(&format!("Question {} of {}", idx + 1, questions.len()));
-        card.push_str("</span></div>");
-        if let Some(a) = answer {
-            card.push_str("<details><summary dir=\"auto\"><strong>");
-            let _ = escape_html(&mut card, &q.prompt);
-            card.push_str("</strong> &middot; ");
-            let _ = escape_html(&mut card, &a.choices.join(", "));
-            if !a.note.is_empty() {
-                card.push(' ');
-                let _ = escape_html(&mut card, &a.note);
-            }
-            card.push_str(" <span class=\"q-edit\">Edit answer</span></summary>");
-        }
-        card.push_str("<fieldset><legend class=\"q-prompt\" dir=\"auto\">");
-        let _ = escape_html(&mut card, &q.prompt);
-        card.push_str("</legend>");
-        if !q.options.is_empty() {
-            let input_type = if q.multi { "checkbox" } else { "radio" };
-            card.push_str("<div class=\"q-options\">");
-            for opt in &q.options {
-                let checked = answer.is_some_and(|a| a.listed_choices().contains(&opt.label));
-                card.push_str("<label class=\"q-opt\"><input type=\"");
-                card.push_str(input_type);
-                card.push_str("\" name=\"choices\" value=\"");
-                let _ = escape_html(&mut card, &opt.label);
-                card.push('"');
-                if q.typed && !q.multi {
-                    card.push_str(" required");
-                }
-                if checked {
-                    card.push_str(" checked");
-                }
-                card.push_str("><span class=\"q-opt-label\" dir=\"auto\">");
-                let _ = escape_html(&mut card, &opt.label);
-                card.push_str("</span>");
-                if opt.recommended {
-                    card.push_str("<span class=\"q-rec\">Recommended</span>");
-                }
-                card.push_str("</label>");
-            }
-            let custom = answer.and_then(|a| a.custom_choice.as_deref());
-            card.push_str("<div class=\"q-opt q-custom\"><label><input type=\"");
-            card.push_str(input_type);
-            card.push_str("\" name=\"choices\" value=\"\"");
-            if custom.is_some() {
-                card.push_str(" checked");
-            }
-            card.push_str("><span id=\"a3t_custom-label-");
-            card.push_str(&q.key);
-            card.push_str("\">Write my own answer</span></label><input class=\"q-custom-text\" type=\"text\" dir=\"auto\" name=\"custom_choice\" aria-labelledby=\"a3t_custom-label-");
-            card.push_str(&q.key);
-            card.push_str("\" value=\"");
-            let _ = escape_html(&mut card, custom.unwrap_or_default());
-            card.push_str("\"></div>");
-            card.push_str("</div>");
-        }
-        card.push_str("<div class=\"q-foot\"><input class=\"q-note\" type=\"text\" dir=\"auto\" aria-label=\"Optional note\" name=\"note\" placeholder=\"");
-        card.push_str(if !q.options.is_empty() {
-            "Optional note"
-        } else {
-            "Optional note or custom choice"
-        });
-        card.push_str("\" value=\"");
-        if let Some(a) = answer {
-            let _ = escape_html(&mut card, &a.note);
-        }
-        card.push_str("\">");
-        let next = next_question(questions, answers, Some(&q.key)).filter(|next| next.key != q.key);
-        if answer.is_none()
-            && let Some(next) = next
-        {
-            card.push_str("<a class=\"q-skip\" href=\"#a3t_question-");
-            card.push_str(&next.key);
-            card.push_str("\">Skip for now</a>");
-        }
-        card.push_str("<button type=\"submit\" class=\"q-save\">");
-        card.push_str(if answer.is_some() {
-            "Update answer"
-        } else if next.is_some() {
-            "Save and next"
-        } else {
-            "Save and finish"
-        });
-        card.push_str("</button></div><p class=\"q-status\" role=\"status\"></p></fieldset>");
-        if answer.is_some() {
-            card.push_str("</details>");
-        }
-        card.push_str("</form>");
-
+    for idx in 0..questions.len() {
+        let card = question_card(idx, questions, answers, action_url);
         let dir_token = format!("<p dir=\"auto\">{}</p>", question_token(idx));
         if out.contains(&dir_token) {
             out = out.replacen(&dir_token, &card, 1);
@@ -413,4 +321,123 @@ pub fn render_questions_into_html(
         }
     }
     out
+}
+
+pub(super) fn question_card(
+    idx: usize,
+    questions: &[QuestionBlock],
+    answers: &[crate::comments::QuestionAnswer],
+    action_url: &str,
+) -> String {
+    use pulldown_cmark_escape::escape_html;
+    let q = &questions[idx];
+    let answer = answers.iter().find(|a| a.question == q.key);
+    let mut card = String::new();
+    card.push_str("<form class=\"q-card");
+    if answer.is_some() {
+        card.push_str(" is-answered");
+    }
+    card.push_str("\" tabindex=\"-1\" id=\"a3t_question-");
+    card.push_str(&q.key);
+    card.push_str("\" method=\"post\" action=\"");
+    let _ = escape_html(&mut card, action_url);
+    card.push_str("\" data-question=\"");
+    let _ = escape_html(&mut card, &q.key);
+    card.push_str("\"><input type=\"hidden\" name=\"question\" value=\"");
+    let _ = escape_html(&mut card, &q.key);
+    card.push_str("\"><div class=\"q-head\"><span class=\"q-eyebrow\">");
+    card.push_str(&format!("Question {} of {}", idx + 1, questions.len()));
+    card.push_str("</span></div>");
+    if let Some(a) = answer {
+        card.push_str("<details><summary dir=\"auto\"><strong>");
+        let _ = escape_html(&mut card, &q.prompt);
+        card.push_str("</strong> &middot; ");
+        for (at, choice) in a.choices.iter().enumerate() {
+            card.push_str(if at == 0 { "<span>" } else { ", <span>" });
+            let _ = escape_html(&mut card, choice);
+            card.push_str("</span>");
+        }
+        if !a.note.is_empty() {
+            card.push(' ');
+            let _ = escape_html(&mut card, &a.note);
+        }
+        card.push_str(" <span class=\"q-edit\">Edit answer</span></summary>");
+    }
+    card.push_str("<fieldset><legend class=\"q-prompt\" dir=\"auto\">");
+    let _ = escape_html(&mut card, &q.prompt);
+    card.push_str("</legend>");
+    if !q.options.is_empty() {
+        let input_type = if q.multi { "checkbox" } else { "radio" };
+        card.push_str("<div class=\"q-options\">");
+        for opt in &q.options {
+            let checked = answer.is_some_and(|a| a.listed_choices().contains(&opt.label));
+            card.push_str("<label class=\"q-opt\"><input type=\"");
+            card.push_str(input_type);
+            card.push_str("\" name=\"choices\" value=\"");
+            let _ = escape_html(&mut card, &opt.label);
+            card.push('"');
+            if q.typed && !q.multi {
+                card.push_str(" required");
+            }
+            if checked {
+                card.push_str(" checked");
+            }
+            card.push_str("><span class=\"q-opt-label\" dir=\"auto\">");
+            let _ = escape_html(&mut card, &opt.label);
+            card.push_str("</span>");
+            if opt.recommended {
+                card.push_str("<span class=\"q-rec\">Recommended</span>");
+            }
+            card.push_str("</label>");
+        }
+        let custom = answer.and_then(|a| a.custom_choice.as_deref());
+        card.push_str("<div class=\"q-opt q-custom\"><label><input type=\"");
+        card.push_str(input_type);
+        card.push_str("\" name=\"choices\" value=\"\"");
+        if custom.is_some() {
+            card.push_str(" checked");
+        }
+        card.push_str("><span id=\"a3t_custom-label-");
+        card.push_str(&q.key);
+        card.push_str("\">Write my own answer</span></label><input class=\"q-custom-text\" type=\"text\" dir=\"auto\" name=\"custom_choice\" aria-labelledby=\"a3t_custom-label-");
+        card.push_str(&q.key);
+        card.push_str("\" value=\"");
+        let _ = escape_html(&mut card, custom.unwrap_or_default());
+        card.push_str("\"></div>");
+        card.push_str("</div>");
+    }
+    card.push_str("<div class=\"q-foot\"><input class=\"q-note\" type=\"text\" dir=\"auto\" aria-label=\"Optional note\" name=\"note\" placeholder=\"");
+    card.push_str(if !q.options.is_empty() {
+        "Optional note"
+    } else {
+        "Optional note or custom choice"
+    });
+    card.push_str("\" value=\"");
+    if let Some(a) = answer {
+        let _ = escape_html(&mut card, &a.note);
+    }
+    card.push_str("\">");
+    let next = next_question(questions, answers, Some(&q.key)).filter(|next| next.key != q.key);
+    if answer.is_none()
+        && let Some(next) = next
+    {
+        card.push_str("<a class=\"q-skip\" href=\"#a3t_question-");
+        card.push_str(&next.key);
+        card.push_str("\">Skip for now</a>");
+    }
+    card.push_str("<button type=\"submit\" class=\"q-save\">");
+    card.push_str(if answer.is_some() {
+        "Update answer"
+    } else if next.is_some() {
+        "Save and next"
+    } else {
+        "Save and finish"
+    });
+    card.push_str("</button></div><p class=\"q-status\" role=\"status\"></p></fieldset>");
+    if answer.is_some() {
+        card.push_str("</details>");
+    }
+    card.push_str("</form>");
+
+    card
 }

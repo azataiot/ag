@@ -105,7 +105,8 @@ if (doc) {
             (knownBlob && d.blob && d.blob !== knownBlob) ||
             d.round_count !== knownRounds ||
             d.open !== knownOpen ||
-            Boolean(d.sent) !== knownSent
+            Boolean(d.sent) !== knownSent ||
+            d.asks !== (doc.dataset.asks || "")
           ) {
             revBanner.hidden = false;
           }

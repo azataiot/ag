@@ -4,7 +4,7 @@
 use crate::agents_cmd::MemoryAction;
 use crate::docs_cmd::{
     self, CommentAction, DocsAction, ReviewRequest, comment_lines, doc_project, ended_lines, flag,
-    read_input, round_lines, timed_out_lines, written_line,
+    read_input, request_lines, round_lines, timed_out_lines, written_line,
 };
 use ag_core::docs::Field;
 use ag_core::remote::{self, Config, Remote, Review};
@@ -289,13 +289,28 @@ pub fn review(remote: &Remote, cwd: &Path, req: ReviewRequest) -> Result<Vec<Str
     let poll = Duration::from_secs(req.poll.max(1));
     // The first look comes before the timeout is read, so a wait of 0 still
     // says whether the doc is there and what state it is in.
+    let mut told = false;
     loop {
         let left = timeout.saturating_sub(start.elapsed());
         // The server holds each look open for a while, so a wait costs one
         // request every LONG_POLL seconds rather than one a poll; a look
         // ends before a proxy in front of the server would give up on it.
         let window = Duration::from_secs(ag_core::remote::LONG_POLL);
-        match remote.review(project.as_deref(), &doc, left.min(window)) {
+        let mut requests = None;
+        let looked = remote
+            .review(project.as_deref(), &doc, left.min(window))
+            .map(|looked| {
+                requests = looked.requests;
+                looked.review
+            });
+        let with_requests = |mut lines: Vec<String>| {
+            lines.extend(request_lines(requests.as_ref()));
+            if requests.as_ref().is_some_and(|r| !r.open) {
+                lines.push(docs_cmd::no_request_line(&flag, &doc));
+            }
+            Ok(lines)
+        };
+        match looked {
             Ok(Review::Round {
                 round,
                 threads,
@@ -305,10 +320,20 @@ pub fn review(remote: &Remote, cwd: &Path, req: ReviewRequest) -> Result<Vec<Str
                 for warning in &warnings {
                     eprintln!("ag: cannot read {warning}");
                 }
-                return Ok(round_lines(&flag, &doc, &round, &threads, &questions));
+                return with_requests(round_lines(&flag, &doc, &round, &threads, &questions));
             }
-            Ok(Review::Ended { status }) => return Ok(ended_lines(&doc, &status)),
-            Ok(Review::Waiting) => {}
+            Ok(Review::Ended { status }) => {
+                // Nobody waits on it any more, so it needs no question.
+                let mut lines = ended_lines(&doc, &status);
+                lines.extend(request_lines(requests.as_ref()));
+                return Ok(lines);
+            }
+            Ok(Review::Waiting) => {
+                if !told && requests.as_ref().is_some_and(|r| !r.open) {
+                    eprintln!("ag: {}", docs_cmd::no_request_line(&flag, &doc));
+                    told = true;
+                }
+            }
             // A server that is down for a moment is waited out, as a
             // failed sync is.
             Err(e) if e.kind() == ag_core::ErrorKind::Other => {
@@ -318,7 +343,7 @@ pub fn review(remote: &Remote, cwd: &Path, req: ReviewRequest) -> Result<Vec<Str
             Err(e) => return Err(missing(e)),
         }
         if timeout.saturating_sub(start.elapsed()).is_zero() {
-            return Ok(timed_out_lines(&doc));
+            return with_requests(timed_out_lines(&doc));
         }
     }
 }
@@ -521,6 +546,28 @@ pub fn docs(remote: &Remote, cwd: &Path, action: DocsAction) -> Result<Vec<Strin
             let files = docs_cmd::attach_files(&files, as_path.as_deref())?;
             let written = remote.attach_doc_files(project.as_deref(), &doc, &files)?;
             Ok(docs_cmd::attached_lines(&doc, &written))
+        }
+        DocsAction::Ask {
+            doc,
+            files,
+            label,
+            why,
+            user,
+            project,
+        } => {
+            let flag = flag(user, project.as_deref());
+            let project = doc_project(cwd, user, project.as_deref())?;
+            let ask = ag_core::remote::DocAsk { files, label, why };
+            let asked = remote
+                .ask_doc_request(project.as_deref(), &doc, &ask)?
+                .request;
+            let files: Vec<&str> = asked.files.iter().map(|f| f.path.as_str()).collect();
+            Ok(vec![
+                format!("request {}: {}", asked.id, asked.question()),
+                format!("files: {}", files.join(", ")),
+                format!("address: {}", remote.doc_url(project.as_deref(), &doc)?),
+                format!("next: `ag review{flag} {doc}` waits for the answer."),
+            ])
         }
         DocsAction::Status {
             doc,

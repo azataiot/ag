@@ -253,7 +253,7 @@ pub fn mermaid_blocks(text: &str) -> Vec<MermaidBlock> {
     blocks
 }
 
-fn markdown_options() -> pulldown_cmark::Options {
+pub(super) fn markdown_options() -> pulldown_cmark::Options {
     use pulldown_cmark::Options;
     Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS
@@ -660,7 +660,7 @@ fn external_link(url: &str, title: &str) -> String {
 
 // A link may lead to http, https or mail, or stay relative. Any other
 // scheme, such as `javascript:` or `data:`, becomes an empty link.
-fn safe_url(url: pulldown_cmark::CowStr<'_>) -> pulldown_cmark::CowStr<'_> {
+pub(super) fn safe_url(url: pulldown_cmark::CowStr<'_>) -> pulldown_cmark::CowStr<'_> {
     let lower = url.trim().to_ascii_lowercase();
     let scheme = lower
         .split_once(':')

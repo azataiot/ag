@@ -1,5 +1,4 @@
-use super::{Doc, is_link, write_atomic};
-use crate::{Error, Result};
+use super::Doc;
 use std::collections::BTreeMap;
 
 fn split_frontmatter(text: &str) -> Option<(&str, &str)> {
@@ -140,51 +139,6 @@ pub fn body(text: &str) -> &str {
     split_frontmatter(text)
         .map(|(_, after)| after.trim_start_matches(['\r', '\n']))
         .unwrap_or(text)
-}
-
-// Updates frontmatter `status:` when the doc is currently in review (`draft`,
-// `in_discussion` or `awaiting_approval`). Leaves any other status or doc without frontmatter
-// untouched.
-pub fn set_status_if_in_review(doc: &Doc, new_status: &str) -> Result<bool> {
-    if is_link(&doc.path) {
-        return Err(Error::new("the doc is a symlink"));
-    }
-    let text = std::fs::read_to_string(&doc.path)?;
-    let Some((fm, after)) = split_frontmatter(&text) else {
-        return Ok(false);
-    };
-    let eol = if text.starts_with("---\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let mut changed = false;
-    let mut out_lines = Vec::new();
-    for line in fm.lines() {
-        if let Some((key, value)) = line.split_once(':')
-            && !key.starts_with(' ')
-            && key.trim() == "status"
-        {
-            let cur = strip_quotes(value.trim());
-            if matches!(cur, "draft" | "in_discussion" | "awaiting_approval") {
-                out_lines.push(format!("status: {new_status}"));
-                changed = true;
-                continue;
-            }
-        }
-        out_lines.push(line.to_string());
-    }
-    if !changed {
-        return Ok(false);
-    }
-    let closing = if after.is_empty() && !text.ends_with('\n') {
-        format!("{eol}---")
-    } else {
-        format!("{eol}---{eol}")
-    };
-    let updated = format!("---{eol}{}{closing}{after}", out_lines.join(eol));
-    write_atomic(&doc.path, &updated)?;
-    Ok(true)
 }
 
 #[cfg(test)]

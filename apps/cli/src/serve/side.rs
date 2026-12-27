@@ -143,7 +143,7 @@ pub(super) fn on_a_page(method: &Method, path: &str) -> bool {
 }
 
 pub(super) fn of(home: &Home, mode: &ServerMode, actor: &Actor, uri: &Uri) -> Side {
-    let look = mode.look(&Viewer(Some(actor.clone())));
+    let look = mode.look(home, &Viewer(Some(actor.clone())));
     let state = match &look {
         Ok(look) => look.state.as_ref().cloned(),
         Err(e) => Err(e),

@@ -69,7 +69,7 @@
 {% call s::tile(a.kind, a.ground) %}{% endcall %}
 <span class="row-main">
 {% call s::subject(a.subject) %}{% endcall %}
-<span class="row-meta">{% call s::letter(a.project_mark) %}{% endcall %}<span>{{ a.project }}</span>{% if a.state.as_str() != "pending" %}<span>{{ a.mark.word }}</span>{% else %}<span dir="auto" title="{{ a.asked_by.full }}">{{ a.asked_by.shown }}</span>{% endif %}<span>#{{ a.id }}</span></span>
+<span class="row-meta">{% call s::letter(a.place_mark) %}{% endcall %}<span>{{ a.place }}</span>{% if a.state.as_str() != "pending" %}<span>{{ a.mark.word }}</span>{% else %}<span dir="auto" title="{{ a.asked_by.full }}">{{ a.asked_by.shown }}</span>{% endif %}<span>#{{ a.id }}</span></span>
 </span>
 <span class="row-side">{% if let Some(left) = a.left %}{% call s::left(left) %}{% endcall %}{% else %}<time title="{{ a.when.full }}">{{ a.when.short }}</time>{% endif %}</span>
 </a></li>

@@ -7,11 +7,11 @@ use super::{blocking, failed, reader, writer};
 use crate::serve::{App, Shared, Viewer};
 use ag_core::gate::Rules;
 use ag_core::server::Actor;
-use ag_core::server::db::{Approval, ApprovalFilter, ApprovalKind, Db, Level, NewApproval};
+use ag_core::server::db::{Approval, ApprovalFilter, ApprovalKind, Db, NewApproval};
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
@@ -24,8 +24,16 @@ pub(super) const MAX_WAIT: u64 = 50;
 pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Router<Arc<App>> {
     router
         .route(&at("/approvals"), get(list_all))
+        .route(&at("/approvals/{id}"), get(show_by_number))
+        .route(&at("/u/approvals/{id}"), get(show_own))
+        .route(&at("/u/approvals/{id}/request"), get(show_own_request))
+        .route(&at("/u/approvals/{id}/{action}"), post(act_on_own))
         .route(&at("/p/{project}/approvals"), get(list_project).post(ask))
         .route(&at("/p/{project}/approvals/{id}"), get(show_one))
+        .route(
+            &at("/p/{project}/approvals/{id}/request"),
+            get(show_request),
+        )
         .route(&at("/p/{project}/approvals/{id}/{action}"), post(act_on))
         .route(
             &at("/p/{project}/approval-rules"),
@@ -33,7 +41,7 @@ pub(super) fn mount(router: Router<Arc<App>>, at: &dyn Fn(&str) -> String) -> Ro
         )
 }
 
-pub(super) const ACTIONS: [&str; 4] = ["approve", "always", "deny", "use"];
+pub(super) const ACTIONS: [&str; 5] = ["approve", "always", "deny", "use", "withdraw"];
 
 #[derive(Deserialize, Default)]
 pub(super) struct ListQuery {
@@ -72,6 +80,7 @@ pub(super) fn list(
 ) -> ag_core::Result<Vec<Approval>> {
     let filter = ApprovalFilter::parse(state.unwrap_or_default())?;
     let reach = app.reach(viewer)?;
+    let gone = super::doc_requests::gone(&app.home, &app.server)?;
     with_db(app, |db| {
         let found = match project {
             Some(project) => db.approvals(Some(&[project.to_string()]), filter),
@@ -79,19 +88,24 @@ pub(super) fn list(
         }?;
         Ok(found
             .into_iter()
-            .filter(|a| reach.can(&a.project, Level::Read) && may_see(db, viewer.0.as_ref(), a))
+            .filter(|a| !gone.contains_key(&a.id))
+            .filter(|a| reach.reads_queue(&a.project) && may_see(db, viewer.0.as_ref(), a))
             .collect())
     })
 }
 
-// A proposed change to a note is its person's alone: nobody else sees it,
-// in a list or by its number.
+// A proposed change to a note and a question about a doc in the user scope
+// are their person's alone: nobody else sees them, in a list or by number.
 pub(in crate::serve) fn may_see(db: &Db, by: Option<&Actor>, approval: &Approval) -> bool {
     match by {
         Some(by) => db.may_see_approval(by, approval),
-        None => approval.kind != ApprovalKind::Note,
+        None => !matches!(approval.kind, ApprovalKind::Note | ApprovalKind::Doc),
     }
 }
+
+// What a question about a doc in the user scope has in place of a project.
+// It is its person's alone, which `may_see` checks.
+pub(super) const OWN: &str = "";
 
 pub(super) fn of_project(
     db: &Db,
@@ -101,9 +115,11 @@ pub(super) fn of_project(
 ) -> ag_core::Result<Approval> {
     let approval = db.approval(id)?;
     if approval.project != project || !may_see(db, by, &approval) {
-        return Err(ag_core::Error::not_found(format!(
-            "no approval {id} in the project {project}"
-        )));
+        return Err(ag_core::Error::not_found(if project == OWN {
+            format!("no approval {id} about a doc of your own: name its project")
+        } else {
+            format!("no approval {id} in the project {project}")
+        }));
     }
     Ok(approval)
 }
@@ -140,6 +156,17 @@ pub(super) fn act(
         };
         return with_db(app, |db| db.approval(id));
     }
+    if question.kind == ApprovalKind::Doc {
+        let request = with_db(app, |db| db.doc_request(id))?;
+        if action != "withdraw" {
+            return Err(ag_core::Error::permission(format!(
+                "a person approves a doc on its page, where its text shows: {}",
+                request.page()
+            )));
+        }
+        super::doc_requests::take_back(app, actor, &request)?;
+        return with_db(app, |db| db.approval(id));
+    }
     if question.kind == ApprovalKind::Tag {
         let viewer = Viewer(Some(actor.clone()));
         return match action {
@@ -157,6 +184,9 @@ pub(super) fn act(
             "always" => db.approve_room_always(actor, id, note),
             "deny" => db.decide_approval(actor, id, false, note),
             "use" => db.use_approval(actor, id),
+            "withdraw" => Err(ag_core::Error::invalid(
+                "only a question about a doc is taken back",
+            )),
             other => Err(ag_core::Error::not_found(format!(
                 "no approval action {other}: use {}",
                 ACTIONS.join(", ")
@@ -191,12 +221,36 @@ pub(super) async fn wait_for(
     }
 }
 
-async fn list_all(State(app): Shared, viewer: Viewer, Query(q): Query<ListQuery>) -> Response {
+// The list as this client can read it.
+fn listed(
+    app: &App,
+    viewer: &Viewer,
+    headers: &HeaderMap,
+    project: Option<&str>,
+    state: Option<&str>,
+) -> ag_core::Result<Vec<Approval>> {
+    let client = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let mut found = list(app, viewer, project, state)?;
+    if !ag_core::remote::reads_doc_approvals(client) {
+        found.retain(|a| a.kind != ApprovalKind::Doc);
+    }
+    Ok(found)
+}
+
+async fn list_all(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Query(q): Query<ListQuery>,
+) -> Response {
     if let Err(response) = reader(viewer.clone()) {
         return response;
     }
     blocking(
-        move || match list(&app, &viewer, None, q.state.as_deref()) {
+        move || match listed(&app, &viewer, &headers, None, q.state.as_deref()) {
             Ok(found) => Json(found).into_response(),
             Err(e) => failed(&app, &e),
         },
@@ -207,6 +261,7 @@ async fn list_all(State(app): Shared, viewer: Viewer, Query(q): Query<ListQuery>
 async fn list_project(
     State(app): Shared,
     viewer: Viewer,
+    headers: HeaderMap,
     Path(project): Path<String>,
     Query(q): Query<ListQuery>,
 ) -> Response {
@@ -214,7 +269,7 @@ async fn list_project(
         return response;
     }
     blocking(
-        move || match list(&app, &viewer, Some(&project), q.state.as_deref()) {
+        move || match listed(&app, &viewer, &headers, Some(&project), q.state.as_deref()) {
             Ok(found) => Json(found).into_response(),
             Err(e) => failed(&app, &e),
         },
@@ -242,21 +297,96 @@ async fn ask(
     .await
 }
 
+// A question by its number alone, from any project that the caller reads,
+// and one about a doc that is gone, which no list has.
+async fn show_by_number(State(app): Shared, viewer: Viewer, Path(id): Path<i64>) -> Response {
+    let actor = match reader(viewer.clone()) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        let found = app.reach(&viewer).and_then(|reach| {
+            with_db(&app, |db| {
+                let none =
+                    || ag_core::Error::not_found(format!("no approval {id} that you can read"));
+                let approval = db.approval(id).map_err(|e| match e.kind() {
+                    ag_core::ErrorKind::NotFound => none(),
+                    _ => e,
+                })?;
+                if !reach.reads_queue(&approval.project) || !may_see(db, Some(&actor), &approval) {
+                    return Err(none());
+                }
+                Ok(approval)
+            })
+        });
+        match found {
+            Ok(approval) => Json(approval).into_response(),
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
+}
+
 async fn show_one(
     State(app): Shared,
     viewer: Viewer,
     Path((project, id)): Path<(String, i64)>,
     Query(q): Query<ShowQuery>,
 ) -> Response {
+    show(app, viewer, &project, id, q).await
+}
+
+async fn show_own(
+    State(app): Shared,
+    viewer: Viewer,
+    Path(id): Path<i64>,
+    Query(q): Query<ShowQuery>,
+) -> Response {
+    show(app, viewer, OWN, id, q).await
+}
+
+async fn show(app: Arc<App>, viewer: Viewer, project: &str, id: i64, q: ShowQuery) -> Response {
     let actor = match reader(viewer) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
     let wait = Duration::from_secs(q.wait.unwrap_or(0).min(MAX_WAIT));
-    match wait_for(&app, Some(&actor), &project, id, wait).await {
+    match wait_for(&app, Some(&actor), project, id, wait).await {
         Ok(approval) => Json(approval).into_response(),
         Err(e) => failed(&app, &e),
     }
+}
+
+// The request on a doc that a question holds, and whether its yes counts
+// for the files as they are now.
+async fn show_request(
+    State(app): Shared,
+    viewer: Viewer,
+    Path((project, id)): Path<(String, i64)>,
+) -> Response {
+    request(app, viewer, project, id).await
+}
+
+async fn show_own_request(State(app): Shared, viewer: Viewer, Path(id): Path<i64>) -> Response {
+    request(app, viewer, OWN.to_string(), id).await
+}
+
+async fn request(app: Arc<App>, viewer: Viewer, project: String, id: i64) -> Response {
+    let actor = match reader(viewer) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        let found = with_db(&app, |db| {
+            of_project(db, Some(&actor), &project, id)?;
+            db.doc_request(id)
+        });
+        match found.and_then(|request| super::doc_requests::now(&app, request)) {
+            Ok(request) => Json(request).into_response(),
+            Err(e) => failed(&app, &e),
+        }
+    })
+    .await
 }
 
 async fn act_on(
@@ -264,6 +394,26 @@ async fn act_on(
     viewer: Viewer,
     headers: HeaderMap,
     Path((project, id, action)): Path<(String, i64, String)>,
+    input: Option<Json<Decision>>,
+) -> Response {
+    act_in(app, viewer, headers, (project, id, action), input).await
+}
+
+async fn act_on_own(
+    State(app): Shared,
+    viewer: Viewer,
+    headers: HeaderMap,
+    Path((id, action)): Path<(i64, String)>,
+    input: Option<Json<Decision>>,
+) -> Response {
+    act_in(app, viewer, headers, (OWN.to_string(), id, action), input).await
+}
+
+async fn act_in(
+    app: Arc<App>,
+    viewer: Viewer,
+    headers: HeaderMap,
+    (project, id, action): (String, i64, String),
     input: Option<Json<Decision>>,
 ) -> Response {
     let actor = match writer(viewer, &headers) {

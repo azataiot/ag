@@ -1,5 +1,5 @@
 use super::DocPath;
-use crate::serve::{App, Shared, blocking};
+use crate::serve::{App, Shared, Viewer, blocking};
 use ag_core::docs::Scope;
 use ag_core::{comments, diff, docs};
 use axum::extract::{Path, Query, State};
@@ -82,13 +82,19 @@ struct RevResponse {
     open: usize,
     sent: bool,
     round_count: usize,
+    // The open approval requests, each with what it asks.
+    asks: String,
 }
 
-pub(super) async fn doc_rev(State(app): Shared, Path(path): Path<DocPath>) -> Response {
-    blocking(move || serve_rev(&app, path.scope(), &path.doc)).await
+pub(super) async fn doc_rev(
+    State(app): Shared,
+    viewer: Viewer,
+    Path(path): Path<DocPath>,
+) -> Response {
+    blocking(move || serve_rev(&app, &viewer, path.scope(), &path.doc)).await
 }
 
-fn serve_rev(app: &App, scope: Scope, name: &str) -> Response {
+fn serve_rev(app: &App, viewer: &Viewer, scope: Scope, name: &str) -> Response {
     let found = match docs::find(&app.home, scope, name) {
         Ok(found) => found,
         Err(e) => return app.fail_error(&e),
@@ -97,11 +103,16 @@ fn serve_rev(app: &App, scope: Scope, name: &str) -> Response {
     let loaded = comments::load(&found.comments_dir()).unwrap_or_default();
     let open = loaded.threads.iter().filter(|t| t.is_open()).count();
     let sent = ag_core::review::is_sent(&found, &loaded);
+    let asks = match super::requests::open_now(app, viewer, scope, &found, &loaded) {
+        Ok(asks) => asks,
+        Err(e) => return app.fail_error(&e),
+    };
     axum::Json(RevResponse {
         blob,
         open,
         sent,
         round_count: loaded.rounds.len(),
+        asks,
     })
     .into_response()
 }

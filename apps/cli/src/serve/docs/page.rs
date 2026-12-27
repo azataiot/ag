@@ -1,3 +1,4 @@
+use super::requests::{self, Asks};
 use super::{DocAssetPath, DocPath, href_path, in_store, loaded_of};
 use crate::serve::inspector::FilePreview;
 use crate::serve::pages::{MERMAID, PIERRE, content_type};
@@ -6,16 +7,48 @@ use crate::view::{self, Ago, Crumb, Layout, MetaField, RoundView, ThreadView};
 use ag_core::docs::Scope;
 use ag_core::{comments, diff, docs, provenance};
 use askama::Template;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
 
 pub(super) async fn doc(State(app): Shared, viewer: Viewer, Path(path): Path<DocPath>) -> Response {
     blocking(move || doc_page(&app, &viewer, path.scope(), &path.doc, None)).await
 }
 
-pub(super) async fn doc_asset(State(app): Shared, Path(path): Path<DocAssetPath>) -> Response {
-    blocking(move || doc_file(&app, &app.home, path.scope(), &path.doc, &path.asset)).await
+#[derive(Deserialize)]
+pub(super) struct AssetQuery {
+    // The hash of the bytes that the page means. A picture is read after its
+    // page, so it could be another one by then.
+    sha: Option<String>,
+}
+
+pub(super) async fn doc_asset(
+    State(app): Shared,
+    Path(path): Path<DocAssetPath>,
+    Query(query): Query<AssetQuery>,
+) -> Response {
+    blocking(move || match &query.sha {
+        Some(sha) => file_as_shown(&app, path.scope(), &path.doc, &path.asset, sha),
+        None => doc_file(&app, &app.home, path.scope(), &path.doc, &path.asset),
+    })
+    .await
+}
+
+fn file_as_shown(app: &App, scope: Scope, name: &str, asset: &str, sha: &str) -> Response {
+    let read = docs::find(&app.home, scope, name)
+        .and_then(|doc| docs::asset(&doc, asset))
+        .and_then(|path| std::fs::read(&path).map_err(|e| ag_core::Error::io(&path, e)));
+    match read {
+        Ok(bytes) if docs::bytes_hash(&bytes) == sha => {
+            file_response(asset, bytes.len() as u64, axum::body::Body::from(bytes))
+        }
+        Ok(_) => app.fail(
+            StatusCode::CONFLICT,
+            "this file changed since its page was opened: reload the page",
+        ),
+        Err(e) => app.fail_error(&e),
+    }
 }
 
 // Every file of a doc folder runs in a sandbox, so its scripts never reach
@@ -29,7 +62,6 @@ pub(in crate::serve) fn doc_file(
     name: &str,
     asset: &str,
 ) -> Response {
-    use axum::http::header;
     let (len, body) = match docs::find(home, scope, name)
         .and_then(|doc| docs::asset(&doc, asset))
         .and_then(|path| crate::serve::stream_file(&path))
@@ -37,6 +69,11 @@ pub(in crate::serve) fn doc_file(
         Ok(file) => file,
         Err(e) => return app.fail_error(&e),
     };
+    file_response(asset, len, body)
+}
+
+fn file_response(asset: &str, len: u64, body: axum::body::Body) -> Response {
+    use axum::http::header;
     let kind = content_type(asset);
     let csp = if kind.starts_with("text/html") {
         "sandbox allow-scripts allow-forms allow-popups"
@@ -87,6 +124,8 @@ struct ProjectLink {
 #[template(path = "doc.html")]
 struct DocPage {
     finished: bool,
+    // The approvals that agents ask for: with none, the page offers none.
+    asks: Asks,
     layout: Layout,
     title: String,
     kind: view::Kind,
@@ -99,6 +138,7 @@ struct DocPage {
     // A decision waits for an agent to read it: no other one can be sent.
     deciding: bool,
     doc_url: String,
+    decide_url: String,
     send_url: String,
     // The comments and answers a plain Send would carry.
     pending: usize,
@@ -107,6 +147,7 @@ struct DocPage {
     reopen: bool,
     // The doc was edited after the owner approved it.
     stale: bool,
+    reopen_title: &'static str,
     reopen_url: String,
     reply_url: String,
     question_url: String,
@@ -181,11 +222,12 @@ pub(in crate::serve) fn doc_page(
     } else {
         open + comments::unsent_answers(&loaded)
     };
-    let mut threads = loaded.threads;
+    let mut threads = loaded.threads.clone();
     threads.sort_by_key(|t| !t.is_open());
     let title = found.title();
     let doc_url = format!("{}/{}", scope.web_path(), found.name);
     let send_url = format!("{doc_url}/send");
+    let decide_url = format!("{doc_url}/decide");
     let reopen_url = format!("{doc_url}/reopen");
     let reply_url = format!("{doc_url}/reply");
     let question_url = format!("{doc_url}/question");
@@ -215,7 +257,7 @@ pub(in crate::serve) fn doc_page(
             (
                 vec![
                     home_crumb(),
-                    Crumb::link("your docs", "/#yours".to_string()),
+                    Crumb::link(super::listings::OWN_DOCS, "/#yours".to_string()),
                     Crumb::here(&title),
                 ],
                 links,
@@ -329,13 +371,37 @@ pub(in crate::serve) fn doc_page(
 
     let meta = |key: &str| found.meta.get(key).map(String::as_str).unwrap_or("");
     let ui_queue = matches!(scope, Scope::User) && ag_core::ui_feedback::is_queue(&found);
+    let asks = requests::of_page(
+        app,
+        viewer,
+        &requests::Page {
+            scope,
+            doc: &found,
+            loaded: &loaded,
+            subject: &subject,
+            text: &text,
+            html: &rendered.html,
+            preview: preview.as_ref(),
+            waits: !ui_queue && !deciding && docs::same_value(meta("status"), "awaiting_approval"),
+        },
+    );
+    let asks = match asks {
+        Ok(asks) => asks,
+        Err(e) => return app.fail_error(&e),
+    };
     let (stored_project, stored_name) = docs::stored_names(&app.home, &found);
     let prompt = view::doc_prompt(&title, stored_project.as_deref(), &stored_name);
     let page_title = preview
         .as_ref()
         .map_or_else(|| title.clone(), |file| format!("{} · {title}", file.path));
+    let file_html = preview.as_ref().and_then(|f| f.html.as_deref());
+    let has_mermaid = [Some(html.as_str()), file_html]
+        .into_iter()
+        .flatten()
+        .any(|html| html.contains("language-mermaid"));
     render(DocPage {
         finished: found.is_finished(),
+        asks,
         layout: Layout::new(&page_title, crumbs).with_agent_prompt(prompt),
         kind: view::kind(meta("type")),
         status: view::doc_badge(meta("status")),
@@ -345,10 +411,18 @@ pub(in crate::serve) fn doc_page(
         sent,
         deciding,
         doc_url,
+        decide_url,
         send_url,
         pending,
         stale,
-        reopen: !ui_queue && docs::same_value(meta("status"), "approved"),
+        reopen: !ui_queue
+            && (docs::same_value(meta("status"), "approved")
+                || ag_core::review::approval_stands(&loaded)),
+        reopen_title: if docs::same_value(meta("status"), "approved") {
+            "Take your approval back and move the doc to in_discussion"
+        } else {
+            "Take your approval back"
+        },
         reopen_url,
         reply_url,
         question_url,
@@ -379,7 +453,7 @@ pub(in crate::serve) fn doc_page(
         diff_added,
         diff_removed,
         has_heading: html.trim_start().starts_with("<h1"),
-        has_mermaid: html.contains("language-mermaid"),
+        has_mermaid,
         mermaid: MERMAID,
         pierre: html
             .contains(" data-pierre-patch><div class=\"code-head\">")

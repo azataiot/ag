@@ -1,8 +1,10 @@
 mod attach;
 mod fold;
 mod frontmatter;
+mod hidden;
 mod history;
 mod mail_questions;
+mod picture;
 mod put;
 mod questions;
 mod render;
@@ -14,8 +16,9 @@ mod tests;
 pub use attach::{ATTACH_LIMIT, AttachFile, Attached, AttachedFile, attach, check_file_path};
 pub use fold::{flat_docs, fold_with};
 pub(crate) use frontmatter::{FINISHED, FINISHED_DISPOSITIONS, FINISHED_WORK};
-pub use frontmatter::{
-    body, frontmatter, is_finished, review_subject, same_value, set_status_if_in_review,
+pub use frontmatter::{body, frontmatter, is_finished, review_subject, same_value};
+pub use hidden::{
+    HiddenLine, all_lines, hidden_in_doc, hidden_in_file, hidden_in_source, shows_nothing,
 };
 pub(crate) use history::take_turn;
 pub use history::{
@@ -26,6 +29,7 @@ pub use mail_questions::{
     ANSWERS_FENCE, AnswerSheet, MailAnswer, answer_body, answers_from_form, answers_in,
     check_answers, mail_questions,
 };
+pub use picture::is_picture;
 pub use put::{Base, Put, put, revision};
 pub use questions::{
     ParsedQuestions, QuestionBlock, QuestionOption, document_questions, next_question,
@@ -176,6 +180,27 @@ pub fn asset(doc: &Doc, rel: &str) -> Result<PathBuf> {
         )));
     }
     file_in(doc.dir(), rel)
+}
+
+/// The hash that an approval of one file of a doc is for: of `index.md` its
+/// review subject, so a new status or work keeps the approval, and of any
+/// other file all its bytes.
+pub fn file_hash(doc: &Doc, rel: &str) -> Result<String> {
+    if rel == INDEX {
+        return Ok(review_subject(&read(doc)?));
+    }
+    let path = asset(doc, rel)?;
+    let bytes = std::fs::read(&path).map_err(|e| Error::io(&path, e))?;
+    Ok(bytes_hash(&bytes))
+}
+
+/// The hash of a file other than `index.md`, for a caller that has its bytes.
+pub fn bytes_hash(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 // Tool folders that a doc can hold, such as the virtual environment of a

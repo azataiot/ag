@@ -8,6 +8,7 @@ mod allowed_globals;
 mod approval_rules;
 mod approvals;
 mod devices;
+mod doc_requests;
 mod feedback;
 mod hub_settings;
 mod mail;
@@ -31,6 +32,7 @@ pub use approvals::{
     MAX_ASK_TTL, NEW_NOTE, NewApproval,
 };
 pub use devices::{Device, DeviceKind, DeviceSignature, NewDevice, RECOVERY, Recipients};
+pub use doc_requests::{DocRequest, NewDocRequest, RequestFile};
 pub use feedback::{
     Feedback, FeedbackFilter, FeedbackKind, FeedbackState, FeedbackVia, NewFeedback,
 };
@@ -66,13 +68,13 @@ pub use tasks::{Task, TaskFilter, TaskState, TaskStep};
 use super::actor::{self, Actor, AgentSeat};
 use super::token::{self, Kind};
 use crate::{Error, Result};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE: &str = "server.sqlite";
-pub(super) const VERSION: i64 = 22;
+pub(super) const VERSION: i64 = 23;
 
 // The longest an agent session token lives, and the default.
 pub const MAX_AGENT_TTL: i64 = 7 * 24 * 60 * 60;
@@ -751,8 +753,59 @@ ALTER TABLE sessions ADD COLUMN state_at INTEGER;
 ALTER TABLE sessions ADD COLUMN state_order INTEGER;
 ";
 
+// Version 23: a question about files of a doc, which waits as a `doc` approval
+// until a person decides it. `asked_sha` is a file's hash when the agent
+// asked, `decided_sha` the one the person answered for. The approvals table is
+// built again to hold the new kind.
+const DOC_REQUESTS: &str = "
+CREATE TABLE approvals_next (
+    id INTEGER PRIMARY KEY,
+    project TEXT NOT NULL,
+    kind TEXT NOT NULL
+        CHECK (kind IN ('secret', 'merge', 'step', 'skill', 'room', 'tag', 'note', 'doc')),
+    subject TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    person_id INTEGER NOT NULL REFERENCES people(id),
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    asked_by TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'denied', 'used')),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    decided_by TEXT,
+    decider_id INTEGER REFERENCES people(id),
+    decided_at INTEGER,
+    note TEXT,
+    used_at INTEGER
+);
+INSERT INTO approvals_next SELECT * FROM approvals;
+DROP TABLE approvals;
+ALTER TABLE approvals_next RENAME TO approvals;
+CREATE INDEX approvals_state ON approvals(state, project);
+CREATE INDEX approvals_session ON approvals(session_id, kind);
+CREATE TABLE doc_requests (
+    approval_id INTEGER PRIMARY KEY REFERENCES approvals(id),
+    scope TEXT NOT NULL CHECK (scope IN ('project', 'user')),
+    doc TEXT NOT NULL,
+    label TEXT NOT NULL,
+    closed_why TEXT
+);
+CREATE INDEX doc_requests_doc ON doc_requests(doc, scope);
+CREATE TABLE doc_request_files (
+    approval_id INTEGER NOT NULL REFERENCES doc_requests(approval_id),
+    path TEXT NOT NULL,
+    asked_sha TEXT NOT NULL,
+    decided_sha TEXT,
+    PRIMARY KEY (approval_id, path)
+);
+";
+
+// The versions whose step drops a table that another one refers to. SQLite
+// refuses that while it enforces foreign keys, and it cannot stop enforcing
+// them inside a transaction.
+const REBUILDS: [i64; 1] = [23];
+
 // Each step takes the database from the version before it to its own.
-const STEPS: [&str; 22] = [
+const STEPS: [&str; 23] = [
     SCHEMA,
     ACCESS,
     PLACE,
@@ -775,6 +828,7 @@ const STEPS: [&str; 22] = [
     NOTE_PROPOSALS,
     MESSAGE_NOTES,
     SESSION_STATE,
+    DOC_REQUESTS,
 ];
 
 pub struct Db {
@@ -865,6 +919,11 @@ pub fn now() -> i64 {
 
 fn sql(e: rusqlite::Error) -> Error {
     Error::new(format!("server database: {e}"))
+}
+
+fn version_of(conn: &Connection) -> Result<i64> {
+    conn.pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(sql)
 }
 
 // The words of a search, at most eight, each as a LIKE pattern that finds
@@ -958,22 +1017,55 @@ impl Db {
     }
 
     fn migrate(&self) -> Result<()> {
-        let version: i64 = self
-            .conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .map_err(sql)?;
+        let version = version_of(&self.conn)?;
         if version > VERSION {
             return Err(Error::new(format!(
                 "the server database is at version {version}, newer than this ag knows ({VERSION}): update ag"
             )));
         }
         for (step, at) in STEPS.iter().zip(1..).skip(version.max(0) as usize) {
-            let tx = self.conn.unchecked_transaction().map_err(sql)?;
-            tx.execute_batch(step).map_err(sql)?;
-            tx.pragma_update(None, "user_version", at).map_err(sql)?;
-            tx.commit().map_err(sql)?;
+            if REBUILDS.contains(&at) {
+                self.enforce_foreign_keys(false)?;
+                let moved = self.take_step(step, at);
+                self.enforce_foreign_keys(true)?;
+                moved?;
+            } else {
+                self.take_step(step, at)?;
+            }
         }
         self.fill_questions()
+    }
+
+    fn enforce_foreign_keys(&self, on: bool) -> Result<()> {
+        self.conn
+            .pragma_update(None, "foreign_keys", on)
+            .map_err(sql)
+    }
+
+    // Another process can open the same database meanwhile, so the version is
+    // read again under the write lock, and a step it took is not taken twice.
+    fn take_step(&self, step: &str, at: i64) -> Result<()> {
+        let tx =
+            Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(sql)?;
+        if version_of(&tx)? >= at {
+            return Ok(());
+        }
+        tx.execute_batch(step).map_err(sql)?;
+        if REBUILDS.contains(&at) {
+            let broken = tx
+                .query_row("PRAGMA foreign_key_check", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .optional()
+                .map_err(sql)?;
+            if let Some(table) = broken {
+                return Err(Error::new(format!(
+                    "the server database did not move to version {at}: a row of {table} refers to one that is not there"
+                )));
+            }
+        }
+        tx.pragma_update(None, "user_version", at).map_err(sql)?;
+        tx.commit().map_err(sql)
     }
 
     pub fn add_person(&self, name: &str) -> Result<Person> {
@@ -1641,6 +1733,118 @@ mod tests {
             .unwrap();
         assert_eq!(version, VERSION);
         assert_eq!(STEPS.len() as i64, VERSION);
+    }
+
+    // A database at version 22 where a note proposal refers to an approval.
+    fn before_doc_requests(path: &Path) {
+        let conn = Connection::open(path).unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for (step, at) in STEPS.iter().zip(1..).take(22) {
+            conn.execute_batch(step).unwrap();
+            conn.pragma_update(None, "user_version", at).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO people (id, name, created_at) VALUES (1, 'Ana', 0);
+             INSERT INTO sessions (id, person_id, agent, machine, started_at, last_seen_at)
+             VALUES ('s1', 1, 'claude', 'dev', 0, 0);
+             INSERT INTO approvals (id, project, kind, subject, person_id, session_id, asked_by,
+             state, created_at, expires_at) VALUES
+             (4, 'demo', 'merge', 'git push', 1, 's1', 'claude', 'used', 5, 6),
+             (7, 'demo', 'note', 'plan', 1, 's1', 'claude', 'pending', 8, 9);
+             INSERT INTO note_proposals (id, person_id, name, text, reason, session_id,
+             approval_id, state, created_at)
+             VALUES (3, 1, 'plan', 'new text', 'why', 's1', 7, 'pending', 8);",
+        )
+        .unwrap();
+    }
+
+    fn enforced(db: &Db) -> bool {
+        db.conn
+            .pragma_query_value(None, "foreign_keys", |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn many_that_open_an_older_database_at_once_all_go_on() {
+        for old in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("ag.db");
+            if old {
+                before_doc_requests(&path);
+            }
+            let start = std::sync::Barrier::new(12);
+            let opened: Vec<Result<i64>> = std::thread::scope(|s| {
+                let one = || {
+                    start.wait();
+                    let db = Db::open(&path)?;
+                    db.conn
+                        .pragma_query_value(None, "user_version", |r| r.get(0))
+                        .map_err(sql)
+                };
+                let all: Vec<_> = (0..12).map(|_| s.spawn(one)).collect();
+                all.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            for version in opened {
+                assert_eq!(version.unwrap(), VERSION);
+            }
+        }
+    }
+
+    #[test]
+    fn the_doc_requests_step_keeps_the_approvals_that_other_rows_refer_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("ag.db");
+        before_doc_requests(&path);
+        let db = Db::open(&path).unwrap();
+        let count = |query: &str| -> i64 { db.conn.query_row(query, [], |r| r.get(0)).unwrap() };
+        assert_eq!(count("PRAGMA user_version"), VERSION);
+        assert_eq!(count("SELECT COUNT(*) FROM approvals"), 2);
+        assert_eq!(
+            count(
+                "SELECT COUNT(*) FROM note_proposals p JOIN approvals a ON a.id = p.approval_id
+                 WHERE p.id = 3 AND a.id = 7 AND a.kind = 'note' AND a.created_at = 8"
+            ),
+            1
+        );
+        assert_eq!(count("SELECT COUNT(*) FROM pragma_foreign_key_check"), 0);
+        assert_eq!(
+            count(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index'
+                 AND name IN ('approvals_state', 'approvals_session', 'doc_requests_doc')"
+            ),
+            3
+        );
+        assert!(enforced(&db));
+        assert!(
+            db.conn
+                .execute("DELETE FROM approvals WHERE id = 7", [])
+                .is_err(),
+            "the note proposal still refers to the table"
+        );
+    }
+
+    #[test]
+    fn a_rebuild_that_leaves_a_row_without_its_target_changes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("ag.db");
+        before_doc_requests(&path);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+            conn.execute("UPDATE note_proposals SET approval_id = 99", [])
+                .unwrap();
+        }
+        let refused = Db::open(&path).err().unwrap().to_string();
+        assert!(refused.contains("note_proposals"), "{refused}");
+        let conn = Connection::open(&path).unwrap();
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 22);
+        let kept: i64 = conn
+            .query_row("SELECT COUNT(*) FROM approvals", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, 2);
     }
 
     #[test]
