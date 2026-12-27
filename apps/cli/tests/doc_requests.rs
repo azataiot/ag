@@ -2016,16 +2016,19 @@ fn a_picture_that_the_browser_does_not_draw_has_no_approve_in_a_browser() {
     let mut lost = PNG.to_vec();
     lost[19] = 0;
     std::fs::write(desk.file("lost.png"), &lost).unwrap();
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"9\"/></svg>\n";
+    std::fs::write(desk.file("plain.svg"), svg).unwrap();
     let ask = |files: &[&str]| desk.asked(&agent, serde_json::json!({"files": files}));
     let (flow, lost) = (ask(&["flow.png"]), ask(&["lost.png"]));
     let both = ask(&["index.md", "flow.png", "lost.png"]);
+    let plain = ask(&["plain.svg"]);
     let script =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/doc-pictures.cjs");
     let status = std::process::Command::new("node")
         .arg(script)
         .args([&desk.server.base, &desk.server.token])
         .arg(PLAN_PAGE)
-        .args([flow, lost, both].map(|id| id.to_string()))
+        .args([flow, lost, both, plain].map(|id| id.to_string()))
         .status()
         .unwrap();
     assert!(status.success());

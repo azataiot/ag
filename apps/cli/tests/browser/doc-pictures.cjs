@@ -6,7 +6,7 @@ const path = require("node:path");
 // draws gets its Approve, one that it does not draw loses it, and a card with
 // both has none. With AG_SCREENSHOTS set, it saves a picture of each step.
 async function check() {
-  const [base, token, docPath, flow, lost, both] = process.argv.slice(2);
+  const [base, token, docPath, flow, lost, both, plain] = process.argv.slice(2);
   const shots = process.env.AG_SCREENSHOTS || "";
   const launchOpts = process.env.CHROME_CHANNEL === "bundled"
     ? {}
@@ -47,6 +47,8 @@ async function check() {
     await page.goto(base + docPath);
     await settled();
     assert.deepEqual(await card(flow), { approve: true, why: "", sends: true });
+    // A drawing with no size of its own.
+    assert.deepEqual(await card(plain), { approve: true, why: "", sends: true });
     refused(await card(lost));
     refused(await card(both));
     await shot("doc-pictures-cards");
